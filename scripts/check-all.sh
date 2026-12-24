@@ -252,6 +252,12 @@ if in_only js; then
         count=$((count + 1))
       done < <(find scripts -maxdepth 2 -type f -name "*.mjs" -print0 | sort -z)
       echo "node --check: $count module(s) OK"
+      # Pure-JS unit tests (edge-pull state machine, bitmap ring, ...).
+      if compgen -G "tests/web/*.test.mjs" >/dev/null; then
+        node --test tests/web/*.test.mjs
+      else
+        echo "node --test: no tests/web/*.test.mjs yet"
+      fi
     '
   else
     record_skip js "node not found in PATH"
@@ -281,7 +287,17 @@ else
     read -r -a extra_visual_args <<<"${VUNDABAR_AUDIT_ARGS}"
     visual_args+=("${extra_visual_args[@]}")
   fi
-  run_gate visual node_run scripts/visual-audit.mjs "${visual_args[@]}"
+  # The audit needs Chromium + cargo + the dev-shell toolchain. When invoked
+  # from the pinned dev shell use node directly; otherwise transparently wrap
+  # through `nix develop` so the browser gate still runs.
+  if [ -n "${CHROME_BIN:-}" ] || command -v chromium >/dev/null 2>&1; then
+    run_gate visual node_run scripts/visual-audit.mjs "${visual_args[@]}"
+  elif command -v nix >/dev/null 2>&1; then
+    run_gate visual env XDG_CACHE_HOME="$root/.nix-cache" XDG_STATE_HOME="$root/.nix-state" \
+      NIX_CONFIG='eval-cache = false' nix develop "$root" -c node scripts/visual-audit.mjs "${visual_args[@]}"
+  else
+    record_skip visual "neither chromium nor nix available (run inside nix develop)"
+  fi
 fi
 
 # --- summary ---------------------------------------------------------------

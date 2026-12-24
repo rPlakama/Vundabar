@@ -33,7 +33,7 @@ let
       root_path = l.rootPath;
       options = l.options;
     }) cfg.libraries;
-    inherit (cfg) imperative_libraries;
+    imperative_libraries = cfg.imperativeLibraries;
   };
 
   allReadOnlyRoots = lib.unique (cfg.libraryRoots ++ map (l: l.rootPath) cfg.libraries);

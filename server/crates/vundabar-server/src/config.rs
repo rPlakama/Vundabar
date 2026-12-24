@@ -87,6 +87,10 @@ struct RawStorage {
 #[serde(default)]
 struct RawSecurity {
     secure_cookies: Option<bool>,
+    /// Allow explicitly configured provider endpoints (local LLM / translation /
+    /// AO3 mock servers in tests) to resolve to private/loopback addresses.
+    /// Untrusted URLs (cover art, provider search by arbitrary URL) stay strict.
+    allow_private_provider_endpoints: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -243,10 +247,10 @@ impl Config {
         let ao3_rate_limit_rpm = raw.ao3.rate_limit_rpm.unwrap_or(20).clamp(1, 120);
         let ao3_flaresolverr_url =
             get("VUNDABAR_AO3_FLARESOLVERR_URL").or(raw.ao3.flaresolverr_url);
-        let allow_private_provider_endpoints = get("VUNDABAR_ALLOW_PRIVATE_PROVIDER_ENDPOINTS")
-            .map(|v| parse_bool(&v, "VUNDABAR_ALLOW_PRIVATE_PROVIDER_ENDPOINTS"))
-            .transpose()?
-            .unwrap_or(false);
+        let allow_private_provider_endpoints = match get("VUNDABAR_ALLOW_PRIVATE_PROVIDER_ENDPOINTS") {
+            Some(value) => parse_bool(&value, "VUNDABAR_ALLOW_PRIVATE_PROVIDER_ENDPOINTS")?,
+            None => raw.security.allow_private_provider_endpoints.unwrap_or(false),
+        };
 
         let mut declarative_libraries = Vec::with_capacity(raw.declarative_libraries.len());
         for lib in raw.declarative_libraries {

@@ -121,6 +121,28 @@ impl TestApp {
         Self { state, app, dir }
     }
 
+    /// Create an isolated app with `allow_private_provider_endpoints = true`
+    /// (for tests that run local mock AO3 / translation / metadata-provider
+    /// servers on loopback; untrusted cover/artwork URLs stay strict).
+    pub async fn new_with_private_endpoints() -> Self {
+        let dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(err) => panic!("create temp dir: {err}"),
+        };
+        let mut config = match Config::for_test_root(dir.path()) {
+            Ok(config) => config,
+            Err(err) => panic!("test config: {err}"),
+        };
+        config.allow_private_provider_endpoints = true;
+        let trace = StartupTrace::new(false);
+        let state = match build_state(config, &trace).await {
+            Ok(state) => state,
+            Err(err) => panic!("build test state: {err:#}"),
+        };
+        let app = build_app(Arc::clone(&state));
+        Self { state, app, dir }
+    }
+
     /// Build an app with a custom YAML config; `root` is used for storage
     /// directories unless the YAML overrides them. Returns `None` if the
     /// config is rejected.

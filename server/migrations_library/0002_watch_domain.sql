@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS watch_streams (
     height        INTEGER,
     channels      INTEGER,
     bitrate       INTEGER,
+    level         INTEGER,
     is_default    INTEGER NOT NULL DEFAULT 0,
     is_forced     INTEGER NOT NULL DEFAULT 0,
     is_external   INTEGER NOT NULL DEFAULT 0,

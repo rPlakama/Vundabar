@@ -122,6 +122,9 @@ pub struct WatchStreamDto {
     pub height: Option<i32>,
     pub channels: Option<i32>,
     pub bitrate: Option<i64>,
+    /// Video profile level (ffprobe `level`, e.g. 30 = 3.0) used by the Web
+    /// player to build an MSE codec string such as `avc1.4D401E`.
+    pub level: Option<i32>,
     pub is_default: bool,
     pub is_forced: bool,
     pub is_external: bool,
@@ -332,6 +335,10 @@ pub struct HlsInfoDto {
     pub playlist_url: String,
     /// `fmp4` or `mpegts`.
     pub segment_format: String,
+    /// RFC 6381 codec string(s) for MediaSource, e.g. `avc1.4D401E,mp4a.40.2`.
+    /// `None` when the codec is not MSE-compatible (the player then shows an
+    /// actionable message instead of a cryptic playback error).
+    pub codecs: Option<String>,
     pub expires_at: i64,
 }
 

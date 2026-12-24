@@ -5,6 +5,7 @@
 pub mod access;
 pub mod annotations;
 pub mod ao3_api;
+pub mod artwork_api;
 pub mod catalog;
 pub mod formats;
 pub mod home;
@@ -25,6 +26,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .merge(annotations::router())
         .merge(ao3_api::router())
+        .merge(artwork_api::router())
         .merge(catalog::router())
         .merge(formats::router())
         .merge(home::router())

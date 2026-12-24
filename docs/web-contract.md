@@ -356,6 +356,25 @@ Exports `SPACES`, `SPACE_NAV` (destination lists incl. Read `ao3`/`translations`
   track picker (menu/sheet), Skip Intro pill, Stats-for-Nerds overlay, localized
   scrim; keyboard Space/K, arrows, M, F, Escape only when no dialog/menu open;
   throttled progress sync + `sendBeacon` on exit; back restores scroll.
+  **Playback modes:** `tier=direct_play` → native `<video src=direct_url>`.
+  `hls`/`remux`/`*_transcode` → Chromium has no native HLS: implement a compact
+  MSE (MediaSource Extensions) fMP4 HLS fallback in `playback_engine.js`
+  (`MediaSource` + `SourceBuffer` + `video/mp4; codecs="<HlsInfo.codecs>"`):
+  fetch `master.m3u8` → `stream.m3u8`, append `init.mp4` then segments in
+  order, manage buffering/seeks, handle `sourceopen`/`updateend`, fall back to
+  native HLS when `video.canPlayType('application/vnd.apple.mpegurl')` is
+  truthy. `codecs` comes from `PlaybackInfo.hls.codecs` (e.g.
+  `avc1.4D401E,mp4a.40.2`); if `MediaSource.isTypeSupported` rejects it, show
+  an actionable inline message instead of throwing. Film fixture is MP4 →
+  DirectPlay so the browser audit exercises native playback; MKV/HLS is covered
+  by Rust integration tests + manual checks.
+  Trickplay preview: `GET /api/v1/watch/items/:id/trickplay` manifest
+  (`{interval_secs, tile_width, tile_height, cols, rows, count, tiles:[{index,
+  start_ms, url}]}`); on timeline hover compute tile index =
+  `floor(time / (interval_secs*cols*rows))`, `row/col` from the remainder, use
+  a positioned `<img>`/background with `tiles[tileIndex].url` and offset
+  `-col*tile_width, -row*tile_height` (CSSOM/class), show time label; if
+  `available:false` skip preview gracefully.
 - **Read** (`spaces/read/*`, `readers/*`): home shelves, library with
   `Works | Series | Tags & Filters | Unread` tabs + `@tag`/`!@tag` chips +
   virtual grid; detail hero + palette + Read/Resume + Like + Translate +
@@ -377,7 +396,25 @@ Exports `SPACES`, `SPACE_NAV` (destination lists incl. Read `ao3`/`translations`
   scroll mode, preserve selection, TOC drawer, typography sheet, bookmarks,
   annotations/highlights, Original/Translated toggle, multi-volume chaining via
   neighbors + edge-pull. Reader caches chapters/pages/manifests via `ledger` and
-  handles offline (cached content + queued progress; recover silently).
+  handles offline: when opening a novel, cache the current chapter + prefetch
+  the immediate next/prev chapters into `ledger.cacheChapter`; on `api` offline
+  / failed chapter fetch, read from `ledger.getChapter` and queue progress via
+  `ledger.queueProgress('read', workId, payload)`; on reconnect the shell/app
+  replays the queue silently. Fixed-page reader caches the manifest + fetched
+  page blobs (`ledger.putPage`) for the visited pages; offline page turn uses
+  cached blobs when present, else shows a calm inline notice.
+  **Node-testable pure modules:** `readers/reader_edge_pull.js` (export the
+  pure state-machine helpers: `createEdgePullState(opts)`, `startPull`,
+  `movePull`, `endPull`, `invertDirection`/RTL handling, `isArmed`,
+  `shouldCommit`, `applyHysteresis`, `mutedBoundaryCap`, `reducedMotionResult`
+  — keep DOM wiring in `reader_host.js`/`manga.js`/`novel.js` so Node tests can
+  import the state machine without a DOM) and `readers/worker_ring.js` (pure
+  `createBitmapRing({ maxBytes })` with `put(key, {bytes})`, `get(key)`,
+  `has(key)`, `evict`, `stats()`). Add `tests/web/reader_edge_pull.test.mjs` and
+  `tests/web/worker_ring.test.mjs` using `node:test` + `node:assert/strict`
+  (`node --test tests/web/*.test.mjs`); `check-all` runs them under the `js`
+  gate. Import the modules in tests via relative path with `.js` extension;
+  the modules must not touch `window`/`document` at import time.
 - **Auth/settings** (`views_auth.js`, `views_settings.js`): `/setup` (username,
   password, confirm; first admin), `/login` (accessible labels, errors with
   `role=alert`, duplicate-submit guard), `/settings` (theme Dark/Light/Auto,
@@ -396,6 +433,14 @@ Exports `SPACES`, `SPACE_NAV` (destination lists incl. Read `ao3`/`translations`
   table); settings & branding (title/tagline/accent, search budget, hw
   transcode, metadata providers enable, translation defaults, AO3 settings,
   backup export/list/download/restore with confirm).
+- **Translation/AO3 in the browser audit:** `qa-audit` starts tiny local mock
+  servers (AO3 HTML + OpenAI-compatible `/chat/completions` + `/translate`) and
+  runs the server with `security.allow_private_provider_endpoints: true`, then
+  configures `ao3.base_url` and translation defaults/endpoint through
+  `PUT /api/v1/admin/settings` (and `/read/translations/prefs`). Web views must
+  therefore work against real endpoints with no hardcoded URLs; the reader's
+  Original/Translated toggle appears when `GET /read/works/:id/chapters/:idx?
+  lang=<target>&original=1` returns `translated: true` (+ `original_html`).
 - **Visual/WCAG audit constraints (must hold on every core route):** zero
   console errors / CSP violations; `<html lang>`, `<title>`, viewport meta;
   visible `<main>` + `<h1>`; nav with >= 2 visible destinations when chrome is

@@ -40,6 +40,18 @@ import {
 export { mountIndex };
 
 const TAB_IDS = ['works', 'series', 'filters', 'unread'];
+const LIBRARY_TABS = [
+  { id: 'works', label: 'Works' },
+  { id: 'series', label: 'Series' },
+  { id: 'filters', label: 'Tags & Filters' },
+  { id: 'unread', label: 'Unread' },
+];
+const LIBRARY_TABS = [
+  { id: 'works', label: 'Works', icon: 'book' },
+  { id: 'series', label: 'Series', icon: 'list' },
+  { id: 'filters', label: 'Tags & Filters', icon: 'search' },
+  { id: 'unread', label: 'Unread', icon: 'bookmark' },
+];
 const PAGE_LIMIT = 24;
 function setButtonLabel(btn, text) {
   if (!btn) return;
@@ -213,6 +225,7 @@ export async function mount(root, ctx) {
   function renderTabs() {
     tabsHost.replaceChildren(
       tabs({
+        id: 'read-library-tabs',
         items: LIBRARY_TABS,
         active: state.tab,
         label: 'Library sections',

@@ -88,6 +88,28 @@ async function boot() {
     console.warn('[vundabar] live events unavailable:', err && err.message ? err.message : err);
   }
 
+  // Page lifecycle: always tear down the SSE stream when leaving the document
+  // (bfcache / full navigation) so old pages never pin Chromium's per-origin
+  // connection pool; re-arm on a persisted bfcache restore.
+  window.addEventListener('pagehide', () => {
+    try {
+      api.stopEvents();
+      api.stopHealthProbe?.();
+    } catch {
+      /* ignore */
+    }
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (!event || !event.persisted) return;
+    try {
+      api.subscribeEvents();
+      if (api.getConnectionState() === 'offline') api.startHealthProbe?.();
+      api.refreshAuth?.().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  });
+
   // Connectivity transitions: replay the silent ledger queue on reconnect and
   // recover a boot-time offline session once the server is reachable again.
   api.on('connectivity', (state) => {

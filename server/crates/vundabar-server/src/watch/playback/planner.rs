@@ -1,0 +1,442 @@
+//! Playback planner: negotiates DirectPlay / Remux / AudioTranscode /
+//! HwTranscode / SwTranscode for a Watch item and returns the full
+//! `PlaybackInfo` contract (streams, chapters, segments, subtitle tracks,
+//! font attachments, direct/HLS URLs and the decision reason).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::routing::post;
+use axum::{Json, Router};
+use sqlx::Row;
+use vundabar_types::{
+    FontAttachmentDto, HlsInfoDto, PlaybackInfo, PlaybackInfoRequest, PlaybackTier,
+    SubtitleTrackDto, WatchChapterDto, WatchSegmentDto, WatchStreamDto,
+};
+
+use crate::auth::acl::AuthContext;
+use crate::auth::extractors::AuthUser;
+use crate::db::Db;
+use crate::error::{AppError, AppResult};
+use crate::state::AppState;
+use crate::watch::access::require_item_access;
+
+use super::codec::{self, HwKind};
+use super::external::{SubtitleTrack, collect_subtitle_tracks};
+use super::media::{self, MediaFileRow, StreamRow, load_streams, parse_id_i64};
+use super::sessions::{AudioMode, NewSession, SessionPlan, VideoMode};
+
+/// Planner routes (mounted under `/api/v1`).
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new().route(
+        "/api/v1/watch/items/{id}/playback-info",
+        post(playback_info),
+    )
+}
+
+async fn playback_info(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(raw_id): Path<String>,
+    body: Bytes,
+) -> AppResult<Json<PlaybackInfo>> {
+    let item_id = parse_id_i64(&raw_id, "watch item")?;
+    let request = parse_playback_request(&body)?;
+    let info = plan_playback(&state, &auth, item_id, request).await?;
+    Ok(Json(info))
+}
+
+/// Accept an empty body (or `{}`) as the default request; malformed JSON maps
+/// to the typed validation envelope instead of axum's plain-text rejection.
+fn parse_playback_request(body: &Bytes) -> AppResult<PlaybackInfoRequest> {
+    if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok(PlaybackInfoRequest::default());
+    }
+    serde_json::from_slice::<PlaybackInfoRequest>(body)
+        .map_err(|err| AppError::validation(format!("invalid playback request: {err}")))
+}
+
+/// Build the playback plan for `item_id` (enforces `read:watch` + item ACL).
+pub async fn plan_playback(
+    state: &AppState,
+    auth: &AuthContext,
+    item_id: i64,
+    req: PlaybackInfoRequest,
+) -> AppResult<PlaybackInfo> {
+    let (item, _library) = require_item_access(&state.db, auth, item_id).await?;
+    let media = media::load_primary_media_file(&state.db, item_id)
+        .await?
+        .ok_or_else(|| AppError::validation("watch item has no playable media file"))?;
+    ensure_media_available(&media).await?;
+    let source_path = PathBuf::from(&media.fs_path);
+
+    let streams = load_streams(&state.db, media.id).await?;
+    let chapters = load_chapters(&state.db, media.id).await?;
+    let segments = load_segments(&state.db, media.id).await?;
+    let fonts = load_fonts(&state.db, media.id).await?;
+
+    let video_rows: Vec<&StreamRow> = streams.iter().filter(|row| row.kind == "video").collect();
+    let audio_rows: Vec<&StreamRow> = streams.iter().filter(|row| row.kind == "audio").collect();
+    let Some(video) = video_rows.first().copied() else {
+        return Err(AppError::validation("media file has no video stream"));
+    };
+
+    let selected_audio_pos = select_audio(&audio_rows, req.audio_stream_index);
+    let selected_audio = selected_audio_pos.and_then(|pos| audio_rows.get(pos).copied());
+    let selected_audio_index = selected_audio.map(|stream| stream.stream_index);
+    let audio_ordinal = selected_audio_pos.and_then(|pos| u32::try_from(pos).ok());
+
+    let tracks = collect_subtitle_tracks(&streams, &source_path).await;
+    let video_streams: Vec<WatchStreamDto> = video_rows.iter().map(|row| row.to_dto()).collect();
+    let audio_streams: Vec<WatchStreamDto> = audio_rows.iter().map(|row| row.to_dto()).collect();
+    let subtitle_streams: Vec<WatchStreamDto> = tracks.iter().map(SubtitleTrack::to_dto).collect();
+    let selected_subtitle_index = select_subtitle(&tracks, req.subtitle_stream_index);
+    let subtitle_tracks: Vec<SubtitleTrackDto> = tracks
+        .iter()
+        .map(|track| SubtitleTrackDto {
+            index: track.index,
+            language: track.language.clone(),
+            title: track.title.clone(),
+            codec: track.codec.clone(),
+            format: "vtt".to_owned(),
+            is_default: track.is_default,
+            is_forced: track.is_forced,
+            url: format!("/api/v1/watch/subtitles/{}/{}", media.id, track.index),
+        })
+        .collect();
+
+    let max_height = req.max_height.filter(|height| *height > 0);
+    let audio_codec = selected_audio.map(|stream| stream.codec.as_str());
+    let audio_browser_ok = audio_codec.is_none_or(codec::is_browser_audio_codec);
+    let audio_fmp4_copy_ok = audio_codec.is_none_or(codec::is_fmp4_audio_copy_codec);
+    let video_copy_ok = codec::is_browser_video_codec(&video.codec);
+    let needs_downscale =
+        max_height.is_some_and(|limit| video.height.is_some_and(|height| height > limit));
+    let needs_video_transcode = !video_copy_ok || needs_downscale;
+    let default_audio_pos = audio_rows
+        .iter()
+        .position(|stream| stream.is_default)
+        .unwrap_or(0);
+    let audio_is_default_selection =
+        audio_rows.is_empty() || selected_audio_pos == Some(default_audio_pos);
+    let container_direct = codec::is_direct_container(&media.container);
+    let audio_name = selected_audio.map_or("no", |stream| stream.codec.as_str());
+
+    let (tier, video_mode, audio_mode, reason) = if needs_video_transcode {
+        let why = if video_copy_ok {
+            format!(
+                "max_height {} requires downscaling from {}p",
+                max_height.unwrap_or_default(),
+                video.height.unwrap_or_default()
+            )
+        } else {
+            format!("video codec '{}' is not browser-compatible", video.codec)
+        };
+        if let Some(hw_kind) = codec::resolve_hw_kind(&state.config.hw_transcode).await {
+            (
+                PlaybackTier::HwTranscode,
+                VideoMode::Hw(hw_kind),
+                AudioMode::Aac,
+                format!(
+                    "{why}; transcoding video to H.264 with the hardware {} encoder and audio to AAC 192k in fMP4 HLS",
+                    hw_kind.label()
+                ),
+            )
+        } else {
+            let hw_note = if HwKind::parse(&state.config.hw_transcode).is_some() {
+                format!(
+                    " (configured hardware encoder '{}' is unavailable; using software)",
+                    state.config.hw_transcode
+                )
+            } else {
+                String::new()
+            };
+            (
+                PlaybackTier::SwTranscode,
+                VideoMode::Sw,
+                AudioMode::Aac,
+                format!(
+                    "{why}; transcoding video with libx264 and audio to AAC 192k in fMP4 HLS{hw_note}"
+                ),
+            )
+        }
+    } else if !audio_browser_ok {
+        (
+            PlaybackTier::AudioTranscode,
+            VideoMode::Copy,
+            AudioMode::Aac,
+            format!(
+                "audio codec '{audio_name}' is not browser-compatible; copying {} video and transcoding audio to AAC 192k in fMP4 HLS",
+                video.codec
+            ),
+        )
+    } else if container_direct && audio_is_default_selection {
+        (
+            PlaybackTier::DirectPlay,
+            VideoMode::Copy,
+            AudioMode::Copy,
+            format!(
+                "{} container with browser-compatible {} video and {} audio; default audio selected, serving the original file directly",
+                media.container, video.codec, audio_name
+            ),
+        )
+    } else if !audio_fmp4_copy_ok {
+        (
+            PlaybackTier::AudioTranscode,
+            VideoMode::Copy,
+            AudioMode::Aac,
+            format!(
+                "audio codec '{audio_name}' cannot be stream-copied into fMP4; copying {} video and transcoding audio to AAC 192k",
+                video.codec
+            ),
+        )
+    } else {
+        let why = if !container_direct && !audio_is_default_selection {
+            format!(
+                "'{}' container is not directly playable and a non-default audio stream is selected",
+                media.container
+            )
+        } else if !container_direct {
+            format!(
+                "'{}' container is not directly playable in the browser",
+                media.container
+            )
+        } else {
+            "non-default audio stream selected".to_owned()
+        };
+        (
+            PlaybackTier::Remux,
+            VideoMode::Copy,
+            AudioMode::Copy,
+            format!(
+                "{why}; remuxing {} video and {} audio into fMP4 HLS without re-encoding",
+                video.codec, audio_name
+            ),
+        )
+    };
+
+    let codecs: Option<String> = match tier {
+        PlaybackTier::DirectPlay => None,
+        PlaybackTier::Remux | PlaybackTier::AudioTranscode => {
+            let video_codec =
+                codec::video_codec_string(&video.codec, video.profile.as_deref(), video.level);
+            let audio_codec = match audio_mode {
+                AudioMode::Copy => {
+                    selected_audio.and_then(|stream| codec::audio_codec_string(&stream.codec))
+                }
+                AudioMode::Aac => selected_audio.map(|_| codec::TRANSCODE_AUDIO_CODECS.to_owned()),
+            };
+            codec::join_codecs(video_codec, audio_codec)
+        }
+        PlaybackTier::HwTranscode | PlaybackTier::SwTranscode => {
+            let audio_codec = selected_audio.map(|_| codec::TRANSCODE_AUDIO_CODECS.to_owned());
+            codec::join_codecs(Some(codec::TRANSCODE_VIDEO_CODECS.to_owned()), audio_codec)
+        }
+    };
+
+    let mut direct_url: Option<String> = None;
+    let mut hls_url: Option<String> = None;
+    let mut hls: Option<HlsInfoDto> = None;
+    let mut session_id: Option<String> = None;
+    if tier == PlaybackTier::DirectPlay {
+        direct_url = Some(format!("/api/v1/watch/stream/direct/{}", media.id));
+    } else {
+        let start_ms = normalize_start(req.start_position_ms, media.duration_ms);
+        let scale_height = if needs_downscale { max_height } else { None };
+        let (out_width, out_height) = output_dimensions(video, scale_height);
+        let plan = SessionPlan {
+            source_path,
+            audio_ordinal,
+            start_ms,
+            video: video_mode,
+            audio: audio_mode,
+            source_video_codec: video.codec.clone(),
+            scale_height,
+            width: out_width,
+            height: out_height,
+            bandwidth_bps: estimate_bandwidth(&media, tier),
+            codecs: codecs.clone(),
+        };
+        let session = state
+            .transcode
+            .create_session(NewSession {
+                item_id: media.item_id,
+                library_id: item.library_id,
+                media_file_id: media.id,
+                tier,
+                plan,
+            })
+            .await?;
+        let master_url = format!("/api/v1/watch/stream/hls/{}/master.m3u8", session.id);
+        let playlist_url = format!("/api/v1/watch/stream/hls/{}/stream.m3u8", session.id);
+        let expires_at = session.expires_at();
+        session_id = Some(session.id.clone());
+        hls_url = Some(master_url.clone());
+        hls = Some(HlsInfoDto {
+            session_id: session.id.clone(),
+            master_url,
+            playlist_url,
+            segment_format: "fmp4".to_owned(),
+            codecs: codecs.clone(),
+            expires_at,
+        });
+    }
+
+    Ok(PlaybackInfo {
+        item_id: media.item_id,
+        media_file_id: media.id,
+        tier,
+        reason,
+        duration_ms: media.duration_ms,
+        direct_url,
+        hls_url,
+        hls,
+        video_streams,
+        audio_streams,
+        subtitle_streams,
+        selected_audio_index,
+        selected_subtitle_index,
+        subtitle_tracks,
+        fonts,
+        chapters,
+        segments,
+        session_id,
+    })
+}
+
+fn select_audio(rows: &[&StreamRow], requested: Option<i32>) -> Option<usize> {
+    if rows.is_empty() {
+        return None;
+    }
+    if let Some(index) = requested
+        && let Some(position) = rows.iter().position(|row| row.stream_index == index)
+    {
+        return Some(position);
+    }
+    if let Some(position) = rows.iter().position(|row| row.is_default) {
+        return Some(position);
+    }
+    Some(0)
+}
+
+fn select_subtitle(tracks: &[SubtitleTrack], requested: Option<i32>) -> Option<i32> {
+    match requested {
+        Some(-1) => None,
+        Some(index) if tracks.iter().any(|track| track.index == index) => Some(index),
+        _ => default_subtitle(tracks),
+    }
+}
+
+fn default_subtitle(tracks: &[SubtitleTrack]) -> Option<i32> {
+    tracks
+        .iter()
+        .find(|track| track.is_default)
+        .or_else(|| tracks.iter().find(|track| track.is_forced))
+        .map(|track| track.index)
+}
+
+fn normalize_start(start_ms: Option<i64>, duration_ms: i64) -> i64 {
+    let start = start_ms.unwrap_or(0);
+    if start <= 0 {
+        return 0;
+    }
+    if duration_ms > 0 {
+        return start.min((duration_ms - 250).max(0));
+    }
+    start
+}
+
+fn output_dimensions(video: &StreamRow, scale_height: Option<i32>) -> (Option<i32>, Option<i32>) {
+    match (video.width, video.height, scale_height) {
+        (Some(width), Some(height), Some(target)) if width > 0 && height > 0 && target > 0 => {
+            let scaled = (i64::from(width) * i64::from(target) / i64::from(height)) / 2 * 2;
+            let scaled = i32::try_from(scaled.max(2)).unwrap_or(width);
+            (Some(scaled), Some(target))
+        }
+        _ => (video.width, video.height),
+    }
+}
+
+fn estimate_bandwidth(media: &MediaFileRow, tier: PlaybackTier) -> u64 {
+    if matches!(tier, PlaybackTier::HwTranscode | PlaybackTier::SwTranscode) {
+        return 2_500_000;
+    }
+    let bytes = u64::try_from(media.fs_size.max(0)).unwrap_or(0);
+    let duration = u64::try_from(media.duration_ms.max(1)).unwrap_or(1);
+    (bytes.saturating_mul(8_000) / duration).clamp(256_000, 50_000_000)
+}
+
+async fn ensure_media_available(media: &MediaFileRow) -> AppResult<()> {
+    match tokio::fs::metadata(&media.fs_path).await {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(AppError::not_found("media file is not available")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(AppError::not_found("media file is not available"))
+        }
+        Err(err) => {
+            tracing::error!(error = %err, media_file_id = media.id, "stat media file");
+            Err(AppError::internal("media file is not readable"))
+        }
+    }
+}
+
+async fn load_chapters(db: &Db, media_file_id: i64) -> AppResult<Vec<WatchChapterDto>> {
+    let rows = sqlx::query(
+        "SELECT start_ms, end_ms, title FROM watch_chapters WHERE media_file_id = ?1 ORDER BY start_ms, id",
+    )
+    .bind(media_file_id)
+    .fetch_all(db.library())
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(WatchChapterDto {
+                start_ms: row.try_get("start_ms")?,
+                end_ms: row.try_get("end_ms")?,
+                title: row.try_get("title")?,
+            })
+        })
+        .collect()
+}
+
+async fn load_segments(db: &Db, media_file_id: i64) -> AppResult<Vec<WatchSegmentDto>> {
+    let rows = sqlx::query(
+        "SELECT kind, start_ms, end_ms, source FROM watch_segments WHERE media_file_id = ?1 ORDER BY start_ms, id",
+    )
+    .bind(media_file_id)
+    .fetch_all(db.library())
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(WatchSegmentDto {
+                kind: row.try_get("kind")?,
+                start_ms: row.try_get("start_ms")?,
+                end_ms: row.try_get("end_ms")?,
+                source: row.try_get("source")?,
+            })
+        })
+        .collect()
+}
+
+async fn load_fonts(db: &Db, media_file_id: i64) -> AppResult<Vec<FontAttachmentDto>> {
+    let rows = sqlx::query(
+        "SELECT attachment_index, file_name, mime_type FROM watch_attachments WHERE media_file_id = ?1 ORDER BY attachment_index",
+    )
+    .bind(media_file_id)
+    .fetch_all(db.library())
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let index: i32 = row.try_get("attachment_index")?;
+            let file_name: String = row.try_get("file_name")?;
+            let mime_type: String = row.try_get("mime_type")?;
+            Ok(FontAttachmentDto {
+                index,
+                file_name,
+                mime_type,
+                url: format!("/api/v1/watch/fonts/{media_file_id}/{index}"),
+            })
+        })
+        .collect()
+}

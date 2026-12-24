@@ -6,11 +6,21 @@
 
 pub mod access;
 pub mod artwork_api;
+pub mod artwork_store;
+pub mod cards;
 pub mod catalog;
+pub mod catalog_queries;
+pub mod detail;
 pub mod home;
 pub mod playback;
 pub mod progress;
 pub mod scanner;
+mod scanner_artwork;
+mod scanner_fs;
+mod scanner_persist;
+mod scanner_resolve;
+mod scanner_sidecars;
+pub mod scanner_taxonomy;
 pub mod trickplay;
 
 use std::sync::Arc;

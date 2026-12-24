@@ -1,0 +1,344 @@
+//! Container/codec classification and RFC 6381 (MSE) codec strings shared by
+//! the playback planner, the direct stream endpoint and the HLS session
+//! manager.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use tokio::sync::OnceCell;
+
+/// Playback-relevant container family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerKind {
+    Mp4,
+    Webm,
+    Mkv,
+    Other,
+}
+
+/// Classify a stored `watch_media_files.container` value (`mkv`, `mp4`,
+/// `webm`, `mov` or an ffprobe format-name list such as `matroska,webm`).
+#[must_use]
+pub fn classify_container(raw: &str) -> ContainerKind {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return ContainerKind::Other;
+    }
+    // `matroska,webm` is what ffprobe reports for both MKV and WebM; treat it
+    // as Matroska unless the row explicitly says `webm`.
+    if value.contains("matroska") || value == "mkv" {
+        return ContainerKind::Mkv;
+    }
+    if value == "webm" || value.starts_with("webm,") {
+        return ContainerKind::Webm;
+    }
+    if value.starts_with("mp4")
+        || value.starts_with("m4v")
+        || value.starts_with("mov")
+        || value.contains("mp4")
+        || value == "m4a"
+    {
+        return ContainerKind::Mp4;
+    }
+    ContainerKind::Other
+}
+
+/// Whether the original container can be handed to a browser `<video>` as-is.
+#[must_use]
+pub fn is_direct_container(raw: &str) -> bool {
+    matches!(
+        classify_container(raw),
+        ContainerKind::Mp4 | ContainerKind::Webm
+    )
+}
+
+/// HTTP `Content-Type` for the direct stream endpoint.
+#[must_use]
+pub fn direct_content_type(raw: &str) -> &'static str {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return "application/octet-stream";
+    }
+    if value.contains("matroska") || value == "mkv" {
+        return "video/x-matroska";
+    }
+    if value == "webm" || value.starts_with("webm,") {
+        return "video/webm";
+    }
+    if value == "mov" || value == "qt" || value.contains("quicktime") {
+        return "video/quicktime";
+    }
+    if value.contains("mp4") || value == "m4v" || value == "m4a" || value.starts_with("mov") {
+        return "video/mp4";
+    }
+    "application/octet-stream"
+}
+
+/// Video codecs that can be copied into fMP4 and decoded by browsers.
+#[must_use]
+pub fn is_browser_video_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "h264" | "avc" | "avc1" | "hevc" | "h265" | "vp9" | "av1" | "av01"
+    )
+}
+
+/// Audio codecs browsers decode natively; anything else is transcoded to AAC.
+#[must_use]
+pub fn is_browser_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "mp3" | "opus" | "vorbis"
+    )
+}
+
+/// Audio codecs that can be stream-copied into fMP4 segments (MP4 does not
+/// carry Vorbis, so a Vorbis track in an MKV must be transcoded to AAC even
+/// though browsers decode it natively).
+#[must_use]
+pub fn is_fmp4_audio_copy_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "mp3" | "opus"
+    )
+}
+
+/// RFC 6381 codec string for a video stream (`avc1.4D401E`,
+/// `avc1.64001F`, `avc1.42E01E`, `hvc1...`). Returns `None` when the profile
+/// or level is unknown so the client can surface an actionable error instead
+/// of feeding MediaSource a bogus type.
+#[must_use]
+pub fn video_codec_string(
+    codec: &str,
+    profile: Option<&str>,
+    level: Option<i32>,
+) -> Option<String> {
+    let codec = codec.trim().to_ascii_lowercase();
+    let profile = profile.unwrap_or_default().trim().to_ascii_lowercase();
+    match codec.as_str() {
+        "h264" | "avc" | "avc1" => {
+            // RFC 6381: avc1.<profile byte><constraint byte><level byte>.
+            // Unknown profiles fall back to Main; a missing/invalid level
+            // falls back to a conservative candidate (Baseline 3.0 / Main 4.0).
+            let tag = if profile.contains("baseline") {
+                "42E0"
+            } else if profile.contains("high") {
+                "6400"
+            } else {
+                "4D40"
+            };
+            let fallback = if profile.contains("baseline") { 30 } else { 40 };
+            let level = level
+                .filter(|value| (1..=63).contains(value))
+                .unwrap_or(fallback);
+            Some(format!("avc1.{tag}{level:02X}"))
+        }
+        "hevc" | "h265" => {
+            // hvc1.<profile>.<compat>.L<level>.B0; candidate fallbacks: Main
+            // (or Main 10 when the profile says so) at level 3.1.
+            let level = level.filter(|value| *value > 0).unwrap_or(93);
+            if profile.contains("main 10") || profile.contains("main10") {
+                Some(format!("hvc1.2.4.L{level}.B0"))
+            } else {
+                Some(format!("hvc1.1.6.L{level}.B0"))
+            }
+        }
+        "vp9" => Some("vp09.00.10.08".to_owned()),
+        "av1" | "av01" => Some("av01.0.04M.08".to_owned()),
+        _ => None,
+    }
+}
+
+/// RFC 6381 codec string for an audio stream; `None` when it has no
+/// MediaSource representation.
+#[must_use]
+pub fn audio_codec_string(codec: &str) -> Option<String> {
+    match codec.trim().to_ascii_lowercase().as_str() {
+        "aac" => Some("mp4a.40.2".to_owned()),
+        "mp3" => Some("mp4a.40.34".to_owned()),
+        "opus" => Some("opus".to_owned()),
+        "vorbis" => Some("vorbis".to_owned()),
+        _ => None,
+    }
+}
+
+/// Join the video + audio codec strings for `HlsInfoDto.codecs`. Both sides
+/// must be representable; if either is unknown the whole string is `None`.
+#[must_use]
+pub fn join_codecs(video: Option<String>, audio: Option<String>) -> Option<String> {
+    match (video, audio) {
+        (Some(video), Some(audio)) => Some(format!("{video},{audio}")),
+        (Some(video), None) => Some(video),
+        _ => None,
+    }
+}
+
+/// Codec string announced for a software/hardware H.264 transcode (High 4.0).
+pub const TRANSCODE_VIDEO_CODECS: &str = "avc1.640028";
+/// Codec string announced for transcoded AAC-LC audio.
+pub const TRANSCODE_AUDIO_CODECS: &str = "mp4a.40.2";
+
+/// Hardware H.264 encoder selected by `hw_transcode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HwKind {
+    Vaapi,
+    Qsv,
+    Nvenc,
+}
+
+impl HwKind {
+    /// Parse a configured `hw_transcode` value; `none`/`auto` yield `None`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vaapi" => Some(Self::Vaapi),
+            "qsv" => Some(Self::Qsv),
+            "nvenc" => Some(Self::Nvenc),
+            _ => None,
+        }
+    }
+
+    /// ffmpeg encoder name for this backend.
+    #[must_use]
+    pub fn ffmpeg_encoder(self) -> &'static str {
+        match self {
+            Self::Vaapi => "h264_vaapi",
+            Self::Qsv => "h264_qsv",
+            Self::Nvenc => "h264_nvenc",
+        }
+    }
+
+    /// Short label used in plan reasons and logs.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vaapi => "vaapi",
+            Self::Qsv => "qsv",
+            Self::Nvenc => "nvenc",
+        }
+    }
+}
+
+static ENCODERS: OnceCell<HashSet<String>> = OnceCell::const_new();
+
+async fn probe_encoders() -> HashSet<String> {
+    let mut names = HashSet::new();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output(),
+    )
+    .await;
+    if let Ok(Ok(output)) = result
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(flags) = parts.next() else {
+                continue;
+            };
+            // Encoder rows look like ` V....D libx264  description`.
+            if flags.len() != 6 {
+                continue;
+            }
+            if !matches!(flags.as_bytes().first(), Some(b'V' | b'A' | b'S')) {
+                continue;
+            }
+            if let Some(name) = parts.next() {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// Whether the hardware encoder for `kind` is listed by the local `ffmpeg`
+/// (probed lazily and cached process-wide).
+pub async fn hw_encoder_available(kind: HwKind) -> bool {
+    ENCODERS
+        .get_or_init(probe_encoders)
+        .await
+        .contains(kind.ffmpeg_encoder())
+}
+
+/// Resolve the configured `hw_transcode` backend to a usable encoder; returns
+/// `None` for `none`/`auto`, unknown values and unavailable encoders.
+pub async fn resolve_hw_kind(configured: &str) -> Option<HwKind> {
+    let kind = HwKind::parse(configured)?;
+    if hw_encoder_available(kind).await {
+        Some(kind)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h264_codec_strings_match_rfc6381_examples() {
+        assert_eq!(
+            video_codec_string("h264", Some("Main"), Some(30)).as_deref(),
+            Some("avc1.4D401E")
+        );
+        assert_eq!(
+            video_codec_string("h264", Some("High"), Some(31)).as_deref(),
+            Some("avc1.64001F")
+        );
+        assert_eq!(
+            video_codec_string("h264", Some("Baseline"), Some(30)).as_deref(),
+            Some("avc1.42E01E")
+        );
+        assert_eq!(
+            video_codec_string("h264", Some("Main"), Some(12)).as_deref(),
+            Some("avc1.4D400C")
+        );
+        // Candidate fallbacks: missing level -> Main 4.0, unknown profile -> Main.
+        assert_eq!(
+            video_codec_string("h264", Some("Main"), None).as_deref(),
+            Some("avc1.4D4028")
+        );
+        assert_eq!(
+            video_codec_string("h264", Some("Weird"), Some(30)).as_deref(),
+            Some("avc1.4D401E")
+        );
+        assert_eq!(
+            video_codec_string("hevc", Some("Main 10"), Some(120)).as_deref(),
+            Some("hvc1.2.4.L120.B0")
+        );
+        assert_eq!(video_codec_string("mpeg4", Some("Simple"), Some(30)), None);
+    }
+
+    #[test]
+    fn audio_and_join_codecs() {
+        assert_eq!(audio_codec_string("aac").as_deref(), Some("mp4a.40.2"));
+        assert_eq!(audio_codec_string("flac"), None);
+        assert_eq!(
+            join_codecs(
+                video_codec_string("h264", Some("Main"), Some(12)),
+                audio_codec_string("aac")
+            )
+            .as_deref(),
+            Some("avc1.4D400C,mp4a.40.2")
+        );
+        assert_eq!(join_codecs(None, audio_codec_string("aac")), None);
+    }
+
+    #[test]
+    fn container_classification() {
+        assert_eq!(classify_container("mp4"), ContainerKind::Mp4);
+        assert_eq!(classify_container("mov"), ContainerKind::Mp4);
+        assert_eq!(classify_container("webm"), ContainerKind::Webm);
+        assert_eq!(classify_container("mkv"), ContainerKind::Mkv);
+        assert_eq!(classify_container("matroska,webm"), ContainerKind::Mkv);
+        assert_eq!(classify_container("avi"), ContainerKind::Other);
+        assert_eq!(direct_content_type("mkv"), "video/x-matroska");
+        assert_eq!(direct_content_type("mp4"), "video/mp4");
+        assert_eq!(direct_content_type("webm"), "video/webm");
+        assert_eq!(direct_content_type("mov"), "video/quicktime");
+        assert_eq!(direct_content_type("avi"), "application/octet-stream");
+    }
+}

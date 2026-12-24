@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vundabar Mobile network security policy.
+
+  Self-hosted HTTP is a first-class deployment: the Vundabar server ships
+  HTTP-only (TLS is terminated by an optional operator-managed reverse proxy)
+  and the server origin is entered by the user at runtime, typically a private
+  LAN address such as http://192.168.1.10:8097.
+
+  Android's Network Security Config is static per APK and matches only exact
+  host names / DNS suffixes: it has no CIDR, private-range or runtime
+  allow-list support. A strict base-config would therefore block the canonical
+  LAN-IP flow, so cleartext stays permitted at the base level for the
+  user-configured self-hosted origin. Compensating controls:
+    * trust anchors are pinned to the system CA store (user-installed CAs are
+      not trusted in release builds, so they cannot MITM HTTPS traffic);
+    * known public hosts are denied cleartext in the domain-config below;
+    * credentials are pinned to the configured server origin in
+      VundabarInterceptors and the UI warns before connecting over http://.
+
+  Debug builds additionally trust user-installed CAs so a local self-signed
+  HTTPS test server works; release builds never trust them.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">archiveofourown.org</domain>
+    </domain-config>
+
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

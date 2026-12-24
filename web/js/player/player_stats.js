@@ -1,0 +1,101 @@
+// Vundabar Web Shell — Stats-for-Nerds overlay content for the player.
+//
+// Builds the `<dl>` rows from live engine facts + PlaybackInfo + item detail:
+// tier/reason, playback mode, container, video/audio codecs, HLS codec/segment
+// info, resolution, buffer ahead, position/duration, rate, state, selected
+// tracks and the HLS session id. Values are rendered as text nodes only.
+
+import { clearChildren, el, formatDuration } from '../core/components.js';
+
+const MODE_LABELS = {
+  direct: 'Direct Play',
+  'hls-native': 'HLS (native)',
+  'hls-mse': 'HLS (MSE fMP4)',
+};
+
+const STATE_LABELS = {
+  idle: 'Idle',
+  loading: 'Loading',
+  paused: 'Paused',
+  playing: 'Playing',
+  buffering: 'Buffering',
+  ended: 'Ended',
+  error: 'Error',
+};
+
+function streamText(stream) {
+  if (!stream) return '—';
+  const parts = [];
+  if (stream.codec) parts.push(String(stream.codec).toUpperCase());
+  if (stream.profile) parts.push(String(stream.profile));
+  if (stream.width && stream.height) parts.push(`${stream.width}×${stream.height}`);
+  if (stream.channels) parts.push(`${stream.channels} ch`);
+  return parts.length ? parts.join(' · ') : '—';
+}
+
+function languageText(stream) {
+  if (!stream) return '';
+  return stream.title || stream.language || '';
+}
+
+/**
+ * Render the stats list. `engine` provides `getStats()`, `info`; `detail` is the
+ * WatchItemDetail (container); `trackState` the current track selection.
+ */
+export function renderPlayerStats({ listEl, engine, detail, trackState } = {}) {
+  if (!listEl) return;
+  const stats = engine && typeof engine.getStats === 'function' ? engine.getStats() : {};
+  const info = (engine && engine.info) || {};
+  const videoStreams = Array.isArray(info.video_streams) ? info.video_streams : [];
+  const audioStreams = Array.isArray(info.audio_streams) ? info.audio_streams : [];
+  const video = videoStreams[0] || null;
+  const audio =
+    audioStreams.find((stream) => stream && Number(stream.index) === Number(trackState && trackState.selectedAudio)) ||
+    audioStreams.find((stream) => stream && stream.is_default) ||
+    audioStreams[0] ||
+    null;
+  const tracks = Array.isArray(info.subtitle_tracks) ? info.subtitle_tracks : [];
+  const subtitle =
+    trackState && trackState.selectedSubtitle !== null && trackState.selectedSubtitle !== undefined
+      ? tracks.find((track) => track && Number(track.index) === Number(trackState.selectedSubtitle))
+      : null;
+  const subtitleLabel = subtitle
+    ? `${subtitle.title || subtitle.language || 'Track'} (${subtitle.codec || 'vtt'})`
+    : 'Off';
+  const container = detail && detail.media_file ? detail.media_file.container : '';
+  const mode = MODE_LABELS[stats.mode] || stats.mode || '—';
+  const position = Number(stats.positionMs) || 0;
+  const duration = Number(stats.durationMs) || 0;
+  const bufferedAhead = Number(stats.bufferedAheadMs) || 0;
+  const audioMeta = audio ? [languageText(audio), streamText(audio)].filter(Boolean).join(' · ') : '—';
+
+  const rows = [
+    ['Playback', `${stats.tier || '—'} · ${mode}`],
+    ['Reason', stats.reason || '—'],
+    ['Container', container || '—'],
+    ['Video', streamText(video)],
+    ['Audio', audioMeta],
+    ['HLS codecs', stats.codecs || '—'],
+    ['Segments', stats.segmentFormat || '—'],
+    ['Subtitles', subtitleLabel],
+    ['Position', `${formatDuration(position)} / ${formatDuration(duration)}`],
+    ['Buffer ahead', `+${formatDuration(bufferedAhead)}`],
+    ['Rate', `${stats.rate || 1}×`],
+    ['State', STATE_LABELS[stats.state] || stats.state || '—'],
+    ['Session', stats.sessionId ? String(stats.sessionId).slice(0, 18) : '—'],
+  ];
+
+  clearChildren(listEl);
+  for (const [label, value] of rows) {
+    listEl.append(
+      el(
+        'div',
+        { class: 'player-stats-row' },
+        el('dt', { class: 'player-stats-key' }, label),
+        el('dd', { class: 'player-stats-value' }, value),
+      ),
+    );
+  }
+}
+
+export default renderPlayerStats;

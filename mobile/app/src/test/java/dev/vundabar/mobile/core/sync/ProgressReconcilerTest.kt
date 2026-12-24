@@ -1,0 +1,187 @@
+package dev.vundabar.mobile.core.sync
+
+import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
+import dev.vundabar.mobile.core.network.dto.WatchProgressUpdate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * JVM tests for offline progress reconciliation (W6-M5): timestamp comparison,
+ * ordering, dedupe and payload codecs.
+ */
+class ProgressReconcilerTest {
+    private fun queued(
+        space: SyncSpace,
+        entryId: Long,
+        queuedAt: Long,
+        payloadJson: String = "{}",
+    ) = QueuedProgress(space = space, entryId = entryId, payloadJson = payloadJson, queuedAt = queuedAt)
+
+    @Test
+    fun queuedWinsWhenServerHasNoProgress() {
+        assertEquals(SyncDecision.PostQueued, ProgressReconciler.decide(queuedAtMs = 1_000L, serverUpdatedAtMs = 0L))
+    }
+
+    @Test
+    fun queuedWinsWhenNewerThanServer() {
+        assertEquals(SyncDecision.PostQueued, ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 4_000L))
+    }
+
+    @Test
+    fun equalTimestampsPostQueuedIdempotently() {
+        // Equal timestamps mean the queued state may be the only copy of a
+        // just-finished action; posting it again is idempotent and safe.
+        assertEquals(SyncDecision.PostQueued, ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 5_000L))
+    }
+
+    @Test
+    fun newerServerTimestampWinsBeyondClockSkewTolerance() {
+        // Server is 31s newer than the offline action: must NOT overwrite.
+        assertEquals(
+            SyncDecision.DropStale,
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 36_000L),
+        )
+        // Server is 3s newer (> 2s tolerance): drop.
+        assertEquals(
+            SyncDecision.DropStale,
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 8_000L),
+        )
+    }
+
+    @Test
+    fun smallClockSkewDoesNotDiscardOfflineProgress() {
+        // Server clock runs 1.5s fast (within 2s tolerance): keep queued intent.
+        assertEquals(
+            SyncDecision.PostQueued,
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 6_500L),
+        )
+        // Exactly at tolerance boundary is not "greater than", so queued posts.
+        assertEquals(
+            SyncDecision.PostQueued,
+            ProgressReconciler.decide(
+                queuedAtMs = 5_000L,
+                serverUpdatedAtMs = 5_000L + ProgressReconciler.CLOCK_SKEW_TOLERANCE_MS,
+            ),
+        )
+        // One millisecond beyond tolerance → server wins.
+        assertEquals(
+            SyncDecision.DropStale,
+            ProgressReconciler.decide(
+                queuedAtMs = 5_000L,
+                serverUpdatedAtMs = 5_000L + ProgressReconciler.CLOCK_SKEW_TOLERANCE_MS + 1L,
+            ),
+        )
+    }
+
+    @Test
+    fun invalidQueuedTimestampIsDropped() {
+        assertEquals(SyncDecision.DropStale, ProgressReconciler.decide(queuedAtMs = 0L, serverUpdatedAtMs = 0L))
+        assertEquals(SyncDecision.DropStale, ProgressReconciler.decide(queuedAtMs = -5L, serverUpdatedAtMs = 100L))
+    }
+
+    @Test
+    fun planOrdersOldestFirstAndUsesServerTimestamps() {
+        val entries = listOf(
+            queued(SyncSpace.Read, 7, 3_000L),
+            queued(SyncSpace.Watch, 2, 1_000L),
+            queued(SyncSpace.Watch, 1, 2_000L),
+        )
+        val serverTimes = mapOf(
+            (SyncSpace.Read to 7L) to 10_000L, // server much newer → drop
+            (SyncSpace.Watch to 2L) to 500L, // queued newer → post
+            (SyncSpace.Watch to 1L) to 2_000L, // equal → post
+        )
+        val plan = ProgressReconciler.plan(entries) { serverTimes[it.space to it.entryId] ?: 0L }
+        assertEquals(3, plan.size)
+        // Oldest queued_at first.
+        assertEquals(listOf(1_000L, 2_000L, 3_000L), plan.map { it.queued.queuedAt })
+        assertEquals(SyncDecision.PostQueued, plan[0].decision)
+        assertEquals(500L, plan[0].serverUpdatedAt)
+        assertEquals(SyncDecision.PostQueued, plan[1].decision)
+        assertEquals(SyncDecision.DropStale, plan[2].decision)
+        assertEquals(10_000L, plan[2].serverUpdatedAt)
+    }
+
+    @Test
+    fun planNeverOverwritesNewerServerTimestamp() {
+        val pending = listOf(
+            queued(SyncSpace.Watch, 42, queuedAt = 20_000L),
+            queued(SyncSpace.Read, 9, queuedAt = 20_000L),
+        )
+        // Another device watched item 42 later (server ts 60_000); work 9 only
+        // has old server progress (ts 10_000) so the offline read should win.
+        val plan = ProgressReconciler.plan(pending) { entry ->
+            when {
+                entry.space == SyncSpace.Watch && entry.entryId == 42L -> 60_000L
+                entry.space == SyncSpace.Read && entry.entryId == 9L -> 10_000L
+                else -> 0L
+            }
+        }
+        val watch = plan.first { it.queued.space == SyncSpace.Watch }
+        val read = plan.first { it.queued.space == SyncSpace.Read }
+        assertEquals(SyncDecision.DropStale, watch.decision)
+        assertEquals(SyncDecision.PostQueued, read.decision)
+    }
+
+    @Test
+    fun dedupeKeepsNewestEntryPerSpaceAndEntryId() {
+        val entries = listOf(
+            queued(SyncSpace.Watch, 1, 1_000L, payloadJson = "old"),
+            queued(SyncSpace.Read, 1, 1_500L, payloadJson = "read"),
+            queued(SyncSpace.Watch, 1, 3_000L, payloadJson = "new"),
+            queued(SyncSpace.Watch, 2, 2_000L, payloadJson = "other"),
+        )
+        val deduped = ProgressReconciler.dedupe(entries)
+        assertEquals(3, deduped.size)
+        assertEquals(listOf(1_500L, 2_000L, 3_000L), deduped.map { it.queuedAt })
+        val watchOne = deduped.first { it.space == SyncSpace.Watch && it.entryId == 1L }
+        assertEquals("new", watchOne.payloadJson)
+        val readOne = deduped.first { it.space == SyncSpace.Read && it.entryId == 1L }
+        assertEquals("read", readOne.payloadJson)
+    }
+
+    @Test
+    fun dedupeKeepsLatestOnEqualTimestamps() {
+        val entries = listOf(
+            queued(SyncSpace.Watch, 1, 1_000L, payloadJson = "first"),
+            queued(SyncSpace.Watch, 1, 1_000L, payloadJson = "second"),
+        )
+        val deduped = ProgressReconciler.dedupe(entries)
+        assertEquals(1, deduped.size)
+        assertEquals("second", deduped.first().payloadJson)
+    }
+
+    @Test
+    fun watchPayloadCodecRoundTrips() {
+        val update = WatchProgressUpdate(positionMs = 123_456L, durationMs = 2_400_000L, watched = true)
+        val json = QueuedProgressCodec.encodeWatch(update)
+        assertTrue(json.contains("position_ms"))
+        val decoded = QueuedProgressCodec.decodeWatch(json)
+        assertNotNull(decoded)
+        assertEquals(update, decoded)
+        assertNull(QueuedProgressCodec.decodeWatch("not-json"))
+        assertNull(QueuedProgressCodec.decodeWatch(""))
+    }
+
+    @Test
+    fun readPayloadCodecRoundTrips() {
+        val update = ReadProgressUpdate(chapterIdx = 3L, blockIdx = 12L, charOffset = 240L, pct = 0.42, pageIdx = 7L)
+        val json = QueuedProgressCodec.encodeRead(update)
+        val decoded = QueuedProgressCodec.decodeRead(json)
+        assertNotNull(decoded)
+        assertEquals(update, decoded)
+        assertNull(QueuedProgressCodec.decodeRead("{\"chapter_idx\":\"oops\"}"))
+    }
+
+    @Test
+    fun emptyFlushResultHasNoWork() {
+        val result = SyncFlushResult()
+        assertFalse(result.didWork)
+        assertEquals(0, result.remaining)
+        assertTrue(SyncFlushResult(replayed = 1).didWork)
+    }
+}

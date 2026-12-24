@@ -1,51 +1,40 @@
 //! Watch playback pipeline: planner, direct HTTP Range streaming, fMP4 HLS
-//! session manager, subtitle/font extraction and trickplay integration.
+//! session manager, subtitle/WebVTT extraction and MKV font attachment
+//! extraction.
 //!
-//! The lead created this placeholder with the stable `TranscodeManager`
-//! constructor signature consumed by `AppState`; the Watch agent extends it.
+//! Routes (all under `/api/v1`, mounted via `watch::router`):
+//! - `POST   /watch/items/{id}/playback-info`
+//! - `GET|HEAD /watch/stream/direct/{media_file_id}`
+//! - `GET    /watch/stream/hls/{session_id}/master.m3u8`
+//! - `GET    /watch/stream/hls/{session_id}/stream.m3u8`
+//! - `GET    /watch/stream/hls/{session_id}/{init.mp4|seg_XXXXX.m4s}`
+//! - `GET    /watch/playback/sessions`
+//! - `DELETE /watch/playback/sessions/{session_id}`
+//! - `GET    /watch/subtitles/{media_file_id}/{stream_index}`
+//! - `GET    /watch/fonts/{media_file_id}/{attachment_index}`
+
+pub mod codec;
+pub mod direct;
+pub mod external;
+pub mod hls;
+pub mod media;
+pub mod planner;
+pub mod sessions;
+pub mod subtitles;
 
 use std::sync::Arc;
 
 use axum::Router;
 
-use crate::config::Config;
-use crate::db::Db;
-use crate::events::EventBus;
-use crate::jobs::JobRegistry;
 use crate::state::AppState;
 
-/// Manages bounded concurrent HLS transcode/remux sessions and their temp
-/// segment directories (strictly under `transcode_dir`, never in a library).
-pub struct TranscodeManager {
-    #[allow(dead_code, reason = "extended by the Watch playback agent")]
-    config: Arc<Config>,
-    #[allow(dead_code, reason = "extended by the Watch playback agent")]
-    db: Arc<Db>,
-    #[allow(dead_code, reason = "extended by the Watch playback agent")]
-    events: Arc<EventBus>,
-    #[allow(dead_code, reason = "extended by the Watch playback agent")]
-    jobs: Arc<JobRegistry>,
-}
-
-impl TranscodeManager {
-    /// Construct the manager; sessions start lazily when a playlist is fetched.
-    #[must_use]
-    pub fn new(
-        config: &Config,
-        db: Arc<Db>,
-        events: Arc<EventBus>,
-        jobs: Arc<JobRegistry>,
-    ) -> Self {
-        Self {
-            config: Arc::new(config.clone()),
-            db,
-            events,
-            jobs,
-        }
-    }
-}
+pub use sessions::{TranscodeManager, VideoMode};
 
 /// Playback routes (mounted under `/api/v1`).
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .merge(planner::router())
+        .merge(direct::router())
+        .merge(hls::router())
+        .merge(subtitles::router())
 }

@@ -188,6 +188,10 @@
         exec ${vundabar-server}/bin/vundabar-server "$@"
       '';
 
+      # Native Android client packaging (Jetpack Compose / M3, offline Gradle
+      # builds through the pinned dependency cache).
+      mobileNix = import ./mobile/package.nix { inherit pkgs lib; };
+
       # NixOS module is the single source of truth for module checks.
       module = import ./server/nix/module.nix { inherit self; };
 
@@ -212,12 +216,36 @@
         server = vundabar-server;
         inherit wasmAssets vundabar-server;
         localLibTest = localLibTestRunner;
+        inherit (mobileNix) mobile mobile-release;
       };
 
       apps.${system} = {
         localLibTest = {
           type = "app";
           program = "${localLibTestRunner}/bin/vundabar-local-lib-test";
+        };
+        publish-mobile = {
+          type = "app";
+          program = "${
+            mobileNix.mkPublishApp {
+              name = "publish-mobile";
+              pkg = mobileNix.mobile;
+              apkInName = "vundabar-mobile.apk";
+              variant = "debug";
+            }
+          }/bin/publish-mobile";
+        };
+        publish-mobile-release = {
+          type = "app";
+          program = "${
+            mobileNix.mkPublishApp {
+              name = "publish-mobile-release";
+              pkg = mobileNix.mobile-release;
+              apkInName = "vundabar-mobile-release-unsigned.apk";
+              variant = "release";
+              signRelease = true;
+            }
+          }/bin/publish-mobile-release";
         };
       };
 
@@ -231,6 +259,7 @@
           nativeBuildInputs
           buildInputs
           runtimeDeps
+          mobileNix
           ;
       };
     };

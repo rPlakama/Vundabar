@@ -1,0 +1,525 @@
+/* Vundabar Fixed-Page Reader — OffscreenCanvas stage, zoom/pan surface and
+   continuous Webtoon strip. Canvas pixels are painted by the worker; the
+   surrounding surfaces are opaque token backgrounds so HUD text and controls
+   never sit over imagery. */
+
+.manga-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background-color: var(--md-sys-color-surface-container-lowest);
+  touch-action: pan-y;
+}
+
+.manga-stage[hidden] {
+  display: none;
+}
+
+.manga-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.manga-stage.is-zoomed {
+  touch-action: none;
+  cursor: grab;
+}
+
+.manga-stage.is-zoomed:active {
+  cursor: grabbing;
+}
+
+.manga-stage.is-zoomed .manga-canvas {
+  touch-action: none;
+}
+
+/* --- Continuous Webtoon -------------------------------------------------- */
+.manga-webtoon {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  background-color: var(--md-sys-color-surface-container-lowest);
+  padding: 0.5rem 0 1rem;
+  touch-action: pan-y;
+}
+
+.manga-webtoon-page {
+  position: relative;
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto 0.5rem;
+  background-color: var(--md-sys-color-surface-container);
+  overflow: hidden;
+}
+
+.manga-webtoon-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+
+.manga-webtoon-page.is-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46vh;
+}
+
+.manga-webtoon-page.is-missing .manga-webtoon-img {
+  display: none;
+}
+
+.manga-webtoon-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: 22rem;
+  padding: 1.25rem;
+  text-align: center;
+}
+
+.manga-webtoon-missing-text {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.875rem;
+  line-height: 1.375rem;
+}
+
+@media (max-width: 599px) {
+  .manga-webtoon {
+    padding: 0 0 0.75rem;
+  }
+
+  .manga-webtoon-page {
+    margin-bottom: 0.375rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .manga-stage,
+  .manga-webtoon {
+    scroll-behavior: auto;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Reader shell: stage, HUD, notice, offline chip, boot/error + TOC    */
+/* (shared by the fixed-page and reflowable readers; ids are stable)   */
+/* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* Reader shell: stage, HUD, notice, offline chip, boot/error          */
+/* ------------------------------------------------------------------ */
+.reader-stage {
+  position: fixed;
+  inset: 0;
+  z-index: var(--md-sys-z-sticky);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+}
+
+.reader-hud {
+  flex: none;
+  min-width: 0;
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+}
+
+.reader-hud--top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  min-height: 52px;
+}
+
+.reader-hud--bottom {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  min-height: 56px;
+}
+
+.reader-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-easing-standard);
+}
+
+.reader-icon-btn:hover {
+  background-color: var(--md-sys-color-surface-container-high);
+}
+
+.reader-icon-btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.reader-icon-btn:disabled,
+.reader-icon-btn[aria-disabled="true"] {
+  opacity: var(--md-sys-state-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.reader-icon-btn[hidden] {
+  display: none;
+}
+
+.reader-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  flex: 1 1 7rem;
+  min-width: 0;
+}
+
+.reader-title {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.reader-byline {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.6875rem;
+  line-height: 0.9375rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.reader-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.reader-text-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 0.75rem;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.reader-text-btn[aria-pressed="true"] {
+  border-color: var(--md-sys-color-primary);
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.reader-text-btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.reader-text-btn[hidden] {
+  display: none;
+}
+
+.reader-offline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex: none;
+  min-height: 28px;
+  padding: 0 0.625rem;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
+.reader-offline-chip[hidden] {
+  display: none;
+}
+
+.reader-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--md-sys-color-surface-container-lowest);
+}
+
+.reader-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background-color: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.reader-notice[hidden] {
+  display: none;
+}
+
+.reader-notice-text {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reader-indicator-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.0625rem;
+  flex: none;
+  min-width: 0;
+  max-width: 46%;
+}
+
+.reader-indicator {
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.reader-pct {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.6875rem;
+  line-height: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-scrubber {
+  flex: 1 1 3rem;
+  min-width: 2.5rem;
+  height: 44px;
+  margin: 0;
+  accent-color: var(--md-sys-color-primary);
+  background-color: transparent;
+  cursor: pointer;
+}
+
+.reader-scrubber:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+  border-radius: var(--md-sys-shape-corner-full);
+}
+
+.reader-boot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.875rem;
+  min-height: 70dvh;
+  padding: 1.5rem 1rem;
+  text-align: center;
+}
+
+.reader-boot--error {
+  min-height: 60dvh;
+}
+
+.reader-boot-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+}
+
+.reader-boot-actions {
+  justify-content: center;
+}
+
+/* ------------------------------------------------------------------ */
+/* Reader TOC / bookmark dialogs (shared by fixed-page & novel readers) */
+/* ------------------------------------------------------------------ */
+.reader-toc {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.reader-toc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.reader-toc-heading {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.125rem;
+}
+
+.reader-toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: min(46vh, 22rem);
+  overflow-y: auto;
+  min-width: 0;
+  padding-right: 2px;
+}
+
+.reader-toc-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid transparent;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background-color: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reader-toc-item:hover {
+  background-color: var(--md-sys-color-surface-container-high);
+}
+
+.reader-toc-item:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.reader-toc-item.is-current {
+  border-color: var(--md-sys-color-primary);
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-weight: 600;
+}
+
+.reader-toc-bookmark {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+}
+
+.reader-toc-bookmark-label {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.reader-toc-bookmark-meta {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+@media (max-width: 599px) {
+  .reader-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .reader-hud--top {
+    gap: 0.125rem 0.25rem;
+    padding: 0.25rem;
+  }
+
+  .reader-actions {
+    gap: 0;
+  }
+
+  .reader-hud--bottom {
+    gap: 0.25rem;
+    padding: 0.25rem;
+  }
+}
+
+@media (max-width: 359px) {
+  .reader-pct {
+    display: none;
+  }
+
+  .reader-indicator {
+    font-size: 0.75rem;
+  }
+
+  .reader-hud--bottom {
+    gap: 0.125rem;
+  }
+}

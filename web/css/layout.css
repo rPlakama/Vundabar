@@ -1,0 +1,378 @@
+/* Vundabar — adaptive M3 shell layout.
+   Compact (<600px): app bar + bottom navigation bar + modal drawer overlay.
+   Medium (600–1023px): fixed 80px navigation rail.
+   Expanded (>=1024px): fixed 260px persistent navigation drawer.
+   Compact-height (max-width 599px, max-height 479px): bottom bar hidden; drawer only.
+   Immersive routes (/watch/play/*, /read/open/*) and auth screens hide chrome. */
+
+:root {
+  --vnd-appbar-height: 60px;
+  --vnd-rail-width: 80px;
+  --vnd-drawer-width: 260px;
+  --vnd-bottom-bar-height: 64px;
+  --vnd-gutter: 1rem;
+  --vnd-page-max: 90rem;
+  --vnd-content-max: 72rem;
+}
+
+#app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  width: 100%;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Skip link                                                           */
+/* ------------------------------------------------------------------ */
+.skip-link {
+  position: fixed;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-weight: 600;
+  font-size: var(--md-sys-typescale-label-large-size);
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--md-sys-color-on-primary);
+  outline-offset: 2px;
+}
+
+/* Inline SVG sprite: present in the DOM for <use>, takes no space. */
+.icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* App bar (sticky, solid tonal surface — no translucency/blur)        */
+/* ------------------------------------------------------------------ */
+.app-bar {
+  position: sticky;
+  top: 0;
+  z-index: var(--md-sys-z-appbar);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  width: 100%;
+  min-height: var(--vnd-appbar-height);
+  padding: 0.5rem 0.75rem;
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.app-bar-start {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  order: 1;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.app-bar-center {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  order: 3;
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.app-bar-end {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  order: 2;
+  margin-left: auto;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Main content                                                        */
+/* ------------------------------------------------------------------ */
+.main-content {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: var(--vnd-page-max);
+  margin-inline: auto;
+  min-width: 0;
+  padding: 1rem var(--vnd-gutter) calc(var(--vnd-bottom-bar-height) + env(safe-area-inset-bottom) + 1.5rem);
+}
+
+.view-root {
+  width: 100%;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Navigation surfaces: compact defaults (overlay drawer + bottom bar) */
+/* ------------------------------------------------------------------ */
+.nav-drawer {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: var(--md-sys-z-drawer);
+  display: flex;
+  flex-direction: column;
+  width: min(19rem, 86vw);
+  max-width: 86vw;
+  height: 100vh;
+  height: 100dvh;
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform: translateX(-105%);
+  visibility: hidden;
+  transition:
+    transform var(--md-sys-motion-duration-medium2) var(--md-sys-motion-easing-emphasized),
+    visibility 0s linear var(--md-sys-motion-duration-medium2);
+}
+
+#app-shell[data-drawer="open"] .nav-drawer {
+  transform: translateX(0);
+  visibility: visible;
+  transition:
+    transform var(--md-sys-motion-duration-medium2) var(--md-sys-motion-easing-emphasized),
+    visibility 0s linear 0s;
+}
+
+.nav-rail {
+  display: none;
+}
+
+.nav-bar {
+  display: none;
+}
+
+.nav-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--md-sys-z-scrim);
+  background-color: var(--md-sys-color-scrim);
+  opacity: 0.48;
+}
+
+/* Compact bottom bar: visible <600px, 64px + safe-area inset. */
+@media (max-width: 599px) {
+  .nav-bar {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 250;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    min-height: calc(var(--vnd-bottom-bar-height) + env(safe-area-inset-bottom));
+    padding: 0 0.25rem env(safe-area-inset-bottom);
+    background-color: var(--md-sys-color-surface-container);
+    border-top: 1px solid var(--md-sys-color-outline-variant);
+  }
+}
+
+/* Compact height: drop the bottom bar so content keeps vertical room. */
+@media (max-width: 599px) and (max-height: 479px) {
+  .nav-bar {
+    display: none !important;
+  }
+
+  .main-content {
+    padding-bottom: 1.5rem;
+  }
+}
+
+/* Narrow phones: tighter gutters so 320px never overflows. */
+@media (max-width: 359px) {
+  :root {
+    --vnd-gutter: 0.75rem;
+  }
+
+  .app-bar {
+    padding-inline: 0.5rem;
+    gap: 0.375rem;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Medium: persistent navigation rail (80px)                           */
+/* ------------------------------------------------------------------ */
+@media (min-width: 600px) {
+  #app-shell {
+    padding-left: var(--vnd-rail-width);
+  }
+
+  .app-bar {
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 1rem;
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+  }
+
+  .app-bar-center {
+    order: 2;
+    flex: 1 1 auto;
+  }
+
+  .app-bar-end {
+    order: 3;
+    margin-left: 0;
+  }
+
+  .app-bar-drawer-toggle {
+    display: none !important;
+  }
+
+  .main-content {
+    padding: 1.25rem 1.5rem 2.5rem;
+  }
+
+  .nav-drawer {
+    display: none;
+  }
+
+  .nav-scrim {
+    display: none !important;
+  }
+
+  .nav-rail {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: var(--md-sys-z-rail);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: var(--vnd-rail-width);
+    height: 100vh;
+    height: 100dvh;
+    padding: max(0.5rem, env(safe-area-inset-top)) 0.25rem max(0.75rem, env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    background-color: var(--md-sys-color-surface-container-low);
+    border-right: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .nav-rail::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Expanded: persistent navigation drawer (260px)                      */
+/* ------------------------------------------------------------------ */
+@media (min-width: 1024px) {
+  #app-shell {
+    padding-left: var(--vnd-drawer-width);
+  }
+
+  .app-bar {
+    padding-inline: 1.5rem;
+  }
+
+  .main-content {
+    padding: 1.5rem 2rem 3rem;
+  }
+
+  .nav-rail {
+    display: none;
+  }
+
+  .nav-drawer {
+    display: flex;
+    width: var(--vnd-drawer-width);
+    max-width: none;
+    transform: none;
+    visibility: visible;
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Immersive routes: chrome hidden; the view owns the whole viewport   */
+/* ------------------------------------------------------------------ */
+#app-shell[data-immersive="true"] {
+  padding-left: 0;
+}
+
+#app-shell[data-immersive="true"] #app-bar,
+#app-shell[data-immersive="true"] #nav-drawer,
+#app-shell[data-immersive="true"] #nav-rail,
+#app-shell[data-immersive="true"] #nav-bar,
+#app-shell[data-immersive="true"] #nav-scrim,
+#app-shell[data-immersive="true"] #scan-hud {
+  display: none !important;
+}
+
+#app-shell[data-immersive="true"] .main-content {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+#app-shell[data-immersive="true"] .view-root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* ------------------------------------------------------------------ */
+/* Auth screens (/setup, /login): shell chrome hidden, content centred */
+/* ------------------------------------------------------------------ */
+#app-shell[data-chrome="hidden"] {
+  padding-left: 0;
+}
+
+#app-shell[data-chrome="hidden"] #app-bar,
+#app-shell[data-chrome="hidden"] #nav-drawer,
+#app-shell[data-chrome="hidden"] #nav-rail,
+#app-shell[data-chrome="hidden"] #nav-bar,
+#app-shell[data-chrome="hidden"] #nav-scrim,
+#app-shell[data-chrome="hidden"] #scan-hud {
+  display: none !important;
+}
+
+#app-shell[data-chrome="hidden"] .main-content {
+  max-width: 48rem;
+  margin-inline: auto;
+  padding: 2rem 1rem 3rem;
+  padding-top: max(2rem, env(safe-area-inset-top));
+}
+
+@media (min-width: 600px) {
+  #app-shell[data-chrome="hidden"] .main-content {
+    padding: 3rem 1.5rem 4rem;
+  }
+}
+
+/* Drawer overlay only applies on compact; on >=600 it is a persistent rail/drawer. */
+@media (min-width: 600px) {
+  #app-shell[data-drawer="open"] .nav-drawer {
+    transform: none;
+  }
+}

@@ -1,0 +1,136 @@
+/* Vundabar — shared stretchy M3 edge-pull surface (manga, novel, AO3 readers).
+   The overlay is pointer-transparent; the JS surface drives `--edge-progress`
+   (0..1.2) and data-state/data-direction/data-muted on `.reader-edge`.
+   Reduced motion swaps the stretchy slide for an in-place crossfade pill. */
+
+.reader-edge {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.reader-edge[hidden] {
+  display: none;
+}
+
+.reader-edge-pill {
+  position: absolute;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: min(78vw, 20rem);
+  padding: 0.625rem 1rem;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-inverse-surface);
+  color: var(--md-sys-color-inverse-on-surface);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: min(1, calc(var(--edge-progress, 0) * 2.2));
+  will-change: transform, opacity;
+}
+
+.reader-edge-glyph {
+  flex: none;
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+.reader-edge-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Backward pull (towards the start boundary) slides in from the start edge. */
+.reader-edge[data-direction="backward"] .reader-edge-pill {
+  left: 0;
+  transform: translate(calc(-100% + min(var(--edge-progress, 0), 1) * (100% + 14px)), -50%);
+}
+
+/* Forward pull slides in from the end edge. */
+.reader-edge[data-direction="forward"] .reader-edge-pill {
+  right: 0;
+  transform: translate(calc(100% - min(var(--edge-progress, 0), 1) * (100% + 14px)), -50%);
+}
+
+/* Armed: releasing commits — primary container gives a clear "ready" state. */
+.reader-edge[data-state="ARMED"] .reader-edge-pill,
+.reader-edge[data-state="COMMITTING"] .reader-edge-pill {
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+/* Muted boundary (no previous/next chapter or volume): heavier, never commits. */
+.reader-edge[data-muted="true"] .reader-edge-pill {
+  background-color: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
+  border: 1px solid var(--md-sys-color-outline);
+}
+
+.reader-edge[data-muted="true"] .reader-edge-glyph {
+  background-color: var(--md-sys-color-outline);
+}
+
+/* Reduced motion: no stretchy slide; a fixed, in-place crossfade pill. */
+.reader-edge.is-reduced .reader-edge-pill {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  transform: none;
+  opacity: min(1, calc(var(--edge-progress, 0) * 3 + 0.25));
+  transition: opacity 140ms linear;
+}
+
+.reader-edge.is-reduced[data-state="COMMITTING"] .reader-edge-pill {
+  opacity: 1;
+  transition: none;
+}
+
+.reader-edge.is-reduced[data-state="CANCELLING"] .reader-edge-pill {
+  opacity: 0;
+}
+
+@media (max-width: 599px) {
+  .reader-edge-pill {
+    max-width: min(82vw, 16rem);
+    padding: 0.5rem 0.875rem;
+    font-size: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-edge .reader-edge-pill {
+    position: relative;
+    top: auto;
+    left: auto;
+    right: auto;
+    transform: none;
+    opacity: min(1, calc(var(--edge-progress, 0) * 3 + 0.25));
+    transition: opacity 140ms linear;
+    will-change: opacity;
+  }
+
+  .reader-edge[data-state="COMMITTING"] .reader-edge-pill {
+    opacity: 1;
+    transition: none;
+  }
+
+  .reader-edge[data-state="CANCELLING"] .reader-edge-pill {
+    opacity: 0;
+  }
+}

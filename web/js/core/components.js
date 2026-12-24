@@ -1,0 +1,542 @@
+// Vundabar — shared Material 3 DOM primitives (web-contract §4). Every view
+// imports dialogs, menus, snackbars, cards, buttons, tabs, skeletons and
+// empty/error states from here. Strict CSP: DOM APIs only, no innerHTML with
+// data, no inline style attributes authored in markup (CSSOM vars for geometry).
+//
+// Implementation is split for modularity: dom.js (el/icon/buttons), overlays.js
+// (dialog/menu/snackbar), virtual_grid.js (virtualGrid); this file re-exports
+// them and defines cards, shelves, chips, tabs, fields, states and formatters.
+import { el, icon, button, linkButton, setButtonBusy, invokeCallback, runAction, nextId, warn } from './dom.js';
+import { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
+import { virtualGrid } from './virtual_grid.js';
+
+export { el, icon, button, linkButton, setButtonBusy } from './dom.js';
+export { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
+export { virtualGrid } from './virtual_grid.js';
+
+/** Skeleton block (`grid | shelf | detail | table | text`), aria-hidden. */
+export function renderSkeleton({ kind = 'grid', count = 6 } = {}) {
+  const safeKind = ['grid', 'shelf', 'detail', 'table', 'text'].includes(kind) ? kind : 'grid';
+  const n = Number.isFinite(Number(count)) ? Math.min(24, Math.max(1, Math.trunc(Number(count)))) : 6;
+  const root = el('div', { class: `skeleton skeleton--${safeKind}`, 'aria-hidden': 'true', role: 'presentation' });
+  if (safeKind === 'grid') {
+    for (let i = 0; i < n; i += 1) {
+      root.appendChild(el('div', { class: 'skeleton-card' },
+        el('div', { class: 'skeleton skeleton-poster' }),
+        el('div', { class: 'skeleton skeleton-line' }),
+        el('div', { class: 'skeleton skeleton-line skeleton-line--short' }),
+      ));
+    }
+  } else if (safeKind === 'shelf') {
+    root.appendChild(el('div', { class: 'skeleton skeleton-title' }));
+    const row = el('div', { class: 'skeleton-row' });
+    for (let i = 0; i < n; i += 1) {
+      row.appendChild(el('div', { class: 'skeleton-card' },
+        el('div', { class: 'skeleton skeleton-poster' }),
+        el('div', { class: 'skeleton skeleton-line' }),
+        el('div', { class: 'skeleton skeleton-line skeleton-line--short' }),
+      ));
+    }
+    root.appendChild(row);
+  } else if (safeKind === 'detail') {
+    root.appendChild(el('div', { class: 'skeleton skeleton-hero' }));
+    root.appendChild(el('div', { class: 'skeleton skeleton-title' }));
+    for (let i = 0; i < Math.min(n, 5); i += 1) root.appendChild(el('div', { class: 'skeleton skeleton-line' }));
+  } else if (safeKind === 'table') {
+    for (let i = 0; i < n; i += 1) root.appendChild(el('div', { class: 'skeleton skeleton-row-line' }));
+  } else {
+    for (let i = 0; i < n; i += 1) root.appendChild(el('div', { class: `skeleton skeleton-line${i === n - 1 ? ' skeleton-line--short' : ''}` }));
+  }
+  return root;
+}
+
+/** Empty-state block (role=status) with optional icon, copy and actions. */
+export function emptyState({ icon: iconName = 'info', title, message, actionLabel, onAction, secondaryLabel, onSecondary, level = 2 } = {}) {
+  const root = el('div', { class: 'empty-state', role: 'status' });
+  root.appendChild(el('span', { class: 'empty-state-icon', 'aria-hidden': 'true' }, icon(iconName, { size: 28 })));
+  const headingTag = level === 1 ? 'h1' : 'h2';
+  if (title) root.appendChild(el(headingTag, { class: 'empty-state-title' }, String(title)));
+  if (message) root.appendChild(el('p', { class: 'empty-state-message' }, String(message)));
+  const actions = [];
+  if (actionLabel) {
+    actions.push(button({ label: actionLabel, variant: 'filled', onClick: () => runAction(onAction) }));
+  }
+  if (secondaryLabel) {
+    actions.push(button({ label: secondaryLabel, variant: 'outlined', onClick: () => runAction(onSecondary) }));
+  }
+  if (actions.length) root.appendChild(el('div', { class: 'empty-state-actions' }, ...actions));
+  return root;
+}
+
+/** Actionable error block (role=alert) with a Retry button when `retry` is given. */
+export function errorState({ title = 'Something went wrong', message = '', retry, retryLabel = 'Retry', level = 2 } = {}) {
+  const root = el('div', { class: 'error-state', role: 'alert' });
+  root.appendChild(el('span', { class: 'error-state-icon', 'aria-hidden': 'true' }, icon('warning', { size: 28 })));
+  const headingTag = level === 1 ? 'h1' : 'h2';
+  root.appendChild(el(headingTag, { class: 'error-state-title' }, String(title || 'Something went wrong')));
+  if (message) root.appendChild(el('p', { class: 'error-state-message' }, String(message)));
+  if (typeof retry === 'function') {
+    root.appendChild(el('div', { class: 'error-state-actions' },
+      button({ label: retryLabel, icon: 'refresh', variant: 'filled', onClick: () => runAction(retry) }),
+    ));
+  }
+  return root;
+}
+
+/* ------------------------------------------------------------------ */
+/* Chips and tabs                                                      */
+/* ------------------------------------------------------------------ */
+/** Filter/toggle chip: `<button class="chip" aria-pressed>` or `<a class="chip" href>`. */
+export function chip({ label, selected = false, onClick, removable = false, onRemove, href, icon: iconName } = {}) {
+  const labelText = label === undefined || label === null ? '' : String(label);
+  const content = [];
+  if (iconName) content.push(icon(iconName, { size: 18 }));
+  if (labelText) content.push(el('span', { class: 'chip-label-text' }, labelText));
+  if (removable) {
+    const root = el('span', { class: 'chip chip--removable' });
+    if (href) {
+      root.appendChild(el('a', { class: 'chip-label', href: String(href), onClick: typeof onClick === 'function' ? onClick : undefined }, ...content));
+    } else if (typeof onClick === 'function') {
+      root.appendChild(el('button', { class: 'chip-label', type: 'button', 'aria-pressed': selected ? 'true' : 'false', onClick }, ...content));
+    } else {
+      root.appendChild(el('span', { class: 'chip-label' }, ...content));
+    }
+    const removeBtn = el('button', { class: 'chip-remove', type: 'button', 'aria-label': `Remove ${labelText || 'filter'}` }, icon('close', { size: 18 }));
+    if (typeof onRemove === 'function') removeBtn.addEventListener('click', onRemove);
+    root.appendChild(removeBtn);
+    return root;
+  }
+  if (href) {
+    return el('a', { class: 'chip', href: String(href), onClick: typeof onClick === 'function' ? onClick : undefined }, ...content);
+  }
+  return el('button', { class: 'chip', type: 'button', 'aria-pressed': selected ? 'true' : 'false', onClick: typeof onClick === 'function' ? onClick : undefined }, ...content);
+}
+
+/**
+ * M3 primary tabs: root `<div class="tabs" role="tablist" id="...">` with
+ * roving-tabindex `button.tab[role=tab]` children; ArrowLeft/Right/Home/End
+ * change focus+selection, Enter/Space select. `onSelect(id, item)`.
+ */
+export function tabs({ items = [], active, onSelect, label = 'Sections', id } = {}) {
+  const list = (Array.isArray(items) ? items : [])
+    .filter(Boolean)
+    .map((item, index) => ({
+      id: String(item.id ?? item.value ?? index),
+      label: item.label ?? item.title ?? '',
+      badge: item.badge,
+    }));
+  const rootId = id || nextId('tabs');
+  let activeId = active !== undefined && active !== null ? String(active) : (list[0] ? list[0].id : null);
+  if (activeId !== null && !list.some((item) => item.id === activeId)) activeId = list[0] ? list[0].id : null;
+  const root = el('div', { class: 'tabs', role: 'tablist', id: rootId, 'aria-label': label || 'Sections' });
+  const entries = [];
+
+  function select(nextId, { focus = false, emit = true } = {}) {
+    activeId = nextId;
+    for (const entry of entries) {
+      const isActive = entry.item.id === activeId;
+      entry.btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      entry.btn.setAttribute('tabindex', isActive ? '0' : '-1');
+      entry.btn.classList.toggle('is-active', isActive);
+      if (isActive && focus) {
+        try {
+          entry.btn.focus({ preventScroll: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    if (emit && typeof onSelect === 'function') {
+      const item = list.find((entry) => entry.id === activeId);
+      runAction(onSelect, activeId, item);
+    }
+  }
+
+  for (const item of list) {
+    const btn = el('button', {
+      class: 'tab',
+      type: 'button',
+      role: 'tab',
+      id: `${rootId}-tab-${item.id}`,
+      'aria-selected': item.id === activeId ? 'true' : 'false',
+      tabindex: item.id === activeId ? '0' : '-1',
+      'data-tab': item.id,
+    }, el('span', { class: 'tab-label' }, String(item.label ?? item.id)));
+    if (item.badge !== undefined && item.badge !== null && item.badge !== '') {
+      btn.appendChild(el('span', { class: 'tab-badge' }, String(item.badge)));
+    }
+    btn.addEventListener('click', () => select(item.id, { emit: true }));
+    entries.push({ item, btn });
+    root.appendChild(btn);
+  }
+
+  root.addEventListener('keydown', (event) => {
+    if (!entries.length) return;
+    const current = entries.findIndex((entry) => entry.btn === document.activeElement);
+    if (current < 0) return;
+    let next = current;
+    if (event.key === 'ArrowRight') next = (current + 1) % entries.length;
+    else if (event.key === 'ArrowLeft') next = (current - 1 + entries.length) % entries.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = entries.length - 1;
+    else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      select(entries[current].item.id, { focus: true });
+      return;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    select(entries[next].item.id, { focus: true });
+  });
+
+  return root;
+}
+
+/* ------------------------------------------------------------------ */
+/* Media card, shelf, virtual grid                                     */
+/* ------------------------------------------------------------------ */
+function monogram(title, fallbackLabel, kind) {
+  if (fallbackLabel !== undefined && fallbackLabel !== null && String(fallbackLabel).trim()) {
+    return String(fallbackLabel).trim().slice(0, 4);
+  }
+  const source = String(title || '').trim();
+  if (!source) return kind === 'read' ? 'Read' : 'Watch';
+  const words = source.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
+
+/**
+ * Media card: `<a class="media-card" href>` with a fixed 2:3 poster area.
+ * Never requests artwork when `posterUrl` is falsy; a failing image hides and
+ * reveals the monogram fallback. Optional favorite button (stops navigation),
+ * progress bar (0 < pct < 100), watched/badge pill.
+ */
+export function mediaCard({ href, title, subtitle, posterUrl, paletteSeed, progressPct, badge, favorite, onFavorite, kind = 'watch', fallbackLabel } = {}) {
+  const titleText = title === undefined || title === null || title === '' ? (fallbackLabel || 'Untitled') : String(title);
+  const link = el('a', { class: `media-card media-card--${kind === 'read' ? 'read' : 'watch'}`, href: href || '#' });
+  if (paletteSeed !== undefined && paletteSeed !== null) link.dataset.paletteSeed = String(paletteSeed);
+  const poster = el('span', { class: 'media-card-poster' });
+  const fallback = el('span', { class: 'media-card-fallback', 'aria-hidden': 'true' }, monogram(titleText, fallbackLabel, kind));
+  poster.appendChild(fallback);
+  if (posterUrl) {
+    const img = el('img', { src: String(posterUrl), alt: '', loading: 'lazy', decoding: 'async' });
+    img.addEventListener('load', () => {
+      fallback.hidden = true;
+    });
+    img.addEventListener('error', () => {
+      img.hidden = true;
+      fallback.hidden = false;
+    });
+    poster.appendChild(img);
+  }
+
+  const pct = Number(progressPct);
+  const pctFinite = progressPct !== null && progressPct !== undefined && Number.isFinite(pct);
+  const hasProgress = pctFinite && pct > 0 && pct < 100;
+  let badgeText = badge !== undefined && badge !== null && badge !== '' ? String(badge) : '';
+  if (!badgeText && pctFinite && pct >= 100) badgeText = 'Watched';
+  if (badgeText) {
+    const watched = /watch/i.test(badgeText);
+    poster.appendChild(el('span', { class: 'media-card-badge' }, watched ? icon('check', { size: 14 }) : null, badgeText));
+  }
+  if (hasProgress) {
+    const clamped = Math.min(100, Math.max(0, pct));
+    const track = el('span', {
+      class: 'media-card-progress',
+      role: 'progressbar',
+      'aria-label': `Progress for ${titleText}`,
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+      'aria-valuenow': String(Math.round(clamped)),
+    });
+    const fill = el('span', { class: 'media-card-progress-fill' });
+    fill.style.setProperty('--vnd-progress', `${clamped.toFixed(1)}%`);
+    track.appendChild(fill);
+    poster.appendChild(track);
+  }
+  if (typeof onFavorite === 'function') {
+    const isFav = Boolean(favorite);
+    const favBtn = el('button', {
+      class: 'media-card-favorite',
+      type: 'button',
+      'aria-pressed': isFav ? 'true' : 'false',
+      'aria-label': isFav ? `Remove ${titleText} from favourites` : `Add ${titleText} to favourites`,
+      title: isFav ? 'Remove from favourites' : 'Add to favourites',
+    }, icon(isFav ? 'heart-filled' : 'heart', { size: 20 }));
+    favBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const next = favBtn.getAttribute('aria-pressed') !== 'true';
+      favBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+      favBtn.setAttribute('aria-label', next ? `Remove ${titleText} from favourites` : `Add ${titleText} to favourites`);
+      favBtn.replaceChildren(icon(next ? 'heart-filled' : 'heart', { size: 20 }));
+      invokeCallback(onFavorite, next, event);
+    });
+    poster.appendChild(favBtn);
+  }
+
+  const body = el('span', { class: 'media-card-body' }, el('span', { class: 'media-card-title' }, titleText));
+  if (subtitle !== undefined && subtitle !== null && subtitle !== '') {
+    body.appendChild(el('span', { class: 'media-card-subtitle' }, String(subtitle)));
+  }
+  link.append(poster, body);
+  return link;
+}
+
+/**
+ * Horizontal shelf: heading + optional "See all" link + scroll track of
+ * rendered items. `items` empty without `emptyState` => hidden section.
+ */
+export function shelf({ title, href, items = [], renderItem, emptyState: emptyNode, id } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const root = el('section', { class: 'shelf' });
+  if (id) root.id = id;
+  if (!list.length && !emptyNode) {
+    root.hidden = true;
+    return root;
+  }
+  if (title || href) {
+    const header = el('div', { class: 'shelf-header' });
+    if (title) header.appendChild(el('h2', { class: 'shelf-title' }, String(title)));
+    if (href) header.appendChild(el('a', { class: 'shelf-more', href: String(href) }, 'See all', icon('chevron-right', { size: 18 })));
+    root.appendChild(header);
+  }
+  if (list.length) {
+    const track = el('div', { class: 'shelf-track' });
+    list.forEach((item, index) => {
+      let node = null;
+      if (typeof renderItem === 'function') {
+        try {
+          node = renderItem(item, index);
+        } catch (err) {
+          warn('shelf renderItem failed', err);
+          node = null;
+        }
+      } else if (item && typeof item === 'object' && item.href) {
+        node = mediaCard(item);
+      } else {
+        node = el('span', {}, String(item ?? ''));
+      }
+      if (node === null || node === undefined || node === false) return;
+      track.appendChild(el('div', { class: 'shelf-item' }, node));
+    });
+    root.appendChild(track);
+  } else {
+    root.appendChild(el('div', { class: 'shelf-empty' }, emptyNode));
+  }
+  return root;
+}
+
+/* ------------------------------------------------------------------ */
+/* Form fields and formatting helpers                                  */
+/* ------------------------------------------------------------------ */
+function normalizeOptions(options) {
+  if (!options) return [];
+  if (Array.isArray(options)) {
+    return options.map((entry) => {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        return {
+          value: String(entry.value ?? ''),
+          label: String(entry.label ?? entry.value ?? ''),
+          disabled: Boolean(entry.disabled),
+        };
+      }
+      if (Array.isArray(entry)) {
+        return { value: String(entry[0] ?? ''), label: String(entry[1] ?? entry[0] ?? ''), disabled: false };
+      }
+      return { value: String(entry ?? ''), label: String(entry ?? ''), disabled: false };
+    });
+  }
+  if (typeof options === 'object') {
+    return Object.entries(options).map(([value, label]) => ({ value: String(value), label: String(label), disabled: false }));
+  }
+  return [];
+}
+
+/**
+ * Accessible labelled field (`text`, `password`, `email`, `search`, `url`,
+ * `number`, `textarea`, `select`, `checkbox`, `toggle`, ...).
+ * Returns `{ wrapper, input, error, hint, label }`; label is bound via for/id;
+ * hint/error are wired through aria-describedby and error is role=alert.
+ */
+export function formField({ label, name, type = 'text', value = '', required = false, hint, error, options, placeholder, autocomplete, id } = {}) {
+  const fallbackId = `field-${String(name || nextId('f')).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+  const inputId = id || fallbackId;
+  const hintId = hint ? `${inputId}-hint` : null;
+  const errorId = error ? `${inputId}-error` : null;
+  const describedBy = [hintId, errorId].filter(Boolean).join(' ');
+  const isCheck = type === 'checkbox' || type === 'toggle';
+  const attrs = { id: inputId, class: isCheck ? 'field-check' : 'field-control' };
+  if (name) attrs.name = name;
+  if (required) {
+    attrs.required = true;
+    attrs['aria-required'] = 'true';
+  }
+  if (describedBy) attrs['aria-describedby'] = describedBy;
+  if (error) attrs['aria-invalid'] = 'true';
+  if (autocomplete) attrs.autocomplete = autocomplete;
+
+  let input;
+  if (type === 'textarea') {
+    if (placeholder !== undefined && placeholder !== null) attrs.placeholder = placeholder;
+    attrs.rows = 4;
+    input = el('textarea', attrs);
+    input.value = value === undefined || value === null ? '' : String(value);
+  } else if (type === 'select') {
+    input = el('select', attrs);
+    const normalized = normalizeOptions(options);
+    if (placeholder !== undefined && placeholder !== null && placeholder !== false && !normalized.some((opt) => opt.value === '')) {
+      input.appendChild(el('option', { value: '', disabled: required ? true : undefined, selected: value === '' || value === null || value === undefined ? true : undefined }, String(placeholder)));
+    }
+    for (const opt of normalized) {
+      input.appendChild(el('option', { value: opt.value, disabled: opt.disabled || undefined }, opt.label));
+    }
+    input.value = value === undefined || value === null ? '' : String(value);
+  } else if (isCheck) {
+    attrs.type = 'checkbox';
+    if (type === 'toggle') {
+      attrs.role = 'switch';
+      attrs.class = 'toggle';
+    }
+    if (value === true || value === 'true' || value === 1 || value === '1') attrs.checked = true;
+    input = el('input', attrs);
+  } else {
+    attrs.type = type || 'text';
+    if (placeholder !== undefined && placeholder !== null) attrs.placeholder = placeholder;
+    input = el('input', attrs);
+    if (value !== undefined && value !== null) input.value = String(value);
+  }
+
+  const labelNode = el('label', { class: 'field-label', htmlFor: inputId }, label === undefined || label === null ? (name || 'Field') : String(label));
+  if (required) labelNode.appendChild(el('span', { class: 'field-required', 'aria-hidden': 'true' }, ' *'));
+  const hintNode = hint ? el('p', { class: 'field-hint', id: hintId }, String(hint)) : null;
+  const errorNode = error ? el('p', { class: 'field-error', id: errorId, role: 'alert' }, String(error)) : null;
+
+  const wrapper = el('div', { class: 'field' });
+  if (isCheck && type === 'toggle') {
+    wrapper.classList.add('field--toggle');
+    wrapper.append(el('div', { class: 'toggle-row' }, el('div', { class: 'toggle-row-label' }, labelNode, hintNode), input));
+    if (errorNode) wrapper.append(errorNode);
+  } else {
+    wrapper.append(labelNode, input);
+    if (hintNode) wrapper.append(hintNode);
+    if (errorNode) wrapper.append(errorNode);
+  }
+  return { wrapper, input, error: errorNode, hint: hintNode, label: labelNode };
+}
+
+/* ------------------------------------------------------------------ */
+/* Formatting and small utilities                                      */
+/* ------------------------------------------------------------------ */
+/** 0:01:32 (under an hour) or 1:02:03; invalid/negative => "0:00". */
+export function formatDuration(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '0:00';
+  const totalSeconds = Math.floor(n / 1000);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const hours = Math.floor(totalSeconds / 3600);
+  const ss = String(seconds).padStart(2, '0');
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
+  return `${Math.floor(totalSeconds / 60)}:${ss}`;
+}
+
+let cachedDateFormat = null;
+/** Short locale date (e.g. "Dec 24, 2026"); empty string for invalid input. */
+export function formatDate(ms) {
+  if (ms === null || ms === undefined) return '';
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return '';
+  try {
+    if (!cachedDateFormat) cachedDateFormat = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    return cachedDateFormat.format(new Date(n));
+  } catch {
+    try {
+      return new Date(n).toLocaleDateString();
+    } catch {
+      return '';
+    }
+  }
+}
+
+/** Human byte size (1024 base): "512 B", "1.5 KB", "2.3 MB". */
+export function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  if (unit === 0) return `${Math.round(value)} B`;
+  const digits = value >= 10 ? 0 : 1;
+  return `${value.toFixed(digits).replace(/\.0$/, '')} ${units[unit]}`;
+}
+
+/** Clamp a 0..100 percentage and format as "42%" (`0%` for invalid). */
+export function formatPct(pct) {
+  const n = Number(pct);
+  if (!Number.isFinite(n)) return '0%';
+  return `${Math.round(Math.min(100, Math.max(0, n)))}%`;
+}
+
+/** Clamp numeric `n` into `[min, max]` (non-finite => min). */
+export function clamp(n, min, max) {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+/** Remove every child of `node` (no HTML parsing); returns `node`. */
+export function clearChildren(node) {
+  if (!node) return node;
+  while (node.firstChild) node.removeChild(node.firstChild);
+  return node;
+}
+
+/** Toggle the `hidden` attribute + `aria-hidden` together; returns `node`. */
+export function setHidden(node, hidden) {
+  if (!node) return node;
+  if (hidden) {
+    node.hidden = true;
+    node.setAttribute('aria-hidden', 'true');
+  } else {
+    node.hidden = false;
+    node.removeAttribute('aria-hidden');
+  }
+  return node;
+}
+
+export default {
+  el,
+  icon,
+  button,
+  linkButton,
+  setButtonBusy,
+  openDialog,
+  closeOpenDialogs,
+  confirmDialog,
+  openMenu,
+  closeOpenMenu,
+  showSnackbar,
+  renderSkeleton,
+  emptyState,
+  errorState,
+  chip,
+  tabs,
+  mediaCard,
+  shelf,
+  virtualGrid,
+  formField,
+  formatDuration,
+  formatDate,
+  formatBytes,
+  formatPct,
+  clamp,
+  clearChildren,
+  setHidden,
+};

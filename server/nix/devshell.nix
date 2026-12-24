@@ -9,11 +9,13 @@
   nativeBuildInputs,
   buildInputs,
   runtimeDeps,
+  mobileNix,
 }:
 pkgs.mkShell {
   nativeBuildInputs =
     nativeBuildInputs
     ++ runtimeDeps
+    ++ mobileNix.devShellInputs
     ++ (with pkgs; [
       rustc
       cargo
@@ -38,6 +40,11 @@ pkgs.mkShell {
   RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
   SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
   CHROME_BIN = "${pkgs.chromium}/bin/chromium";
+  # Android toolchain for `gradle :app:testDebugUnitTest` / `assembleDebug`
+  # inside the dev shell (the APK packages build with their own offline cache).
+  ANDROID_HOME = mobileNix.androidHome;
+  ANDROID_SDK_ROOT = mobileNix.androidHome;
+  JAVA_HOME = "${pkgs.jdk17}";
 
   shellHook = ''
     # Keep cargo/nix caches inside the project so sandboxed runs and read-only

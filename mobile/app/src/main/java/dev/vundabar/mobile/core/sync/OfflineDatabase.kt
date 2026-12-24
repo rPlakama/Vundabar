@@ -1,0 +1,285 @@
+package dev.vundabar.mobile.core.sync
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.vundabar.mobile.core.network.dto.VundabarJson
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Local SQLite store for offline progress, cached reader payloads and
+ * downloaded work files (W6-M5).
+ *
+ * Android's platform SQLite (`SQLiteOpenHelper`) is used instead of Room so
+ * the client stays within the verified offline Gradle dependency set while
+ * still giving real SQLite transactions/WAL; all calls are blocking and must
+ * be invoked from a background dispatcher by [OfflineStore].
+ */
+@Singleton
+class OfflineDatabase @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    private val helper: Helper by lazy { Helper(context.applicationContext) }
+    private val db: SQLiteDatabase get() = helper.writableDatabase
+
+    init {
+        // Touching the helper on first use is enough; WAL keeps readers unblocked.
+    }
+
+    // ---- Pending progress queue -------------------------------------------
+
+    /**
+     * Enqueue (or replace) the latest offline progress for (space, entryId).
+     * Deduped by primary key so the queue never grows unbounded while offline.
+     */
+    fun enqueueProgress(space: SyncSpace, entryId: Long, payloadJson: String, queuedAt: Long) {
+        val values = ContentValues().apply {
+            put("space", space.wire)
+            put("entry_id", entryId)
+            put("payload_json", payloadJson)
+            put("queued_at", queuedAt)
+        }
+        db.insertWithOnConflict(TABLE_PROGRESS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun pendingProgress(): List<QueuedProgress> {
+        val out = mutableListOf<QueuedProgress>()
+        db.query(
+            TABLE_PROGRESS,
+            arrayOf("space", "entry_id", "payload_json", "queued_at"),
+            null,
+            null,
+            null,
+            null,
+            "queued_at ASC, entry_id ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val space = when (cursor.getString(0)) {
+                    SyncSpace.Watch.wire -> SyncSpace.Watch
+                    else -> SyncSpace.Read
+                }
+                out.add(QueuedProgress(space, cursor.getLong(1), cursor.getString(2), cursor.getLong(3)))
+            }
+        }
+        return out
+    }
+
+    fun removePending(space: SyncSpace, entryId: Long): Int =
+        db.delete(TABLE_PROGRESS, "space = ? AND entry_id = ?", arrayOf(space.wire, entryId.toString()))
+
+    fun clearPending() {
+        db.delete(TABLE_PROGRESS, null, null)
+    }
+
+    // ---- Generic JSON payload cache (manifests, chapters, work cards) ----
+
+    fun putPayload(key: String, payloadJson: String, cachedAt: Long = System.currentTimeMillis()) {
+        val values = ContentValues().apply {
+            put("cache_key", key)
+            put("payload_json", payloadJson)
+            put("cached_at", cachedAt)
+        }
+        db.insertWithOnConflict(TABLE_PAYLOAD, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getPayload(key: String): String? {
+        db.query(TABLE_PAYLOAD, arrayOf("payload_json"), "cache_key = ?", arrayOf(key), null, null, null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }
+
+    fun deletePayload(key: String) {
+        db.delete(TABLE_PAYLOAD, "cache_key = ?", arrayOf(key))
+    }
+
+    // ---- Offline downloads -------------------------------------------------
+
+    fun markWorkDownloaded(meta: DownloadedWork) {
+        val values = ContentValues().apply {
+            put("work_id", meta.workId)
+            put("title", meta.title)
+            put("reader_kind", meta.readerKind)
+            put("downloaded_at", meta.downloadedAt)
+            put("page_count", meta.pageCount)
+            put("chapter_count", meta.chapterCount)
+        }
+        db.insertWithOnConflict(TABLE_DOWNLOADS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun downloadedWorks(): List<DownloadedWork> {
+        val out = mutableListOf<DownloadedWork>()
+        db.query(
+            TABLE_DOWNLOADS,
+            arrayOf("work_id", "title", "reader_kind", "downloaded_at", "page_count", "chapter_count"),
+            null,
+            null,
+            null,
+            null,
+            "downloaded_at DESC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out.add(
+                    DownloadedWork(
+                        workId = cursor.getLong(0),
+                        title = cursor.getString(1),
+                        readerKind = cursor.getString(2),
+                        downloadedAt = cursor.getLong(3),
+                        pageCount = cursor.getInt(4),
+                        chapterCount = cursor.getInt(5),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    fun isDownloaded(workId: Long): Boolean {
+        db.query(TABLE_DOWNLOADS, arrayOf("work_id"), "work_id = ?", arrayOf(workId.toString()), null, null, null).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
+    fun removeDownloadedWork(workId: Long) {
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_DOWNLOADS, "work_id = ?", arrayOf(workId.toString()))
+            db.delete(TABLE_PAYLOAD, "cache_key LIKE ?", arrayOf("$workId:%"))
+            db.delete(TABLE_PAGE_FILES, "work_id = ?", arrayOf(workId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        File(context.filesDir, "offline/pages/$workId").deleteRecursively()
+    }
+
+    // ---- Offline page files ------------------------------------------------
+
+    /** Persist a fetched page image for offline reading; returns the file path. */
+    fun savePageFile(workId: Long, pageIndex: Long, bytes: ByteArray): String {
+        val dir = File(context.filesDir, "offline/pages/$workId").apply { mkdirs() }
+        val file = File(dir, "$pageIndex.page")
+        file.writeBytes(bytes)
+        val values = ContentValues().apply {
+            put("work_id", workId)
+            put("page_index", pageIndex)
+            put("file_path", file.absolutePath)
+        }
+        db.insertWithOnConflict(TABLE_PAGE_FILES, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        return file.absolutePath
+    }
+
+    fun pageFile(workId: Long, pageIndex: Long): File? {
+        db.query(
+            TABLE_PAGE_FILES,
+            arrayOf("file_path"),
+            "work_id = ? AND page_index = ?",
+            arrayOf(workId.toString(), pageIndex.toString()),
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val file = File(cursor.getString(0))
+            return if (file.isFile && file.length() > 0) file else null
+        }
+    }
+
+    fun pageFiles(workId: Long): List<File> {
+        val out = mutableListOf<File>()
+        db.query(
+            TABLE_PAGE_FILES,
+            arrayOf("file_path"),
+            "work_id = ?",
+            arrayOf(workId.toString()),
+            null,
+            null,
+            "page_index ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val file = File(cursor.getString(0))
+                if (file.isFile) out.add(file)
+            }
+        }
+        return out
+    }
+
+    private class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            db.enableWriteAheadLogging()
+        }
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_PROGRESS (
+                    space TEXT NOT NULL,
+                    entry_id INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    queued_at INTEGER NOT NULL,
+                    PRIMARY KEY (space, entry_id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_PAYLOAD (
+                    cache_key TEXT PRIMARY KEY NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    cached_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_DOWNLOADS (
+                    work_id INTEGER PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL,
+                    reader_kind TEXT NOT NULL,
+                    downloaded_at INTEGER NOT NULL,
+                    page_count INTEGER NOT NULL DEFAULT 0,
+                    chapter_count INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_PAGE_FILES (
+                    work_id INTEGER NOT NULL,
+                    page_index INTEGER NOT NULL,
+                    file_path TEXT NOT NULL,
+                    PRIMARY KEY (work_id, page_index)
+                )
+                """.trimIndent(),
+            )
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            // V1: additive schema; a version bump may migrate in place.
+            if (oldVersion < 1) onCreate(db)
+        }
+    }
+
+    private companion object {
+        const val DB_NAME = "vundabar_offline.db"
+        const val DB_VERSION = 1
+        const val TABLE_PROGRESS = "pending_progress"
+        const val TABLE_PAYLOAD = "payload_cache"
+        const val TABLE_DOWNLOADS = "offline_downloads"
+        const val TABLE_PAGE_FILES = "offline_page_files"
+    }
+}
+
+/** Convenience extension to decode a cached JSON payload with kotlinx.serialization. */
+inline fun <reified T> OfflineDatabase.getJson(key: String): T? {
+    val raw = getPayload(key) ?: return null
+    return runCatching { VundabarJson.decodeFromString<T>(raw) }.getOrNull()
+}
+
+/** Convenience extension to encode a JSON payload. */
+inline fun <reified T> OfflineDatabase.putJson(key: String, value: T) {
+    putPayload(key, VundabarJson.encodeToString(value))
+}

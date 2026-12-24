@@ -256,6 +256,13 @@ impl JobRegistry {
         n
     }
 
+    /// Clear a previous cancellation request so a retried job (reusing the
+    /// same id, keeping the SSE `job_id` stable) can run again. Call this
+    /// before re-publishing the retried job snapshot with [`Self::upsert_job`].
+    pub fn clear_job_cancel(&self, job_id: &str) {
+        self.cancelled_jobs.remove(job_id);
+    }
+
     /// Whether cancellation was requested for a job.
     #[must_use]
     pub fn is_cancelled(&self, job_id: &str) -> bool {

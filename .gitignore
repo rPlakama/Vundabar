@@ -14,3 +14,4 @@ result-*
 .nix-state/
 server/crates/vundabar-wasm/pkg/
 /tests/fixtures/.generated/
+core.*

@@ -26,7 +26,7 @@ vundabar-ao3 = { path = "../vundabar-ao3" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync", "process"] }
 tokio-util = { version = "0.7", features = ["io"] }
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["compression-gzip", "compression-zstd", "trace", "timeout"] }
 http-body-util = "0.1"
 bytes = "1"
@@ -40,6 +40,7 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
 argon2 = "0.5"
+zeroize = "1"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

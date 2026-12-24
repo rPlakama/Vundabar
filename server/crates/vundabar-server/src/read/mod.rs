@@ -1,0 +1,34 @@
+//! Read Space server module: scanner/series ordering, fixed-page + reflowable
+//! format adapters, page manifests, catalog/home/progress/bookmarks/annotations,
+//! external metadata/identify and AO3 + translation APIs.
+
+pub mod access;
+pub mod annotations;
+pub mod ao3_api;
+pub mod catalog;
+pub mod formats;
+pub mod home;
+pub mod metadata_api;
+pub mod progress;
+pub mod scanner;
+pub mod series_order;
+pub mod translation_api;
+
+use std::sync::Arc;
+
+use axum::Router;
+
+use crate::state::AppState;
+
+/// Read Space routes (mounted under `/api/v1`).
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .merge(annotations::router())
+        .merge(ao3_api::router())
+        .merge(catalog::router())
+        .merge(formats::router())
+        .merge(home::router())
+        .merge(metadata_api::router())
+        .merge(progress::router())
+        .merge(translation_api::router())
+}

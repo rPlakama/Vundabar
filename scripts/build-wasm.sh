@@ -128,7 +128,11 @@ fi
 PERMILLE=$((GZIP_BYTES * 1000 / SIZE_LIMIT))
 printf -v PCT '%d.%d' $((PERMILLE / 10)) $((PERMILLE % 10))
 
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$WORKSPACE/crates/$CRATE/Cargo.toml" | head -n1)"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$WORKSPACE/Cargo.toml" | head -n1)"
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$WORKSPACE/crates/$CRATE/Cargo.toml" | head -n1)"
+fi
+[[ -n "$VERSION" ]] || fail "could not determine workspace version for manifest.json"
 MANIFEST="$PKG_DIR/manifest.json"
 {
   printf '{\n'

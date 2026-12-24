@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <title>Test Film</title>
+  <year>2020</year>
+  <plot>A tiny deterministic film used to exercise Vundabar's Watch pipeline: scanning, probing, NFO parsing, artwork and playback.</plot>
+  <genre>Drama</genre>
+  <genre>Sci-Fi</genre>
+  <studio>Fixture Studio</studio>
+  <tag>fixture</tag>
+  <tag>sci-fi</tag>
+  <actor>
+    <name>Ada Actor</name>
+    <role>Lead</role>
+  </actor>
+  <director>Dana Director</director>
+  <rating>7.5</rating>
+</movie>

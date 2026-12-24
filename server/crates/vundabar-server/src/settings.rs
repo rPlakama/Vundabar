@@ -1,0 +1,355 @@
+//! Server settings store (`server_settings` key/value JSON rows) with defaults
+//! derived from `Config` for runtime-editable values (branding, metadata
+//! providers, translation/AO3 defaults, search budget, backup retention).
+
+use serde_json::{Value, json};
+use vundabar_types::{
+    Ao3SettingsDto, BrandingDto, MetadataProviderConfigDto, MetadataProviderId, ServerSettingsDto,
+    ServerSettingsUpdate, TranslationSettingsDto,
+};
+
+use crate::config::Config;
+use crate::db::{Db, now_ms};
+use crate::error::{AppError, AppResult};
+
+/// Settings keys stored in `server_settings`.
+pub const KEY_BRANDING: &str = "branding";
+pub const KEY_SEARCH_BUDGET: &str = "search_index_budget_mib";
+pub const KEY_HW_TRANSCODE: &str = "hw_transcode";
+pub const KEY_METADATA_PROVIDERS: &str = "metadata_providers";
+pub const KEY_TRANSLATION: &str = "translation";
+pub const KEY_AO3: &str = "ao3";
+pub const KEY_BACKUP_RETENTION: &str = "backup_retention";
+
+/// Default server branding.
+#[must_use]
+pub fn default_branding() -> BrandingDto {
+    BrandingDto {
+        title: "Vundabar".to_owned(),
+        tagline: "Watch & Read".to_owned(),
+        accent: None,
+    }
+}
+
+/// Default metadata provider configuration: every provider opt-in (disabled)
+/// with its public base URL.
+#[must_use]
+pub fn default_metadata_providers() -> Vec<MetadataProviderConfigDto> {
+    vec![
+        provider(
+            MetadataProviderId::Anilist,
+            "AniList",
+            "https://graphql.anilist.co",
+            &["manga", "comic", "novel", "book"],
+        ),
+        provider(
+            MetadataProviderId::Mangadex,
+            "MangaDex",
+            "https://api.mangadex.org",
+            &["manga", "comic"],
+        ),
+        provider(
+            MetadataProviderId::Mangaupdates,
+            "MangaUpdates",
+            "https://api.mangaupdates.com",
+            &["manga", "comic"],
+        ),
+        provider(
+            MetadataProviderId::Ranobedb,
+            "RanobeDB",
+            "https://ranobedb.org",
+            &["novel"],
+        ),
+        provider(
+            MetadataProviderId::Openlibrary,
+            "Open Library",
+            "https://openlibrary.org",
+            &["book", "novel"],
+        ),
+        provider(
+            MetadataProviderId::Hardcover,
+            "Hardcover",
+            "https://api.hardcover.app",
+            &["book", "novel"],
+        ),
+    ]
+}
+
+fn provider(
+    id: MetadataProviderId,
+    name: &str,
+    base_url: &str,
+    kinds: &[&str],
+) -> MetadataProviderConfigDto {
+    MetadataProviderConfigDto {
+        id,
+        name: name.to_owned(),
+        enabled: false,
+        base_url: base_url.to_owned(),
+        supported_kinds: kinds.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
+/// Default translation settings.
+#[must_use]
+pub fn default_translation() -> TranslationSettingsDto {
+    TranslationSettingsDto {
+        default_provider: "libre_translate".to_owned(),
+        default_source_language: "auto".to_owned(),
+        default_target_language: "en".to_owned(),
+        default_model: String::new(),
+        default_endpoint: "http://127.0.0.1:5000".to_owned(),
+        audit_retention_days: 90,
+    }
+}
+
+/// Default AO3 settings derived from config.
+#[must_use]
+pub fn default_ao3(config: &Config) -> Ao3SettingsDto {
+    Ao3SettingsDto {
+        enabled: true,
+        base_url: config.ao3_base_url.clone(),
+        rate_limit_rpm: i64::from(config.ao3_rate_limit_rpm),
+        flaresolverr_url: config.ao3_flaresolverr_url.clone(),
+    }
+}
+
+/// Insert default settings rows when missing (called once at boot).
+pub async fn ensure_defaults(db: &Db, config: &Config) -> AppResult<()> {
+    let defaults: [(&str, Value); 7] = [
+        (KEY_BRANDING, json!(default_branding())),
+        (
+            KEY_SEARCH_BUDGET,
+            json!(i64::try_from(config.search_index_budget_mib).unwrap_or(64)),
+        ),
+        (KEY_HW_TRANSCODE, json!(config.hw_transcode)),
+        (KEY_METADATA_PROVIDERS, json!(default_metadata_providers())),
+        (KEY_TRANSLATION, json!(default_translation())),
+        (KEY_AO3, json!(default_ao3(config))),
+        (KEY_BACKUP_RETENTION, json!(7)),
+    ];
+    let now = now_ms();
+    let mut inserted = false;
+    for (key, value) in defaults {
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO server_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(key)
+        .bind(value.to_string())
+        .bind(now)
+        .execute(db.library())
+        .await?;
+        if result.rows_affected() > 0 {
+            inserted = true;
+        }
+    }
+    if inserted {
+        db.bump_write_epoch();
+    }
+    Ok(())
+}
+
+/// Read one settings value.
+pub async fn get_raw(db: &Db, key: &str) -> AppResult<Option<Value>> {
+    let row = sqlx::query("SELECT value FROM server_settings WHERE key = ?1")
+        .bind(key)
+        .fetch_optional(db.library())
+        .await?;
+    match row {
+        Some(row) => {
+            use sqlx::Row;
+            let raw: String = row.try_get("value")?;
+            Ok(serde_json::from_str(&raw).ok())
+        }
+        None => Ok(None),
+    }
+}
+
+/// Write one settings value.
+pub async fn set_raw(db: &Db, key: &str, value: &Value) -> AppResult<()> {
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO server_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(value.to_string())
+    .bind(now)
+    .execute(db.library())
+    .await?;
+    db.bump_write_epoch();
+    Ok(())
+}
+
+/// Read branding (falls back to defaults when absent).
+pub async fn branding(db: &Db) -> AppResult<BrandingDto> {
+    match get_raw(db, KEY_BRANDING).await? {
+        Some(value) => Ok(serde_json::from_value(value).unwrap_or_else(|_| default_branding())),
+        None => Ok(default_branding()),
+    }
+}
+
+/// Full server settings view.
+pub async fn load_settings(db: &Db, config: &Config) -> AppResult<ServerSettingsDto> {
+    let branding = match get_raw(db, KEY_BRANDING).await? {
+        Some(v) => serde_json::from_value::<BrandingDto>(v).unwrap_or_else(|_| default_branding()),
+        None => default_branding(),
+    };
+    let search_index_budget_mib = match get_raw(db, KEY_SEARCH_BUDGET).await? {
+        Some(v) => v
+            .as_i64()
+            .unwrap_or_else(|| i64::try_from(config.search_index_budget_mib).unwrap_or(64)),
+        None => i64::try_from(config.search_index_budget_mib).unwrap_or(64),
+    };
+    let hw_transcode = match get_raw(db, KEY_HW_TRANSCODE).await? {
+        Some(v) => v.as_str().unwrap_or("none").to_owned(),
+        None => config.hw_transcode.clone(),
+    };
+    let metadata_providers = match get_raw(db, KEY_METADATA_PROVIDERS).await? {
+        Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_metadata_providers()),
+        None => default_metadata_providers(),
+    };
+    let translation = match get_raw(db, KEY_TRANSLATION).await? {
+        Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_translation()),
+        None => default_translation(),
+    };
+    let ao3 = match get_raw(db, KEY_AO3).await? {
+        Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_ao3(config)),
+        None => default_ao3(config),
+    };
+    let backup_retention = match get_raw(db, KEY_BACKUP_RETENTION).await? {
+        Some(v) => v.as_i64().unwrap_or(7),
+        None => 7,
+    };
+    Ok(ServerSettingsDto {
+        branding,
+        search_index_budget_mib,
+        hw_transcode,
+        metadata_providers,
+        translation,
+        ao3,
+        backup_retention,
+    })
+}
+
+/// Apply a settings patch (validated), persist, and return the new view.
+pub async fn save_settings(
+    db: &Db,
+    config: &Config,
+    update: ServerSettingsUpdate,
+) -> AppResult<ServerSettingsDto> {
+    let current = load_settings(db, config).await?;
+
+    if let Some(branding) = update.branding {
+        let title = branding.title.trim();
+        if title.is_empty() || title.chars().count() > 48 {
+            return Err(AppError::validation(
+                "branding.title must be 1–48 characters",
+            ));
+        }
+        if branding.tagline.chars().count() > 96 {
+            return Err(AppError::validation(
+                "branding.tagline must be at most 96 characters",
+            ));
+        }
+        if let Some(accent) = &branding.accent
+            && !is_hex_color(accent)
+        {
+            return Err(AppError::validation("branding.accent must be #RRGGBB"));
+        }
+        let clean = BrandingDto {
+            title: title.to_owned(),
+            tagline: branding.tagline.trim().to_owned(),
+            accent: branding.accent.map(|a| a.to_ascii_lowercase()),
+        };
+        set_raw(db, KEY_BRANDING, &json!(clean)).await?;
+    }
+
+    if let Some(mib) = update.search_index_budget_mib {
+        if !(8..=1024).contains(&mib) {
+            return Err(AppError::validation(
+                "search_index_budget_mib must be 8–1024",
+            ));
+        }
+        set_raw(db, KEY_SEARCH_BUDGET, &json!(mib)).await?;
+    }
+
+    if let Some(hw) = update.hw_transcode {
+        if !matches!(hw.as_str(), "auto" | "none" | "vaapi" | "qsv" | "nvenc") {
+            return Err(AppError::validation(
+                "hw_transcode must be auto|none|vaapi|qsv|nvenc",
+            ));
+        }
+        set_raw(db, KEY_HW_TRANSCODE, &json!(hw)).await?;
+    }
+
+    if let Some(providers) = update.metadata_providers {
+        for p in &providers {
+            if !p.base_url.starts_with("https://") && !p.base_url.starts_with("http://") {
+                return Err(AppError::validation(format!(
+                    "provider {}: base_url must be http(s)",
+                    p.id.as_str()
+                )));
+            }
+        }
+        set_raw(db, KEY_METADATA_PROVIDERS, &json!(providers)).await?;
+    }
+
+    if let Some(mut translation) = update.translation {
+        if translation.default_target_language.trim().is_empty() {
+            return Err(AppError::validation(
+                "translation.target_language is required",
+            ));
+        }
+        if !translation.default_endpoint.is_empty()
+            && !translation.default_endpoint.starts_with("http://")
+            && !translation.default_endpoint.starts_with("https://")
+        {
+            return Err(AppError::validation(
+                "translation.default_endpoint must be http(s) or empty",
+            ));
+        }
+        if translation.audit_retention_days < 1 || translation.audit_retention_days > 3650 {
+            translation.audit_retention_days = current.translation.audit_retention_days;
+        }
+        set_raw(db, KEY_TRANSLATION, &json!(translation)).await?;
+    }
+
+    if let Some(mut ao3) = update.ao3 {
+        if !ao3.base_url.starts_with("https://") && !ao3.base_url.starts_with("http://") {
+            return Err(AppError::validation("ao3.base_url must be http(s)"));
+        }
+        ao3.rate_limit_rpm = ao3.rate_limit_rpm.clamp(1, 120);
+        set_raw(db, KEY_AO3, &json!(ao3)).await?;
+    }
+
+    if let Some(retention) = update.backup_retention {
+        if !(1..=365).contains(&retention) {
+            return Err(AppError::validation("backup_retention must be 1–365 days"));
+        }
+        set_raw(db, KEY_BACKUP_RETENTION, &json!(retention)).await?;
+    }
+
+    load_settings(db, config).await
+}
+
+/// Validate `#RRGGBB`.
+#[must_use]
+pub fn is_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_color_validation() {
+        assert!(is_hex_color("#6750a4"));
+        assert!(is_hex_color("#FFFFFF"));
+        assert!(!is_hex_color("6750a4"));
+        assert!(!is_hex_color("#6750a"));
+        assert!(!is_hex_color("#6750ag"));
+    }
+}

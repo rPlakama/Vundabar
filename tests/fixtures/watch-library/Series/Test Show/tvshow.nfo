@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<tvshow>
+  <title>Test Show</title>
+  <year>2021</year>
+  <plot>A tiny deterministic series used to exercise Vundabar's Watch pipeline: seasons, episodes, multi-stream MKV probing, chapters, attachments and subtitles.</plot>
+  <genre>Drama</genre>
+  <studio>Fixture Studio</studio>
+  <tag>fixture</tag>
+</tvshow>

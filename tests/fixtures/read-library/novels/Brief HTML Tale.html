@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief HTML Tale</title>
+</head>
+<body>
+<h1>Brief HTML Tale</h1>
+<p>The morning fog lifted slowly from the harbor, revealing a row of bright sails and a sky the color of wet slate.</p>
+<p onclick="alert('inline handler')">This paragraph deliberately carries an inline event handler that the sanitizer must strip.</p>
+<p>The link below points at a javascript: URL; the sanitizer must neutralize it. <a href="javascript:alert('link')">Unsafe link</a>.</p>
+<script>alert(1)</script>
+</body>
+</html>

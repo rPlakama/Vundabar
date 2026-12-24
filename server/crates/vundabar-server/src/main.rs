@@ -28,6 +28,9 @@ async fn run() -> anyhow::Result<()> {
     trace.mark("config_loaded");
 
     let state = build_state(config, &trace).await?;
+    // Periodic scheduled-task runner (library scans, trickplay, cache
+    // cleanup). Tests build `AppState` directly and never start the scheduler.
+    vundabar_server::admin::tasks::spawn_scheduler(Arc::clone(&state));
     let app = build_app(Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await

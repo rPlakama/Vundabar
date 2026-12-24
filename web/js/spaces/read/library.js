@@ -41,12 +41,6 @@ export { mountIndex };
 
 const TAB_IDS = ['works', 'series', 'filters', 'unread'];
 const LIBRARY_TABS = [
-  { id: 'works', label: 'Works' },
-  { id: 'series', label: 'Series' },
-  { id: 'filters', label: 'Tags & Filters' },
-  { id: 'unread', label: 'Unread' },
-];
-const LIBRARY_TABS = [
   { id: 'works', label: 'Works', icon: 'book' },
   { id: 'series', label: 'Series', icon: 'list' },
   { id: 'filters', label: 'Tags & Filters', icon: 'search' },

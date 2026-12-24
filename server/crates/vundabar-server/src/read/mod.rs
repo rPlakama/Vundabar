@@ -5,15 +5,19 @@
 pub mod access;
 pub mod annotations;
 pub mod ao3_api;
+pub mod ao3_store;
 pub mod artwork_api;
 pub mod catalog;
+pub mod catalog_queries;
 pub mod formats;
 pub mod home;
+pub mod identify_store;
 pub mod metadata_api;
 pub mod progress;
 pub mod scanner;
 pub mod series_order;
 pub mod translation_api;
+pub mod translation_jobs;
 
 use std::sync::Arc;
 

@@ -31,8 +31,12 @@ fn etag_for(bytes: &[u8]) -> String {
 }
 
 fn cache_control(rel: &str) -> &'static str {
+    // The SPA document is always revalidated and never stored: `no-store` also
+    // keeps the page out of the browser's back/forward cache, so frozen pages
+    // can never hold a live SSE `/api/v1/events` connection open alongside a
+    // newer navigation (Chromium caps connections per origin).
     if rel == "index.html" {
-        "no-cache"
+        "no-store"
     } else if rel.starts_with("wasm/") {
         "public, max-age=86400"
     } else {
@@ -146,7 +150,7 @@ mod tests {
 
     #[test]
     fn cache_and_content_type_rules() {
-        assert_eq!(cache_control("index.html"), "no-cache");
+        assert_eq!(cache_control("index.html"), "no-store");
         assert_eq!(
             cache_control("wasm/vundabar_wasm_bg.wasm"),
             "public, max-age=86400"

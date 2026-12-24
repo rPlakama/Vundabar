@@ -52,7 +52,7 @@ pub async fn security_headers_middleware(
     apply_security_headers(response.headers_mut());
     // API responses must never be cached by shared proxies; media/artwork
     // endpoints set their own validator/caching headers in `assets`/handlers.
-    let is_api = path.starts_with("/api/");
+    let is_api = path == "/api" || path.starts_with("/api/");
     let is_streaming = path.starts_with("/api/v1/watch/stream/")
         || path.contains("/artwork/")
         || path.contains("/pages/")

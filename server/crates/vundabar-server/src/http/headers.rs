@@ -60,7 +60,11 @@ pub async fn security_headers_middleware(
         || path.contains("/fonts/")
         || path.contains("/trickplay/")
         || path.contains("/resources/");
-    if is_api && !is_streaming {
+    // Every JSON API error envelope (including 401/403/404/422 from media and
+    // streaming handlers) is uncacheable, even on paths whose *success*
+    // responses legitimately carry `private, max-age` / immutable validators.
+    let is_error = response.status().is_client_error() || response.status().is_server_error();
+    if is_api && (is_error || !is_streaming) {
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

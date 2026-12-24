@@ -1,0 +1,41 @@
+# Vundabar workspace — Linux-only, Nix-first self-hosted unified media server.
+#
+# Shared crates (`vundabar-types`, `vundabar-theme`, `vundabar-wasm`) compile
+# cleanly for `wasm32-unknown-unknown` without any Linux server dependency,
+# while `vundabar-server` and server-side domain crates target Linux only.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/vundabar-types",
+    "crates/vundabar-theme",
+    "crates/vundabar-wasm",
+    "crates/vundabar-probe",
+    "crates/vundabar-metadata",
+    "crates/vundabar-ao3",
+    "crates/vundabar-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+allow_attributes_without_reason = "deny"
+unwrap_used = "deny"
+unused_result_ok = "deny"
+match_wildcard_for_single_variants = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

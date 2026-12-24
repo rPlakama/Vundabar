@@ -1,0 +1,11 @@
+# Local x86_64 optimization for cargo, rustc and cargo clippy (same compile
+# configuration as the iviKwe reference). target-cpu=native selects the build
+# host's CPU (AVX2 + AVX-512F on this workstation).
+#
+# Nix package builds stay portable because server/nix/source.nix excludes
+# `.cargo/` from the store copy, so the flags only apply to local dev builds.
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))']
+rustflags = [
+  "-C", "target-cpu=native",
+  "-C", "target-feature=+avx2,+avx512f",
+]

@@ -1,0 +1,13 @@
+[package]
+name = "vundabar-theme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared Material 3 HCT palette engine for Vundabar (WASM-safe, no server deps)"
+
+[lints]
+workspace = true
+
+[dependencies]
+vundabar-types = { path = "../vundabar-types" }
+material-colors = { version = "0.5", features = ["quantize"] }

@@ -1,0 +1,29 @@
+[package]
+name = "vundabar-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "wasm-bindgen client compute core for Vundabar (virtual grid, theme helpers, reader geometry)"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vundabar-theme = { path = "../vundabar-theme" }
+vundabar-types = { path = "../vundabar-types" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.127"
+js-sys = "=0.3.104"
+web-sys = { version = "=0.3.104", features = [
+    "CanvasRenderingContext2d",
+    "HtmlCanvasElement",
+    "MediaQueryList",
+    "Performance",
+    "TextMetrics",
+    "Window",
+] }
+getrandom = { version = "0.4", features = ["wasm_js"] }

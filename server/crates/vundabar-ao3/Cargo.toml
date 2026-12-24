@@ -1,0 +1,29 @@
+[package]
+name = "vundabar-ao3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Passive rate-governed AO3 client/parser, encrypted session store and NMT/LLM translation pipeline"
+
+[lints]
+workspace = true
+
+[dependencies]
+vundabar-types = { path = "../vundabar-types" }
+vundabar-metadata = { path = "../vundabar-metadata" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+scraper = "0.29"
+ammonia = "4"
+sha2 = "0.10"
+base64 = "0.22"
+openssl = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tracing = "0.1"
+parking_lot = "0.12"
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }

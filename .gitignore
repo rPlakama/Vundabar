@@ -1,0 +1,16 @@
+Luthesca/
+Musika/
+jellyfin/
+ivikwe/
+
+/server/target/
+/mobile/.gradle/
+/mobile/build/
+/mobile/app/build/
+/mobile/local.properties
+result
+result-*
+.nix-cache/
+.nix-state/
+server/crates/vundabar-wasm/pkg/
+/tests/fixtures/.generated/

@@ -365,10 +365,10 @@ impl SafeHttpClient {
             let http_method = reqwest::Method::from_bytes(current_method.as_bytes())
                 .map_err(|e| HttpError::Request(e.to_string()))?;
             let mut request = client.request(http_method, target.url.clone());
+            // Forward every explicit header (including `content-type` added by
+            // `post_json`/`request` for a body). Never drop it: providers such
+            // as AniList GraphQL and AO3 POSTs reject bodies without it.
             for (k, v) in headers {
-                if k.eq_ignore_ascii_case("content-type") && current_body.is_some() {
-                    continue;
-                }
                 request = request.header(k.as_str(), v.as_str());
             }
             if let Some(bytes) = current_body.take() {

@@ -256,6 +256,72 @@ async fn allowlisted_redirect_is_followed_and_body_returned() {
 }
 
 #[tokio::test]
+async fn post_json_sends_content_type_header() {
+    // One-shot server that captures the raw request head and returns JSON.
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(_) => return,
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(_) => return,
+    };
+    let handle = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return String::new();
+        };
+        let mut buf = [0u8; 8192];
+        let mut received = String::new();
+        for _ in 0..8 {
+            let Ok(n) = stream.read(&mut buf).await else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            received.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if received.contains("\r\n\r\n") {
+                break;
+            }
+        }
+        let body = b"{\"ok\":true}";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.write_all(body).await;
+        let _ = stream.shutdown().await;
+        received
+    });
+    let policy = HttpPolicy::operator(
+        "Vundabar/test",
+        vec![format!("127.0.0.1:{port}")],
+        4096,
+    );
+    let client = SafeHttpClient::new(policy);
+    let result = client
+        .post_json(
+            &format!("http://127.0.0.1:{port}/graphql"),
+            &[("accept", "application/json")],
+            &serde_json::json!({"query": "{ Viewer { id } }"}),
+        )
+        .await;
+    assert!(result.is_ok(), "post_json failed: {:?}", result.err());
+    if let Ok(resp) = result {
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"{\"ok\":true}");
+    }
+    let received = handle.await.unwrap_or_default().to_ascii_lowercase();
+    assert!(
+        received.contains("content-type: application/json"),
+        "POST must send Content-Type: application/json; received head: {received}"
+    );
+    assert!(received.contains("accept: application/json"));
+    assert!(received.contains("\"query\""));
+}
+
+#[tokio::test]
 async fn redirect_loop_hits_hop_limit() {
     let Some(listener) = TcpListener::bind("127.0.0.1:0").await.ok() else {
         return;

@@ -618,6 +618,7 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
     if matches!(plan.video, VideoMode::Hw(HwKind::Vaapi)) {
         args.extend(["-vaapi_device", "/dev/dri/renderD128"].map(str::to_owned));
     }
+    args.extend(["-fflags", "+genpts"].map(str::to_owned));
     if plan.start_ms > 0 {
         args.extend([
             "-ss".to_owned(),
@@ -725,12 +726,30 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
             }
         }
     }
+    if matches!(plan.video, VideoMode::Hw(_)) {
+        args.extend(["-g", "48"].map(str::to_owned));
+    }
+    if !matches!(plan.video, VideoMode::Copy) {
+        args.extend(["-force_key_frames", "expr:gte(t,n_forced*2)"].map(str::to_owned));
+    }
 
     match plan.audio_ordinal {
         Some(_) => match plan.audio {
             AudioMode::Copy => args.extend(["-c:a", "copy"].map(str::to_owned)),
             AudioMode::Aac => {
-                args.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"].map(str::to_owned));
+                args.extend(
+                    [
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ac",
+                        "2",
+                        "-af",
+                        "aresample=async=1:min_hard_comp=0.100000",
+                    ]
+                    .map(str::to_owned),
+                );
             }
         },
         None => args.push("-an".to_owned()),

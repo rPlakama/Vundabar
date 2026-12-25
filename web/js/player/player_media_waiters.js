@@ -5,7 +5,7 @@
 // so `playback_engine.js` stays compact and focused on the seek/buffering state
 // machine. Codec probing lives in `player_capabilities.js`.
 
-import { MseLoader, abortError } from './hls_mse.js';
+import { MseLoader, abortError, isAbortName } from './hls_mse.js';
 import { playbackError } from './player_recovery.js';
 
 export const CANPLAY_FALLBACK_MS = 3500;
@@ -96,6 +96,7 @@ export function waitForCanPlay(video, registry, isStale, timeoutMs = CANPLAY_FAL
       clearTimeout(timer);
       video.removeEventListener('canplay', done);
       video.removeEventListener('canplaythrough', done);
+      video.removeEventListener('playing', done);
       video.removeEventListener('loadeddata', onLoadedData);
       video.removeEventListener('error', onError);
       registry.delete(cancel);
@@ -123,6 +124,7 @@ export function waitForCanPlay(video, registry, isStale, timeoutMs = CANPLAY_FAL
     };
     video.addEventListener('canplay', done);
     video.addEventListener('canplaythrough', done);
+    video.addEventListener('playing', done);
     video.addEventListener('loadeddata', onLoadedData);
     video.addEventListener('error', onError);
     registry.add(cancel);
@@ -205,9 +207,9 @@ export async function startMseSource(engine, token, epoch) {
     segmentFormat: hls.segment_format || 'fmp4',
     baseMs: engine.baseMs,
     getPositionMs: () => engine.getPositionMs(),
-    isPlaying: () => engine.state === 'playing',
+    isPlaying: () => engine.state === 'playing' || engine.state === 'buffering',
     onBuffer: () => {
-      if (!engine._isStale(token)) engine._emit('buffer', engine._bufferPayload());
+      if (!engine._isStale(token)) engine._onMseBuffer();
     },
     onError: (error) => {
       if (!engine._isStale(token)) engine._fail(error);
@@ -215,7 +217,7 @@ export async function startMseSource(engine, token, epoch) {
   });
   engine._mseLoader = loader;
   try {
-    // Resolves only after init.mp4 + seg_00000.m4s are appended into SourceBuffer.
+    // Resolves only after init.mp4 + startup buffer runway (or ENDLIST) are appended.
     await loader.start();
   } catch (error) {
     try {
@@ -231,9 +233,9 @@ export async function startMseSource(engine, token, epoch) {
   engine._mediaStartSec = loader.getInitialOffsetSec();
 
   // Align video.currentTime with the actual first buffered frame so non-zero
-  // fMP4 tfdt offsets never leave the decoder stalled at 0.
+  // fMP4 tfdt / B-frame offsets (even 42ms) never leave the decoder stalled at 0.
   const cur = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
-  if (engine._mediaStartSec > 0 && cur < engine._mediaStartSec - 0.05) {
+  if (engine._mediaStartSec > 0.001 && cur < engine._mediaStartSec - 0.001) {
     const seeked = waitForMediaEvent(
       engine.video,
       'seeked',
@@ -252,4 +254,51 @@ export async function startMseSource(engine, token, epoch) {
   }
 
   await waitForCanPlay(engine.video, engine._seekWaiters, () => engine._isSeekStale(epoch));
+}
+
+export async function seekWithinCurrentSource(engine, targetMs, mediaSec, epoch) {
+  engine._seeking = true;
+  engine._pauseInternal();
+  if (engine.playIntent) engine._setState('buffering');
+
+  try {
+    const targetSec = Math.max(0, mediaSec);
+    const curSec = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
+    if (Math.abs(curSec - targetSec) > 0.05) {
+      const seeked = waitForMediaEvent(
+        engine.video,
+        'seeked',
+        engine._seekWaiters,
+        () => engine._isSeekStale(epoch),
+        { timeoutMs: SEEKED_TIMEOUT_MS, errorFactory: () => mediaErrorFromVideo(engine.video) },
+      );
+      try {
+        engine.video.currentTime = targetSec;
+      } catch {
+        cancelWaiters(engine._seekWaiters);
+        throw abortError();
+      }
+      if (engine.video.seeking) await seeked;
+      else cancelWaiters(engine._seekWaiters);
+    }
+    if (engine._isSeekStale(epoch)) return;
+
+    const duration = engine.getDurationMs();
+    const nearEnd = duration > 0 && targetMs >= duration - 350;
+    if (!nearEnd) await waitForCanPlay(engine.video, engine._seekWaiters, () => engine._isSeekStale(epoch));
+    if (engine._isSeekStale(epoch)) return;
+
+    engine._seeking = false;
+    engine._pendingTargetMs = null;
+    engine._emit('time', engine._timePayload());
+    engine._progress.schedule();
+
+    if (engine.playIntent) await engine._tryPlay();
+    else engine._setState('paused');
+  } catch (error) {
+    if (engine._isSeekStale(epoch) || isAbortName(error)) return;
+    engine._seeking = false;
+    engine._pendingTargetMs = null;
+    engine._fail(error);
+  }
 }

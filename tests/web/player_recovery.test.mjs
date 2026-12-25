@@ -78,6 +78,21 @@ test('media failures escalate once from copy tiers to transcode and from hardwar
   assert.equal(decideRecovery(typed('media'), { tier: 'hw_transcode', attempts: hwAttempts }).action, RECOVERY_ACTIONS.SOFTWARE);
   assert.equal(decideRecovery(typed('transcode'), { tier: 'hw_transcode', attempts: hwAttempts }).action, RECOVERY_ACTIONS.SOFTWARE);
   assert.equal(decideRecovery(typed('transcode'), { tier: 'sw_transcode', attempts: hwAttempts }).action, RECOVERY_ACTIONS.FAIL);
+
+  // Media decode errors right after returning from a background tab reconnect cleanly first.
+  const bgAttempts = createRecoveryAttempts();
+  const bgDecision = decideRecovery(typed('media'), {
+    tier: 'sw_transcode',
+    attempts: bgAttempts,
+    afterBackgroundReturn: true,
+  });
+  assert.equal(bgDecision.action, RECOVERY_ACTIONS.RENEW);
+  assert.equal(bgDecision.reason, 'reconnect');
+  bgAttempts.reconnects = 1;
+  assert.equal(
+    decideRecovery(typed('media'), { tier: 'sw_transcode', attempts: bgAttempts, afterBackgroundReturn: true }).action,
+    RECOVERY_ACTIONS.FAIL,
+  );
 });
 
 test('auth, HTTP and capacity failures never auto-retry', () => {

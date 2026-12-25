@@ -96,6 +96,9 @@ export function decideRecovery(error, context = {}) {
     return { ...base, action: RECOVERY_ACTIONS.FAIL };
   }
   if (kind === 'media' || kind === 'unsupported') {
+    if (kind === 'media' && context.afterBackgroundReturn && count('reconnects') < 1) {
+      return { ...base, action: RECOVERY_ACTIONS.RENEW, delayMs: 150, reason: 'reconnect' };
+    }
     if (tier === 'hw_transcode' && count('softwareFallbacks') < 1) {
       return { ...base, action: RECOVERY_ACTIONS.SOFTWARE, reason: 'hardware-decode-failed' };
     }

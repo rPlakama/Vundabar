@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createRecoveryAttempts } from '../../web/js/player/player_recovery.js';
-import { handlePlaybackFailure } from '../../web/js/player/player_recovery_runner.js';
+import {
+  handlePlaybackFailure,
+  needsSourceReconnect,
+} from '../../web/js/player/player_recovery_runner.js';
 
 function fail(message, extra = {}) {
   return Object.assign(new Error(message), extra);
@@ -103,4 +106,30 @@ test('aborts are ignored without touching state or tearing down', () => {
   handlePlaybackFailure(engine, abort);
   assert.equal(engine.tornDown, false);
   assert.equal(engine.state, 'paused');
+});
+
+test('paused expired session defers renewal until play() instead of erroring', () => {
+  const engine = fakeEngine({ playIntent: false, state: 'paused' });
+  handlePlaybackFailure(engine, fail('expired', { kind: 'session', status: 404 }));
+  assert.equal(engine.state, 'paused');
+  assert.equal(engine.errors.length, 0);
+  assert.equal(engine._needsReconnectOnPlay, true);
+  assert.equal(engine._sessionExpired, true);
+  assert.equal(needsSourceReconnect(engine), true);
+});
+
+test('needsSourceReconnect detects closed MediaSource, empty buffer, and video errors', () => {
+  const healthy = {
+    info: { tier: 'remux' },
+    mode: 'hls-mse',
+    _needsReconnectOnPlay: false,
+    _sessionExpired: false,
+    _mseLoader: { isClosed: () => false },
+    video: { error: null, readyState: 4, currentTime: 12, buffered: { length: 1 } },
+    _isBufferedMediaSec: () => true,
+  };
+  assert.equal(needsSourceReconnect(healthy), false);
+  assert.equal(needsSourceReconnect({ ...healthy, _mseLoader: { isClosed: () => true } }), true);
+  assert.equal(needsSourceReconnect({ ...healthy, video: { ...healthy.video, buffered: { length: 0 } } }), true);
+  assert.equal(needsSourceReconnect({ ...healthy, video: { ...healthy.video, error: { code: 3 } } }), true);
 });

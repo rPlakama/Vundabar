@@ -7,6 +7,8 @@ import {
   HLS_AHEAD_MS,
   HLS_AHEAD_MIN_MS,
   HLS_BUFFER_BUDGET_BYTES,
+  HLS_REBUFFER_RESUME_SEC,
+  HLS_START_BUFFER_SEC,
   bufferTargetMs,
   parseHlsPlaylist,
   resolveUrl,
@@ -48,4 +50,5 @@ test('buffer target respects both time and byte budgets', () => {
   assert.equal(bufferTargetMs(HLS_BUFFER_BUDGET_BYTES / 12), 12_000);
   assert.equal(bufferTargetMs(HLS_BUFFER_BUDGET_BYTES), HLS_AHEAD_MIN_MS);
   assert.ok(HLS_AHEAD_MIN_MS < HLS_AHEAD_MS);
+  assert.ok(HLS_START_BUFFER_SEC >= 3 && HLS_REBUFFER_RESUME_SEC >= 2);
 });

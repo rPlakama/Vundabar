@@ -22,9 +22,10 @@ function sessionIdFrom(info) {
 }
 
 export class PlaybackSession {
-  /** @param {{ itemId: number }} options */
-  constructor({ itemId } = {}) {
+  /** @param {{ itemId: number, onExpired?: (id: string) => void }} options */
+  constructor({ itemId, onExpired } = {}) {
     this.itemId = Number(itemId);
+    this.onExpired = typeof onExpired === 'function' ? onExpired : null;
     this._id = null;
     this._timer = 0;
     this._destroyed = false;
@@ -119,9 +120,16 @@ export class PlaybackSession {
   _beat() {
     if (!this._id || this._destroyed || !this._visible()) return;
     const id = this._id;
-    heartbeatSession(id).catch(() => {
-      // The next stream request is authoritative: a 404/expired state is
-      // classified by PlaybackEngine and renews the session at the position.
+    heartbeatSession(id).catch((error) => {
+      if (this._destroyed || id !== this._id) return;
+      const status = Number(error && error.status) || 0;
+      if (status === 404 && this.onExpired) {
+        try {
+          this.onExpired(id);
+        } catch {
+          /* ignore */
+        }
+      }
     });
   }
 }

@@ -101,6 +101,14 @@ pub fn is_client_video_codec_supported(
         "av1" | "av01" => "av1",
         _ => return false,
     };
+    let is_h264_non_8bit_420 = norm == "h264"
+        && profile.is_some_and(|p| {
+            let lower = p.to_ascii_lowercase();
+            lower.contains("10") || lower.contains("4:2:2") || lower.contains("4:4:4")
+        });
+    if is_h264_non_8bit_420 {
+        return false;
+    }
     let is_hevc_10bit = norm == "hevc"
         && profile.is_some_and(|p| {
             let lower = p.to_ascii_lowercase();
@@ -412,6 +420,26 @@ mod tests {
             Some("hvc1.2.4.L120.B0")
         );
         assert_eq!(video_codec_string("mpeg4", Some("Simple"), Some(30)), None);
+    }
+
+    #[test]
+    fn h264_high_10_requires_transcode() {
+        let supported = vec!["h264".to_owned(), "hevc".to_owned()];
+        assert!(is_client_video_codec_supported(
+            "h264",
+            Some("High"),
+            Some(&supported)
+        ));
+        assert!(!is_client_video_codec_supported(
+            "h264",
+            Some("High 10"),
+            Some(&supported)
+        ));
+        assert!(!is_client_video_codec_supported(
+            "h264",
+            Some("High 4:4:4 Predictive"),
+            Some(&supported)
+        ));
     }
 
     #[test]

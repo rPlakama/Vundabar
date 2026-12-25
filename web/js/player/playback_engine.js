@@ -25,9 +25,13 @@ import { abortError, isAbortName } from './hls_mse.js';
 import { PlaybackSession } from './player_session.js';
 import { probePlaybackCapabilities } from './player_capabilities.js';
 import { createRecoveryAttempts } from './player_recovery.js';
-import { handlePlaybackFailure } from './player_recovery_runner.js';
+import {
+  bindPlayerVisibility,
+  handlePlaybackFailure,
+  needsSourceReconnect,
+} from './player_recovery_runner.js';
 import { negotiateSource } from './player_negotiation.js';
-import { bindVideoEvents } from './player_video_events.js';
+import { bindVideoEvents, handleMediaWaiting, maybeResumeFromRebuffer } from './player_video_events.js';
 import {
   clamp,
   isBufferedMediaSec,
@@ -37,11 +41,9 @@ import {
   readBufferedStart,
 } from './player_media_clock.js';
 import {
-  SEEKED_TIMEOUT_MS,
   cancelWaiters,
   mediaErrorFromVideo,
-  waitForCanPlay,
-  waitForMediaEvent,
+  seekWithinCurrentSource,
 } from './player_media_waiters.js';
 
 export class PlaybackEngine {
@@ -73,6 +75,13 @@ export class PlaybackEngine {
     this._mediaStartSec = 0;
     this._loading = false;
     this._seeking = false;
+    this._rebuffering = false;
+    this._lastObservedMediaSec = -1;
+    this._hiddenAtMs = 0;
+    this._returnedFromHiddenAt = 0;
+    this._deferredRecovery = null;
+    this._needsReconnectOnPlay = false;
+    this._sessionExpired = false;
     this._pendingTargetMs = null;
     this._seekDebounceTimer = 0;
     this._waiters = new Set();
@@ -86,7 +95,13 @@ export class PlaybackEngine {
     this._recoveryAttempts = createRecoveryAttempts();
     this._recoveryTimer = 0;
     this._positionTouched = false;
-    this._session = new PlaybackSession({ itemId: this.itemId });
+    this._session = new PlaybackSession({
+      itemId: this.itemId,
+      onExpired: () => {
+        this._sessionExpired = true;
+        this._needsReconnectOnPlay = true;
+      },
+    });
     this._tracks = new TrackController(video, {
       onError: (index, message) => this._handleSubtitleTrackError(index, message),
     });
@@ -102,6 +117,7 @@ export class PlaybackEngine {
       hasPositioned: () => this._positionTouched,
     });
     this._unbindVideo = bindVideoEvents(this, video);
+    this._unbindVisibility = bindPlayerVisibility(this);
   }
 
   // --- Public API -----------------------------------------------------------
@@ -165,12 +181,29 @@ export class PlaybackEngine {
       this._emit('state', { state: this.state, playIntent: this.playIntent });
       return;
     }
+    if (needsSourceReconnect(this)) {
+      const resumeAt = Math.max(0, Math.round(Number(this._lastPositionMs) || this.getPositionMs()));
+      await this._negotiate({
+        startPositionMs: resumeAt,
+        audioIndex: this.selectedAudio,
+        subtitleIndex: this._subtitleRequestValue(),
+        play: true,
+        reason: this._sessionExpired ? 'session-expired' : 'reconnect',
+      });
+      return;
+    }
+    if (this._rebuffering) {
+      this._setState('buffering');
+      this._maybeResumeFromRebuffer();
+      return;
+    }
     if (this.video.readyState < 3) this._setState('buffering');
     await this._tryPlay();
   }
 
   pause() {
     this.playIntent = false;
+    this._rebuffering = false;
     if (this.state === 'error') return;
     try {
       this.video.pause();
@@ -255,6 +288,8 @@ export class PlaybackEngine {
     target = clamp(Math.round(target), 0, duration > 0 ? duration : Math.max(0, Math.round(target)));
 
     this._clearSeekDebounce();
+    this._rebuffering = false;
+    this._lastObservedMediaSec = -1;
     this.completed = false;
     this._positionTouched = true;
     if (this.state === 'ended') {
@@ -478,56 +513,14 @@ export class PlaybackEngine {
     this._teardownSource();
     this._tracks.destroy();
     this._unbindVideo();
+    if (typeof this._unbindVisibility === 'function') this._unbindVisibility();
     this._emit('destroyed', {});
   }
 
   // --- Deterministic in-buffer seek -----------------------------------------
 
   async _seekWithinCurrentSource(targetMs, mediaSec, epoch) {
-    this._seeking = true;
-    this._pauseInternal();
-    if (this.playIntent) this._setState('buffering');
-
-    try {
-      const targetSec = Math.max(0, mediaSec);
-      const curSec = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
-      if (Math.abs(curSec - targetSec) > 0.05) {
-        const seeked = waitForMediaEvent(
-          this.video,
-          'seeked',
-          this._seekWaiters,
-          () => this._isSeekStale(epoch),
-          { timeoutMs: SEEKED_TIMEOUT_MS, errorFactory: () => mediaErrorFromVideo(this.video) },
-        );
-        try {
-          this.video.currentTime = targetSec;
-        } catch {
-          cancelWaiters(this._seekWaiters);
-          throw abortError();
-        }
-        if (this.video.seeking) await seeked;
-        else cancelWaiters(this._seekWaiters);
-      }
-      if (this._isSeekStale(epoch)) return;
-
-      const duration = this.getDurationMs();
-      const nearEnd = duration > 0 && targetMs >= duration - 350;
-      if (!nearEnd) await waitForCanPlay(this.video, this._seekWaiters, () => this._isSeekStale(epoch));
-      if (this._isSeekStale(epoch)) return;
-
-      this._seeking = false;
-      this._pendingTargetMs = null;
-      this._emit('time', this._timePayload());
-      this._progress.schedule();
-
-      if (this.playIntent) await this._tryPlay();
-      else this._setState('paused');
-    } catch (error) {
-      if (this._isSeekStale(epoch) || isAbortName(error)) return;
-      this._seeking = false;
-      this._pendingTargetMs = null;
-      this._fail(error);
-    }
+    await seekWithinCurrentSource(this, targetMs, mediaSec, epoch);
   }
 
   // --- Negotiation & sources -------------------------------------------------
@@ -548,6 +541,13 @@ export class PlaybackEngine {
     this.playIntent = false;
     this._seeking = false;
     this._loading = false;
+    this._rebuffering = false;
+    this._lastObservedMediaSec = -1;
+    this._hiddenAtMs = 0;
+    this._returnedFromHiddenAt = 0;
+    this._deferredRecovery = null;
+    this._needsReconnectOnPlay = false;
+    this._sessionExpired = false;
     this._pendingTargetMs = null;
     this._clearRecoveryTimer();
     this._setState('ended');
@@ -570,6 +570,9 @@ export class PlaybackEngine {
       }
       if (this.video.readyState >= 3 && !this.video.paused) this._setState('playing');
       else if (!this.video.paused) this._setState('buffering');
+      if (typeof this._isSeekingOrLoading === 'function' && !this._isSeekingOrLoading() && typeof this._emit === 'function') {
+        this._emit('time', this._timePayload());
+      }
     } catch (error) {
       if (isAbortName(error)) {
         // Pause during the brief window where startup has completed but the
@@ -613,6 +616,11 @@ export class PlaybackEngine {
     this._mseLoader = null;
     this._mseUsesBlob = false;
     this._mediaStartSec = 0;
+    this._rebuffering = false;
+    this._lastObservedMediaSec = -1;
+    this._deferredRecovery = null;
+    this._needsReconnectOnPlay = false;
+    this._sessionExpired = false;
     this._pauseInternal();
     this._suppressVideoError = true;
     try {
@@ -658,10 +666,23 @@ export class PlaybackEngine {
     handlePlaybackFailure(this, error);
   }
 
+  _onMseBuffer() {
+    this._emit('buffer', this._bufferPayload());
+    this._maybeResumeFromRebuffer();
+  }
+
+  _onMediaWaiting(isStalled) {
+    handleMediaWaiting(this, isStalled);
+  }
+
+  _maybeResumeFromRebuffer() {
+    maybeResumeFromRebuffer(this);
+  }
+
   // --- Helpers --------------------------------------------------------------
 
   _isSeekingOrLoading() {
-    return this._loading || this._seeking || this._seekDebounceTimer !== 0 || this.state === 'loading';
+    return this._loading || this._seeking || this._seekDebounceTimer !== 0;
   }
 
   _isStale(token) {

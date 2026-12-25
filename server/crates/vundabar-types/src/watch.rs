@@ -310,6 +310,15 @@ pub struct PlaybackInfoRequest {
     pub start_position_ms: Option<i64>,
     #[serde(default)]
     pub max_height: Option<i32>,
+    /// Client-probed video codecs (e.g. `["h264", "vp9", "av1", "hevc", "hevc_main10"]`).
+    #[serde(default)]
+    pub supported_video_codecs: Option<Vec<String>>,
+    /// Client-probed audio codecs (e.g. `["aac", "opus", "mp3"]`).
+    #[serde(default)]
+    pub supported_audio_codecs: Option<Vec<String>>,
+    /// Force server-side H.264 + AAC HLS transcoding (e.g. after client decode fallback).
+    #[serde(default)]
+    pub force_transcode: Option<bool>,
 }
 
 /// Subtitle track descriptor returned to the player.

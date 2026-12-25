@@ -226,7 +226,7 @@ export async function mount(container, ctx = {}) {
     const accentPicker = el('input', {
       class: 'admin-color', type: 'color', id: 'settings-accent-picker', 'aria-label': 'Pick accent color',
     });
-    const accentRow = el('div', { class: 'admin-accent-row' }, accent, accentPicker);
+    const accentRow = el('div', { class: 'admin-accent-row' }, accentPicker, accent);
     const budget = el('input', {
       class: 'admin-input admin-input--num', type: 'number', id: 'settings-search-budget',
       name: 'search_index_budget_mib', min: '8', max: '1024', step: '1', inputmode: 'numeric', required: true,

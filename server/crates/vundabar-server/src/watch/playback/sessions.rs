@@ -599,6 +599,9 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
     let dir = session.dir.to_string_lossy().into_owned();
     let mut args: Vec<String> = Vec::new();
     args.extend(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"].map(str::to_owned));
+    if matches!(plan.video, VideoMode::Hw(HwKind::Vaapi)) {
+        args.extend(["-vaapi_device", "/dev/dri/renderD128"].map(str::to_owned));
+    }
     if plan.start_ms > 0 {
         args.extend([
             "-ss".to_owned(),
@@ -607,7 +610,7 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
     }
     args.push("-i".to_owned());
     args.push(plan.source_path.to_string_lossy().into_owned());
-    args.extend(["-map", "0:v:0"].map(str::to_owned));
+    args.extend(["-map", "0:V:0"].map(str::to_owned));
     if let Some(ordinal) = plan.audio_ordinal {
         args.push("-map".to_owned());
         args.push(format!("0:a:{ordinal}"));
@@ -639,7 +642,6 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
             let scale = plan.scale_height.map(|height| format!("scale=-2:{height}"));
             match kind {
                 HwKind::Vaapi => {
-                    args.extend(["-vaapi_device", "/dev/dri/renderD128"].map(str::to_owned));
                     let filter = match scale {
                         Some(scale) => format!("{scale},format=nv12,hwupload"),
                         None => "format=nv12,hwupload".to_owned(),
@@ -661,6 +663,8 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
                         [
                             "-c:v",
                             "h264_qsv",
+                            "-pix_fmt",
+                            "nv12",
                             "-preset",
                             "veryfast",
                             "-global_quality",
@@ -677,6 +681,8 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
                         [
                             "-c:v",
                             "h264_nvenc",
+                            "-pix_fmt",
+                            "yuv420p",
                             "-preset",
                             "p4",
                             "-cq",
@@ -715,6 +721,8 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
             "0",
             "-hls_segment_type",
             "fmp4",
+            "-hls_flags",
+            "independent_segments+temp_file",
             "-hls_fmp4_init_filename",
             "init.mp4",
         ]

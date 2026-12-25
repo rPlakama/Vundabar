@@ -108,13 +108,19 @@ pub async fn plan_playback(
         .collect();
 
     let max_height = req.max_height.filter(|height| *height > 0);
+    let force_transcode = req.force_transcode.unwrap_or(false);
     let audio_codec = selected_audio.map(|stream| stream.codec.as_str());
     let audio_browser_ok = audio_codec.is_none_or(codec::is_browser_audio_codec);
     let audio_fmp4_copy_ok = audio_codec.is_none_or(codec::is_fmp4_audio_copy_codec);
-    let video_copy_ok = codec::is_browser_video_codec(&video.codec);
+    let video_copy_ok = !force_transcode
+        && codec::is_client_video_codec_supported(
+            &video.codec,
+            video.profile.as_deref(),
+            req.supported_video_codecs.as_deref(),
+        );
     let needs_downscale =
         max_height.is_some_and(|limit| video.height.is_some_and(|height| height > limit));
-    let needs_video_transcode = !video_copy_ok || needs_downscale;
+    let needs_video_transcode = force_transcode || !video_copy_ok || needs_downscale;
     let default_audio_pos = audio_rows
         .iter()
         .position(|stream| stream.is_default)

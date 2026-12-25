@@ -26,6 +26,17 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+function probeSupportedVideoCodecs(video) {
+  const mse = typeof window !== 'undefined' ? window.MediaSource || window.ManagedMediaSource : null;
+  const check = (mime) => Boolean((mse && typeof mse.isTypeSupported === 'function' && mse.isTypeSupported(mime)) || (video && typeof video.canPlayType === 'function' && video.canPlayType(mime) === 'probably'));
+  const out = ['h264'];
+  if (check('video/mp4; codecs="hvc1.1.6.L93.B0"')) out.push('hevc');
+  if (check('video/mp4; codecs="hvc1.2.4.L150.B0"')) out.push('hevc_main10');
+  if (check('video/mp4; codecs="vp09.00.10.08"')) out.push('vp9');
+  if (check('video/mp4; codecs="av01.0.04M.08"')) out.push('av1');
+  return out;
+}
+
 export class PlaybackEngine {
   /**
    * @param {{ itemId: number|string, video: HTMLVideoElement, onEvent?: (type: string, payload: any) => void }} options
@@ -54,6 +65,8 @@ export class PlaybackEngine {
     this._waiters = new Set();
     this._mseLoader = null;
     this._mseUsesBlob = false;
+    this._forcedTranscode = false;
+    this._supportedVideoCodecs = probeSupportedVideoCodecs(video);
     this._tracks = new TrackController(video);
     this._internalPause = false;
     this._suppressVideoError = false;
@@ -78,7 +91,11 @@ export class PlaybackEngine {
     this._setState('loading');
     this._emit('loading', { reason: 'init' });
     try {
-      const request = { start_position_ms: this._lastPositionMs };
+      const request = {
+        start_position_ms: this._lastPositionMs,
+        supported_video_codecs: this._supportedVideoCodecs,
+      };
+      if (this._forcedTranscode) request.force_transcode = true;
       const info = await getPlaybackInfoFor(this.itemId, request);
       if (this.destroyed) return;
       await this._applyInfo(info, { startPositionMs: this._lastPositionMs, play: !!play });
@@ -405,7 +422,11 @@ export class PlaybackEngine {
     this._setState('loading');
     this._emit('tracks', this._tracksPayload({ switching: true }));
     try {
-      const request = { start_position_ms: Math.max(0, Math.round(Number(startPositionMs) || 0)) };
+      const request = {
+        start_position_ms: Math.max(0, Math.round(Number(startPositionMs) || 0)),
+        supported_video_codecs: this._supportedVideoCodecs,
+      };
+      if (this._forcedTranscode) request.force_transcode = true;
       if (audioIndex !== undefined && audioIndex !== null) request.audio_stream_index = Number(audioIndex);
       if (subtitleIndex !== undefined && subtitleIndex !== null) request.subtitle_stream_index = Number(subtitleIndex);
       const info = await getPlaybackInfoFor(this.itemId, request);
@@ -664,16 +685,6 @@ export class PlaybackEngine {
 
   _mediaError() {
     const mediaError = this.video.error;
-    // MSE fallback relies on a blob: URL unless MediaSourceHandle is available;
-    // a strict `media-src 'self'` CSP rejects that URL and the element reports
-    // code 4. Surface the real cause instead of a generic codec message.
-    if (this.mode === 'hls-mse' && ((this._mseLoader && this._mseLoader.usesBlob) || this._mseUsesBlob)) {
-      const blocked = new Error(
-        'This browser cannot play HLS streams inline: the page Content-Security-Policy blocks blob: media. Use a browser with native HLS playback, or allow blob: in media-src.',
-      );
-      blocked.name = 'MediaError';
-      return blocked;
-    }
     const messages = {
       1: 'Playback was aborted.',
       2: 'A network error interrupted playback.',
@@ -688,6 +699,23 @@ export class PlaybackEngine {
 
   _fail(error) {
     if (this.destroyed) return;
+    const tier = this.info && this.info.tier;
+    const canFallback =
+      !this._forcedTranscode &&
+      tier &&
+      tier !== 'hw_transcode' &&
+      tier !== 'sw_transcode';
+    if (canFallback) {
+      this._forcedTranscode = true;
+      void this._negotiate({
+        startPositionMs: this.getPositionMs() || this._lastPositionMs || 0,
+        audioIndex: this.selectedAudio,
+        subtitleIndex: this._subtitleRequestValue(),
+        play: this.playIntent,
+        reason: 'transcode-fallback',
+      });
+      return;
+    }
     const message = error && error.message ? String(error.message) : 'Playback failed.';
     this.playIntent = false;
     this.error = { message, status: (error && error.status) || 0 };

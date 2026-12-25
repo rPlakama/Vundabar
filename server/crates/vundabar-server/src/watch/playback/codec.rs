@@ -83,6 +83,40 @@ pub fn is_browser_video_codec(codec: &str) -> bool {
     )
 }
 
+/// Check whether the client can natively decode `(codec, profile)`.
+/// When `supported` is supplied by the browser (`MediaSource.isTypeSupported`),
+/// honor it directly (requiring `hevc_main10` for 10-bit HEVC). When omitted,
+/// fall back to `is_browser_video_codec` except 10-bit HEVC which most Linux
+/// browsers cannot decode natively.
+#[must_use]
+pub fn is_client_video_codec_supported(
+    codec: &str,
+    profile: Option<&str>,
+    supported: Option<&[String]>,
+) -> bool {
+    let norm = match codec.trim().to_ascii_lowercase().as_str() {
+        "h264" | "avc" | "avc1" => "h264",
+        "hevc" | "h265" | "hvc1" | "hev1" => "hevc",
+        "vp9" | "vp09" => "vp9",
+        "av1" | "av01" => "av1",
+        _ => return false,
+    };
+    let is_hevc_10bit = norm == "hevc"
+        && profile.is_some_and(|p| {
+            let lower = p.to_ascii_lowercase();
+            lower.contains("10") || lower.contains("rext")
+        });
+    if let Some(list) = supported {
+        let has = |needle: &str| list.iter().any(|c| c.eq_ignore_ascii_case(needle));
+        return if is_hevc_10bit {
+            has("hevc_main10")
+        } else {
+            has(norm)
+        };
+    }
+    !is_hevc_10bit && is_browser_video_codec(codec)
+}
+
 /// Audio codecs browsers decode natively; anything else is transcoded to AAC.
 #[must_use]
 pub fn is_browser_audio_codec(codec: &str) -> bool {
@@ -255,17 +289,28 @@ async fn probe_encoders() -> HashSet<String> {
 }
 
 /// Whether the hardware encoder for `kind` is listed by the local `ffmpeg`
-/// (probed lazily and cached process-wide).
+/// (and for VAAPI, `/dev/dri/renderD128` is accessible).
 pub async fn hw_encoder_available(kind: HwKind) -> bool {
+    if kind == HwKind::Vaapi && !std::path::Path::new("/dev/dri/renderD128").exists() {
+        return false;
+    }
     ENCODERS
         .get_or_init(probe_encoders)
         .await
         .contains(kind.ffmpeg_encoder())
 }
 
-/// Resolve the configured `hw_transcode` backend to a usable encoder; returns
-/// `None` for `none`/`auto`, unknown values and unavailable encoders.
+/// Resolve the configured `hw_transcode` backend to a usable encoder; supports
+/// `"auto"` (`vaapi` -> `qsv` -> `nvenc`), explicit backend names, and `"none"`.
 pub async fn resolve_hw_kind(configured: &str) -> Option<HwKind> {
+    if configured.trim().eq_ignore_ascii_case("auto") {
+        for candidate in [HwKind::Vaapi, HwKind::Qsv, HwKind::Nvenc] {
+            if hw_encoder_available(candidate).await {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
     let kind = HwKind::parse(configured)?;
     if hw_encoder_available(kind).await {
         Some(kind)

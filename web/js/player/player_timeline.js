@@ -5,7 +5,8 @@
 // Wires:
 //   - `#player-timeline` (`role="slider"`): click-to-seek, pointer drag with
 //     live time/progress/trickplay preview, keyboard (←/→ ±5 s, Shift ±30 s,
-//     PageUp/PageDown ±30 s, Home/End) and ARIA value updates.
+//     Home/End) and ARIA value updates. PageUp/PageDown bubbles to the global
+//     shortcut controller for chapter navigation.
 //   - `#player-progress`, `#player-buffer`, `#player-ticks` (chapter marks).
 //   - `#player-time` label + `#trickplay-preview` hover preview (via trickplay).
 //   - `#player-skip-intro`: a pill present in the DOM only while the playhead
@@ -15,7 +16,7 @@
 
 import { clearChildren, clamp, el, formatDuration, icon } from '../core/components.js';
 
-const SKIP_LABELS = { intro: 'Skip Intro', recap: 'Skip Recap', outro: 'Skip Credits' };
+const SKIP_LABELS = { intro: 'Skip Intro', recap: 'Skip Recap', outro: 'Skip Credits', preview: 'Skip Preview' };
 const SKIP_FALLBACK = 'Skip';
 
 function fmt(ms) {
@@ -60,6 +61,7 @@ export function createTimelineController({ refs, trickplay, onSeek, onSeekRelati
   }
 
   function clearSkip() {
+    const hadFocus = !!(skipEl && document.activeElement && skipEl.contains(document.activeElement));
     if (skipEl) {
       try {
         skipEl.remove();
@@ -69,6 +71,13 @@ export function createTimelineController({ refs, trickplay, onSeek, onSeekRelati
     }
     skipEl = null;
     skipKey = '';
+    if (hadFocus) {
+      try {
+        refs.timelineEl.focus({ preventScroll: true });
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   function updateBufferUi() {
@@ -328,12 +337,6 @@ export function createTimelineController({ refs, trickplay, onSeek, onSeekRelati
         case 'ArrowRight':
         case 'ArrowUp':
           delta = step;
-          break;
-        case 'PageUp':
-          delta = -30000;
-          break;
-        case 'PageDown':
-          delta = 30000;
           break;
         case 'Home':
           absolute = 0;

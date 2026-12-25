@@ -53,8 +53,10 @@ export function buildPlayerChrome() {
     { id: 'player-spinner', class: 'player-spinner', role: 'status', 'aria-label': 'Loading playback' },
     el('span', { class: 'player-spinner-ring', 'aria-hidden': 'true' }),
   );
+  const loadingStatus = el('p', { id: 'player-loading-status', class: 'player-loading-status' }, '');
+  loadingStatus.hidden = true;
   const bigPlayBtn = iconButton({ id: 'player-big-play', label: 'Play', iconName: 'play', className: 'player-big-play' });
-  const center = el('div', { class: 'player-center' }, spinner, bigPlayBtn);
+  const center = el('div', { class: 'player-center' }, spinner, loadingStatus, bigPlayBtn);
 
   const skipSlot = el('div', { id: 'player-skip-slot', class: 'player-skip-slot' });
 
@@ -129,13 +131,16 @@ export function buildPlayerChrome() {
   );
   const trackBtn = iconButton({ id: 'player-track-picker', label: 'Audio and subtitles', iconName: 'subtitles', title: 'Audio & subtitles' });
   trackBtn.setAttribute('aria-haspopup', 'dialog');
-  const statsBtn = iconButton({ id: 'player-stats-toggle', label: 'Playback statistics', iconName: 'info', controls: 'player-stats', expanded: false, title: 'Stats for nerds' });
+  const moreBtn = iconButton({ id: 'player-more', label: 'More playback options', iconName: 'more', title: 'More options' });
+  moreBtn.setAttribute('aria-haspopup', 'menu');
   const fullscreenBtn = iconButton({ id: 'player-fullscreen', label: 'Enter fullscreen', iconName: 'fullscreen', pressed: false, title: 'Fullscreen' });
 
   const controlsLeft = el('div', { class: 'player-controls-group player-controls-left' }, playBtn, skipBackBtn, skipForwardBtn, volume, timeEl);
-  const controlsRight = el('div', { class: 'player-controls-group player-controls-right' }, speedBtn, trackBtn, statsBtn, fullscreenBtn);
+  const controlsRight = el('div', { class: 'player-controls-group player-controls-right' }, speedBtn, trackBtn, moreBtn, fullscreenBtn);
   const controls = el('div', { class: 'player-controls', role: 'group', 'aria-label': 'Playback controls' }, controlsLeft, controlsRight);
   const bottomBar = el('div', { id: 'player-bottom', class: 'player-overlay player-overlay--bottom' }, timelineWrap, controls);
+  const osd = el('p', { id: 'player-osd', class: 'player-osd', role: 'status', 'aria-live': 'polite' });
+  osd.hidden = true;
 
   const statsCloseBtn = iconButton({ id: 'player-stats-close', label: 'Close playback statistics', iconName: 'close', className: 'player-stats-close' });
   const statsList = el('dl', { id: 'player-stats-list', class: 'player-stats-list' });
@@ -158,6 +163,7 @@ export function buildPlayerChrome() {
     ended,
     errorSlot,
     bottomBar,
+    osd,
     statsEl,
   );
   stage.dataset.state = 'loading';
@@ -172,6 +178,7 @@ export function buildPlayerChrome() {
     backBtn,
     center,
     spinner,
+    loadingStatus,
     bigPlayBtn,
     skipSlot,
     ended,
@@ -195,11 +202,12 @@ export function buildPlayerChrome() {
     speedBtn,
     speedLabel,
     trackBtn,
-    statsBtn,
+    moreBtn,
     fullscreenBtn,
     statsEl,
     statsCloseBtn,
     statsList,
+    osd,
   };
 }
 

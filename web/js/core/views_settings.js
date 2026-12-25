@@ -36,6 +36,7 @@ import {
   onDispose,
   makePage,
 } from './settings_shared.js';
+import { buildPlaybackSection } from './settings_playback.js';
 
 export { mountApiKeys } from './views_api_keys.js';
 export { mountAccount } from './views_account.js';
@@ -414,6 +415,8 @@ export async function mountSettings(root, ctx = {}) {
   setDocumentTitle(ctx, 'Settings');
   const state = { disposed: false, submittingPassword: false };
   onDispose(ctx, state);
+  const playbackSection = buildPlaybackSection();
+  if (typeof ctx.onDispose === 'function') ctx.onDispose(() => playbackSection.destroy());
   const sessionsPanel = createSessionsPanel(ctx, state);
   const shortcuts = el(
     'section',
@@ -446,13 +449,14 @@ export async function mountSettings(root, ctx = {}) {
   root.append(
     makePage(
       'Settings',
-      'Appearance, password, active sessions, and account shortcuts.',
+      'Appearance, playback defaults, password, active sessions, and account shortcuts.',
       buildThemeSection({
         idPrefix: 'settings-theme',
         headingId: 'settings-appearance-heading',
         title: 'Appearance',
         description: 'Choose how Vundabar looks on this device. Your preference is saved in this browser.',
       }),
+      playbackSection.node,
       buildPasswordSection(ctx, state, () => {
         void sessionsPanel.refresh();
       }),

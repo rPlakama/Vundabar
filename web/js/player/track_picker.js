@@ -14,6 +14,7 @@
 //     selectedAudio: number|null, selectedSubtitle: number|null, switching?: boolean }
 
 import { clearChildren, el, icon, openDialog } from '../core/components.js';
+import { SUBTITLE_STYLES } from './player_preferences.js';
 
 function languageName(code) {
   const raw = String(code || '').trim();
@@ -78,6 +79,13 @@ function subtitleMeta(track) {
   return parts.join(' · ');
 }
 
+function subtitleAvailability(track, errors) {
+  if (track.requires_burn_in) return { disabled: true, note: 'Needs burn-in (not supported yet)' };
+  const error = errors && errors[String(track.index)];
+  if (error) return { disabled: true, note: String(error) };
+  return { disabled: false, note: '' };
+}
+
 function optionButton({ selected, disabled, iconName, label, meta, onClick, id, pressedAttr, dataset }) {
   const attrs = {
     type: 'button',
@@ -105,16 +113,28 @@ function optionButton({ selected, disabled, iconName, label, meta, onClick, id, 
 /**
  * Open the Audio & Subtitles dialog.
  * @param {{
- *   getState: () => { audioStreams?: any[], subtitleTracks?: any[], selectedAudio?: any, selectedSubtitle?: any, switching?: boolean },
+ *   getState: () => { audioStreams?: any[], subtitleTracks?: any[], subtitleErrors?: object, selectedAudio?: any, selectedSubtitle?: any, switching?: boolean },
  *   onSelectAudio: (index: number) => Promise<any> | any,
  *   onSelectSubtitle: (index: number|null) => any,
+ *   getSubtitleSettings?: () => { offsetMs?: number, style?: string },
+ *   onSubtitleOffset?: (deltaMs: number) => any,
+ *   onSubtitleStyle?: (style: string) => any,
  *   onClose?: () => void,
  * }} options
  * @returns {{ dialog: HTMLDialogElement, close: () => void, refresh: () => void }}
  */
-export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onClose } = {}) {
+export function openTrackPicker({
+  getState,
+  onSelectAudio,
+  onSelectSubtitle,
+  getSubtitleSettings,
+  onSubtitleOffset,
+  onSubtitleStyle,
+  onClose,
+} = {}) {
   const stateFn = typeof getState === 'function' ? getState : () => ({});
   let busyAudio = null;
+  let preferredFocusId = '';
   let closed = false;
 
   const body = el('div', { class: 'track-picker', id: 'track-picker-body' });
@@ -122,6 +142,7 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
   const handleAudio = async (index) => {
     if (busyAudio !== null || typeof onSelectAudio !== 'function') return;
     busyAudio = index;
+    preferredFocusId = 'track-picker-audio-busy';
     render();
     try {
       await onSelectAudio(index);
@@ -129,7 +150,10 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
       /* the engine reports playback errors through its own event stream */
     } finally {
       busyAudio = null;
-      if (!closed) render();
+      if (!closed) {
+        preferredFocusId = `track-picker-audio-${index}`;
+        render();
+      }
     }
   };
 
@@ -145,12 +169,20 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
 
   const render = () => {
     if (closed) return;
+    const active = document.activeElement;
+    const activeId = active && body.contains(active) && active.id ? active.id : '';
+    const restoreId = preferredFocusId || activeId;
+    preferredFocusId = '';
     const state = stateFn() || {};
     const audioStreams = Array.isArray(state.audioStreams) ? state.audioStreams : [];
     const subtitleTracks = Array.isArray(state.subtitleTracks) ? state.subtitleTracks : [];
+    const subtitleErrors = state.subtitleErrors && typeof state.subtitleErrors === 'object' ? state.subtitleErrors : {};
     const selectedAudio = state.selectedAudio === null || state.selectedAudio === undefined ? null : Number(state.selectedAudio);
     const selectedSubtitle = state.selectedSubtitle === null || state.selectedSubtitle === undefined ? null : Number(state.selectedSubtitle);
     const switching = busyAudio !== null || !!state.switching;
+    const settings = typeof getSubtitleSettings === 'function' ? getSubtitleSettings() || {} : {};
+    const offsetMs = Number(settings.offsetMs) || 0;
+    const subtitleOn = selectedSubtitle !== null;
 
     clearChildren(body);
 
@@ -172,7 +204,13 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
           audioList.append(
             el(
               'div',
-              { class: 'track-picker-option is-selected is-busy', 'aria-live': 'polite' },
+              {
+                id: 'track-picker-audio-busy',
+                class: 'track-picker-option is-selected is-busy',
+                role: 'status',
+                tabindex: '-1',
+                'aria-live': 'polite',
+              },
               el('span', { class: 'track-picker-mark', 'aria-hidden': 'true' }, el('span', { class: 'spinner spinner--small' })),
               el(
                 'span',
@@ -214,6 +252,104 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
       ),
     );
 
+    if (typeof onSubtitleOffset === 'function' || typeof onSubtitleStyle === 'function') {
+      const timingDisabled = !subtitleOn || typeof onSubtitleOffset !== 'function';
+      const offsetText = offsetMs === 0 ? '0 ms' : `${offsetMs > 0 ? '+' : ''}${offsetMs} ms`;
+      const timingButtons = [
+        el(
+          'button',
+          {
+            id: 'track-picker-offset-earlier',
+            type: 'button',
+            class: 'btn btn--tonal track-picker-offset-btn',
+            disabled: timingDisabled || offsetMs <= -10_000,
+            onClick: () => {
+              if (typeof onSubtitleOffset !== 'function') return;
+              onSubtitleOffset(-100);
+              render();
+            },
+          },
+          '−100 ms',
+        ),
+        el(
+          'button',
+          {
+            id: 'track-picker-offset-reset',
+            type: 'button',
+            class: 'btn btn--text track-picker-offset-btn',
+            disabled: timingDisabled || offsetMs === 0,
+            onClick: () => {
+              if (typeof onSubtitleOffset !== 'function') return;
+              onSubtitleOffset(-offsetMs);
+              render();
+            },
+          },
+          'Reset',
+        ),
+        el(
+          'button',
+          {
+            id: 'track-picker-offset-later',
+            type: 'button',
+            class: 'btn btn--tonal track-picker-offset-btn',
+            disabled: timingDisabled || offsetMs >= 10_000,
+            onClick: () => {
+              if (typeof onSubtitleOffset !== 'function') return;
+              onSubtitleOffset(100);
+              render();
+            },
+          },
+          '+100 ms',
+        ),
+      ];
+      const styleSelectId = 'track-picker-subtitle-style';
+      let styleSelect = null;
+      if (typeof onSubtitleStyle === 'function') {
+        styleSelect = el('select', {
+          id: styleSelectId,
+          class: 'field-control track-picker-style-select',
+          onChange: () => {
+            if (typeof onSubtitleStyle === 'function') onSubtitleStyle(styleSelect.value);
+          },
+        });
+        for (const style of SUBTITLE_STYLES) {
+          styleSelect.append(el('option', { value: style.value }, style.label));
+        }
+        styleSelect.value = SUBTITLE_STYLES.some((style) => style.value === settings.style) ? settings.style : 'system';
+      }
+      body.append(
+        el(
+          'section',
+          { class: 'track-picker-section', 'aria-labelledby': 'track-picker-subtitle-options-heading' },
+          el(
+            'div',
+            { class: 'track-picker-heading-row' },
+            el('h2', { class: 'track-picker-heading', id: 'track-picker-subtitle-options-heading' }, 'Subtitle options'),
+          ),
+          el(
+            'div',
+            { class: 'track-picker-timing' },
+            el(
+              'div',
+              { class: 'track-picker-row-label' },
+              el('span', { class: 'field-label' }, 'Timing'),
+              el('span', { class: 'track-picker-hint muted', id: 'track-picker-offset-label', role: 'status', 'aria-live': 'polite' }, `Offset: ${offsetText}`),
+            ),
+            el('div', { class: 'track-picker-offset-row', role: 'group', 'aria-label': 'Subtitle timing offset' }, ...timingButtons),
+            subtitleOn ? null : el('p', { class: 'track-picker-hint muted' }, 'Turn on a text subtitle track to adjust its timing.'),
+          ),
+          styleSelect
+            ? el(
+                'div',
+                { class: 'track-picker-style' },
+                el('label', { class: 'field-label', htmlFor: styleSelectId }, 'Caption style'),
+                styleSelect,
+              )
+            : null,
+        ),
+      );
+    }
+
     // --- Subtitles ----------------------------------------------------------
     const subtitleList = el('div', {
       class: 'track-picker-list',
@@ -234,12 +370,15 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
     for (const track of subtitleTracks) {
       const index = Number(track.index);
       const selected = selectedSubtitle !== null && index === selectedSubtitle;
+      const availability = subtitleAvailability(track, subtitleErrors);
+      const meta = [subtitleMeta(track), availability.note].filter(Boolean).join(' · ');
       subtitleList.append(
         optionButton({
           selected,
+          disabled: availability.disabled,
           iconName: 'check',
           label: subtitleLabel(track),
-          meta: subtitleMeta(track),
+          meta,
           onClick: () => handleSubtitle(index),
           id: `track-picker-subtitle-${index}`,
           dataset: { subtitleIndex: String(index) },
@@ -262,6 +401,26 @@ export function openTrackPicker({ getState, onSelectAudio, onSelectSubtitle, onC
         subtitleList,
       ),
     );
+
+    if (restoreId) {
+      const target = document.getElementById(restoreId);
+      if (target && !target.disabled && typeof target.focus === 'function') {
+        try {
+          target.focus({ preventScroll: true });
+        } catch {
+          /* ignore */
+        }
+      } else {
+        const fallback = body.querySelector('button:not([disabled]), [tabindex="-1"]:not([disabled])');
+        if (fallback && typeof fallback.focus === 'function') {
+          try {
+            fallback.focus({ preventScroll: true });
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
   };
 
   const dialogApi = openDialog({

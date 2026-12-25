@@ -439,84 +439,55 @@ export async function runThemeSettingsAudit(page, ctx) {
   checks.push(chk('settings-theme-light', light.dataTheme === 'light' && light.stored === 'light', `before=${J(before)} → ${J(light)}`));
   checks.push(chk('settings-theme-dark', dark.dataTheme === 'dark' && dark.stored === 'dark', `${J(dark)}`));
   checks.push(chk('settings-theme-auto', auto.stored === 'auto' && auto.dataAppearance === 'auto' && ['dark', 'light'].includes(auto.dataTheme), `${J(auto)}`));
+
+  // Playback account defaults: load, validate, save over the real API, then
+  // verify through a fresh GET and restore defaults for the remaining flows.
+  const playbackFormReady = await page.waitForExpression(
+    "(() => { const b = document.querySelector('#settings-playback-save'); return !!b && !b.disabled; })()",
+    { timeoutMs: 9000, label: 'playback settings form ready' },
+  );
+  if (playbackFormReady.ok) {
+    const filled = await page.evaluate(`(() => {
+      const audio = document.querySelector('#settings-playback-audio-language');
+      const sub = document.querySelector('#settings-playback-subtitle-language');
+      const mode = document.querySelector('#settings-playback-subtitle-mode');
+      const auto = document.querySelector('#settings-playback-autoplay');
+      if (!audio || !sub || !mode || !auto) return { ok: false };
+      audio.value = 'ja';
+      audio.dispatchEvent(new Event('input', { bubbles: true }));
+      sub.value = 'pt-BR';
+      sub.dispatchEvent(new Event('input', { bubbles: true }));
+      mode.value = 'forced';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+      if (auto.checked) auto.click();
+      return { ok: true, autoChecked: auto.checked, mode: mode.value };
+    })()`);
+    const saveClick = await page.clickSelector('#settings-playback-save');
+    const savedUi = await page.waitForExpression(
+      "document.querySelector('.settings-playback-status')?.textContent === 'Playback defaults saved.'",
+      { timeoutMs: 8000, label: 'playback defaults saved' },
+    );
+    const stored = await ctx.client.get('/api/v1/watch/playback/preferences');
+    const prefs = stored.json || {};
+    checks.push(
+      chk(
+        'settings-playback-save',
+        filled.ok && saveClick.ok && savedUi.ok && stored.ok && prefs.audio_language === 'ja' && prefs.subtitle_language === 'pt-br' && prefs.subtitle_mode === 'forced' && prefs.auto_play_next === false,
+        `filled=${J(filled)} saveClick=${saveClick.ok} savedUi=${savedUi.ok} status=${stored.status} prefs=${J(prefs)}`,
+      ),
+    );
+    const reset = await ctx.client.put('/api/v1/watch/playback/preferences', {
+      audio_language: null,
+      subtitle_language: null,
+      subtitle_mode: 'auto',
+      auto_play_next: true,
+    });
+    checks.push(chk('settings-playback-reset', reset.ok, `HTTP ${reset.status}`));
+  } else {
+    checks.push(chk('settings-playback-save', false, 'playback settings form never enabled'));
+  }
   const problems = page.collectProblems({});
   checks.push(chk('settings-theme-no-js-errors', problems.length === 0, problems.length ? problems.map((p) => p.text || p.kind).slice(0, 3).join(' || ') : 'clean'));
-  return { checks, failed: checks.filter((c) => !c.ok).map((c) => ({ id: c.id, detail: c.detail })) };
-}
-
-// ---------------------------------------------------------------------------
-// Player: invariant load, play, back → scroll restore, Escape exit
-// ---------------------------------------------------------------------------
-export async function runPlayerAudit(page, ctx) {
-  const checks = [];
-  const film = ctx.ids.watch?.film;
-  if (!film) return { checks: [chk('player-flow', false, 'no film id discovered')], failed: [{ id: 'player-flow', detail: 'no film id' }] };
-  const itemRoute = ctx.config.routes.find((r) => r.id === 'watch-item');
-  const playRoute = ctx.config.routes.find((r) => r.id === 'watch-play');
-  const itemPath = resolveRoutePath(itemRoute, ctx.ids).path;
-  const playPath = resolveRoutePath(playRoute, ctx.ids).path;
-  await page.setViewport(360, 800);
-  await page.setTheme('dark');
-  page.beginCapture();
-  await page.navigate(`${ctx.baseUrl}${itemPath}`);
-  const itemReady = await page.waitForExpression(readinessFor(itemRoute, ctx.ids).expr, { timeoutMs: 9000, label: 'watch item ready' });
-  await sleep(ctx.config.browser.settleMs);
-  if (!itemReady.ok) {
-    checks.push(chk('player-back-scroll-restore', false, 'watch item detail did not render; cannot test player exit'));
-    return { checks, failed: checks.filter((c) => !c.ok).map((c) => ({ id: c.id, detail: c.detail })) };
-  }
-  const scrollInfo = await page.evaluate(`(() => { const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight); const target = Math.min(360, max); window.scrollTo(0, target); return { max, target, scrollY: window.scrollY }; })()`);
-  await sleep(250);
-  const beforeY = await page.evaluate('window.scrollY');
-  const playClick = await page.clickSelector(`#watch-play, a[href="/watch/play/${film.id}"]`);
-  const inPlayer = await page.waitForExpression("location.pathname.startsWith('/watch/play/')", { timeoutMs: 6000, label: 'player route' });
-  const videoReady = inPlayer.ok ? await page.waitForExpression("(() => { const v = document.querySelector('#video-el'); return !!v && v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0; })()", { timeoutMs: 9000, label: 'video ready' }) : { ok: false };
-  await sleep(400);
-  // Click play: with clamped resume (20s seed on a 1.5s fixture) playback may
-  // start near the end and finish quickly; accept playing / currentTime>0 / ended.
-  let playResult = { ok: false, detail: 'not attempted' };
-  if (videoReady.ok) {
-    const playBtn = await page.clickSelector('#player-play');
-    await sleep(750);
-    const v = await page.evaluate("(() => { const v = document.querySelector('#video-el'); return v ? { paused: v.paused, ended: v.ended, currentTime: v.currentTime, readyState: v.readyState } : null; })()");
-    playResult = { ok: Boolean(v && (v.currentTime > 0 || !v.paused || v.ended)), detail: `${J(v)} playClick=${playBtn.ok}` };
-    checks.push(chk('player-play-starts', playResult.ok, playResult.detail));
-  } else {
-    checks.push(chk('player-play-starts', false, 'video never became ready'));
-  }
-  await sleep(350);
-  // Exit via #player-back; assert URL + scroll restoration.
-  const backClick = await page.clickSelector('#player-back');
-  const returned = await page.waitForExpression(`location.pathname === ${J(itemPath)}`, { timeoutMs: 7000, label: 'back to item detail' });
-  let restoredY = -1;
-  if (returned.ok) {
-    const started = Date.now();
-    while (Date.now() - started < 3500) {
-      restoredY = await page.evaluate('window.scrollY');
-      if (Math.abs(restoredY - beforeY) <= ctx.config.thresholds.scrollRestoreTolerancePx) break;
-      await sleep(150);
-    }
-  }
-  const tol = ctx.config.thresholds.scrollRestoreTolerancePx;
-  checks.push(chk('player-back-url', inPlayer.ok && returned.ok, `inPlayer=${inPlayer.ok} backClick=${backClick.ok} returned=${returned.ok} pathname=${(await page.location()).pathname}`));
-  checks.push(chk('player-back-scroll-restore', returned.ok && Math.abs(restoredY - beforeY) <= tol, `beforeY=${beforeY} afterY=${restoredY} tolerance=${tol}px (scrollable max=${scrollInfo.max})`));
-  await sleep(300);
-  // Escape also exits the player (from a fresh entry) when no dialog/menu is open.
-  if (returned.ok) {
-    const again = await page.clickSelector(`#watch-play, a[href="/watch/play/${film.id}"]`);
-    const inPlayer2 = await page.waitForExpression("location.pathname.startsWith('/watch/play/')", { timeoutMs: 6000, label: 'player route (escape)' });
-    if (again.ok && inPlayer2.ok) {
-      await page.waitForExpression("(() => { const v = document.querySelector('#video-el'); return !!v && v.readyState >= 1; })()", { timeoutMs: 6000 }).catch(() => {});
-      await sleep(400);
-      await page.pressKey('Escape');
-      const exited = await page.waitForExpression(`location.pathname === ${J(itemPath)}`, { timeoutMs: 5000, label: 'escape exits player' });
-      checks.push(chk('player-escape-exits', exited.ok, exited.ok ? 'Escape returned to item detail' : `pathname=${(await page.location()).pathname}`));
-    } else {
-      checks.push(chk('player-escape-exits', false, `could not re-enter player (playClick=${again.ok}, inPlayer=${inPlayer2.ok})`));
-    }
-  }
-  const problems = page.collectProblems({});
-  checks.push(chk('player-no-js-errors', problems.length === 0, problems.length ? problems.map((p) => p.text || p.kind).slice(0, 4).join(' || ') : 'clean'));
   return { checks, failed: checks.filter((c) => !c.ok).map((c) => ({ id: c.id, detail: c.detail })) };
 }
 

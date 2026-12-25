@@ -1,14 +1,15 @@
-// Vundabar Web Shell — subtitle `<track>` + embedded font controller.
+// Vundabar Web Shell — subtitle `<track>` controller.
 //
 // The playback planner returns WebVTT tracks (`PlaybackInfo.subtitle_tracks`)
 // independent of the selected stream; the controller creates one `<track
 // kind="subtitles">` per track on the `<video>` element and switches selection
 // by setting `TextTrack.mode` (`showing` for the chosen track, `disabled` for
-// the rest; `null` = Off). Embedded MKV font attachments (`PlaybackInfo.fonts`)
-// are registered best-effort as `FontFace` families (file stem + full file
-// name) and removed from `document.fonts` on destroy. No errors are logged.
+// the rest; `null` = Off). Image subtitles (`requires_burn_in`) never get a `<track>` element; the
+// picker lists them as unavailable until burn-in support lands. `<track>` load
+// failures are recorded and reported through the optional `onError` callback so
+// the player can clear the selection and explain what happened.
 
-function normalizeLang(language) {
+export function normalizeLang(language) {
   const raw = String(language || '').trim().replace(/_/g, '-');
   return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(raw) ? raw : 'und';
 }
@@ -20,13 +21,19 @@ export function normalizeSubtitleIndex(value) {
 }
 
 export class TrackController {
-  /** @param {HTMLVideoElement} video */
-  constructor(video) {
+  /**
+   * @param {HTMLVideoElement} video
+   * @param {{ onError?: (index: number, message: string) => void }} options
+   */
+  constructor(video, { onError } = {}) {
     this.video = video;
     this.tracks = [];
     this.selected = null;
     this._els = [];
-    this._fonts = [];
+    this.errors = new Map();
+    this._onError = typeof onError === 'function' ? onError : () => {};
+    this.cueOffsetMs = 0;
+    this._cueOrigins = new WeakMap();
     this._destroyed = false;
   }
 
@@ -35,7 +42,10 @@ export class TrackController {
    * each WebVTT entry (only same-origin `url` values from the server DTO).
    */
   setTracks(subtitleTracks, selected) {
-    this.tracks = Array.isArray(subtitleTracks) ? subtitleTracks.filter((t) => t && t.url) : [];
+    this.tracks = Array.isArray(subtitleTracks)
+      ? subtitleTracks.filter((t) => t && t.url && !t.requires_burn_in)
+      : [];
+    this.errors.clear();
     this.selected = normalizeSubtitleIndex(selected);
     this._build();
     return this.selected;
@@ -52,6 +62,8 @@ export class TrackController {
   clear() {
     for (const entry of this._els) {
       try {
+        if (entry.onError) entry.el.removeEventListener('error', entry.onError);
+        if (entry.onLoad) entry.el.removeEventListener('load', entry.onLoad);
         if (entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
       } catch {
         /* ignore */
@@ -60,48 +72,18 @@ export class TrackController {
     this._els = [];
   }
 
-  /** Register embedded font attachments best-effort (never throws). */
-  registerFonts(fonts) {
-    if (!Array.isArray(fonts) || !fonts.length) return;
-    if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) return;
-    for (const font of fonts) {
-      if (!font || !font.url) continue;
-      const fileName = String(font.file_name || 'WatchFont');
-      const stem = fileName.replace(/\.[A-Za-z0-9]+$/, '') || fileName;
-      for (const family of new Set([stem, fileName])) {
-        try {
-          const safeUrl = String(font.url).replace(/["\\\s]/g, (char) => encodeURIComponent(char));
-          const face = new FontFace(family, `url("${safeUrl}")`);
-          face
-            .load()
-            .then((loaded) => {
-              if (this._destroyed) return;
-              try {
-                document.fonts.add(loaded);
-                this._fonts.push(loaded);
-              } catch {
-                /* ignore */
-              }
-            })
-            .catch(() => {});
-        } catch {
-          /* best effort only */
-        }
-      }
-    }
+  /** Shift caption cue timings by `offsetMs` (positive = later). */
+  setCueOffset(offsetMs) {
+    const raw = Number(offsetMs);
+    this.cueOffsetMs = Number.isFinite(raw) ? Math.min(10_000, Math.max(-10_000, Math.round(raw / 100) * 100)) : 0;
+    this._applyOffsetToShowing();
+    return this.cueOffsetMs;
   }
 
   destroy() {
     this._destroyed = true;
     this.clear();
-    for (const face of this._fonts) {
-      try {
-        if (typeof document !== 'undefined' && document.fonts) document.fonts.delete(face);
-      } catch {
-        /* ignore */
-      }
-    }
-    this._fonts = [];
+    this.errors.clear();
   }
 
   _build() {
@@ -110,13 +92,26 @@ export class TrackController {
     for (const track of this.tracks) {
       try {
         const el = document.createElement('track');
+        const trackIndex = Number(track.index);
         el.kind = 'subtitles';
         el.label = track.title || track.language || `Subtitle ${track.index}`;
         if (track.language) el.srclang = normalizeLang(track.language);
         el.src = track.url;
         el.dataset.streamIndex = String(track.index);
+        const onError = () => {
+          const message = `Subtitle track "${el.label}" could not be loaded.`;
+          this.errors.set(trackIndex, message);
+          try {
+            this._onError(trackIndex, message);
+          } catch {
+            /* a listener must never break track setup */
+          }
+        };
+        el.addEventListener('error', onError, { once: true });
+        const onLoad = () => this._applyOffsetToTrack(el.track);
+        el.addEventListener('load', onLoad);
         this.video.appendChild(el);
-        this._els.push({ el, index: Number(track.index) });
+        this._els.push({ el, index: trackIndex, onError, onLoad });
       } catch {
         /* skip malformed track */
       }
@@ -129,9 +124,41 @@ export class TrackController {
     for (const { el, index } of this._els) {
       const active = selected !== null && Number(index) === Number(selected);
       try {
-        if (el.track) el.track.mode = active ? 'showing' : 'disabled';
+        if (el.track) {
+          el.track.mode = active ? 'showing' : 'disabled';
+          if (active) this._applyOffsetToTrack(el.track);
+        }
       } catch {
         /* ignore */
+      }
+    }
+  }
+
+  _applyOffsetToShowing() {
+    for (const { el, index } of this._els) {
+      if (this.selected === null || Number(index) !== Number(this.selected)) continue;
+      this._applyOffsetToTrack(el.track);
+    }
+  }
+
+  _applyOffsetToTrack(track) {
+    if (!track || !track.cues) return;
+    const shiftMs = this.cueOffsetMs;
+    for (let i = 0; i < track.cues.length; i += 1) {
+      const cue = track.cues[i];
+      if (!cue || !Number.isFinite(cue.startTime) || !Number.isFinite(cue.endTime)) continue;
+      let origin = this._cueOrigins.get(cue);
+      if (!origin) {
+        origin = { start: cue.startTime, end: cue.endTime };
+        this._cueOrigins.set(cue, origin);
+      }
+      const start = Math.max(0, origin.start + shiftMs / 1000);
+      const end = Math.max(start, origin.end + shiftMs / 1000);
+      try {
+        if (cue.startTime !== start) cue.startTime = start;
+        if (cue.endTime !== end) cue.endTime = end;
+      } catch {
+        /* cue mutation is best effort on browsers that lock cue times */
       }
     }
   }

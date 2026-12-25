@@ -37,11 +37,11 @@ import {
   runAo3Audit,
   runDialogAudit,
   runLoginFlow,
-  runPlayerAudit,
   runReaderAudit,
   runShortcutAudit,
   runThemeSettingsAudit,
 } from './lib/audit-interactions.mjs';
+import { runPlayerAudit } from './lib/audit-player.mjs';
 import {
   runMemberAudit,
   runOfflineAudit,

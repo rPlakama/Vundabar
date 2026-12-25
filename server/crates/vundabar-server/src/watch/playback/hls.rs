@@ -1,5 +1,6 @@
 //! fMP4 HLS session routes: master/stream playlists, init segment, media
-//! segments, active-session listing and explicit session stop.
+//! segments, active-session listing, idle-lease heartbeat and explicit session
+//! stop.
 //!
 //! `ffmpeg` is started lazily by the first playlist request. Playlist and
 //! segment responses are gated on the files existing (polled briefly) and
@@ -14,10 +15,12 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use tokio_util::io::ReaderStream;
-use vundabar_types::{ApiKeyScope, ErrorCode, OkResponse, PlaybackSessionDto};
+use vundabar_types::{
+    ApiKeyScope, ErrorCode, OkResponse, PlaybackSessionDto, PlaybackSessionHeartbeatDto,
+};
 
 use crate::auth::acl::AuthContext;
 use crate::auth::extractors::AuthUser;
@@ -53,6 +56,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/api/v1/watch/playback/sessions/{session_id}",
             delete(delete_session),
         )
+        .route(
+            "/api/v1/watch/playback/sessions/{session_id}/heartbeat",
+            post(heartbeat_session),
+        )
 }
 
 enum HlsFileKind {
@@ -60,11 +67,19 @@ enum HlsFileKind {
     Segment,
 }
 
-fn find_session(state: &AppState, session_id: &str) -> AppResult<Arc<Session>> {
-    state
-        .transcode
-        .get_session(session_id)
-        .ok_or_else(|| AppError::not_found("playback session not found"))
+async fn find_session(state: &AppState, session_id: &str) -> AppResult<Arc<Session>> {
+    match state.transcode.get_session(session_id).await {
+        Some(session) => Ok(session),
+        None => Err(session_expired_error()),
+    }
+}
+
+/// Unknown/invalid/expired sessions keep the existing `404 not_found` envelope
+/// and add `details.state = "expired"` so clients can distinguish a lost idle
+/// lease from an authentication/ACL failure.
+fn session_expired_error() -> AppError {
+    AppError::not_found("playback session not found")
+        .with_details(serde_json::json!({ "state": "expired" }))
 }
 
 /// Scope + library ACL for any access to a session's streams.
@@ -158,7 +173,7 @@ async fn master_playlist(
     auth: AuthUser,
     Path(session_id): Path<String>,
 ) -> AppResult<Response> {
-    let session = find_session(&state, &session_id)?;
+    let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
     state.transcode.ensure_started(&session).await?;
     Ok(playlist_response(master_text(&session)))
@@ -202,7 +217,7 @@ async fn stream_playlist(
     auth: AuthUser,
     Path(session_id): Path<String>,
 ) -> AppResult<Response> {
-    let session = find_session(&state, &session_id)?;
+    let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
     state.transcode.ensure_started(&session).await?;
     let path = session.dir.join("stream.m3u8");
@@ -275,7 +290,7 @@ async fn hls_file(
     auth: AuthUser,
     Path((session_id, file)): Path<(String, String)>,
 ) -> AppResult<Response> {
-    let session = find_session(&state, &session_id)?;
+    let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
     let kind = classify_hls_file(&file)?;
     state.transcode.ensure_started(&session).await?;
@@ -308,8 +323,27 @@ async fn delete_session(
 ) -> AppResult<Json<OkResponse>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     auth.require_csrf(&headers)?;
-    let session = find_session(&state, &session_id)?;
+    let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
     state.transcode.stop(&session).await;
     Ok(Json(OkResponse { ok: true }))
+}
+
+/// POST `/api/v1/watch/playback/sessions/{session_id}/heartbeat` — refresh a
+/// session's idle lease and report its new expiry (`read:watch` + CSRF for
+/// cookie sessions, same library ACL as every other session access).
+async fn heartbeat_session(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+) -> AppResult<Json<PlaybackSessionHeartbeatDto>> {
+    auth.require_scope(ApiKeyScope::ReadWatch)?;
+    auth.require_csrf(&headers)?;
+    let session = find_session(&state, &session_id).await?;
+    authorize(&state, &auth, &session).await?;
+    Ok(Json(PlaybackSessionHeartbeatDto {
+        session_id: session.id.clone(),
+        expires_at: session.expires_at(),
+    }))
 }

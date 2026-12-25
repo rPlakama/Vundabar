@@ -9,16 +9,31 @@
 // near 0; the engine reports absolute media time (`baseMs + currentTime`).
 //
 // Robustness: 503 responses are retried honoring `error.details.retry_after_ms`,
-// playlist polls continue until ENDLIST, the buffer is kept bounded ahead of
-// the playhead, quota errors trim played media and retry, and `stop()` aborts
-// fetches, cancels pending `updateend` waits, closes the MediaSource and
-// revokes the object URL. Errors are reported once through `onError`.
+// playlist polls continue until ENDLIST, the buffer is kept bounded by both a
+// time and a byte budget, played media is trimmed, quota errors retry after a
+// successful trim, requests and startup are deadline-bounded, and `stop()`
+// aborts fetches, cancels pending `updateend` waits, closes the MediaSource and
+// revokes the object URL. Errors carry a `kind`/`status` for the recovery
+// policy in `player_recovery.js`.
 
-export const HLS_AHEAD_MS = 90_000;
-export const HLS_AHEAD_HARD_MS = 360_000;
+import { playbackError } from './player_recovery.js';
+
+export const HLS_AHEAD_MS = 30_000;
+export const HLS_AHEAD_MIN_MS = 6_000;
+export const HLS_BUFFER_BUDGET_BYTES = 48 * 1024 * 1024;
 export const HLS_POLL_MS = 800;
+export const HLS_REQUEST_TIMEOUT_MS = 15_000;
+export const HLS_STARTUP_TIMEOUT_MS = 45_000;
+const TRIM_BEHIND_SEC = 15;
+const TRIM_EVERY_APPENDS = 4;
+const MAX_FETCH_ATTEMPTS = 5;
 
-const MAX_FETCH_ATTEMPTS = 8;
+/** Ahead-of-playhead target bounded by both time and estimated bytes. */
+export function bufferTargetMs(bytesPerSec, { budgetBytes = HLS_BUFFER_BUDGET_BYTES, minMs = HLS_AHEAD_MIN_MS, maxMs = HLS_AHEAD_MS } = {}) {
+  const bps = Number(bytesPerSec);
+  if (!Number.isFinite(bps) || bps <= 0) return maxMs;
+  return Math.max(minMs, Math.min(maxMs, Math.floor((budgetBytes / bps) * 1000)));
+}
 
 export function abortError() {
   const error = new Error('aborted');
@@ -103,9 +118,22 @@ export class MseLoader {
    *   segmentFormat?: string, baseMs?: number,
    *   getPositionMs: () => number, isPlaying: () => boolean,
    *   onBuffer?: () => void, onError?: (error: Error) => void,
+   *   startupTimeoutMs?: number, requestTimeoutMs?: number,
    * }} options
    */
-  constructor({ video, playlistUrl, codecs, segmentFormat = 'fmp4', baseMs = 0, getPositionMs, isPlaying, onBuffer, onError } = {}) {
+  constructor({
+    video,
+    playlistUrl,
+    codecs,
+    segmentFormat = 'fmp4',
+    baseMs = 0,
+    getPositionMs,
+    isPlaying,
+    onBuffer,
+    onError,
+    startupTimeoutMs = HLS_STARTUP_TIMEOUT_MS,
+    requestTimeoutMs = HLS_REQUEST_TIMEOUT_MS,
+  } = {}) {
     this.video = video;
     // Resolve relative playlist URLs against the document up front so relative
     // init/segment URIs inside the playlist resolve against the stream URL.
@@ -131,6 +159,11 @@ export class MseLoader {
     this._initialReady = false;
     this._resolveReady = null;
     this._rejectReady = null;
+    this._startupTimer = 0;
+    this._startupTimeoutMs = Number.isFinite(Number(startupTimeoutMs)) ? Number(startupTimeoutMs) : HLS_STARTUP_TIMEOUT_MS;
+    this._requestTimeoutMs = Number.isFinite(Number(requestTimeoutMs)) ? Number(requestTimeoutMs) : HLS_REQUEST_TIMEOUT_MS;
+    this._bytesPerSec = 0;
+    this._appendCount = 0;
   }
 
   getInitialOffsetSec() {
@@ -141,10 +174,10 @@ export class MseLoader {
   async start() {
     const format = String(this.segmentFormat || 'fmp4').toLowerCase();
     if (format !== 'fmp4') {
-      throw new Error(`This stream uses ${format} segments, which this browser cannot play inline.`);
+      throw playbackError('unsupported', `This stream uses ${format} segments, which this browser cannot play inline.`);
     }
     if (typeof MediaSource === 'undefined') {
-      throw new Error('This browser cannot play adaptive streams (MediaSource Extensions unavailable).');
+      throw playbackError('unsupported', 'This browser cannot play adaptive streams (MediaSource Extensions unavailable).');
     }
     const codecs = String(this.codecs || '');
     const mime = `video/mp4; codecs="${codecs}"`;
@@ -155,7 +188,8 @@ export class MseLoader {
       supported = false;
     }
     if (!supported) {
-      throw new Error(
+      throw playbackError(
+        'unsupported',
         `This video's codec (${codecs || 'unknown'}) is not supported for inline playback in this browser.`,
       );
     }
@@ -202,7 +236,7 @@ export class MseLoader {
     try {
       sb = ms.addSourceBuffer(mime);
     } catch {
-      throw new Error(`This browser rejected the stream codec (${codecs}).`);
+      throw playbackError('unsupported', `This browser rejected the stream codec (${codecs}).`);
     }
     this.sourceBuffer = sb;
     const readyPromise = new Promise((resolve, reject) => {
@@ -221,11 +255,16 @@ export class MseLoader {
       }
       this.onError(err);
     });
+    this._startupTimer = setTimeout(() => this._onStartupTimeout(), this._startupTimeoutMs);
     await readyPromise;
   }
 
   _settleReady(errorOrNull) {
     if (this._initialReady && !errorOrNull) return;
+    if (this._startupTimer) {
+      clearTimeout(this._startupTimer);
+      this._startupTimer = 0;
+    }
     const resolve = this._resolveReady;
     const reject = this._rejectReady;
     this._resolveReady = null;
@@ -238,10 +277,26 @@ export class MseLoader {
     }
   }
 
+  _onStartupTimeout() {
+    this._startupTimer = 0;
+    if (this.stopped || this._initialReady) return;
+    const error = playbackError('startup_timeout', 'Playback is taking too long to start.');
+    this._settleReady(error);
+    try {
+      if (this._abort) this._abort.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+
   /** Stop pumping, abort fetches/waits, close the MediaSource and revoke the URL. */
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    if (this._startupTimer) {
+      clearTimeout(this._startupTimer);
+      this._startupTimer = 0;
+    }
     try {
       if (this._abort) this._abort.abort();
     } catch {
@@ -305,14 +360,17 @@ export class MseLoader {
       while (segIndex < playlist.segments.length) {
         if (this.stopped) return;
         const bufferedAheadSec = this._bufferedAheadSec(appendedEndSec);
-        const aheadMs = bufferedAheadSec * 1000;
-        if (aheadMs > HLS_AHEAD_MS) {
-          if (this.isPlaying()) await sleep(1200, signal);
-          else if (aheadMs > HLS_AHEAD_HARD_MS) await sleep(1500, signal);
+        const targetMs = bufferTargetMs(this._bytesPerSec);
+        if (bufferedAheadSec * 1000 >= targetMs) {
+          // Real backpressure: do not fetch the next segment until playback
+          // consumes enough buffer to get below the time/byte budget.
+          await sleep(this.isPlaying() ? 500 : 1200, signal);
+          continue;
         }
         if (this.stopped) return;
         const segment = playlist.segments[segIndex];
         const bytes = await this._fetchBytes(segment.url);
+        this._noteSegmentBytes(bytes.byteLength, segment.duration);
         await this._appendWithRetry(this.sourceBuffer, bytes);
         appendedEndSec += segment.duration;
         if (segIndex === 0) {
@@ -321,6 +379,7 @@ export class MseLoader {
         }
         segIndex += 1;
         this.onBuffer();
+        await this._maybeTrim(signal);
       }
       if (playlist.ended) {
         this._settleReady(null);
@@ -351,70 +410,113 @@ export class MseLoader {
     return playlist;
   }
 
-  async _fetchWithRetry(url) {
-    const signal = this._abort.signal;
+  async _request(url, mode) {
+    const stopSignal = this._abort.signal;
     let lastError = null;
     for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt += 1) {
-      if (this.stopped || signal.aborted) throw abortError();
-      let response;
+      if (this.stopped || stopSignal.aborted) throw abortError();
+      const controller = new AbortController();
+      let timedOut = false;
+      const onStop = () => controller.abort();
+      stopSignal.addEventListener('abort', onStop, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, this._requestTimeoutMs);
+      let response = null;
+      let body = null;
+      let detail = null;
+      let failure = null;
       try {
-        response = await fetch(url, { signal, credentials: 'same-origin' });
+        response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
+        if (response.ok) {
+          body = mode === 'text' ? await response.text() : await response.arrayBuffer();
+        } else {
+          try {
+            const envelope = await response.json();
+            detail = envelope && envelope.error ? envelope.error : null;
+          } catch {
+            detail = null;
+          }
+        }
       } catch (error) {
-        if (signal.aborted || this.stopped) throw abortError();
-        lastError = error instanceof Error ? error : new Error('Network request failed.');
-        await sleep(Math.min(2000, 350 * (attempt + 1)), signal);
+        if (stopSignal.aborted || this.stopped) throw abortError();
+        if (timedOut) {
+          failure = playbackError('timeout', 'The stream request timed out.');
+        } else {
+          const message = error instanceof Error && error.message ? error.message : 'Network request failed.';
+          failure = playbackError('network', message);
+        }
+      } finally {
+        clearTimeout(timer);
+        stopSignal.removeEventListener('abort', onStop);
+      }
+      if (response && response.ok && body !== null) return body;
+      if (failure) {
+        lastError = failure;
+        await sleep(Math.min(2000, 350 * (attempt + 1)), stopSignal);
         continue;
       }
-      if (response.ok) return response;
-      let envelope = null;
-      try {
-        envelope = await response.json();
-      } catch {
-        envelope = null;
-      }
-      const detail = envelope && envelope.error ? envelope.error : null;
+      if (!response) throw lastError || playbackError('network', 'Network request failed.');
+      const status = response.status;
+      const state = String((detail && detail.details && detail.details.state) || '');
       const retryAfter = Number(detail && detail.details && detail.details.retry_after_ms) || 0;
-      if (response.status === 503 && attempt < MAX_FETCH_ATTEMPTS - 1) {
-        await sleep(Math.min(2000, Math.max(200, retryAfter || 500)), signal);
-        continue;
-      }
-      const message = (detail && detail.message) || `Stream request failed (${response.status}).`;
-      const error = new Error(message);
-      error.status = response.status;
-      lastError = error;
-      if (response.status >= 500 && attempt < 4) {
-        await sleep(500, signal);
+      const message = (detail && detail.message) || `Stream request failed (${status}).`;
+      let kind = 'http';
+      if (status === 401 || status === 403) kind = 'auth';
+      else if (status === 404) kind = state === 'expired' || !state ? 'session' : 'http';
+      else if (status === 503 && state === 'failed') kind = 'transcode';
+      else if (status === 503) kind = 'capacity';
+      else if (status >= 500) kind = 'server';
+      const error = playbackError(kind, message, { status, details: detail && detail.details ? detail.details : null });
+      const retryable =
+        (kind === 'capacity' && attempt < MAX_FETCH_ATTEMPTS - 1) ||
+        (kind === 'server' && attempt < 2);
+      if (retryable) {
+        lastError = error;
+        const backoff = Math.min(2000, Math.max(350 * (attempt + 1), retryAfter));
+        await sleep(backoff, stopSignal);
         continue;
       }
       throw error;
     }
-    throw lastError || new Error('Stream request failed.');
+    throw lastError || playbackError('network', 'Stream request failed.');
   }
 
   async _fetchText(url) {
-    const response = await this._fetchWithRetry(url);
-    return response.text();
+    return this._request(url, 'text');
   }
 
   async _fetchBytes(url) {
-    const response = await this._fetchWithRetry(url);
-    return response.arrayBuffer();
+    return this._request(url, 'arrayBuffer');
   }
 
   // --- SourceBuffer queue ----------------------------------------------------
 
+  _noteSegmentBytes(bytes, durationSec) {
+    const seconds = Number(durationSec) > 0 ? Number(durationSec) : 0;
+    const size = Number(bytes) || 0;
+    if (seconds <= 0 || size <= 0) return;
+    const sample = size / seconds;
+    this._bytesPerSec = this._bytesPerSec > 0 ? this._bytesPerSec * 0.7 + sample * 0.3 : sample;
+  }
+
   async _appendWithRetry(sb, bytes) {
-    try {
-      await this._appendBuffer(sb, bytes);
-    } catch (error) {
-      if (this.stopped || isAbortName(error)) throw error;
-      if (error && error.name === 'QuotaExceededError') {
-        await this._trimSourceBuffer(sb);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
         await this._appendBuffer(sb, bytes);
         return;
+      } catch (error) {
+        if (this.stopped || isAbortName(error)) throw error;
+        if (error && error.name === 'QuotaExceededError' && attempt === 0) {
+          await this._trimSourceBuffer(sb, 8);
+          continue;
+        }
+        if (error && !error.kind) error.kind = 'media';
+        throw error;
       }
-      throw error;
     }
+    throw playbackError('quota', 'The browser ran out of buffer space for this video.', { name: 'QuotaExceededError' });
   }
 
   _appendBuffer(sb, bytes) {
@@ -433,7 +535,7 @@ export class MseLoader {
         else resolve();
       };
       const onEnd = () => finish(null);
-      const onError = () => finish(new Error('The browser failed to buffer video data.'));
+      const onError = () => finish(playbackError('media', 'The browser failed to buffer video data.'));
       this._cancelAppend = () => finish(abortError());
       if (this.stopped) {
         finish(abortError());
@@ -445,9 +547,9 @@ export class MseLoader {
         sb.appendBuffer(bytes);
       } catch (error) {
         if (error && error.name === 'QuotaExceededError') {
-          finish(Object.assign(new Error('buffer quota exceeded'), { name: 'QuotaExceededError' }));
+            finish(Object.assign(new Error('buffer quota exceeded'), { name: 'QuotaExceededError' }));
         } else {
-          finish(error instanceof Error ? error : new Error('Failed to append video data.'));
+          finish(error instanceof Error ? error : playbackError('media', 'Failed to append video data.'));
         }
       }
     });
@@ -485,20 +587,35 @@ export class MseLoader {
     return Math.max(0, fallbackEndSec - posRelSec);
   }
 
-  /** Drop already-played media so the SourceBuffer quota is freed (best effort). */
-  _trimSourceBuffer(sb) {
+  _waitForUpdateEnd(sb, timeoutMs = 1200) {
+    if (!sb || !sb.updating) return Promise.resolve();
     return new Promise((resolve) => {
-      try {
-        if (!sb || sb.updating || sb.buffered.length === 0) {
-          resolve();
-          return;
-        }
-        const start = sb.buffered.start(0);
-        const keepFrom = Math.max(start + 0.5, (this.video.currentTime || 0) - 15);
-        if (keepFrom <= start + 1) {
-          resolve();
-          return;
-        }
+      let settled = false;
+      let timer = 0;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        sb.removeEventListener('updateend', done);
+        sb.removeEventListener('error', done);
+        resolve();
+      };
+      sb.addEventListener('updateend', done, { once: true });
+      sb.addEventListener('error', done, { once: true });
+      timer = setTimeout(done, timeoutMs);
+    });
+  }
+
+  /** Drop already-played media so the SourceBuffer quota is freed (best effort). */
+  async _trimSourceBuffer(sb, keepBehindSec = TRIM_BEHIND_SEC) {
+    if (!sb || this.stopped) return;
+    await this._waitForUpdateEnd(sb);
+    try {
+      if (this.stopped || !sb.buffered || sb.buffered.length === 0) return;
+      const start = sb.buffered.start(0);
+      const keepFrom = Math.max(start + 0.5, (this.video.currentTime || 0) - keepBehindSec);
+      if (keepFrom <= start + 1) return;
+      await new Promise((resolve) => {
         let settled = false;
         let timer = 0;
         const done = () => {
@@ -506,15 +623,37 @@ export class MseLoader {
           settled = true;
           clearTimeout(timer);
           sb.removeEventListener('updateend', done);
+          sb.removeEventListener('error', done);
           resolve();
         };
         sb.addEventListener('updateend', done, { once: true });
+        sb.addEventListener('error', done, { once: true });
         timer = setTimeout(done, 1200);
-        sb.remove(start, keepFrom);
-      } catch {
-        resolve();
-      }
-    });
+        try {
+          sb.remove(start, keepFrom);
+        } catch {
+          done();
+        }
+      });
+    } catch {
+      /* trimming is best effort */
+    }
+  }
+
+  async _maybeTrim(signal) {
+    if (this.stopped || signal.aborted) return;
+    this._appendCount += 1;
+    if (this._appendCount < TRIM_EVERY_APPENDS) return;
+    this._appendCount = 0;
+    try {
+      const sb = this.sourceBuffer;
+      if (!sb || !sb.buffered || sb.buffered.length === 0) return;
+      const start = sb.buffered.start(0);
+      if ((this.video.currentTime || 0) - start <= TRIM_BEHIND_SEC + 8) return;
+      await this._trimSourceBuffer(sb, TRIM_BEHIND_SEC);
+    } catch {
+      /* best effort */
+    }
   }
 }
 

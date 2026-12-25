@@ -27,6 +27,7 @@ Vundabar is a self-hosted, multi-user media library unifying **Watch** (Films, S
 ## Documentation
 
 - [Web Shell Design & Architecture](docs/web-shell.md)
+- [Web Player Engineering Notes](docs/web-player.md)
 - [Operator Guide](docs/operator.md)
 - [API Reference (`/api/v1/*`)](docs/api.md)
 - [Benchmarks & Performance Budgets](docs/benchmarks.md)

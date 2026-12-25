@@ -171,10 +171,13 @@ Both `/watch/play/:id` and `/read/open/:id` are **route-backed full-viewport sur
 - Exiting via the in-surface Back button, `Escape` (when no sub-dialog is open), or browser Back invokes `history.back()` (or falls back to the item detail route on deep links), restoring the previous view and scroll position immediately without re-fetching.
 
 ### 5.1 Video Player (`/watch/play/:id` — Inheriting `iviKwe`)
-- Driven by in-house `PlaybackEngine` (`js/player/playback_engine.js`): negotiates Direct Play, Remux, Audio Transcode, or bounded HW fMP4/CMAF HLS from the server's playback planner.
+- Driven by in-house `PlaybackEngine` (`js/player/playback_engine.js`): negotiates Direct Play, Remux, Audio Transcode, or bounded HW/SW fMP4/CMAF HLS from the server's playback planner. Capability probes (`player_capabilities.js`) send supported codecs/containers; quality ceilings and hardware/software fallbacks are applied by the planner with typed recovery (`player_recovery.js`).
+- **Session & resilience:** HLS sessions are leased for 45 s and heartbeated every 15 s while visible; expiry is enforced server-side and renegotiated transparently. The MSE loader bounds ahead-buffer by time and bytes, has request/startup deadlines, bounded retries, trimming, and quota recovery. See [docs/web-player.md](web-player.md) for the full research, decisions, and module map.
 - **Strict DOM invariants:** Never enable native `controls` on `<video>`; `#player-timeline` is the single seek/progress bar; `#player-volume` is separate; fullscreen targets `#player-stage`.
-- **Controls & Overlays:** Play/Pause, seek/chapter markers, Skip Intro/Segment pill, Audio & Subtitle track picker (M3 anchored menu/sheet), Playback Speed, Stats-for-Nerds overlay, localized scrim behind controls with opaque fallback for worst-case bright video frames.
-- **Progress Sync:** Throttled progress beacons to `/api/v1/watch/items/:id/progress` + `sendBeacon` on unload/close.
+- **Controls & Overlays:** Play/Pause, seek/chapter markers, Skip Intro/Segment pill, Audio & Subtitle track picker (M3 anchored menu/sheet) with subtitle timing/style and burn-in-track disabling, Playback Speed, Overflow More menu (quality ceiling, Chapters, Stats for Nerds, PiP, Keyboard shortcuts), Stats-for-Nerds overlay with live output resolution/tier, and localized scrims behind controls with opaque fallback for worst-case bright video frames.
+- **Account defaults & continuity:** `Settings → Playback` stores preferred audio/subtitle languages, subtitle mode, and auto-play-next server-side (`account_settings`, `GET|PUT /api/v1/watch/playback/preferences`). Volume, quality ceiling, subtitle offset/style stay device-local. Manual track choices carry to the next episode via a one-shot handoff; a cancelable Up Next card/countdown appears near the end of eligible episodes.
+- **Platform & a11y:** Media Session metadata/actions, picture-in-picture, Wake Lock, fullscreen with iOS fallback; focus is captured in error/ended surfaces and returned from dialogs; live announcements cover playback state, mode changes, errors, and Up Next; shortcuts never hijack editable inputs, focused buttons/links, or open dialogs/menus. Caption style defaults to the system and offers external-CSS-only high-contrast/large presets.
+- **Progress Sync:** Throttled progress beacons to `/api/v1/watch/items/:id/progress` + `sendBeacon` on unload/close; explicit seek-to-zero and ended transitions flush immediately.
 
 ### 5.2 Manga / Fixed-Page Reader (`/read/open/:id` — Inheriting `Luthesca`)
 - Supports CBZ/CBR/CB7/PDF/DjVu via server page manifests and `OffscreenCanvas` Web Worker (`js/readers/worker.js`, `worker_ring.js`) enforcing a strict **`< 150 MiB` LRU bitmap ring**.
@@ -275,7 +278,7 @@ web/
     ├── spaces/
     │   ├── watch/             # home.js, library.js, detail.js, series.js, search.js, lists.js
     │   └── read/              # home.js, library.js, detail.js, series.js, search.js, lists.js, ao3*.js, translations.js
-    ├── player/                # playback_engine.js, player_view.js, track_picker.js
+    ├── player/                # playback_engine.js, player_view.js, negotiation/session/recovery/actions/platform modules, track_picker.js
     ├── readers/               # reader_host.js, manga*.js, worker.js, worker_ring.js, novel*.js
     └── admin/                 # admin_shell.js, overview.js, libraries.js, users.js, tasks.js, activity.js, settings.js
 ```

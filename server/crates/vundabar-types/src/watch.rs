@@ -299,6 +299,51 @@ impl PlaybackTier {
     }
 }
 
+/// How the playback planner auto-selects a subtitle track when the request
+/// does not name a valid explicit `subtitle_stream_index`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleMode {
+    /// Only default/forced tracks: preferred-language default, preferred-language
+    /// forced, overall default, overall forced. Tracks requiring burn-in are
+    /// never auto-selected.
+    #[default]
+    Auto,
+    /// Preferred-language track (default first), else a default/forced track,
+    /// else the first text track. Tracks requiring burn-in are never
+    /// auto-selected.
+    Always,
+    /// Preferred-language forced track, else any forced track, else none.
+    Forced,
+    /// Never auto-select a subtitle track; an explicit selection still applies.
+    Off,
+}
+
+impl SubtitleMode {
+    /// Wire name (`auto`, `always`, `forced`, `off`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Forced => "forced",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parse a wire name case-insensitively.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "always" => Some(Self::Always),
+            "forced" => Some(Self::Forced),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 /// Request body for `POST /api/v1/watch/items/:id/playback-info`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackInfoRequest {
@@ -319,6 +364,21 @@ pub struct PlaybackInfoRequest {
     /// Force server-side H.264 + AAC HLS transcoding (e.g. after client decode fallback).
     #[serde(default)]
     pub force_transcode: Option<bool>,
+    /// Preferred audio track language, matched case-insensitively across
+    /// ISO 639-1 / ISO 639-2 codes and BCP-47-like tags (e.g. `en`, `eng`,
+    /// `pt-BR`). A valid explicit `audio_stream_index` still wins.
+    #[serde(default)]
+    pub preferred_audio_language: Option<String>,
+    /// Preferred subtitle track language (same matching rules as audio).
+    #[serde(default)]
+    pub preferred_subtitle_language: Option<String>,
+    /// Auto subtitle selection mode; omitted means [`SubtitleMode::Auto`].
+    #[serde(default)]
+    pub subtitle_mode: Option<SubtitleMode>,
+    /// Prefer software H.264/AAC transcoding even when a hardware encoder is
+    /// configured and available. `force_transcode` still forces transcoding.
+    #[serde(default)]
+    pub force_software_transcode: Option<bool>,
 }
 
 /// Subtitle track descriptor returned to the player.
@@ -332,6 +392,11 @@ pub struct SubtitleTrackDto {
     pub format: String,
     pub is_default: bool,
     pub is_forced: bool,
+    /// `true` when the codec is image-based and cannot be converted to WebVTT
+    /// (it would need burn-in). The planner never auto-selects these tracks and
+    /// an explicit selection returns a 422 `validation_failed` error.
+    #[serde(default)]
+    pub requires_burn_in: bool,
     /// Same-origin URL serving WebVTT (`/api/v1/watch/subtitles/...`).
     pub url: String,
 }
@@ -395,6 +460,51 @@ pub struct PlaybackSessionDto {
     pub last_seen_at: i64,
     pub expires_at: i64,
     pub running: bool,
+}
+
+/// Response for `POST /api/v1/watch/playback/sessions/{session_id}/heartbeat`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackSessionHeartbeatDto {
+    pub session_id: String,
+    /// Unix milliseconds at which the refreshed idle lease expires.
+    pub expires_at: i64,
+}
+
+/// Per-account playback preferences (`GET|PUT /api/v1/watch/playback/preferences`).
+///
+/// Omitted fields fall back to the defaults below when deserializing a
+/// preference payload: no language preferences, [`SubtitleMode::Auto`] and
+/// `auto_play_next = true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackPreferencesDto {
+    /// Preferred audio language tag (normalized lowercase BCP-47-like, e.g.
+    /// `en`, `eng`, `pt-br`); `None` means no preference.
+    #[serde(default)]
+    pub audio_language: Option<String>,
+    /// Preferred subtitle language tag; `None` means no preference.
+    #[serde(default)]
+    pub subtitle_language: Option<String>,
+    /// Subtitle auto-selection mode (default [`SubtitleMode::Auto`]).
+    #[serde(default)]
+    pub subtitle_mode: SubtitleMode,
+    /// Automatically play the next episode when the current one finishes.
+    #[serde(default = "default_auto_play_next")]
+    pub auto_play_next: bool,
+}
+
+fn default_auto_play_next() -> bool {
+    true
+}
+
+impl Default for PlaybackPreferencesDto {
+    fn default() -> Self {
+        Self {
+            audio_language: None,
+            subtitle_language: None,
+            subtitle_mode: SubtitleMode::Auto,
+            auto_play_next: true,
+        }
+    }
 }
 
 /// Trickplay tile descriptor inside a manifest.
@@ -534,6 +644,89 @@ mod tests {
             Some("\"direct_play\"")
         );
         assert_eq!(t.as_str(), "direct_play");
+    }
+
+    #[test]
+    fn subtitle_mode_wire_names_and_default() {
+        assert_eq!(SubtitleMode::default(), SubtitleMode::Auto);
+        for (mode, name) in [
+            (SubtitleMode::Auto, "auto"),
+            (SubtitleMode::Always, "always"),
+            (SubtitleMode::Forced, "forced"),
+            (SubtitleMode::Off, "off"),
+        ] {
+            let text = serde_json::to_string(&mode);
+            assert_eq!(text.ok(), Some(format!("\"{name}\"")));
+            assert_eq!(SubtitleMode::parse(name), Some(mode));
+            assert_eq!(mode.as_str(), name);
+        }
+        assert_eq!(SubtitleMode::parse("ALWAYS"), Some(SubtitleMode::Always));
+        assert_eq!(SubtitleMode::parse("sometimes"), None);
+    }
+
+    #[test]
+    fn playback_info_request_accepts_new_optional_fields() {
+        let parsed: Result<PlaybackInfoRequest, _> = serde_json::from_str(
+            r#"{"audio_stream_index":2,"preferred_audio_language":"ja","preferred_subtitle_language":"eng","subtitle_mode":"forced","force_software_transcode":true}"#,
+        );
+        let req = parsed.ok();
+        assert_eq!(
+            req,
+            Some(PlaybackInfoRequest {
+                audio_stream_index: Some(2),
+                preferred_audio_language: Some("ja".into()),
+                preferred_subtitle_language: Some("eng".into()),
+                subtitle_mode: Some(SubtitleMode::Forced),
+                force_software_transcode: Some(true),
+                ..PlaybackInfoRequest::default()
+            })
+        );
+        // Older clients omitting the new fields still parse.
+        let old: Result<PlaybackInfoRequest, _> = serde_json::from_str(r#"{"max_height":720}"#);
+        let old = old.ok();
+        assert_eq!(
+            old,
+            Some(PlaybackInfoRequest {
+                max_height: Some(720),
+                ..PlaybackInfoRequest::default()
+            })
+        );
+    }
+
+    #[test]
+    fn subtitle_track_requires_burn_in_defaults_false_for_old_payloads() {
+        let parsed: Result<SubtitleTrackDto, _> = serde_json::from_str(
+            r#"{"index":3,"language":"eng","title":null,"codec":"subrip","format":"vtt","is_default":false,"is_forced":false,"url":"/api/v1/watch/subtitles/2/3"}"#,
+        );
+        assert!(parsed.is_ok());
+        assert_eq!(parsed.ok().map(|track| track.requires_burn_in), Some(false));
+    }
+
+    #[test]
+    fn preferences_round_trip_and_defaults() {
+        let defaults = PlaybackPreferencesDto::default();
+        assert_eq!(defaults.audio_language, None);
+        assert_eq!(defaults.subtitle_language, None);
+        assert_eq!(defaults.subtitle_mode, SubtitleMode::Auto);
+        assert!(defaults.auto_play_next);
+        assert_eq!(
+            serde_json::from_str::<PlaybackPreferencesDto>("{}").ok(),
+            Some(defaults.clone())
+        );
+        let prefs = PlaybackPreferencesDto {
+            audio_language: Some("ja".into()),
+            subtitle_language: Some("pt-br".into()),
+            subtitle_mode: SubtitleMode::Forced,
+            auto_play_next: false,
+        };
+        let text = serde_json::to_string(&prefs);
+        assert!(text.is_ok());
+        if let Ok(text) = text {
+            assert_eq!(
+                serde_json::from_str::<PlaybackPreferencesDto>(&text).ok(),
+                Some(prefs)
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use vundabar_types::WatchStreamDto;
 
+use super::codec;
+use super::language;
 use super::media::StreamRow;
 
 /// First synthetic index for sibling subtitle files discovered at plan time.
@@ -68,6 +70,13 @@ impl SubtitleTrack {
             is_external: self.is_external,
             hdr_format: None,
         }
+    }
+
+    /// Whether this track is image-based and would need burn-in rather than a
+    /// WebVTT conversion (shared codec classification with the planner).
+    #[must_use]
+    pub fn requires_burn_in(&self) -> bool {
+        codec::subtitle_codec_requires_burn_in(&self.codec)
     }
 }
 
@@ -287,25 +296,9 @@ fn match_subtitle_stem(stem_lower: &str, prefixes: &[String]) -> Option<(Option<
 /// Interpret a filename token as a language code (`en`, `eng`, `pt-br`,
 /// `english`, ...). Quality tokens and arbitrary words are rejected.
 fn language_code(token: &str) -> Option<String> {
-    const NAMES: [(&str, &str); 14] = [
-        ("english", "en"),
-        ("japanese", "ja"),
-        ("spanish", "es"),
-        ("french", "fr"),
-        ("german", "de"),
-        ("italian", "it"),
-        ("portuguese", "pt"),
-        ("russian", "ru"),
-        ("korean", "ko"),
-        ("chinese", "zh"),
-        ("arabic", "ar"),
-        ("dutch", "nl"),
-        ("swedish", "sv"),
-        ("polish", "pl"),
-    ];
     let lower = token.to_ascii_lowercase();
-    if let Some((_, code)) = NAMES.iter().find(|(name, _)| *name == lower) {
-        return Some((*code).to_owned());
+    if let Some(code) = language::name_code(&lower) {
+        return Some(code.to_owned());
     }
     let mut parts = lower.split('-');
     let base = parts.next()?;

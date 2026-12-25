@@ -9,7 +9,9 @@
 //! - `GET    /watch/stream/hls/{session_id}/stream.m3u8`
 //! - `GET    /watch/stream/hls/{session_id}/{init.mp4|seg_XXXXX.m4s}`
 //! - `GET    /watch/playback/sessions`
+//! - `POST   /watch/playback/sessions/{session_id}/heartbeat`
 //! - `DELETE /watch/playback/sessions/{session_id}`
+//! - `GET|PUT /watch/playback/preferences`
 //! - `GET    /watch/subtitles/{media_file_id}/{stream_index}`
 //! - `GET    /watch/fonts/{media_file_id}/{attachment_index}`
 
@@ -17,8 +19,11 @@ pub mod codec;
 pub mod direct;
 pub mod external;
 pub mod hls;
+pub mod language;
 pub mod media;
 pub mod planner;
+pub mod preferences;
+pub mod selection;
 pub mod sessions;
 pub mod subtitles;
 
@@ -36,5 +41,6 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(planner::router())
         .merge(direct::router())
         .merge(hls::router())
+        .merge(preferences::router())
         .merge(subtitles::router())
 }

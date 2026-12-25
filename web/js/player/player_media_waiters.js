@@ -1,32 +1,20 @@
 // Vundabar Web Shell — media-element waiters & source startup helpers for PlaybackEngine.
 //
-// Encapsulates codec probing, abortable event waiters (`loadedmetadata`,
-// `seeked`, `canplay`), and deterministic startup for Direct Play, Native HLS,
-// and MSE fMP4 streams so `playback_engine.js` stays compact and focused on
-// the seek/buffering state machine.
+// Encapsulates abortable event waiters (`loadedmetadata`, `seeked`, `canplay`),
+// and deterministic startup for Direct Play, Native HLS, and MSE fMP4 streams
+// so `playback_engine.js` stays compact and focused on the seek/buffering state
+// machine. Codec probing lives in `player_capabilities.js`.
 
 import { MseLoader, abortError } from './hls_mse.js';
+import { playbackError } from './player_recovery.js';
 
 export const CANPLAY_FALLBACK_MS = 3500;
 export const SEEKED_TIMEOUT_MS = 5000;
-
-export function probeSupportedVideoCodecs(video) {
-  const mse = typeof window !== 'undefined' ? window.MediaSource || window.ManagedMediaSource : null;
-  const check = (mime) =>
-    Boolean(
-      (mse && typeof mse.isTypeSupported === 'function' && mse.isTypeSupported(mime)) ||
-        (video && typeof video.canPlayType === 'function' && video.canPlayType(mime) === 'probably'),
-    );
-  const out = ['h264'];
-  if (check('video/mp4; codecs="hvc1.1.6.L93.B0"')) out.push('hevc');
-  if (check('video/mp4; codecs="hvc1.2.4.L150.B0"')) out.push('hevc_main10');
-  if (check('video/mp4; codecs="vp09.00.10.08"')) out.push('vp9');
-  if (check('video/mp4; codecs="av01.0.04M.08"')) out.push('av1');
-  return out;
-}
+export const LOAD_START_TIMEOUT_MS = 30_000;
 
 export function mediaErrorFromVideo(video) {
   const mediaError = video && video.error;
+  const kind = mediaError && mediaError.code === 2 ? 'network' : mediaError && mediaError.code === 1 ? 'abort' : 'media';
   const messages = {
     1: 'Playback was aborted.',
     2: 'A network error interrupted playback.',
@@ -34,8 +22,9 @@ export function mediaErrorFromVideo(video) {
     4: 'This video format or stream is not supported by your browser.',
   };
   const message = (mediaError && messages[mediaError.code]) || 'Playback failed.';
-  const error = new Error(message);
+  const error = playbackError(kind, message);
   error.name = 'MediaError';
+  error.mediaCode = mediaError ? mediaError.code : 0;
   return error;
 }
 
@@ -51,7 +40,7 @@ export function cancelWaiters(registry) {
   }
 }
 
-export function waitForMediaEvent(target, eventName, registry, isStale, { timeoutMs = 0, errorFactory } = {}) {
+export function waitForMediaEvent(target, eventName, registry, isStale, { timeoutMs = 0, errorFactory, rejectOnTimeout = false } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer = 0;
@@ -87,7 +76,11 @@ export function waitForMediaEvent(target, eventName, registry, isStale, { timeou
         if (settled) return;
         settled = true;
         cleanup();
-        resolve();
+        if (rejectOnTimeout) {
+          reject(typeof errorFactory === 'function' ? errorFactory() : playbackError('timeout', 'The media took too long to load.'));
+        } else {
+          resolve();
+        }
       }, timeoutMs);
     }
     if (isStale()) cancel();
@@ -149,7 +142,11 @@ export async function startDirectSource(engine, startMs, token, epoch) {
   } catch {
     /* ignore */
   }
-  await waitForMediaEvent(video, 'loadedmetadata', engine._waiters, () => engine._isStale(token));
+  await waitForMediaEvent(video, 'loadedmetadata', engine._waiters, () => engine._isStale(token), {
+    timeoutMs: LOAD_START_TIMEOUT_MS,
+    rejectOnTimeout: true,
+    errorFactory: () => playbackError('timeout', 'This video is taking too long to start.'),
+  });
   if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
 
   if (startMs > 0) {
@@ -186,7 +183,11 @@ export async function startNativeHlsSource(engine, token, epoch) {
   } catch {
     /* ignore */
   }
-  await waitForMediaEvent(video, 'loadedmetadata', engine._waiters, () => engine._isStale(token));
+  await waitForMediaEvent(video, 'loadedmetadata', engine._waiters, () => engine._isStale(token), {
+    timeoutMs: LOAD_START_TIMEOUT_MS,
+    rejectOnTimeout: true,
+    errorFactory: () => playbackError('timeout', 'This stream is taking too long to start.'),
+  });
   if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
   await waitForCanPlay(video, engine._seekWaiters, () => engine._isSeekStale(epoch));
   if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
@@ -217,6 +218,11 @@ export async function startMseSource(engine, token, epoch) {
     // Resolves only after init.mp4 + seg_00000.m4s are appended into SourceBuffer.
     await loader.start();
   } catch (error) {
+    try {
+      loader.stop();
+    } catch {
+      /* ignore */
+    }
     if (engine._mseLoader === loader) engine._mseLoader = null;
     throw error;
   }

@@ -137,6 +137,63 @@ pub fn is_fmp4_audio_copy_codec(codec: &str) -> bool {
     )
 }
 
+/// Whether the client can decode `codec`, honouring a client-probed
+/// `supported_audio_codecs` list when supplied.
+///
+/// With a supplied list the audio codec is browser-playable only if the client
+/// listed it (short names and common MP4 codec strings such as `mp4a.40.2` are
+/// normalized before comparison). Without a list the built-in
+/// [`is_browser_audio_codec`] fallback applies. fMP4 stream-copy compatibility
+/// stays separate in [`is_fmp4_audio_copy_codec`].
+#[must_use]
+pub fn is_client_audio_codec_supported(codec: &str, supported: Option<&[String]>) -> bool {
+    match supported {
+        None => is_browser_audio_codec(codec),
+        Some(list) => {
+            let wanted = normalize_audio_codec(codec);
+            !wanted.is_empty()
+                && list
+                    .iter()
+                    .any(|entry| normalize_audio_codec(entry) == wanted)
+        }
+    }
+}
+
+/// Normalize a browser/audio codec label to a comparable short name.
+fn normalize_audio_codec(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "aac" | "mp4a" | "mp4a.40.2" => "aac".to_owned(),
+        "mp3" | "mp4a.40.34" => "mp3".to_owned(),
+        "opus" => "opus".to_owned(),
+        "vorbis" => "vorbis".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Image-based subtitle codecs that cannot be converted to WebVTT and must be
+/// burned into the video stream (or skipped). Text formats (`subrip`,
+/// `webvtt`, `ass`, `ssa`, ...) remain VTT-convertible and return `false`.
+#[must_use]
+pub fn subtitle_codec_requires_burn_in(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "pgs"
+            | "pgssub"
+            | "hdmv_pgs"
+            | "hdmv_pgs_subtitle"
+            | "dvdsub"
+            | "dvd_sub"
+            | "dvd_subtitle"
+            | "vobsub"
+            | "dvbsub"
+            | "dvb_sub"
+            | "dvb_subtitle"
+            | "xsub"
+            | "dvb_teletext"
+            | "dvb_teletext_subtitle"
+    )
+}
+
 /// RFC 6381 codec string for a video stream (`avc1.4D401E`,
 /// `avc1.64001F`, `avc1.42E01E`, `hvc1...`). Returns `None` when the profile
 /// or level is unknown so the client can surface an actionable error instead
@@ -370,6 +427,51 @@ mod tests {
             Some("avc1.4D400C,mp4a.40.2")
         );
         assert_eq!(join_codecs(None, audio_codec_string("aac")), None);
+    }
+
+    #[test]
+    fn client_audio_codec_support_uses_supplied_list_when_present() {
+        let aac = vec!["aac".to_owned(), "opus".to_owned()];
+        assert!(is_client_audio_codec_supported("aac", Some(&aac)));
+        assert!(is_client_audio_codec_supported("AAC", Some(&aac)));
+        assert!(is_client_audio_codec_supported("mp4a.40.2", Some(&aac)));
+        assert!(!is_client_audio_codec_supported("flac", Some(&aac)));
+        assert!(!is_client_audio_codec_supported("aac", Some(&[])));
+        let listed_flac = vec!["flac".to_owned()];
+        assert!(is_client_audio_codec_supported("flac", Some(&listed_flac)));
+        // No list: fall back to the built-in browser codec set.
+        assert!(is_client_audio_codec_supported("aac", None));
+        assert!(is_client_audio_codec_supported("vorbis", None));
+        assert!(!is_client_audio_codec_supported("flac", None));
+        // fMP4 copy rules stay independent of the browser decode list.
+        assert!(!is_fmp4_audio_copy_codec("vorbis"));
+        assert!(is_browser_audio_codec("vorbis"));
+    }
+
+    #[test]
+    fn image_subtitle_codecs_require_burn_in() {
+        for codec in [
+            "pgs",
+            "hdmv_pgs_subtitle",
+            "dvdsub",
+            "dvd_subtitle",
+            "dvbsub",
+            "dvb_subtitle",
+            "vobsub",
+            "xsub",
+            "PGS",
+        ] {
+            assert!(
+                subtitle_codec_requires_burn_in(codec),
+                "{codec} must require burn-in"
+            );
+        }
+        for codec in ["subrip", "webvtt", "ass", "ssa", "srt", "vtt", "mov_text"] {
+            assert!(
+                !subtitle_codec_requires_burn_in(codec),
+                "{codec} must stay VTT-convertible"
+            );
+        }
     }
 
     #[test]

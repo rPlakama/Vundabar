@@ -26,6 +26,7 @@ use crate::watch::access::require_item_access;
 use super::codec::{self, HwKind};
 use super::external::{SubtitleTrack, collect_subtitle_tracks};
 use super::media::{self, MediaFileRow, StreamRow, load_streams, parse_id_i64};
+use super::selection::{self, SubtitleSelectionError};
 use super::sessions::{AudioMode, NewSession, SessionPlan, VideoMode};
 
 /// Planner routes (mounted under `/api/v1`).
@@ -83,7 +84,11 @@ pub async fn plan_playback(
         return Err(AppError::validation("media file has no video stream"));
     };
 
-    let selected_audio_pos = select_audio(&audio_rows, req.audio_stream_index);
+    let selected_audio_pos = selection::select_audio(
+        &audio_rows,
+        req.audio_stream_index,
+        req.preferred_audio_language.as_deref(),
+    );
     let selected_audio = selected_audio_pos.and_then(|pos| audio_rows.get(pos).copied());
     let selected_audio_index = selected_audio.map(|stream| stream.stream_index);
     let audio_ordinal = selected_audio_pos.and_then(|pos| u32::try_from(pos).ok());
@@ -92,35 +97,36 @@ pub async fn plan_playback(
     let video_streams: Vec<WatchStreamDto> = video_rows.iter().map(|row| row.to_dto()).collect();
     let audio_streams: Vec<WatchStreamDto> = audio_rows.iter().map(|row| row.to_dto()).collect();
     let subtitle_streams: Vec<WatchStreamDto> = tracks.iter().map(SubtitleTrack::to_dto).collect();
-    let selected_subtitle_index = select_subtitle(&tracks, req.subtitle_stream_index);
     let subtitle_tracks: Vec<SubtitleTrackDto> = tracks
         .iter()
-        .map(|track| SubtitleTrackDto {
-            index: track.index,
-            language: track.language.clone(),
-            title: track.title.clone(),
-            codec: track.codec.clone(),
-            format: "vtt".to_owned(),
-            is_default: track.is_default,
-            is_forced: track.is_forced,
-            url: format!("/api/v1/watch/subtitles/{}/{}", media.id, track.index),
-        })
+        .map(|track| subtitle_track_dto(media.id, track))
         .collect();
+    let subtitle_mode = req.subtitle_mode.unwrap_or_default();
+    let selected_subtitle_index = selection::select_subtitle(
+        &tracks,
+        req.subtitle_stream_index,
+        req.preferred_subtitle_language.as_deref(),
+        subtitle_mode,
+    )
+    .map_err(subtitle_selection_error)?;
 
     let max_height = req.max_height.filter(|height| *height > 0);
     let force_transcode = req.force_transcode.unwrap_or(false);
+    let force_software_transcode = req.force_software_transcode.unwrap_or(false);
     let audio_codec = selected_audio.map(|stream| stream.codec.as_str());
-    let audio_browser_ok = audio_codec.is_none_or(codec::is_browser_audio_codec);
+    let audio_browser_ok = audio_codec.is_none_or(|codec| {
+        codec::is_client_audio_codec_supported(codec, req.supported_audio_codecs.as_deref())
+    });
     let audio_fmp4_copy_ok = audio_codec.is_none_or(codec::is_fmp4_audio_copy_codec);
-    let video_copy_ok = !force_transcode
-        && codec::is_client_video_codec_supported(
-            &video.codec,
-            video.profile.as_deref(),
-            req.supported_video_codecs.as_deref(),
-        );
+    let client_video_ok = codec::is_client_video_codec_supported(
+        &video.codec,
+        video.profile.as_deref(),
+        req.supported_video_codecs.as_deref(),
+    );
     let needs_downscale =
         max_height.is_some_and(|limit| video.height.is_some_and(|height| height > limit));
-    let needs_video_transcode = force_transcode || !video_copy_ok || needs_downscale;
+    let needs_video_transcode =
+        force_transcode || force_software_transcode || !client_video_ok || needs_downscale;
     let default_audio_pos = audio_rows
         .iter()
         .position(|stream| stream.is_default)
@@ -131,16 +137,21 @@ pub async fn plan_playback(
     let audio_name = selected_audio.map_or("no", |stream| stream.codec.as_str());
 
     let (tier, video_mode, audio_mode, reason) = if needs_video_transcode {
-        let why = if video_copy_ok {
-            format!(
-                "max_height {} requires downscaling from {}p",
-                max_height.unwrap_or_default(),
-                video.height.unwrap_or_default()
-            )
+        let why = video_transcode_why(
+            &video.codec,
+            video.height,
+            max_height,
+            needs_downscale,
+            client_video_ok,
+            force_transcode,
+            force_software_transcode,
+        );
+        let hw_kind = if force_software_transcode {
+            None
         } else {
-            format!("video codec '{}' is not browser-compatible", video.codec)
+            codec::resolve_hw_kind(&state.config.hw_transcode).await
         };
-        if let Some(hw_kind) = codec::resolve_hw_kind(&state.config.hw_transcode).await {
+        if let Some(hw_kind) = hw_kind {
             (
                 PlaybackTier::HwTranscode,
                 VideoMode::Hw(hw_kind),
@@ -151,14 +162,8 @@ pub async fn plan_playback(
                 ),
             )
         } else {
-            let hw_note = if HwKind::parse(&state.config.hw_transcode).is_some() {
-                format!(
-                    " (configured hardware encoder '{}' is unavailable; using software)",
-                    state.config.hw_transcode
-                )
-            } else {
-                String::new()
-            };
+            let hw_note =
+                software_encoder_note(&state.config.hw_transcode, force_software_transcode);
             (
                 PlaybackTier::SwTranscode,
                 VideoMode::Sw,
@@ -169,12 +174,17 @@ pub async fn plan_playback(
             )
         }
     } else if !audio_browser_ok {
+        let audio_why = if req.supported_audio_codecs.is_some() {
+            format!("audio codec '{audio_name}' is not supported by the client")
+        } else {
+            format!("audio codec '{audio_name}' is not browser-compatible")
+        };
         (
             PlaybackTier::AudioTranscode,
             VideoMode::Copy,
             AudioMode::Aac,
             format!(
-                "audio codec '{audio_name}' is not browser-compatible; copying {} video and transcoding audio to AAC 192k in fMP4 HLS",
+                "{audio_why}; copying {} video and transcoding audio to AAC 192k in fMP4 HLS",
                 video.codec
             ),
         )
@@ -312,35 +322,81 @@ pub async fn plan_playback(
     })
 }
 
-fn select_audio(rows: &[&StreamRow], requested: Option<i32>) -> Option<usize> {
-    if rows.is_empty() {
-        return None;
-    }
-    if let Some(index) = requested
-        && let Some(position) = rows.iter().position(|row| row.stream_index == index)
-    {
-        return Some(position);
-    }
-    if let Some(position) = rows.iter().position(|row| row.is_default) {
-        return Some(position);
-    }
-    Some(0)
-}
-
-fn select_subtitle(tracks: &[SubtitleTrack], requested: Option<i32>) -> Option<i32> {
-    match requested {
-        Some(-1) => None,
-        Some(index) if tracks.iter().any(|track| track.index == index) => Some(index),
-        _ => default_subtitle(tracks),
+fn subtitle_track_dto(media_file_id: i64, track: &SubtitleTrack) -> SubtitleTrackDto {
+    SubtitleTrackDto {
+        index: track.index,
+        language: track.language.clone(),
+        title: track.title.clone(),
+        codec: track.codec.clone(),
+        format: "vtt".to_owned(),
+        is_default: track.is_default,
+        is_forced: track.is_forced,
+        requires_burn_in: track.requires_burn_in(),
+        url: format!("/api/v1/watch/subtitles/{media_file_id}/{}", track.index),
     }
 }
 
-fn default_subtitle(tracks: &[SubtitleTrack]) -> Option<i32> {
-    tracks
-        .iter()
-        .find(|track| track.is_default)
-        .or_else(|| tracks.iter().find(|track| track.is_forced))
-        .map(|track| track.index)
+fn subtitle_selection_error(error: SubtitleSelectionError) -> AppError {
+    match error {
+        SubtitleSelectionError::RequiresBurnIn { index } => {
+            AppError::validation(format!(
+                "subtitle stream {index} is image-based and requires burn-in; select a text track or turn subtitles off"
+            ))
+            .with_details(serde_json::json!({
+                "subtitle_stream_index": index,
+                "requires_burn_in": true,
+                "state": "burn_in_required",
+            }))
+        }
+    }
+}
+
+fn video_transcode_why(
+    video_codec: &str,
+    video_height: Option<i32>,
+    max_height: Option<i32>,
+    needs_downscale: bool,
+    client_video_ok: bool,
+    force_transcode: bool,
+    force_software_transcode: bool,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if needs_downscale {
+        parts.push(format!(
+            "max_height {} requires downscaling from {}p",
+            max_height.unwrap_or_default(),
+            video_height.unwrap_or_default()
+        ));
+    }
+    if !client_video_ok {
+        parts.push(format!(
+            "video codec '{video_codec}' is not browser-compatible"
+        ));
+    }
+    if force_transcode {
+        parts.push("force_transcode requested H.264/AAC transcoding".to_owned());
+    }
+    if force_software_transcode {
+        parts.push("force_software_transcode requested software H.264 transcoding".to_owned());
+    }
+    parts.join("; ")
+}
+
+fn software_encoder_note(configured_hw: &str, force_software_transcode: bool) -> String {
+    let configured = HwKind::parse(configured_hw);
+    if force_software_transcode {
+        if configured.is_some() {
+            format!(
+                " (configured hardware encoder '{configured_hw}' bypassed by force_software_transcode)"
+            )
+        } else {
+            " (force_software_transcode)".to_owned()
+        }
+    } else if configured.is_some() {
+        format!(" (configured hardware encoder '{configured_hw}' is unavailable; using software)")
+    } else {
+        String::new()
+    }
 }
 
 fn normalize_start(start_ms: Option<i64>, duration_ms: i64) -> i64 {

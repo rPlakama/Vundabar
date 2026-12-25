@@ -3,33 +3,36 @@
 // Mounted inside the shell's `<main>` with `#app-shell[data-immersive="true"]`.
 // The player owns the full viewport via a fixed `#player-stage`; the shell DOM
 // stays mounted underneath so `ctx.goBack(fallback)` restores the previous
-// view and its scroll position. Playback lives in `playback_engine.js`,
-// timeline/scrubbing in `player_timeline.js`, keyboard shortcuts in
-// `player_shortcuts.js`, audio/subtitle selection in `track_picker.js`, and
-// trickplay previews in `trickplay.js`.
+// view and its scroll position. Playback lives in `playback_engine.js`;
+// timeline/scrubbing in `player_timeline.js`; keyboard shortcuts in
+// `player_shortcuts.js`; audio/subtitle selection in `track_picker.js`;
+// platform integrations in `player_platform.js`; and Up Next in
+// `player_next_up.js`. This file only coordinates those controllers and the
+// transport/DOM state.
 
 import {
-  clearChildren,
   clamp,
-  el,
-  errorState,
   formatDuration,
   icon,
-  openMenu,
+  showSnackbar,
 } from '../core/components.js';
 import { getItem } from '../spaces/watch/api_watch.js';
+import { createPlayerActions } from './player_actions.js';
 import { PlaybackEngine } from './playback_engine.js';
+import { createAnnouncer } from './player_a11y.js';
 import { buildPlayerChrome } from './player_chrome.js';
+import { bindPlayerControls } from './player_controls.js';
+import { createNextUpController } from './player_next_up.js';
+import { createPlaybackPlatform } from './player_platform.js';
+import { createPlayerStage } from './player_stage.js';
+import { loadPlaybackPreferences } from './player_preferences.js';
 import { bindPlayerShortcuts } from './player_shortcuts.js';
-import { renderPlayerStats } from './player_stats.js';
 import { createTimelineController } from './player_timeline.js';
-import { openTrackPicker } from './track_picker.js';
 import { createTrickplay } from './trickplay.js';
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const IDLE_MS = 3000;
-const SKIP_STEP_MS = 10000;
 const SKIP_DEBOUNCE_MS = 220;
+const OSD_MS = 1600;
 
 function fmt(ms) {
   const value = Number(ms);
@@ -51,12 +54,6 @@ function episodeTag(item) {
   return '';
 }
 
-function blurOnPointerClick(event) {
-  if (event && event.detail > 0 && event.currentTarget && typeof event.currentTarget.blur === 'function') {
-    event.currentTarget.blur();
-  }
-}
-
 /**
  * Mount the immersive player.
  * @param {HTMLElement} root `#view-root` (already emptied by the router)
@@ -68,31 +65,25 @@ export async function mount(root, ctx = {}) {
   const refs = buildPlayerChrome();
   const { stage, video } = refs;
   root.append(stage);
-  try {
-    stage.focus({ preventScroll: true });
-  } catch {
-    /* ignore */
-  }
+  const announcer = createAnnouncer(stage);
 
   // --- Local state -----------------------------------------------------------
   let disposed = false;
   let detail = null;
   let engine = null;
   let timeline = null;
-  let currentState = 'loading';
-  let currentPlayIntent = true;
+  let controls = null;
+  let actions = null;
   let rate = 1;
   let volumeLevel = 1;
   let muted = false;
-  let statsOpen = false;
-  let speedMenu = null;
-  let trackPicker = null;
   let idleTimer = 0;
+  let osdTimer = 0;
   let reducedMotion = false;
-  let lastSubtitleIndex = null;
   let trackState = {
     audioStreams: [],
     subtitleTracks: [],
+    subtitleErrors: {},
     selectedAudio: null,
     selectedSubtitle: null,
     switching: false,
@@ -128,6 +119,64 @@ export async function mount(root, ctx = {}) {
     },
   });
 
+  const nextUp = createNextUpController({
+    stage,
+    endedActions: refs.endedActions,
+    endedTitle: refs.endedTitle,
+    getDetail: () => detail,
+    isAutoPlayNext: () => actions && actions.getAccountPrefs().auto_play_next !== false,
+    onReplay: () => replay(),
+    onNextEpisode: (next) => actions && actions.goToNextEpisode(next),
+    onAnnounce: (text) => announcer.announce(text),
+    getFallback: () => {
+      const fallback = { href: fallbackPath(), label: detail && detail.series ? 'Back to series' : 'View details' };
+      return fallback;
+    },
+  });
+
+  const platform = createPlaybackPlatform({
+    video,
+    stage,
+    fullscreenBtn: refs.fullscreenBtn,
+    getEngine: () => engine,
+    onNextEpisode: (next) => actions && actions.goToNextEpisode(next),
+  });
+
+  const presenter = createPlayerStage({
+    refs,
+    stage,
+    announcer,
+    timeline,
+    nextUp,
+    platform,
+    getEngine: () => engine,
+    getDetail: () => detail,
+    getAccountPrefs: () => (actions ? actions.getAccountPrefs() : null),
+    getTrackState: () => trackState,
+    scheduleIdle: () => scheduleIdle(),
+    stopIdle: () => stopIdle(),
+    revealControls: () => revealControls(),
+    getFallbackPath: () => fallbackPath(),
+    getBackLabel: () => backLabel(),
+  });
+
+  actions = createPlayerActions({
+    stage,
+    getEngine: () => engine,
+    getDetail: () => detail,
+    getTrackState: () => trackState,
+    showOsd: (text) => showOsd(text),
+    revealControls: () => revealControls(),
+    scheduleIdle: () => scheduleIdle(),
+    setStats: (open) => presenter.setStats(open),
+    pipSupported: () => platform.pipSupported(),
+    togglePip: () => platform.togglePip(),
+    navigate: (path) => {
+      if (typeof ctx.navigate === 'function') ctx.navigate(path, { replace: true });
+    },
+  });
+  actions.applySubtitleStyle();
+
   // --- Small helpers ---------------------------------------------------------
   function fallbackPath() {
     if (detail && detail.series && detail.series.id) return `/watch/series/${detail.series.id}`;
@@ -159,113 +208,27 @@ export async function mount(root, ctx = {}) {
   function scheduleIdle() {
     stopIdle();
     revealControls();
-    if (reducedMotion || currentState !== 'playing') return;
+    if (reducedMotion || presenter.getState() !== 'playing') return;
     idleTimer = window.setTimeout(() => {
       idleTimer = 0;
-      if (disposed || currentState !== 'playing' || statsOpen) return;
+      if (disposed || presenter.getState() !== 'playing' || presenter.isStatsOpen()) return;
       if (overlayOpen()) return;
-      if (document.activeElement && refs.bottomBar.contains(document.activeElement)) return;
-      if (refs.bottomBar.matches(':hover')) return;
+      if (document.activeElement && (refs.bottomBar.contains(document.activeElement) || refs.topBar.contains(document.activeElement))) return;
+      if (refs.bottomBar.matches(':hover') || refs.topBar.matches(':hover')) return;
       stage.classList.add('is-controls-hidden');
     }, IDLE_MS);
   }
 
-  // --- Error / not-playable states -------------------------------------------
-  function hideError() {
-    refs.errorSlot.hidden = true;
-    refs.errorSlot.replaceChildren();
-    stage.classList.remove('has-error');
-  }
-
-  function showErrorState({ title = 'Playback unavailable', message = '', retry = null, backHref = '/watch/home', backLabel: backText = 'Back to Watch' } = {}) {
-    hideError();
-    const retryFn = typeof retry === 'function'
-      ? retry
-      : () => {
-          if (typeof ctx.rerender === 'function') ctx.rerender();
-        };
-    const card = el('div', { class: 'player-error-card' });
-    card.append(errorState({ title, message, retry: retryFn, retryLabel: 'Retry' }));
-    if (backHref) {
-      card.append(
-        el(
-          'div',
-          { class: 'player-error-actions' },
-          el('a', { class: 'btn btn--tonal', href: backHref, id: 'player-error-back' }, icon('back', { size: 18 }), el('span', {}, backText)),
-        ),
-      );
-    }
-    refs.errorSlot.append(card);
-    refs.errorSlot.hidden = false;
-    stage.classList.add('has-error');
-    stopIdle();
-    revealControls();
-  }
-
-  function handleEngineError(payload) {
-    const raw = payload && payload.message ? String(payload.message) : 'Playback failed.';
-    if (timeline) timeline.clearSkip();
-    showErrorState({
-      title: 'Playback failed',
-      message: `${raw} Check your connection, then retry.`,
-      retry: () => {
-        hideError();
-        setLoadingVisual();
-        if (engine) void engine.retry();
-      },
-      backHref: fallbackPath(),
-      backLabel: backLabel(),
-    });
-  }
-
-  function setLoadingVisual() {
-    currentState = 'loading';
-    stage.dataset.state = 'loading';
-    refs.ended.hidden = true;
-  }
-
-  // --- Playback state presentation -------------------------------------------
-  function applyState(next, playIntent) {
-    currentState = String(next || 'paused');
-    if (typeof playIntent === 'boolean') currentPlayIntent = playIntent;
-    else if (currentState === 'playing') currentPlayIntent = true;
-    else if (currentState === 'paused' || currentState === 'ended' || currentState === 'error') currentPlayIntent = false;
-
-    stage.dataset.state = currentState;
-    const showPause = currentState === 'playing' || ((currentState === 'buffering' || currentState === 'loading') && currentPlayIntent);
-    const endedNow = currentState === 'ended';
-    const playLabel = showPause ? 'Pause' : endedNow ? 'Replay' : 'Play';
-    refs.playBtn.replaceChildren(icon(showPause ? 'pause' : 'play', { size: 24 }));
-    refs.playBtn.setAttribute('aria-label', playLabel);
-    refs.playBtn.setAttribute('title', playLabel);
-    refs.bigPlayBtn.replaceChildren(icon('play', { size: 32 }));
-    refs.bigPlayBtn.setAttribute('aria-label', endedNow ? 'Replay' : 'Play');
-    refs.spinner.setAttribute('aria-label', currentState === 'buffering' ? 'Buffering playback' : 'Loading playback');
-    refs.ended.hidden = !endedNow;
-    timeline.settleForState(currentState);
-    if (currentState === 'playing') scheduleIdle();
-    else {
-      stopIdle();
-      revealControls();
-    }
-    if (statsOpen) renderStats();
-  }
-
-  function renderStats() {
-    renderPlayerStats({ listEl: refs.statsList, engine, detail, trackState });
-  }
-
-  function setStats(open) {
-    statsOpen = typeof open === 'boolean' ? open : !statsOpen;
-    refs.statsEl.hidden = !statsOpen;
-    refs.statsBtn.setAttribute('aria-expanded', statsOpen ? 'true' : 'false');
-    if (statsOpen) {
-      renderStats();
-      stopIdle();
-      revealControls();
-    } else {
-      scheduleIdle();
-    }
+  function showOsd(text) {
+    if (!refs.osd) return;
+    clearTimeout(osdTimer);
+    refs.osd.textContent = String(text || '');
+    refs.osd.hidden = false;
+    osdTimer = window.setTimeout(() => {
+      osdTimer = 0;
+      refs.osd.hidden = true;
+      refs.osd.textContent = '';
+    }, OSD_MS);
   }
 
   // --- Engine events -----------------------------------------------------------
@@ -274,7 +237,7 @@ export async function mount(root, ctx = {}) {
     stage.dataset.tier = info.tier ? String(info.tier) : '';
     stage.dataset.mode = payload && payload.mode ? String(payload.mode) : '';
     timeline.handleMeta(info);
-    if (statsOpen) renderStats();
+    presenter.refreshStats();
   }
 
   function handleTracks(payload) {
@@ -282,28 +245,14 @@ export async function mount(root, ctx = {}) {
     trackState = {
       audioStreams: Array.isArray(next.audioStreams) ? next.audioStreams : trackState.audioStreams,
       subtitleTracks: Array.isArray(next.subtitleTracks) ? next.subtitleTracks : trackState.subtitleTracks,
+      subtitleErrors:
+        next.subtitleErrors && typeof next.subtitleErrors === 'object' ? next.subtitleErrors : trackState.subtitleErrors,
       selectedAudio: next.selectedAudio !== undefined ? next.selectedAudio : trackState.selectedAudio,
       selectedSubtitle: next.selectedSubtitle !== undefined ? next.selectedSubtitle : trackState.selectedSubtitle,
       switching: !!next.switching,
     };
-    if (trackState.selectedSubtitle !== null && trackState.selectedSubtitle !== undefined) {
-      lastSubtitleIndex = Number(trackState.selectedSubtitle);
-    }
-    if (trackPicker) trackPicker.refresh();
-    if (statsOpen) renderStats();
-  }
-
-  function toggleSubtitles() {
-    if (!engine) return;
-    const tracks = Array.isArray(trackState.subtitleTracks) ? trackState.subtitleTracks : [];
-    if (!tracks.length) return;
-    if (trackState.selectedSubtitle !== null && trackState.selectedSubtitle !== undefined) {
-      engine.selectSubtitle(null);
-      return;
-    }
-    const remembered = tracks.find((t) => t && Number(t.index) === lastSubtitleIndex);
-    const preferred = remembered || tracks.find((t) => t && (t.is_default || t.is_forced)) || tracks[0];
-    if (preferred && preferred.index !== undefined) engine.selectSubtitle(Number(preferred.index));
+    actions.noteTracksChanged();
+    presenter.refreshStats();
   }
 
   function applyVolume(payload) {
@@ -319,6 +268,7 @@ export async function mount(root, ctx = {}) {
     refs.muteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
     refs.muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
     refs.muteBtn.setAttribute('title', muted ? 'Unmute' : 'Mute');
+    if (!disposed) actions.updateDevicePrefs({ volume: volumeLevel, muted });
   }
 
   function applyRate(next) {
@@ -328,12 +278,15 @@ export async function mount(root, ctx = {}) {
     const label = `${value}×`;
     refs.speedLabel.textContent = label;
     refs.speedBtn.setAttribute('aria-label', `Playback speed (${label})`);
-    if (statsOpen) renderStats();
+    presenter.refreshStats();
   }
 
   function onEngineEvent(type, payload) {
     if (disposed) return;
     switch (type) {
+      case 'loading':
+        presenter.handleLoading(payload);
+        break;
       case 'meta':
         handleMeta(payload);
         break;
@@ -341,11 +294,14 @@ export async function mount(root, ctx = {}) {
         handleTracks(payload);
         break;
       case 'state':
-        applyState(payload && payload.state, payload && payload.playIntent);
+        if (payload && payload.state === 'ended') actions.closeOverlays();
+        presenter.applyState(payload && payload.state, payload && payload.playIntent);
         break;
       case 'time':
+        nextUp.handleTime(payload);
         timeline.handleTime(payload);
-        if (statsOpen) renderStats();
+        platform.syncPosition();
+        presenter.refreshStats();
         break;
       case 'buffer':
         timeline.handleBuffer(payload);
@@ -357,7 +313,11 @@ export async function mount(root, ctx = {}) {
         applyRate(payload.rate);
         break;
       case 'error':
-        handleEngineError(payload);
+        actions.closeOverlays();
+        presenter.handleError(payload);
+        break;
+      case 'notice':
+        if (payload && payload.message) showSnackbar(String(payload.message), { variant: 'info' });
         break;
       default:
         break;
@@ -387,33 +347,6 @@ export async function mount(root, ctx = {}) {
     return pos;
   }
 
-  function buildEndedActions() {
-    clearChildren(refs.endedActions);
-    const next = detail && detail.next_episode;
-    if (next) {
-      refs.endedActions.append(
-        el('a', { id: 'player-next-episode', class: 'btn btn--filled', href: `/watch/play/${next.id}` }, icon('next', { size: 18 }), el('span', {}, 'Next episode')),
-        el(
-          'button',
-          { id: 'player-replay', type: 'button', class: 'btn btn--tonal', onClick: () => replay() },
-          icon('refresh', { size: 18 }),
-          el('span', {}, 'Replay'),
-        ),
-        el('a', { class: 'btn btn--text', href: `/watch/item/${itemId}` }, el('span', {}, 'Details')),
-      );
-      return;
-    }
-    refs.endedActions.append(
-      el(
-        'button',
-        { id: 'player-replay', type: 'button', class: 'btn btn--filled', onClick: () => replay() },
-        icon('refresh', { size: 18 }),
-        el('span', {}, 'Replay'),
-      ),
-      el('a', { class: 'btn btn--tonal', href: fallbackPath() }, el('span', {}, detail && detail.series ? 'Back to series' : 'View details')),
-    );
-  }
-
   function replay() {
     if (!engine) return;
     revealControls();
@@ -429,14 +362,16 @@ export async function mount(root, ctx = {}) {
     const sub = detailSubtitle();
     refs.topSubtitle.textContent = sub;
     refs.topSubtitle.hidden = !sub;
+    refs.backBtn.setAttribute('aria-label', backLabel());
+    refs.backBtn.setAttribute('title', backLabel());
     ctx.setTitle?.(`${title} — Watch`);
     timeline.reset(Number(item.duration_ms) || 0);
-    refs.endedTitle.textContent = detail && detail.next_episode ? "You've finished this episode" : "You've finished this title";
-    buildEndedActions();
+    nextUp.setDetail(detail);
     timeline.renderTicks(detail && detail.chapters);
     if (!detail.playable || !detail.media_file) {
       ctx.setTitle?.('Not playable — Watch');
-      showErrorState({
+      actions.closeOverlays();
+      presenter.showErrorState({
         title: 'Not playable',
         message: 'No playable media file was found for this title. It may still be processing, or the video file is missing.',
         retry: () => {
@@ -447,6 +382,7 @@ export async function mount(root, ctx = {}) {
       });
       return;
     }
+    platform.applyMediaSession(detail);
     startEngine();
   }
 
@@ -459,23 +395,35 @@ export async function mount(root, ctx = {}) {
       }
       engine = null;
     }
-    hideError();
-    setLoadingVisual();
+    presenter.hideError();
+    presenter.setLoadingVisual();
+    actions.resetTrackChoices();
+    const device = actions.getDevicePrefs();
     const startMs = computeStartMs();
     engine = new PlaybackEngine({ itemId, video, onEvent: onEngineEvent });
+    engine.setPreferences(actions.getEnginePreferences());
+    engine.setSubtitleOffset(device.subtitleOffsetMs);
+    engine.setQualityCap(device.qualityCap);
+    engine.setVolume(device.volume);
+    engine.setMuted(device.muted);
     engine.setRate(rate);
     void engine.init({ startPositionMs: startMs, play: true });
   }
 
   async function load() {
     if (disposed || !validId) return;
-    hideError();
-    setLoadingVisual();
+    actions.closeOverlays();
+    presenter.hideError();
+    presenter.setLoadingVisual();
     refs.topTitle.textContent = 'Preparing playback…';
     refs.topSubtitle.hidden = true;
     try {
-      const data = await getItem(itemId);
+      const [data, prefs] = await Promise.all([
+        getItem(itemId),
+        loadPlaybackPreferences({ timeoutMs: 1500 }),
+      ]);
       if (disposed) return;
+      actions.setAccountPreferences(prefs);
       detail = data;
       applyDetail();
     } catch (error) {
@@ -488,7 +436,8 @@ export async function mount(root, ctx = {}) {
       refs.topTitle.textContent = 'Playback unavailable';
       refs.topSubtitle.hidden = true;
       ctx.setTitle?.('Playback unavailable');
-      showErrorState({
+      actions.closeOverlays();
+      presenter.showErrorState({
         title: status === 404 ? 'Title not found' : 'Could not start playback',
         message,
         retry: () => {
@@ -500,7 +449,7 @@ export async function mount(root, ctx = {}) {
     }
   }
 
-  // --- Leaving / fullscreen ------------------------------------------------------
+  // --- Leaving / lifecycle --------------------------------------------------------
   function leave() {
     if (disposed) return;
     try {
@@ -508,40 +457,12 @@ export async function mount(root, ctx = {}) {
     } catch {
       /* ignore */
     }
-    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
-      try {
-        const pending = document.exitFullscreen();
-        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-      } catch {
-        /* ignore */
-      }
+    try {
+      platform.exitFullscreen();
+    } catch {
+      /* ignore */
     }
     ctx.goBack(fallbackPath());
-  }
-
-  function applyFullscreenUi() {
-    const active = document.fullscreenElement === stage;
-    refs.fullscreenBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    refs.fullscreenBtn.setAttribute('aria-label', active ? 'Exit fullscreen' : 'Enter fullscreen');
-    refs.fullscreenBtn.setAttribute('title', active ? 'Exit fullscreen' : 'Fullscreen');
-  }
-
-  function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) {
-        if (typeof document.exitFullscreen === 'function' && document.fullscreenElement === stage) {
-          const pending = document.exitFullscreen();
-          if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-        }
-        return;
-      }
-      if (typeof stage.requestFullscreen === 'function') {
-        const pending = stage.requestFullscreen();
-        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-      }
-    } catch {
-      /* fullscreen unavailable or denied */
-    }
   }
 
   function onPageHide() {
@@ -552,132 +473,53 @@ export async function mount(root, ctx = {}) {
     }
   }
 
-  // --- Control wiring ---------------------------------------------------------------
-  function togglePlayback(event) {
-    blurOnPointerClick(event);
+  function onPageShow(event) {
+    if (!event || !event.persisted || disposed) return;
+    void load();
+  }
+
+  // --- Control wiring --------------------------------------------------------------
+  function seekRelativeStep(deltaMs) {
+    if (engine) void engine.seekRelative(deltaMs, { debounceMs: SKIP_DEBOUNCE_MS });
+  }
+
+  function togglePlayback() {
     if (!engine) return;
     revealControls();
     scheduleIdle();
     void engine.toggle();
   }
 
-  refs.playBtn.addEventListener('click', togglePlayback);
-  refs.bigPlayBtn.addEventListener('click', togglePlayback);
-  refs.backBtn.addEventListener('click', leave);
-  refs.skipBackBtn.addEventListener('click', (event) => {
-    blurOnPointerClick(event);
-    if (engine) void engine.seekRelative(-SKIP_STEP_MS, { debounceMs: SKIP_DEBOUNCE_MS });
-    revealControls();
-    scheduleIdle();
-  });
-  refs.skipForwardBtn.addEventListener('click', (event) => {
-    blurOnPointerClick(event);
-    if (engine) void engine.seekRelative(SKIP_STEP_MS, { debounceMs: SKIP_DEBOUNCE_MS });
-    revealControls();
-    scheduleIdle();
-  });
-  refs.muteBtn.addEventListener('click', (event) => {
-    blurOnPointerClick(event);
-    if (engine) engine.toggleMuted();
-  });
-  refs.volumeSlider.addEventListener('input', () => {
-    if (!engine) return;
-    engine.setVolume(clamp(Number(refs.volumeSlider.value) / 100, 0, 1));
-  });
-  refs.volumeSlider.addEventListener('pointerup', () => {
-    if (typeof refs.volumeSlider.blur === 'function') refs.volumeSlider.blur();
-  });
-  refs.speedBtn.addEventListener('click', () => {
-    speedMenu = openMenu(
-      refs.speedBtn,
-      SPEEDS.map((value) => ({
-        label: `${value}×${value === 1 ? ' — Normal' : ''}`,
-        icon: value === rate ? 'check' : undefined,
-        onSelect: () => {
-          if (engine) engine.setRate(value);
-          applyRate(value);
-        },
-      })),
-      { align: 'end', label: 'Playback speed' },
-    );
-  });
-  refs.trackBtn.addEventListener('click', () => {
-    if (trackPicker) {
-      trackPicker.refresh();
-      return;
-    }
-    trackPicker = openTrackPicker({
-      getState: () => ({
-        audioStreams: trackState.audioStreams,
-        subtitleTracks: trackState.subtitleTracks,
-        selectedAudio: trackState.selectedAudio,
-        selectedSubtitle: trackState.selectedSubtitle,
-        switching: trackState.switching,
-      }),
-      onSelectAudio: async (index) => {
-        if (engine) await engine.selectAudio(index);
-      },
-      onSelectSubtitle: (index) => {
-        if (engine) engine.selectSubtitle(index);
-      },
-      onClose: () => {
-        trackPicker = null;
-      },
-    });
-  });
-  refs.statsBtn.addEventListener('click', (event) => {
-    blurOnPointerClick(event);
-    setStats();
-  });
   refs.statsCloseBtn.addEventListener('click', () => {
-    setStats(false);
-    refs.statsBtn.focus({ preventScroll: true });
-  });
-  refs.fullscreenBtn.addEventListener('click', (event) => {
-    blurOnPointerClick(event);
-    toggleFullscreen();
-    revealControls();
-    scheduleIdle();
-  });
-  refs.video.addEventListener('click', () => {
-    if (overlayOpen() || currentState === 'error') return;
-    togglePlayback();
+    presenter.setStats(false);
+    refs.moreBtn.focus({ preventScroll: true });
   });
 
-  // --- Auto-hide controls while playing ---------------------------------------------
-  stage.addEventListener('pointermove', () => {
-    revealControls();
-    if (currentState === 'playing') scheduleIdle();
-  });
-  stage.addEventListener('pointerdown', () => {
-    revealControls();
-    if (currentState === 'playing') scheduleIdle();
-  });
-  refs.bottomBar.addEventListener('pointerenter', () => {
-    revealControls();
-    stopIdle();
-  });
-  refs.bottomBar.addEventListener('pointerleave', () => {
-    if (currentState === 'playing') scheduleIdle();
-  });
-  refs.bottomBar.addEventListener('focusin', () => {
-    revealControls();
-    stopIdle();
-  });
-  refs.bottomBar.addEventListener('focusout', () => {
-    if (currentState === 'playing') scheduleIdle();
+  controls = bindPlayerControls({
+    refs,
+    getEngine: () => engine,
+    getRate: () => rate,
+    onRateChange: applyRate,
+    getState: () => presenter.getState(),
+    isOverlayOpen: overlayOpen,
+    togglePlayback,
+    onBack: leave,
+    onSeekRelative: seekRelativeStep,
+    onOpenTracks: () => actions.openTrackPicker(),
+    onOpenMore: () => actions.openMoreMenu(),
+    onToggleFullscreen: () => platform.toggleFullscreen(),
+    revealControls,
+    scheduleIdle,
+    stopIdle,
   });
 
-  // --- Global listeners + cleanup ---------------------------------------------------
   const unbindShortcuts = bindPlayerShortcuts({
-    getState: () => currentState,
-    isStatsOpen: () => statsOpen,
+    getState: () => presenter.getState(),
+    isStatsOpen: () => presenter.isStatsOpen(),
     onToggle: () => {
       if (engine) void engine.toggle();
     },
-    onSeekRelative: (deltaMs) => {
-      if (engine) void engine.seekRelative(deltaMs, { debounceMs: SKIP_DEBOUNCE_MS });
-    },
+    onSeekRelative: seekRelativeStep,
     onSeekPercent: (ratio) => {
       if (!engine) return;
       const duration = engine.getDurationMs();
@@ -691,11 +533,16 @@ export async function mount(root, ctx = {}) {
     onToggleMute: () => {
       if (engine) engine.toggleMuted();
     },
-    onToggleFullscreen: () => toggleFullscreen(),
-    onToggleSubtitles: () => toggleSubtitles(),
+    onToggleFullscreen: () => platform.toggleFullscreen(),
+    onToggleSubtitles: () => actions.toggleSubtitles(),
+    onSubtitleOffset: (deltaMs) => actions.adjustSubtitleOffset(deltaMs),
+    onSpeedStep: (direction) => actions.stepSpeed(direction),
+    onTogglePip: () => platform.togglePip(),
+    onChapter: (direction) => actions.jumpChapter(direction),
+    onOpenHelp: () => actions.openShortcuts(),
     onCloseStats: () => {
-      setStats(false);
-      refs.statsBtn.focus({ preventScroll: true });
+      presenter.setStats(false);
+      refs.moreBtn.focus({ preventScroll: true });
     },
     onLeave: () => leave(),
     onInteract: () => {
@@ -705,33 +552,39 @@ export async function mount(root, ctx = {}) {
   });
 
   window.addEventListener('pagehide', onPageHide);
-  document.addEventListener('fullscreenchange', applyFullscreenUi);
+  window.addEventListener('pageshow', onPageShow);
 
   function cleanup() {
     if (disposed) return;
     disposed = true;
     unbindShortcuts();
     window.removeEventListener('pagehide', onPageHide);
-    document.removeEventListener('fullscreenchange', applyFullscreenUi);
+    window.removeEventListener('pageshow', onPageShow);
     stopIdle();
-    if (speedMenu) {
-      try {
-        speedMenu.close();
-      } catch {
-        /* ignore */
-      }
-      speedMenu = null;
-    }
-    if (trackPicker) {
-      try {
-        trackPicker.close();
-      } catch {
-        /* ignore */
-      }
-      trackPicker = null;
+    clearTimeout(osdTimer);
+    osdTimer = 0;
+    try {
+      if (actions) actions.destroy();
+    } catch {
+      /* ignore */
     }
     try {
-      if (timeline) timeline.destroy();
+      if (controls) controls.destroy();
+    } catch {
+      /* ignore */
+    }
+    try {
+      timeline.destroy();
+    } catch {
+      /* ignore */
+    }
+    try {
+      nextUp.destroy();
+    } catch {
+      /* ignore */
+    }
+    try {
+      platform.destroy();
     } catch {
       /* ignore */
     }
@@ -746,6 +599,7 @@ export async function mount(root, ctx = {}) {
       /* ignore */
     }
     engine = null;
+    announcer.destroy();
     try {
       stage.remove();
     } catch {
@@ -755,16 +609,17 @@ export async function mount(root, ctx = {}) {
   if (typeof ctx.onDispose === 'function') ctx.onDispose(cleanup);
 
   // --- Initial state + load ---------------------------------------------------------
-  applyFullscreenUi();
-  applyVolume({ volume: 1, muted: false, rawVolume: 1 });
+  actions.applySubtitleStyle();
+  const initialDevice = actions.getDevicePrefs();
+  applyVolume({ volume: initialDevice.volume, muted: initialDevice.muted, rawVolume: initialDevice.volume });
   applyRate(1);
-  applyState('loading', true);
+  presenter.applyState('loading', true);
 
   if (!validId) {
     refs.heading.textContent = 'Playback unavailable';
     refs.topTitle.textContent = 'Playback unavailable';
     ctx.setTitle?.('Playback unavailable');
-    showErrorState({
+    presenter.showErrorState({
       title: 'Invalid playback link',
       message: 'This playback link does not point to a valid title. Pick something from your library.',
       retry: () => {

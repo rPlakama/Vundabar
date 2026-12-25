@@ -153,8 +153,28 @@ export function getTrickplay(itemId) {
  * `POST /watch/items/:id/playback-info` → PlaybackInfo.
  * Body: `{audio_stream_index?, subtitle_stream_index?, start_position_ms?, max_height?}`.
  */
-export function getPlaybackInfo(itemId, body = {}) {
-  return api.post(`${WATCH}/items/${seg(itemId)}/playback-info`, body);
+export function getPlaybackInfo(itemId, body = {}, { signal } = {}) {
+  return api.post(`${WATCH}/items/${seg(itemId)}/playback-info`, body, signal ? { signal } : undefined);
+}
+
+/**
+ * `POST /watch/playback/sessions/:sessionId/heartbeat` — refresh the session's
+ * idle lease while the player is open (including long pauses). Best-effort;
+ * callers ignore transient failures because HLS requests also touch the lease.
+ */
+export function heartbeatSession(sessionId) {
+  if (!sessionId) return Promise.resolve(null);
+  return api.post(`${WATCH}/playback/sessions/${seg(sessionId)}/heartbeat`, {});
+}
+
+/** `GET /watch/playback/preferences` → per-account PlaybackPreferencesDto. */
+export function getPlaybackPreferences() {
+  return api.get(`${WATCH}/playback/preferences`);
+}
+
+/** `PUT /watch/playback/preferences` → normalized PlaybackPreferencesDto. */
+export function savePlaybackPreferences(preferences) {
+  return api.put(`${WATCH}/playback/preferences`, preferences);
 }
 
 /** `GET /watch/playback/sessions` → PlaybackSessionDto[]. */

@@ -5,7 +5,7 @@
 // info, resolution, buffer ahead, position/duration, rate, state, selected
 // tracks and the HLS session id. Values are rendered as text nodes only.
 
-import { clearChildren, el, formatDuration } from '../core/components.js';
+import { el, formatDuration } from '../core/components.js';
 
 const MODE_LABELS = {
   direct: 'Direct Play',
@@ -67,6 +67,11 @@ export function renderPlayerStats({ listEl, engine, detail, trackState } = {}) {
   const position = Number(stats.positionMs) || 0;
   const duration = Number(stats.durationMs) || 0;
   const bufferedAhead = Number(stats.bufferedAheadMs) || 0;
+  const output =
+    Number(stats.outputWidth) > 0 && Number(stats.outputHeight) > 0
+      ? `${stats.outputWidth}×${stats.outputHeight}`
+      : '—';
+  const qualityCap = stats.qualityCap ? `Up to ${stats.qualityCap}p` : 'Original';
   const audioMeta = audio ? [languageText(audio), streamText(audio)].filter(Boolean).join(' · ') : '—';
 
   const rows = [
@@ -74,6 +79,8 @@ export function renderPlayerStats({ listEl, engine, detail, trackState } = {}) {
     ['Reason', stats.reason || '—'],
     ['Container', container || '—'],
     ['Video', streamText(video)],
+    ['Output', output],
+    ['Quality cap', qualityCap],
     ['Audio', audioMeta],
     ['HLS codecs', stats.codecs || '—'],
     ['Segments', stats.segmentFormat || '—'],
@@ -85,14 +92,21 @@ export function renderPlayerStats({ listEl, engine, detail, trackState } = {}) {
     ['Session', stats.sessionId ? String(stats.sessionId).slice(0, 18) : '—'],
   ];
 
-  clearChildren(listEl);
+  const existing = listEl.querySelectorAll('[data-player-stat]');
+  if (existing.length === rows.length) {
+    for (let i = 0; i < rows.length; i += 1) {
+      if (existing[i].textContent !== rows[i][1]) existing[i].textContent = rows[i][1];
+    }
+    return;
+  }
+  listEl.replaceChildren();
   for (const [label, value] of rows) {
     listEl.append(
       el(
         'div',
         { class: 'player-stats-row' },
         el('dt', { class: 'player-stats-key' }, label),
-        el('dd', { class: 'player-stats-value' }, value),
+        el('dd', { class: 'player-stats-value', 'data-player-stat': label }, value),
       ),
     );
   }

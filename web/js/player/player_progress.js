@@ -25,14 +25,16 @@ export class ProgressSync {
    *   getDurationMs: () => number,
    *   hasData: () => boolean,
    *   isCompleted: () => boolean,
+   *   hasPositioned?: () => boolean,
    * }} options
    */
-  constructor({ itemId, getPositionMs, getDurationMs, hasData, isCompleted } = {}) {
+  constructor({ itemId, getPositionMs, getDurationMs, hasData, isCompleted, hasPositioned } = {}) {
     this.itemId = Number(itemId);
     this.getPositionMs = typeof getPositionMs === 'function' ? getPositionMs : () => 0;
     this.getDurationMs = typeof getDurationMs === 'function' ? getDurationMs : () => 0;
     this.hasData = typeof hasData === 'function' ? hasData : () => true;
     this.isCompleted = typeof isCompleted === 'function' ? isCompleted : () => false;
+    this.hasPositioned = typeof hasPositioned === 'function' ? hasPositioned : () => false;
     this._timer = 0;
     this._lastSyncAt = 0;
     this._lastSent = '';
@@ -116,10 +118,11 @@ export class ProgressSync {
     this.cancelScheduled();
     // Exiting without ever advancing playback (e.g. autoplay blocked by the
     // browser, or the viewer closed the player immediately) must not overwrite
-    // a saved resume position with 0. Real playback, pauses and seeks all have
-    // position > 0 and still flush; finishing the item flushes via `ended`.
+    // a saved resume position with 0. A position > 0 or an explicit seek (even
+    // back to 0) is real playback state and must flush; finishing the item
+    // flushes its watched reset through `_onEnded` as a beacon.
     const position = Math.round(Number(this.getPositionMs()) || 0);
-    if (position > 0 && !this.isCompleted() && this.hasData()) {
+    if ((position > 0 || this.hasPositioned()) && !this.isCompleted() && this.hasData()) {
       void this.flush({ beacon: true });
     }
   }

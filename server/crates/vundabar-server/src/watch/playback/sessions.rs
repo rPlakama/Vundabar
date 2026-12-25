@@ -228,8 +228,10 @@ impl TranscodeManager {
         self.inner.create_session(new).await
     }
 
-    /// Look up a session by id (validates the id shape) and mark it as used.
-    pub fn get_session(&self, id: &str) -> Option<Arc<Session>> {
+    /// Look up a live session by id (validates the id shape), reject a session
+    /// whose idle lease already expired (reaping it immediately), and mark the
+    /// returned session as used.
+    pub async fn get_session(&self, id: &str) -> Option<Arc<Session>> {
         if !is_valid_session_id(id) {
             return None;
         }
@@ -238,6 +240,20 @@ impl TranscodeManager {
             .sessions
             .get(id)
             .map(|entry| Arc::clone(entry.value()))?;
+        if session.is_expired(now_ms()) {
+            // Re-check atomically: a concurrent request may have refreshed it.
+            let removed = self
+                .inner
+                .sessions
+                .remove_if(id, |_, live| live.is_expired(now_ms()));
+            if let Some((_, expired)) = removed {
+                shutdown_session(&expired).await;
+                return None;
+            }
+            if session.is_expired(now_ms()) {
+                return None;
+            }
+        }
         session.touch();
         Some(session)
     }

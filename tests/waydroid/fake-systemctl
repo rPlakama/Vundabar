@@ -1,0 +1,23 @@
+# Minimal `systemctl` stand-in for tests/waydroid/run-tests.sh (no shebang on
+# purpose). Reports waydroid-container.service as active by default so the
+# runners do not attempt a sudo start; FAKE_WD_SERVICE_INACTIVE=1 makes
+# `is-active` fail (the runner then tries `run_privileged systemctl start`,
+# which fails in the non-interactive test environment and is reported as a note).
+
+state="${FAKE_WD_STATE:?FAKE_WD_STATE must be set by the test harness}"
+mkdir -p "$state"
+printf 'systemctl %s\n' "$*" >> "$state/calls.log"
+case "${1:-}" in
+  is-active)
+    if [ "${FAKE_WD_SERVICE_INACTIVE:-0}" = "1" ]; then
+      exit 3
+    fi
+    exit 0
+    ;;
+  start|stop|restart)
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac

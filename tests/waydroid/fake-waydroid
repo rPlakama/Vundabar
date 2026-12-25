@@ -1,0 +1,247 @@
+# Minimal stand-in for the waydroid 1.6.3 CLI, used by tests/waydroid/run-tests.sh.
+#
+# No shebang on purpose: the test harness prepends the absolute bash path so the
+# script also runs inside the Nix build sandbox (where /usr/bin/env is absent).
+#
+# State lives under $FAKE_WD_STATE:
+#   session        RUNNING | STOPPED          (default STOPPED)
+#   container      RUNNING | STOPPED          (default STOPPED)
+#   density        numeric ro.sf.lcd_density set by `session start` from GRID_UNIT_PX
+#   props/<key>    persisted property values (persist.waydroid.*)
+#   installed      one package id per line
+#   running        package id of the "foreground" app process
+#   calls.log      every invocation, for assertions
+#
+# Environment knobs:
+#   FAKE_WD_UNINITIALIZED=1   `status`/`prop`/`app` behave like an uninitialized install
+#   FAKE_WD_SESSION_FAIL=1    `session start` refuses to start (container not listening)
+#   FAKE_WD_INSTALL_FAIL=1    `app install` exits 0 without installing anything
+#   FAKE_WD_INSTALL_PACKAGE   package id registered by a successful `app install`
+#   FAKE_WD_LAUNCH_FAIL=1     `app launch` exits 0 without starting the process
+#   FAKE_WD_NO_IP=1           `status` omits the IP address line (no adb channel)
+#   FAKE_WD_DEFAULT_DENSITY   ro.sf.lcd_density fallback when not set (default 240)
+
+state="${FAKE_WD_STATE:?FAKE_WD_STATE must be set by the test harness}"
+mkdir -p "$state" "$state/props"
+
+printf 'waydroid %s\n' "$*" >> "$state/calls.log"
+
+session_state() {
+  if [ -f "$state/session" ]; then cat "$state/session"; else printf 'STOPPED\n'; fi
+}
+
+container_state() {
+  if [ -f "$state/container" ]; then cat "$state/container"; else printf 'STOPPED\n'; fi
+}
+
+is_running() {
+  [ "$(session_state)" = "RUNNING" ]
+}
+
+start_session() {
+  printf 'RUNNING\n' > "$state/session"
+  printf 'RUNNING\n' > "$state/container"
+  if [ -n "${GRID_UNIT_PX:-}" ]; then
+    printf '%s\n' "$((GRID_UNIT_PX * 20))" > "$state/density"
+  else
+    rm -f "$state/density"
+  fi
+}
+
+stop_session() {
+  printf 'STOPPED\n' > "$state/session"
+  printf 'STOPPED\n' > "$state/container"
+  rm -f "$state/running"
+}
+
+prop_value() {
+  if [ -f "$state/props/$1" ]; then cat "$state/props/$1"; fi
+}
+
+app_installed() {
+  [ -f "$state/installed" ] || return 1
+  while IFS= read -r line; do
+    if [ "$line" = "$1" ]; then return 0; fi
+  done < "$state/installed"
+  return 1
+}
+
+app_add() {
+  app_installed "$1" && return 0
+  printf '%s\n' "$1" >> "$state/installed"
+}
+
+app_remove() {
+  local pkg="$1" line=""
+  [ -f "$state/installed" ] || return 0
+  : > "$state/installed.new"
+  while IFS= read -r line; do
+    if [ -n "$line" ] && [ "$line" != "$pkg" ]; then
+      printf '%s\n' "$line" >> "$state/installed.new"
+    fi
+  done < "$state/installed"
+  mv "$state/installed.new" "$state/installed"
+  if [ -f "$state/running" ] && [ "$(cat "$state/running")" = "$pkg" ]; then
+    rm -f "$state/running"
+  fi
+}
+
+cmd="${1:-}"
+[ "$#" -gt 0 ] && shift
+case "$cmd" in
+  --version|-V)
+    printf '1.6.3-fake\n'
+    ;;
+  status)
+    if [ "${FAKE_WD_UNINITIALIZED:-0}" = "1" ]; then
+      printf 'Waydroid is not initialized, run "waydroid init"\n'
+      exit 0
+    fi
+    if is_running; then
+      printf 'Session:\tRUNNING\n'
+      printf 'Container:\t%s\n' "$(container_state)"
+      printf 'Vendor type:\tMAINLINE\n'
+      if [ "${FAKE_WD_NO_IP:-0}" != "1" ]; then
+        printf 'IP address:\t192.168.240.42\n'
+      fi
+      printf 'Session user:\ttester(1000)\n'
+      printf 'Wayland display:\twayland-0\n'
+    else
+      printf 'Session:\tSTOPPED\n'
+      printf 'Vendor type:\tMAINLINE\n'
+    fi
+    ;;
+  session)
+    case "${1:-}" in
+      start)
+        if [ "${FAKE_WD_UNINITIALIZED:-0}" = "1" ]; then
+          printf 'Waydroid is not initialized, run "waydroid init"\n'
+          exit 0
+        fi
+        if [ "${FAKE_WD_SESSION_FAIL:-0}" = "1" ]; then
+          printf 'WayDroid container is not listening\n' >&2
+          exit 0
+        fi
+        start_session
+        # Stay alive for a moment like the real session daemon so the runner's
+        # wait loop never observes a dead PID before it sees Session: RUNNING.
+        i=0
+        while [ "$i" -lt 20 ]; do
+          if ! is_running; then break; fi
+          sleep 0.5
+          i=$((i + 1))
+        done
+        ;;
+      stop)
+        stop_session
+        printf 'Stopping container\n'
+        ;;
+      *)
+        printf 'fake-waydroid: unsupported session subcommand: %s\n' "${1:-}" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  app)
+    sub="${1:-}"
+    [ "$#" -gt 0 ] && shift
+    case "$sub" in
+      list)
+        if ! is_running; then
+          printf 'WayDroid session is stopped\n' >&2
+          exit 0
+        fi
+        if [ -f "$state/installed" ]; then
+          while IFS= read -r pkg; do
+            if [ -n "$pkg" ]; then
+              printf 'Name: Vundabar\n'
+              printf 'packageName: %s\n' "$pkg"
+              printf 'categories:\n'
+              printf '\tandroid.intent.category.LAUNCHER\n'
+            fi
+          done < "$state/installed"
+        fi
+        ;;
+      install)
+        pkg="${FAKE_WD_INSTALL_PACKAGE:-dev.vundabar.mobile.debug}"
+        if is_running && [ "${FAKE_WD_INSTALL_FAIL:-0}" != "1" ]; then
+          app_add "$pkg"
+        fi
+        ;;
+      remove)
+        if is_running; then
+          app_remove "${1:-}"
+        fi
+        ;;
+      launch)
+        pkg="${1:-}"
+        if is_running && app_installed "$pkg" && [ "${FAKE_WD_LAUNCH_FAIL:-0}" != "1" ]; then
+          printf '%s\n' "$pkg" > "$state/running"
+        fi
+        ;;
+      *)
+        printf 'fake-waydroid: unsupported app subcommand: %s\n' "$sub" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  prop)
+    sub="${1:-}"
+    [ "$#" -gt 0 ] && shift
+    case "$sub" in
+      get)
+        key="${1:-}"
+        if ! is_running; then exit 0; fi
+        case "$key" in
+          ro.sf.lcd_density)
+            if [ -f "$state/density" ]; then
+              cat "$state/density"
+            else
+              printf '%s\n' "${FAKE_WD_DEFAULT_DENSITY:-240}"
+            fi
+            ;;
+          *)
+            prop_value "$key"
+            ;;
+        esac
+        ;;
+      set)
+        key="${1:-}"
+        value="${2:-}"
+        if ! is_running; then exit 0; fi
+        case "$key" in
+          ro.*)
+            # Read-only props cannot be changed at runtime; mimic a no-op.
+            ;;
+          *)
+            if [ -z "$value" ]; then
+              rm -f "$state/props/$key"
+            else
+              printf '%s\n' "$value" > "$state/props/$key"
+            fi
+            ;;
+        esac
+        ;;
+      *)
+        printf 'fake-waydroid: unsupported prop subcommand: %s\n' "$sub" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  show-full-ui)
+    if ! is_running; then
+      printf 'WayDroid session is stopped\n' >&2
+      exit 0
+    fi
+    printf 'fake-waydroid: show-full-ui requested\n'
+    ;;
+  shell)
+    # Not used by the tests: adb is the fake shell channel (fake-adb).
+    printf 'fake-waydroid: shell is not implemented by the fake%s\n' "${1:+: $*}" >&2
+    exit 1
+    ;;
+  *)
+    printf 'fake-waydroid: unsupported command: %s\n' "$cmd" >&2
+    exit 1
+    ;;
+esac

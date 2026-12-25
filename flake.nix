@@ -207,7 +207,29 @@
           ];
         }).config;
 
-      checks = import ./server/nix/checks-module.nix { inherit pkgs lib evalModule; };
+      # ---------------------------------------------------------------------
+      # Waydroid runners + NixOS module (Mobile & Google TV client testing).
+      # Runners are defined once in nix/waydroid/runners.nix and shared by the
+      # flake apps/packages and nixosModules.waydroid. See docs/waydroid.md.
+      # ---------------------------------------------------------------------
+      waydroidRunners = import ./nix/waydroid/runners.nix {
+        inherit pkgs lib;
+        mobilePackage = mobileNix.mobile;
+      };
+
+      waydroidModule = import ./nix/waydroid/module.nix { inherit self; };
+
+      # Existing hardening contract + pure-eval Waydroid module contract +
+      # container-free runner tests (stub APK/CLI; never builds the Android
+      # client or touches binder/Waydroid).
+      checks =
+        (import ./server/nix/checks-module.nix { inherit pkgs lib evalModule; })
+        // (import ./nix/waydroid/checks.nix {
+          inherit pkgs lib;
+          waydroidModule = waydroidModule;
+          mobilePackage = mobileNix.mobile;
+          testsDir = ./tests/waydroid;
+        });
 
     in
     {
@@ -219,6 +241,10 @@
         wasm-assets = wasmAssets;
         localLibTest = localLibTestRunner;
         inherit (mobileNix) mobile mobile-release;
+        # Waydroid runner derivations (binary names are `vundabar-waydroid*`
+        # so they never collide with the `waydroid` CLI; the attribute names
+        # mirror the flake apps below).
+        inherit (waydroidRunners) waydroid waydroid-mobile waydroid-tv;
       };
 
       apps.${system} = {
@@ -247,11 +273,24 @@
               variant = "release";
               signRelease = true;
             }
-          }/bin/publish-mobile-release";
+            }/bin/publish-mobile-release";
+        };
+        waydroid = {
+          type = "app";
+          program = "${waydroidRunners.waydroid}/bin/vundabar-waydroid";
+        };
+        waydroid-mobile = {
+          type = "app";
+          program = "${waydroidRunners.waydroid-mobile}/bin/vundabar-waydroid-mobile";
+        };
+        waydroid-tv = {
+          type = "app";
+          program = "${waydroidRunners.waydroid-tv}/bin/vundabar-waydroid-tv";
         };
       };
 
       nixosModules.default = module;
+      nixosModules.waydroid = waydroidModule;
 
       checks.${system} = checks;
 

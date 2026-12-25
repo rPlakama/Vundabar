@@ -1,0 +1,197 @@
+# Minimal stand-in for `adb` used by tests/waydroid/run-tests.sh (no shebang on
+# purpose; the harness prepends the absolute bash path).
+#
+# Simulates the subset the runners use:
+#   adb connect <ip>:5555
+#   adb -s <serial> get-state
+#   adb -s <serial> shell pidof <pkg>
+#   adb -s <serial> shell dumpsys activity activities
+#   adb -s <serial> shell am start ...
+#   adb -s <serial> shell monkey -p <pkg> -c android.intent.category.LAUNCHER 1
+#   adb disconnect <serial>
+#
+# It shares $FAKE_WD_STATE with fake-waydroid (session/installed/running) and
+# logs to $FAKE_WD_STATE/adb.log.
+#
+# Environment knobs:
+#   FAKE_WD_LEANBACK_MISSING=1  implicit `am start ... -p <pkg>` with
+#                               LEANBACK_LAUNCHER fails ("unable to resolve"),
+#                               while an explicit `-n <pkg>/<activity>` works
+#   FAKE_WD_CLASS_MISSING=1     explicit `am start -n` fails with "Error type 3"
+#   FAKE_WD_AM_FAIL=1           every `am start` fails
+#   FAKE_WD_AM_NO_START=1       `am start` prints success but starts no process
+#   FAKE_WD_MONKEY_FAIL=1       monkey aborts ("No activities found")
+#   FAKE_WD_MONKEY_NO_START=1   monkey reports success but starts no process
+#   FAKE_WD_ADB_OFFLINE=1       get-state reports "offline"
+
+state="${FAKE_WD_STATE:?FAKE_WD_STATE must be set by the test harness}"
+mkdir -p "$state"
+printf 'adb %s\n' "$*" >> "$state/adb.log"
+
+session_running() {
+  [ -f "$state/session" ] && [ "$(cat "$state/session")" = "RUNNING" ]
+}
+
+mark_running() {
+  mkdir -p "$state"
+  printf '%s\n' "$1" > "$state/running"
+}
+
+shell_command() {
+  # $@ = remote command argv
+  local cmd="${1:-}"
+  [ "$#" -gt 0 ] && shift
+  case "$cmd" in
+    pidof)
+      pkg="${1:-}"
+      if [ -f "$state/running" ] && [ "$(cat "$state/running")" = "$pkg" ]; then
+        printf '4321\n'
+        exit 0
+      fi
+      exit 1
+      ;;
+    dumpsys)
+      if [ -f "$state/running" ]; then
+        printf 'mResumedActivity: ActivityRecord{9f2c1 u0 %s/dev.vundabar.mobile.MainActivity t7}\n' "$(cat "$state/running")"
+      else
+        printf 'mResumedActivity: null\n'
+      fi
+      exit 0
+      ;;
+    am)
+      # The `am` command always exits 0; failures are printed as Error: lines.
+      if [ "${1:-}" != "start" ]; then
+        printf 'fake-adb: unsupported am subcommand: %s\n' "${1:-}" >&2
+        exit 0
+      fi
+      shift
+      if [ "${FAKE_WD_AM_FAIL:-0}" = "1" ]; then
+        printf 'Error: Activity not started, unknown error code -1\n' >&2
+        exit 0
+      fi
+      component=""
+      package=""
+      has_leanback=0
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -n)
+            component="${2:-}"
+            shift 2
+            ;;
+          -p)
+            package="${2:-}"
+            shift 2
+            ;;
+          -c)
+            case "${2:-}" in
+              *LEANBACK_LAUNCHER*) has_leanback=1 ;;
+            esac
+            shift 2
+            ;;
+          -a)
+            shift 2
+            ;;
+          *)
+            shift
+            ;;
+        esac
+      done
+      if [ -n "$component" ]; then
+        pkg="${component%%/*}"
+        if [ "${FAKE_WD_CLASS_MISSING:-0}" = "1" ] || [ -z "${component#*/}" ]; then
+          printf 'Error type 3\n' >&2
+          printf 'Error: Activity class %s does not exist.\n' "$component" >&2
+          exit 0
+        fi
+        printf 'Starting: Intent { cmp=%s }\n' "$component"
+        if [ "${FAKE_WD_AM_NO_START:-0}" != "1" ]; then mark_running "$pkg"; fi
+        exit 0
+      fi
+      if [ -n "$package" ]; then
+        if [ "$has_leanback" -eq 1 ] && [ "${FAKE_WD_LEANBACK_MISSING:-0}" = "1" ]; then
+          printf 'Error: Activity not started, unable to resolve Intent { act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] pkg=%s }\n' "$package" >&2
+          exit 0
+        fi
+        printf 'Starting: Intent { act=android.intent.action.MAIN pkg=%s }\n' "$package"
+        if [ "${FAKE_WD_AM_NO_START:-0}" != "1" ]; then mark_running "$package"; fi
+        exit 0
+      fi
+      printf 'Error: Activity not started, unable to resolve Intent { }\n' >&2
+      exit 0
+      ;;
+    monkey)
+      pkg=""
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -p) pkg="${2:-}"; shift 2 ;;
+          *) shift ;;
+        esac
+      done
+      if [ "${FAKE_WD_MONKEY_FAIL:-0}" = "1" ]; then
+        printf '** No activities found to run, monkey aborted.\n' >&2
+        exit 0
+      fi
+      if [ "${FAKE_WD_MONKEY_NO_START:-0}" != "1" ] && [ -n "$pkg" ]; then
+        mark_running "$pkg"
+      fi
+      printf 'Events injected: 1\n'
+      printf '// Monkey finished\n'
+      exit 0
+      ;;
+    *)
+      printf 'fake-adb: unsupported shell command: %s\n' "$cmd" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  connect)
+    printf 'connected to %s\n' "${2:-}"
+    ;;
+  disconnect)
+    printf 'disconnected %s\n' "${2:-}"
+    ;;
+  start-server)
+    ;;
+  -s)
+    serial="${2:-}"
+    shift 2
+    sub="${1:-}"
+    [ "$#" -gt 0 ] && shift
+    case "$sub" in
+      get-state)
+        if [ "${FAKE_WD_ADB_OFFLINE:-0}" = "1" ]; then
+          printf 'offline\n'
+          exit 1
+        fi
+        if session_running; then
+          printf 'device\n'
+        else
+          printf 'offline\n'
+          exit 1
+        fi
+        ;;
+      shell)
+        if [ "${FAKE_WD_ADB_OFFLINE:-0}" = "1" ]; then
+          printf 'error: device offline\n' >&2
+          exit 1
+        fi
+        if ! session_running; then
+          printf 'error: device offline\n' >&2
+          exit 1
+        fi
+        shell_command "$@"
+        ;;
+      *)
+        printf 'fake-adb: unsupported -s subcommand: %s\n' "$sub" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    printf 'fake-adb: unsupported command: %s\n' "$cmd" >&2
+    exit 1
+    ;;
+esac

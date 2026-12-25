@@ -1,0 +1,6 @@
+# Minimal `sudo` stand-in for tests/waydroid/run-tests.sh (no shebang on
+# purpose). Always fails as if a password were required, so the runners take
+# the deterministic adb / no-root path regardless of the host's sudo setup.
+
+printf 'sudo: a password is required\n' >&2
+exit 1

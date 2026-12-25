@@ -62,6 +62,17 @@ fn main() {
             staged.join("index.html"),
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Vundabar</title></head><body><main><h1>Vundabar</h1><p>Web assets not staged.</p></main></body></html>",
         );
+    } else if let Ok(html) = fs::read_to_string(staged.join("index.html")) {
+        // Bust any browser disk-cached CSS/JS from previous deployments using the git rev.
+        let suffix = format!("?v={git_rev}");
+        let stamped = html
+            .replace(
+                "</head>",
+                &format!("  <meta name=\"vundabar-rev\" content=\"{git_rev}\">\n</head>"),
+            )
+            .replace(".css\"", &format!(".css{suffix}\""))
+            .replace("/js/app.js\"", &format!("/js/app.js{suffix}\""));
+        let _ = fs::write(staged.join("index.html"), stamped);
     }
 
     if wasm_dir.is_dir() {

@@ -102,11 +102,16 @@ export function activeNavForPath(path, space) {
 /* ------------------------------------------------------------------ */
 /* Route table                                                         */
 /* ------------------------------------------------------------------ */
-const loadWatch = (file, exportName = 'mount') => () => import(`/js/spaces/watch/${file}`).then((mod) => mod[exportName]);
-const loadRead = (file, exportName = 'mount') => () => import(`/js/spaces/read/${file}`).then((mod) => mod[exportName]);
-const loadAdmin = () => import('/js/admin/admin_shell.js').then((mod) => mod.mountAdmin);
-const loadAuth = (exportName) => () => import('/js/core/views_auth.js').then((mod) => mod[exportName]);
-const loadSettings = (exportName) => () => import('/js/core/views_settings.js').then((mod) => mod[exportName]);
+const ASSET_REV =
+  (typeof document !== 'undefined' &&
+    document.querySelector('meta[name="vundabar-rev"]')?.getAttribute('content')) ||
+  '';
+const REV_Q = ASSET_REV ? `?v=${encodeURIComponent(ASSET_REV)}` : '';
+const loadWatch = (file, exportName = 'mount') => () => import(`/js/spaces/watch/${file}${REV_Q}`).then((mod) => mod[exportName]);
+const loadRead = (file, exportName = 'mount') => () => import(`/js/spaces/read/${file}${REV_Q}`).then((mod) => mod[exportName]);
+const loadAdmin = () => import(`/js/admin/admin_shell.js${REV_Q}`).then((mod) => mod.mountAdmin);
+const loadAuth = (exportName) => () => import(`/js/core/views_auth.js${REV_Q}`).then((mod) => mod[exportName]);
+const loadSettings = (exportName) => () => import(`/js/core/views_settings.js${REV_Q}`).then((mod) => mod[exportName]);
 
 /**
  * Route descriptors: `{ path, load?, redirect?, space?, immersive?, public?, admin? }`.
@@ -136,7 +141,7 @@ export const routes = [
   { path: '/watch/collections/:id', load: loadWatch('lists.js', 'mountCollections'), space: 'watch' },
   { path: '/watch/likes', load: loadWatch('lists.js', 'mountLikes'), space: 'watch' },
   { path: '/watch/history', load: loadWatch('lists.js', 'mountHistory'), space: 'watch' },
-  { path: '/watch/play/:id', load: () => import('/js/player/player_view.js').then((mod) => mod.mount), space: 'watch', immersive: true },
+  { path: '/watch/play/:id', load: () => import(`/js/player/player_view.js${REV_Q}`).then((mod) => mod.mount), space: 'watch', immersive: true },
 
   // Read space
   { path: '/read/home', load: loadRead('home.js'), space: 'read' },
@@ -150,9 +155,9 @@ export const routes = [
   { path: '/read/likes', load: loadRead('lists.js', 'mountLikes'), space: 'read' },
   { path: '/read/history', load: loadRead('lists.js', 'mountHistory'), space: 'read' },
   { path: '/read/ao3', load: loadRead('ao3_hub.js'), space: 'read' },
-  { path: '/read/ao3/work/:id', load: () => import('/js/spaces/read/ao3_hub.js').then((mod) => mod.mountWork || mod.mount), space: 'read' },
+  { path: '/read/ao3/work/:id', load: () => import(`/js/spaces/read/ao3_hub.js${REV_Q}`).then((mod) => mod.mountWork || mod.mount), space: 'read' },
   { path: '/read/translations', load: loadRead('translations.js'), space: 'read' },
-  { path: '/read/open/:id', load: () => import('/js/readers/reader_host.js').then((mod) => mod.mount), space: 'read', immersive: true },
+  { path: '/read/open/:id', load: () => import(`/js/readers/reader_host.js${REV_Q}`).then((mod) => mod.mount), space: 'read', immersive: true },
 
   // Shared account/settings (protected)
   { path: '/settings', load: loadSettings('mountSettings') },
@@ -169,7 +174,7 @@ export const routes = [
   { path: '/admin/settings', load: loadAdmin, space: 'admin', admin: true },
 
   // Fallback (unknown path) — not-found view with links home (inside <main>).
-  { path: '*', load: () => import('/js/core/views_notfound.js').then((mod) => mod.mount), public: true, fallback: true },
+  { path: '*', load: () => import(`/js/core/views_notfound.js${REV_Q}`).then((mod) => mod.mount), public: true, fallback: true },
 ];
 
 export default { SPACES, SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath, routes };

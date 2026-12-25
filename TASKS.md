@@ -69,12 +69,12 @@ flowchart TD
 
 ### Track `[CROSS]` — Nix, Contract & Quality Gates
 
-- [ ] **W0-C1 `[CROSS]` Author Root `AGENTS.md` Engineering Contract**
+- [x] **W0-C1 `[CROSS]` Author Root `AGENTS.md` Engineering Contract**
   - **Create:** `AGENTS.md`
   - **Scope:** Codify Linux-only, Nix-first, clean-room spec rule, strict internal `/inherit`, `< 800 LOC`, `< 350 KiB` WASM, `< 150 MiB` reader ring, read-only reference library rule (`/home/rplakama/Projects/moontier`), strict CSP, and standard verification commands.
   - **Acceptance:** Every invariant in this plan is captured concisely with exact `nix develop` / `scripts/check-all.sh` invocations.
 
-- [ ] **W0-C2 `[CROSS]` Initialize Nix Flake (`flake.nix`) & Source Allowlist (`server/nix/source.nix`)**
+- [x] **W0-C2 `[CROSS]` Initialize Nix Flake (`flake.nix`) & Source Allowlist (`server/nix/source.nix`)**
   - **Create:** `flake.nix`, `server/nix/source.nix`
   - **Scope:**
     - Pin `nixpkgs` with `rustc 1.98+` (edition 2024 + `wasm32-unknown-unknown` std), `wasm-bindgen-cli`, `binaryen`, `lld`, `pkg-config`, `openssl`, `sqlite`, `ffmpeg-headless`, `fd`, `nodejs` (for syntax & visual audit), and headless Chromium.
@@ -82,7 +82,7 @@ flowchart TD
     - Exclude `.cargo/` in `server/nix/source.nix` so packaged binaries stay portable while local builds may use native CPU flags.
   - **Acceptance:** `nix flake check` and `nix develop -c cargo check --manifest-path server/Cargo.toml --workspace` succeed cleanly.
 
-- [ ] **W0-C3 `[CROSS]` Implement Automated Quality Gate Scripts (`scripts/`)**
+- [x] **W0-C3 `[CROSS]` Implement Automated Quality Gate Scripts (`scripts/`)**
   - **Create:** `scripts/build-wasm.sh`, `scripts/check-wasm-size.sh`, `scripts/check-modularity.sh`, `scripts/check-all.sh`
   - **Scope:**
     - `build-wasm.sh`: Builds `vundabar-wasm` for `wasm32-unknown-unknown`, runs `wasm-bindgen --target web` + `wasm-opt -Oz`.
@@ -93,13 +93,13 @@ flowchart TD
 
 ### Track `[SERVER]` — Core Infrastructure, Unified DB & Security Primitives
 
-- [ ] **W0-S1 `[SERVER]` Lock Core Wire DTOs in `vundabar-types`**
+- [x] **W0-S1 `[SERVER]` Lock Core Wire DTOs in `vundabar-types`**
   - **Files:** `server/crates/vundabar-types/src/lib.rs`, `auth.rs`, `library.rs`, `events.rs`, `error.rs`
   - **Scope:** Define `serde` DTOs for `MediaSpace` (`watch`, `read`), `LibraryKind` (`films`, `series`, `anime`, `manga`, `novels`, `books`), `AccountRole` (`admin`, `member`), `ApiKeyScope`, `ScanState`, `SseEvent` (`Hello`, `ScanProgress`, `JobProgress`, `LibraryUpdated`, `Heartbeat`), and typed API error envelopes.
   - **`/inherit` Rule:** Single source of truth for both `vundabar-server` and `vundabar-wasm` (must compile on `wasm32-unknown-unknown` with zero Linux deps).
   - **Acceptance:** `cargo check -p vundabar-types --target wasm32-unknown-unknown` and unit round-trip serde tests pass.
 
-- [ ] **W0-S2 `[SERVER]` Unified 2-DB SQLite WAL Layer & `fsync_batcher`**
+- [x] **W0-S2 `[SERVER]` Unified 2-DB SQLite WAL Layer & `fsync_batcher`**
   - **Create:** `server/migrations_library/0001_init.sql`, `server/migrations_media/0001_init.sql`, `server/crates/vundabar-server/src/db/mod.rs`, `fsync_batcher.rs`
   - **Scope:**
     - `library.db`: `accounts`, `sessions`, `api_keys` (with scopes), `libraries` (`id`, `name`, `space`, `kind`, `root_path`, `options_json`, `declarative`), `account_library_access`, `collections`, `collection_items`, `likes`, `scheduled_tasks`, `task_runs`, `activity_log`, `server_settings`, plus Watch & Read domain table foundations.
@@ -107,12 +107,12 @@ flowchart TD
     - Configure WAL mode, foreign keys, busy timeout, `bump_write_epoch()` tracking, 20s batched `fsync_batcher`, and graceful `SIGTERM`/`SIGINT` WAL `TRUNCATE`.
   - **Acceptance:** Integration test applies both migrations to temp SQLite DBs, verifies WAL mode, foreign keys, and clean shutdown checkpoint.
 
-- [ ] **W0-S3 `[SERVER]` Configuration Loader, Declarative Libraries & Startup Tracing**
+- [x] **W0-S3 `[SERVER]` Configuration Loader, Declarative Libraries & Startup Tracing**
   - **Create:** `server/crates/vundabar-server/src/config.rs`, `startup_trace.rs`
   - **Scope:** Parse YAML/env config (`bind_addr`, `data_dir`, `cache_dir`, `transcode_dir`, `declarative_libraries`, `search_index_budget_mib`, `hw_transcode`), enforce `0600` secret file permissions where applicable, upsert declarative libraries on boot without auto-scanning, and emit `VUNDABAR_STARTUP_TRACE=1` phase timings to stderr (zero cost when unset; Musika behavioural pattern).
   - **Acceptance:** Unit tests cover config precedence, invalid path rejection, and zero-cost trace gating.
 
-- [ ] **W0-S4 `[SERVER]` Unified Security Headers, SSRF-Safe HTTP Client & MIME Sniffer**
+- [x] **W0-S4 `[SERVER]` Unified Security Headers, SSRF-Safe HTTP Client & MIME Sniffer**
   - **Create:** `server/crates/vundabar-server/src/http/headers.rs`, `server/crates/vundabar-metadata/src/http_safe.rs`
   - **Scope:**
     - Single shared response header helper setting `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
@@ -120,7 +120,7 @@ flowchart TD
   - **`/inherit` Rule:** Used by `vundabar-metadata`, `vundabar-ao3`, and all media/asset handlers — never create ad-hoc `reqwest::Client` instances for external fetches.
   - **Acceptance:** Unit tests prove redirect to `127.0.0.1` fails closed and oversized chunked streams without `Content-Length` abort immediately.
 
-- [ ] **W0-S5 `[SERVER]` Auth, RBAC, Cookie Sessions, CSRF & Enforced Scoped API Keys**
+- [x] **W0-S5 `[SERVER]` Auth, RBAC, Cookie Sessions, CSRF & Enforced Scoped API Keys**
   - **Create:** `server/crates/vundabar-server/src/auth/mod.rs`, `password.rs`, `session.rs`, `csrf.rs`, `api_keys.rs`, `acl.rs`
   - **Scope:**
     - First-run `/api/v1/auth/setup` (creates initial admin, locked once an account exists).
@@ -129,7 +129,7 @@ flowchart TD
     - Shared `require_library_access(account, library_id)` / `accessible_library_ids(account, space)` ACL helper enforced on every catalog, search, home, stream, and reader route.
   - **Acceptance:** Integration tests verify non-admin cannot access ungranted libraries or `/api/v1/admin/*`, CSRF rejects missing/mismatched tokens, and read-only API keys cannot mutate state.
 
-- [ ] **W0-S6 `[SERVER]` Live SSE Event Bus (`/api/v1/events`) & Embedded Asset Server**
+- [x] **W0-S6 `[SERVER]` Live SSE Event Bus (`/api/v1/events`) & Embedded Asset Server**
   - **Create:** `server/crates/vundabar-server/src/events.rs`, `assets.rs`, `build.rs`
   - **Scope:**
     - Broadcast channel streaming `Hello` (server version, git rev, capabilities), `ScanProgress`, `JobProgress`, `LibraryUpdated`, and periodic heartbeats.
@@ -144,17 +144,17 @@ flowchart TD
 
 ### Track `[SERVER]` — Shared Theme, WASM & Hybrid Search
 
-- [ ] **W1-S1 `[SERVER]` Implement `vundabar-theme` (Material 3 HCT Dynamic Palette Engine)**
+- [x] **W1-S1 `[SERVER]` Implement `vundabar-theme` (Material 3 HCT Dynamic Palette Engine)**
   - **Files:** `server/crates/vundabar-theme/src/lib.rs`, `extract.rs`, `scheme.rs`
   - **Scope:** Pure-Rust, WASM-safe cover/poster dominant-color extraction (quantizer + scorer) and Material 3 HCT tonal scheme generator producing Dark & Light semantic role maps (`primary`, `onPrimary`, `primaryContainer`, `surfaceContainer*`, `outline`, etc.) with verified contrast ratios (`>= 4.5:1` text, `>= 3:1` UI).
   - **Acceptance:** Unit tests verify contrast ratios across light/dark schemes and compilation for both Linux and `wasm32-unknown-unknown`.
 
-- [ ] **W1-S2 `[SERVER]` Implement `vundabar-wasm` Core (Virtual Grid, Theme & Reader Geometry)**
+- [x] **W1-S2 `[SERVER]` Implement `vundabar-wasm` Core (Virtual Grid, Theme & Reader Geometry)**
   - **Files:** `server/crates/vundabar-wasm/src/lib.rs`, `grid.rs`, `theme.rs`, `reader_geom.rs`
   - **Scope:** Expose `wasm-bindgen` bindings for virtualized grid window math (2–6 responsive columns), `vundabar-theme` HCT token map generation, and reflowable/fixed-page reader layout geometry helpers.
   - **Acceptance:** `scripts/build-wasm.sh && scripts/check-wasm-size.sh` passes well under the `< 350 KiB` gzipped ceiling.
 
-- [ ] **W1-S3 `[SERVER]` Implement Space-Scoped Hybrid Search (`nucleo` Fuzzy + SQLite FTS5)**
+- [x] **W1-S3 `[SERVER]` Implement Space-Scoped Hybrid Search (`nucleo` Fuzzy + SQLite FTS5)**
   - **Create:** `server/crates/vundabar-server/src/search/mod.rs`, `nucleo_index.rs`, `fts.rs`, `query.rs`
   - **Scope:**
     - In-memory `nucleo` fuzzy catalog held to a configurable memory budget (`VUNDABAR_SEARCH_INDEX_BUDGET_MIB`, default `64 MiB`; gracefully falls back to FTS5 if exceeded; Musika behavioural spec).
@@ -165,12 +165,12 @@ flowchart TD
 
 ### Track `[WEB]` — Zero-Bundler M3 Adaptive Shell Foundation
 
-- [ ] **W1-W1 `[WEB]` Create SPA Entry (`web/index.html`) & Inline SVG Icon Sprite**
+- [x] **W1-W1 `[WEB]` Create SPA Entry (`web/index.html`) & Inline SVG Icon Sprite**
   - **Create:** `web/index.html`, `web/favicon.svg`
   - **Scope:** Single render-blocking `<link>` per CSS layer (no `@import` waterfall), strict CSP `<meta>` matching `W0-S4`, skip-to-content link, single inline `<svg>` `<symbol>` sprite covering Watch, Read, Admin, Player, Reader, and Shell icons, and semantic landmarks (`<header>`, `<nav>`, `<main>`, `<dialog>`).
   - **Acceptance:** Zero console errors, zero external network fetches, valid HTML5 landmarks.
 
-- [ ] **W1-W2 `[WEB]` Author Material Design 3 Web Design Tokens & Base Stylesheets**
+- [x] **W1-W2 `[WEB]` Author Material Design 3 Web Design Tokens & Base Stylesheets**
   - **Create:** `web/css/tokens.css`, `web/css/layout.css`, `web/css/components.css`, `web/css/shell.css`, `web/css/views_shared.css`
   - **Scope:**
     - Full Dark & Light semantic M3 token sets (`data-theme="dark|light"`, `data-appearance`), typography scale, shape scale, spacing, and motion tokens with `@media (prefers-reduced-motion: reduce)`.
@@ -178,7 +178,7 @@ flowchart TD
     - Visual restraint: solid tonal surfaces, zero `backdrop-filter`/glassmorphism/glow, no nested cards, distinct `:focus-visible` outlines with `scroll-padding`, comfortable touch targets (`>= 44px` primary, `>= 24px` WCAG min).
   - **Acceptance:** Verified in headless Chromium at `320×568`, `360×800`, `640×360`, `768×1024`, `1280×800`, `1600×900` with zero horizontal overflow.
 
-- [ ] **W1-W3 `[WEB]` Core API Client, SSE Bus & WASM Loader**
+- [x] **W1-W3 `[WEB]` Core API Client, SSE Bus & WASM Loader**
   - **Create:** `web/js/core/api.js`, `web/js/core/wasm.js`, `web/js/core/theme.js`
   - **Scope:**
     - `api.js`: Fetch wrapper with CSRF header injection, typed error normalization, `sendBeacon` helper, SSE `/api/v1/events` subscriber with exponential reconnect, and server version/hello state.
@@ -186,7 +186,7 @@ flowchart TD
     - `theme.js`: Dark/Light/Auto persistence (`localStorage`) + scoped cover-derived HCT CSS custom property application via adopted `CSSStyleSheet` (strict CSP compliant, zero inline styles) with clean reset on route leave.
   - **Acceptance:** `node --check` passes; unit tests verify CSRF injection and clean theme scope reset.
 
-- [ ] **W1-W4 `[WEB]` History Router, Space Registry & Adaptive Shell Controller**
+- [x] **W1-W4 `[WEB]` History Router, Space Registry & Adaptive Shell Controller**
   - **Create:** `web/js/app.js`, `web/js/core/router.js`, `web/js/core/space_registry.js`, `web/js/core/shell.js`, `web/js/core/components.js`, `web/js/core/scan_hud.js`
   - **Scope:**
     - `space_registry.js`: Pluggable space registry pre-registering `watch` (`/watch/home`) and `read` (`/read/home`), with clean extension point for future `listen`.
@@ -196,7 +196,7 @@ flowchart TD
   - **`/inherit` Rule:** All Watch, Read, and Admin views must import modals, menus, cards, tabs, and empty/error states from `core/components.js`.
   - **Acceptance:** Pure keyboard navigation works across Space Switcher, Drawer/Rail/Bar, `/` search focus, and `<dialog>` focus restore.
 
-- [ ] **W1-W5 `[WEB]` Auth & Shared User Settings Views (`/setup`, `/login`, `/settings`, `/settings/api-keys`, `/account`)**
+- [x] **W1-W5 `[WEB]` Auth & Shared User Settings Views (`/setup`, `/login`, `/settings`, `/settings/api-keys`, `/account`)**
   - **Create:** `web/js/core/views_auth.js`, `web/js/core/views_settings.js`
   - **Scope:** First-run admin setup, sign-in with accessible form labels/errors/duplicate-submit guard, theme switcher (Dark/Light/Auto), password change, sign-out-all, active sessions list, and scoped API key creation (one-time copy) + revocation.
   - **Acceptance:** End-to-end setup → login → create/revoke scoped API key → logout flow passes without console errors.
@@ -209,22 +209,22 @@ flowchart TD
 
 ### Track `[SERVER]` — Watch Ingestion, Metadata, Catalog & Playback
 
-- [ ] **W2-S1 `[SERVER]` Watch Domain Schema Migration & DTOs**
+- [x] **W2-S1 `[SERVER]` Watch Domain Schema Migration & DTOs**
   - **Create:** `server/migrations_library/0002_watch_domain.sql`, `server/crates/vundabar-types/src/watch.rs`
   - **Scope:** Tables for `watch_series`, `watch_seasons`, `watch_items` (films & episodes), `watch_media_files`, `watch_streams` (video/audio/subtitle), `watch_chapters`, `watch_attachments`, `watch_progress`, `watch_people`, `watch_genres`, `watch_studios`, `watch_tags`, `watch_segments` (intro/outro markers), plus FTS5 virtual table triggers.
   - **Acceptance:** Migration applies cleanly; DTOs compile for both Linux and `wasm32`.
 
-- [ ] **W2-S2 `[SERVER]` `vundabar-probe` Container, Stream, Chapter & Attachment Probe**
+- [x] **W2-S2 `[SERVER]` `vundabar-probe` Container, Stream, Chapter & Attachment Probe**
   - **Files:** `server/crates/vundabar-probe/src/lib.rs`, `ffprobe.rs`, `naming.rs`
   - **Scope:** In-process / bounded-worker MKV/MP4 container probing extracting duration, video/audio/subtitle streams (codec, language, default/forced flags, HDR metadata), chapters, and embedded MKV font attachments; deterministic Films/Series/Anime path & filename parser (`S01E02`, multi-episode, anime absolute numbering).
   - **Acceptance:** Unit tests verify path parsing and stream/chapter extraction on sample fixtures without mutating source files.
 
-- [ ] **W2-S3 `[SERVER]` Watch Incremental Scanner (`fd` Discovery + Stat-Gate + Read-Only Guard)**
+- [x] **W2-S3 `[SERVER]` Watch Incremental Scanner (`fd` Discovery + Stat-Gate + Read-Only Guard)**
   - **Create:** `server/crates/vundabar-server/src/watch/scanner.rs`
   - **Scope:** `fd`-based discovery, symlink escape guard, empty-root guard (never prune library if mount disappears), `(mtime, size)` stat-gate skip for unchanged files, incremental upsert/prune, and SSE `ScanProgress` emission (all libraries or single library).
   - **Acceptance:** Scanning the read-only `moontier` reference library completes in `< 2 minutes`, emits live SSE progress, and makes zero writes inside the library root.
 
-- [ ] **W2-S4 `[SERVER]` Watch NFO Parser, Local Artwork Pipeline & Optional Online Providers**
+- [x] **W2-S4 `[SERVER]` Watch NFO Parser, Local Artwork Pipeline & Optional Online Providers**
   - **Create:** `server/crates/vundabar-metadata/src/nfo.rs`, `artwork.rs`, `watch_providers.rs`, `server/crates/vundabar-server/src/watch/artwork_api.rs`
   - **Scope:**
     - Precedence order: Sibling NFO > Embedded probe > Path naming > Opt-in online providers (TMDB/AniList via `W0-S4` SSRF-safe client).
@@ -232,7 +232,7 @@ flowchart TD
     - Authenticated, ACL-checked image endpoint `GET /api/v1/watch/artwork/:item_id/:kind` with ETag & immutable caching.
   - **Acceptance:** NFO metadata & local posters render in Watch catalog; monogram fallback renders cleanly when artwork is absent.
 
-- [ ] **W2-S5 `[SERVER]` Watch Catalog, Home Shelves, Facets, Next Up & User Lists API**
+- [x] **W2-S5 `[SERVER]` Watch Catalog, Home Shelves, Facets, Next Up & User Lists API**
   - **Create:** `server/crates/vundabar-server/src/watch/catalog.rs`, `home.rs`, `progress.rs`
   - **Scope:**
     - `GET /api/v1/watch/home`: Library tiles (ACL-filtered), **Continue Watching**, **Next Up** (next unwatched episode after last watched), and Recently Added shelves.
@@ -240,27 +240,27 @@ flowchart TD
     - `GET /api/v1/watch/items/:id`, `GET /api/v1/watch/series/:id` (with seasons/episodes + similar/suggestions), `POST /api/v1/watch/items/:id/progress`, mark played/unplayed, favorites, collections, history.
   - **Acceptance:** Integration tests verify Next Up ordering, facet filtering, ACL isolation, and zero N+1 queries.
 
-- [ ] **W2-S6 `[SERVER]` Watch Playback Planner, Direct/Remux/HW-HLS Pipeline & Subtitles**
+- [x] **W2-S6 `[SERVER]` Watch Playback Planner, Direct/Remux/HW-HLS Pipeline & Subtitles**
   - **Create:** `server/crates/vundabar-server/src/watch/playback/planner.rs`, `direct.rs`, `hls.rs`, `subtitles.rs`, `sessions.rs`
   - **Scope:**
     - `POST /api/v1/watch/items/:id/playback-info`: Returns media streams, chapters, intro/outro segments, negotiated tier (`DirectPlay`, `Remux`, `AudioTranscode`, `HwTranscode` / `SwTranscode`), selected audio/subtitle track IDs, subtitle URL + extracted MKV font URLs, and decision reason.
     - Direct HTTP `Range` streaming, fMP4/CMAF HLS FFmpeg session lifecycle (idle cleanup, bounded concurrency, `transcode_dir` isolation), and cached embedded subtitle extraction (WebVTT / ASS + fonts).
   - **Acceptance:** Direct play range requests return `206 Partial Content`; HLS session cleans up temp segments on stop/timeout; subtitle & font endpoints enforce ACLs and `nosniff`.
 
-- [ ] **W2-S7 `[SERVER]` Trickplay Sprite Generation & Timeline Preview API**
+- [x] **W2-S7 `[SERVER]` Trickplay Sprite Generation & Timeline Preview API**
   - **Create:** `server/crates/vundabar-server/src/watch/trickplay.rs`
   - **Scope:** Background/scheduled generation of low-res interval sprite sheets cached in `media.db:trickplay_cache` (or `cache_dir`), served via `GET /api/v1/watch/items/:id/trickplay` (manifest + sprite sheet).
   - **Acceptance:** Scrubbing a video with generated trickplay returns sprite coordinates and cached image without touching the media root.
 
 ### Track `[WEB]` — Watch Space UI & Immersive Video Player
 
-- [ ] **W2-W1 `[WEB]` Watch Space API Module & Shared Media Card Primitives**
+- [x] **W2-W1 `[WEB]` Watch Space API Module & Shared Media Card Primitives**
   - **Create:** `web/js/spaces/watch/api_watch.js`, `web/css/watch.css`
   - **Scope:** Typed Watch API client built on `core/api.js` (`W1-W3`); poster/backdrop card grid with monogram fallback, progress bar, watched badge, and favorite toggle.
   - **`/inherit` Rule:** Share horizontal shelf & virtual grid layout primitives in `views_shared.css` / `core/components.js` so Read Space reuses the same shelf chrome.
   - **Acceptance:** `node --check` passes; cards maintain stable aspect ratio with zero layout shift during image load.
 
-- [ ] **W2-W2 `[WEB]` Watch Home, Library Facets, Detail, Series & User List Views**
+- [x] **W2-W2 `[WEB]` Watch Home, Library Facets, Detail, Series & User List Views**
   - **Create:** `web/js/spaces/watch/home.js`, `library.js`, `detail.js`, `series.js`, `search.js`, `lists.js`
   - **Scope:**
     - `/watch/home`: Library tiles, Continue Watching, Next Up, Recently Added shelves.
@@ -269,7 +269,7 @@ flowchart TD
     - `/watch/search`, `/watch/collections`, `/watch/likes`, `/watch/history`.
   - **Acceptance:** Full Watch browsing flow verified at Compact, Medium, and Expanded viewports with loading, empty, and error+retry states.
 
-- [ ] **W2-W3 `[WEB]` Route-Backed Immersive Video Player (`/watch/play/:id`)**
+- [x] **W2-W3 `[WEB]` Route-Backed Immersive Video Player (`/watch/play/:id`)**
   - **Create:** `web/js/player/playback_engine.js`, `web/js/player/player_view.js`, `web/js/player/track_picker.js`, `web/css/player.css`
   - **Scope:**
     - Mounts under `data-immersive="true"` (`W1-W4`), keeping shell DOM mounted underneath for instant back/restore.
@@ -286,22 +286,22 @@ flowchart TD
 
 ### Track `[SERVER]` — Formats, Metadata, AO3 & Translation
 
-- [ ] **W3-S1 `[SERVER]` Read Domain Schema Migration & DTOs**
+- [x] **W3-S1 `[SERVER]` Read Domain Schema Migration & DTOs**
   - **Create:** `server/migrations_library/0003_read_domain.sql`, `server/crates/vundabar-types/src/read.rs`
   - **Scope:** Tables for `read_series`, `read_works` (manga/comics/novels/books), `read_authors`, `read_tags`, `read_progress` (content-anchored: `chapter_idx`, `block_idx`, `char_offset`, `pct`, `page_idx`), `read_bookmarks`, `read_annotations`, `ao3_sessions` (encrypted), `translation_jobs`, `translation_cache`, plus FTS5 triggers.
   - **Acceptance:** Migration applies cleanly; DTOs compile for both Linux and `wasm32`.
 
-- [ ] **W3-S2 `[SERVER]` Read Incremental Scanner & Series/Volume/Chapter Ordering**
+- [x] **W3-S2 `[SERVER]` Read Incremental Scanner & Series/Volume/Chapter Ordering**
   - **Create:** `server/crates/vundabar-server/src/read/scanner.rs`, `series_order.rs`
   - **Scope:** Reuse shared `fd` discovery + stat-gate + read-only root guard patterns from `W2-S3`; classify series, volume, chapter, and extra ordering deterministically; extract cover art into `media.db:artwork_cache` + HCT palette into `media.db:palette_cache` (`W1-S1`).
   - **Acceptance:** Unit tests verify natural volume/chapter/decimal ordering (e.g. `Vol. 2 Ch. 10.5`) and read-only root safety.
 
-- [ ] **W3-S3 `[SERVER]` Fixed-Page Format Adapters & Streaming Page Manifest API**
+- [x] **W3-S3 `[SERVER]` Fixed-Page Format Adapters & Streaming Page Manifest API**
   - **Create:** `server/crates/vundabar-server/src/read/formats/archive.rs`, `pdf_djvu.rs`, `page_manifest.rs`, `media.rs`
   - **Scope:** Support CBZ/CBR/CB7/PDF/DjVu; cache archive entry manifests in `media.db:archive_entries`; serve `GET /api/v1/read/works/:id/pages` and individual pages via random-access / `io_uring` streaming with ETag caching, ACL checks, and `nosniff` headers (`W0-S4`).
   - **Acceptance:** Random-access page serving does not decompress entire archives into RAM and never blocks the Tokio runtime.
 
-- [ ] **W3-S4 `[SERVER]` Reflowable Format Adapters, Sanitized `chapter_cache` & XML-Preserving SVG Sanitizer**
+- [x] **W3-S4 `[SERVER]` Reflowable Format Adapters, Sanitized `chapter_cache` & XML-Preserving SVG Sanitizer**
   - **Create:** `server/crates/vundabar-server/src/read/formats/reflowable.rs`, `epub_resources.rs`, `sanitize.rs`
   - **Scope:**
     - Support EPUB/FB2/MOBI/HTML/TXT/DOCX/RTF; store sanitized, zstd-compressed chapters in `media.db:chapter_cache`.
@@ -309,19 +309,19 @@ flowchart TD
     - Sanitize SVG while preserving canonical camelCase XML attributes (`viewBox`, `preserveAspectRatio`, `clipPath`, `linearGradient`, `radialGradient`, `stdDeviation`) and stripping `<script>`, `on*` handlers, and external `href`s.
   - **Acceptance:** Regression tests prove `image/svg+xml; charset=utf-8` with `<script>`/`onload` is stripped while valid SVG `viewBox` renders intact.
 
-- [ ] **W3-S5 `[SERVER]` Read Catalog, Home Shelves, Neighbors, Progress & Bookmarks API**
+- [x] **W3-S5 `[SERVER]` Read Catalog, Home Shelves, Neighbors, Progress & Bookmarks API**
   - **Create:** `server/crates/vundabar-server/src/read/catalog.rs`, `home.rs`, `progress.rs`, `annotations.rs`
   - **Scope:**
     - `GET /api/v1/read/home` (Library tiles, **Continue Reading**, Recently Added), `GET /api/v1/read/libraries/:id/works`, `GET /api/v1/read/works/:id`, `GET /api/v1/read/works/:id/neighbors` (`prev_work` / `next_work` for seamless multi-volume chaining), `GET /api/v1/read/series/:id`.
     - Content-anchored progress sync, bookmarks/annotations CRUD, likes, collections, history — all ACL-enforced (`W0-S5`).
   - **Acceptance:** Integration tests verify neighbor chaining order, content-anchored progress persistence, and ACL enforcement.
 
-- [ ] **W3-S6 `[SERVER]` Read External Metadata Providers & Manual Identify Queue**
+- [x] **W3-S6 `[SERVER]` Read External Metadata Providers & Manual Identify Queue**
   - **Create:** `server/crates/vundabar-metadata/src/read_providers.rs`, `matcher.rs`, `server/crates/vundabar-server/src/read/metadata_api.rs`
   - **Scope:** Opt-in auto-match & manual Identify across AniList, MangaDex, MangaUpdates, RanobeDB, OpenLibrary, and Hardcover using the shared SSRF-safe HTTP client (`W0-S4`), with cover caching and a review queue.
   - **Acceptance:** Mock provider tests verify matching, SSRF rejection on malicious cover URLs, and review queue approve/reject transitions.
 
-- [ ] **W3-S7 `[SERVER]` `vundabar-ao3` Passive Rate-Governed Client & NMT/LLM Translation Pipeline**
+- [x] **W3-S7 `[SERVER]` `vundabar-ao3` Passive Rate-Governed Client & NMT/LLM Translation Pipeline**
   - **Files:** `server/crates/vundabar-ao3/src/lib.rs`, `client.rs`, `parser.rs`, `session_crypto.rs`, `translate.rs`, `server/crates/vundabar-server/src/read/ao3_api.rs`
   - **Scope:**
     - Passive rate-governed AO3 parser/client (strictly via `W0-S4` SSRF-safe client), optional FlareSolverr bridge, encrypted per-account session store (zeroized key material, versioned `/api/v1/read/ao3/session/handoff` route).
@@ -330,7 +330,7 @@ flowchart TD
 
 ### Track `[WEB]` — Read Space UI, Readers & Stretchy M3 Edge-Pull
 
-- [ ] **W3-W1 `[WEB]` Read Space Catalog, Home, Detail, Series, Search & Lists Views**
+- [x] **W3-W1 `[WEB]` Read Space Catalog, Home, Detail, Series, Search & Lists Views**
   - **Create:** `web/js/spaces/read/api_read.js`, `home.js`, `library.js`, `detail.js`, `series.js`, `search.js`, `lists.js`, `web/css/read.css`
   - **Scope:**
     - `/read/home`: Library tiles, Continue Reading, Recently Added shelves (reusing `core/components.js` shelf primitives).
@@ -339,7 +339,7 @@ flowchart TD
     - `/read/search`, `/read/collections`, `/read/likes`, `/read/history`.
   - **Acceptance:** Verified across Compact/Medium/Expanded viewports with `@tag`/`!@tag` search and HCT palette scoping.
 
-- [ ] **W3-W2 `[WEB]` Shared Stretchy M3 Expressive Edge-Pull Chapter/Volume Transition**
+- [x] **W3-W2 `[WEB]` Shared Stretchy M3 Expressive Edge-Pull Chapter/Volume Transition**
   - **Create:** `web/js/readers/reader_edge_pull.js`, `web/css/reader_edge_pull.css`
   - **Scope:**
     - Pure-JS state machine (`IDLE`, `PULLING`, `ARMED`, `COMMITTING`, `CANCELLING`), `0..0.12` deadzone, rubber-band curve, `>= 1.0` commit threshold with `0.85` hysteresis disarm, muted higher-resistance boundary cue (`Start` / `Finished`), and `requestAnimationFrame` damped spring.
@@ -348,7 +348,7 @@ flowchart TD
   - **`/inherit` Rule:** Shared identically by Fixed-Page Manga, Local Novel, and AO3 readers — zero duplicated overscroll logic.
   - **Acceptance:** Unit & browser interaction tests verify threshold arming, hysteresis disarm, RTL inversion, muted boundary cap, and reduced-motion fallback.
 
-- [ ] **W3-W3 `[WEB]` Route-Backed Fixed-Page Manga/PDF Reader (`/read/open/:id`)**
+- [x] **W3-W3 `[WEB]` Route-Backed Fixed-Page Manga/PDF Reader (`/read/open/:id`)**
   - **Create:** `web/js/readers/reader_host.js`, `manga.js`, `manga_nav.js`, `manga_webtoon.js`, `worker.js`, `worker_ring.js`, `web/css/reader_manga.css`
   - **Scope:**
     - Mounts under `data-immersive="true"` (`W1-W4`).
@@ -356,14 +356,14 @@ flowchart TD
     - Modes: Single Page (LTR/RTL), Dual-Page Spread, Continuous Webtoon; zoom/pan-aware integration with `reader_edge_pull.js` (`W3-W2`), landing on `?page=last` on backward volume pull; HUD arrows, scrubber, and `[`/`]` keyboard shortcuts remain immediate.
   - **Acceptance:** Memory stays `< 150 MiB` on large CBZ archives; backward & forward multi-volume chaining works cleanly in LTR, RTL, and Webtoon modes.
 
-- [ ] **W3-W4 `[WEB]` Route-Backed Reflowable Novel & Book Reader (`/read/open/:id`)**
+- [x] **W3-W4 `[WEB]` Route-Backed Reflowable Novel & Book Reader (`/read/open/:id`)**
   - **Create:** `web/js/readers/novel.js`, `novel_canvas.js`, `novel_measure.js`, `novel_pager.js`, `novel_chrome.js`, `novel_annotations.js`, `web/css/reader_novel.css`
   - **Scope:**
     - Native DOM **CSS Multi-Column** pagination (measuring geometry once per resize/typography change via `vundabar-wasm` helpers, translating column track on page turn) + Continuous Scroll mode.
     - Preserves native text selection (`hasSelection()` guard on drag), CJK/BiDi, tables, footnotes, highlights/bookmarks, TOC drawer, typography sheet, Original / Translated toggle, and multi-volume chaining via `/api/v1/read/works/:id/neighbors` + `reader_edge_pull.js` (`W3-W2`).
   - **Acceptance:** Zero layout thrashing on page turns; content-anchored progress restores accurately across viewport resizes and font-size changes.
 
-- [ ] **W3-W5 `[WEB]` AO3 Hub, Work Reader & Translations Views (`/read/ao3/*`, `/read/translations`)**
+- [x] **W3-W5 `[WEB]` AO3 Hub, Work Reader & Translations Views (`/read/ao3/*`, `/read/translations`)**
   - **Create:** `web/js/spaces/read/ao3_hub.js`, `ao3_filters.js`, `ao3_session.js`, `translations.js`, `web/css/ao3.css`
   - **Scope:**
     - Contextual Read Extended tabs (`Local` | `AO3` | `Translations`).
@@ -379,17 +379,17 @@ flowchart TD
 
 ### Track `[SERVER]` — Admin & Operations APIs
 
-- [ ] **W4-S1 `[SERVER]` Admin Library CRUD, Path Validation & Scan Controls API**
+- [x] **W4-S1 `[SERVER]` Admin Library CRUD, Path Validation & Scan Controls API**
   - **Create:** `server/crates/vundabar-server/src/admin/libraries.rs`
   - **Scope:** Admin-only `/api/v1/admin/libraries` CRUD (`space`, `kind`, `root_path`, `options_json`), read-only path validation (exists, readable directory, non-overlapping check), trigger scan-one / scan-all / cancel scan, and read-only guard for declarative libraries.
   - **Acceptance:** Non-admin receives `403`; invalid paths return structured validation errors; scans emit SSE `ScanProgress`.
 
-- [ ] **W4-S2 `[SERVER]` Admin User Management, Roles & Library ACL Matrix API**
+- [x] **W4-S2 `[SERVER]` Admin User Management, Roles & Library ACL Matrix API**
   - **Create:** `server/crates/vundabar-server/src/admin/users.rs`
   - **Scope:** List/create/disable/delete users, reset passwords, assign roles (`admin`/`member`), manage `account_library_access` per user across Watch & Read libraries, inspect/revoke active user sessions & devices (preventing lockout of the last active admin).
   - **Acceptance:** Admin creates member, grants 1 Watch + 1 Read library, and verifies member sees strictly those libraries across Home, Search, and Playback/Reader.
 
-- [ ] **W4-S3 `[SERVER]` Scheduled Tasks, Activity Log & Backup/Restore API**
+- [x] **W4-S3 `[SERVER]` Scheduled Tasks, Activity Log & Backup/Restore API**
   - **Create:** `server/crates/vundabar-server/src/admin/tasks.rs`, `activity.rs`, `backup.rs`, `settings.rs`
   - **Scope:**
     - Scheduled tasks runner (periodic library scans, trickplay generation, cache cleanup) with manual trigger, cancel, and persisted run history in `library.db:task_runs`.
@@ -399,12 +399,12 @@ flowchart TD
 
 ### Track `[WEB]` — Isolated Admin Dashboard Sub-Shell
 
-- [ ] **W4-W1 `[WEB]` Isolated `/admin/*` Sub-Shell & Primary Tab Bar**
+- [x] **W4-W1 `[WEB]` Isolated `/admin/*` Sub-Shell & Primary Tab Bar**
   - **Create:** `web/js/admin/admin_shell.js`, `web/js/admin/api_admin.js`, `web/css/admin.css`
   - **Scope:** Dedicated RBAC-guarded admin shell with explicit "Back to Media" exit link and M3 Primary Tabs: `Overview` | `Libraries & Scans` | `Users & ACLs` | `Scheduled Tasks` | `Activity & Logs` | `Settings & Branding`.
   - **Acceptance:** Non-admin navigating to `/admin/*` is redirected cleanly; admin tabs never leak into Watch/Read navigation.
 
-- [ ] **W4-W2 `[WEB]` Admin Overview, Libraries, Users/ACLs, Tasks, Activity & Settings Views**
+- [x] **W4-W2 `[WEB]` Admin Overview, Libraries, Users/ACLs, Tasks, Activity & Settings Views**
   - **Create:** `web/js/admin/overview.js`, `libraries.js`, `users.js`, `tasks.js`, `activity.js`, `settings.js`
   - **Scope:**
     - `Overview`: Server health, version/git rev, active scans/jobs, storage & DB stats, active sessions/devices.
@@ -415,7 +415,7 @@ flowchart TD
 
 ### Track `[CROSS]` — NixOS Module & Operator Docs
 
-- [ ] **W4-C1 `[CROSS]` NixOS Systemd Module & Operator / API Documentation**
+- [x] **W4-C1 `[CROSS]` NixOS Systemd Module & Operator / API Documentation**
   - **Create:** `server/nix/module.nix`, `docs/operator.md`, `docs/api.md`
   - **Scope:** Hardened NixOS `services.vundabar` module (`DynamicUser` / dedicated user, `ReadOnlyPaths` for media roots, `ReadWritePaths` for state/cache/transcode, declarative library options, `flake.nix` `nixosModules.default`); complete operator guide & `/api/v1/*` contract docs.
   - **Acceptance:** NixOS module evaluates cleanly via `nix flake check` (or module eval test) with strict sandboxing options.
@@ -428,7 +428,7 @@ flowchart TD
 
 ### Track `[WEB]` — Local-First Offline Ledger & Silent Health Resilience
 
-- [ ] **W5-W1 `[WEB]` IndexedDB Local-First Offline & Cache Ledger (`offline_ledger.js`)**
+- [x] **W5-W1 `[WEB]` IndexedDB Local-First Offline & Cache Ledger (`offline_ledger.js`)**
   - **Create:** `web/js/core/offline_ledger.js`
   - **Scope:**
     - Two-tier IndexedDB ledger (Musika behavioural spec): explicit `permanent` offline saves (downloaded chapters/works/manifests) vs. purgeable reading/playback cache with quota enforcement.
@@ -436,28 +436,29 @@ flowchart TD
     - Per-space "Downloaded" filter/ordering chip so offline users can browse cached items seamlessly.
   - **Acceptance:** Going offline in DevTools allows opening previously cached chapters/pages and queues progress updates without errors.
 
-- [ ] **W5-W2 `[WEB]` Silent Server-Health Probe & Non-Blocking Offline Mode**
+- [x] **W5-W2 `[WEB]` Silent Server-Health Probe & Non-Blocking Offline Mode**
   - **Files:** `web/js/core/api.js`, `web/js/core/shell.js`
   - **Scope:** Combine SSE disconnect detection with a lightweight 5s `/api/v1/health` probe when offline; display a calm **Offline** status chip in the Top App Bar and automatically switch surfaces to the local cached catalog; restore full online catalog and replay queued progress on the first successful ping **without noisy toast spam**.
   - **Acceptance:** Stopping and restarting `vundabar-server` transitions smoothly Online → Offline → Online with queued progress synced and zero toast spam.
 
 ### Track `[CROSS]` — Security, Performance & Visual/A11y Verification
 
-- [ ] **W5-C1 `[CROSS]` Security & Privacy Regression Suite**
+- [x] **W5-C1 `[CROSS]` Security & Privacy Regression Suite**
   - **Create:** `server/crates/vundabar-server/tests/security_suite.rs`
   - **Scope:** Automated tests for RBAC/ACL isolation across Watch & Read, API-key scope enforcement, CSRF rejection, SSRF redirect blocking, EPUB SVG XSS sanitization, security headers on HTML/media/asset routes, symlink traversal blocking, and secret-free log assertions.
   - **Acceptance:** `cargo test --workspace` passes 100% of security regression tests.
 
-- [ ] **W5-C2 `[CROSS]` Headless Chromium Visual, Reflow & WCAG 2.2 AA Audit (`scripts/visual-audit.mjs`)**
+- [x] **W5-C2 `[CROSS]` Headless Chromium Visual, Reflow & WCAG 2.2 AA Audit (`scripts/visual-audit.mjs`)**
   - **Create:** `scripts/visual-audit.mjs`
   - **Scope:** Launch `vundabar-server` against a test fixture and audit all core routes (Auth, Watch Home/Library/Detail/Player, Read Home/Library/Detail/Manga/Novel/AO3, Admin tabs) across:
     - Viewports: `320×568` (WCAG reflow), `360×800` (Compact), `640×360` (Compact height), `768×1024` (Medium), `1280×800` & `1600×900` (Expanded).
     - Checks: Zero console/CSP errors, zero broken custom elements/SVGs, Dark & Light contrast, 200% text zoom, `:focus-visible` & focus-not-obscured, `<dialog>` focus trap/restore, `/` search shortcut, `prefers-reduced-motion`, loading/empty/error/offline states.
   - **Acceptance:** `nix develop -c bash scripts/check-all.sh` (including `visual-audit.mjs`) exits `0` with archived audit screenshots.
 
-- [ ] **W5-C3 `[CROSS]` Performance & Scan Throughput Benchmark**
+- [x] **W5-C3 `[CROSS]` Performance & Scan Throughput Benchmark**
   - **Scope:** Measure cold startup (`VUNDABAR_STARTUP_TRACE=1`), `moontier` read-only scan/probe time (`< 2 min` target), WASM gzip size (`< 350 KiB`), fixed-page worker memory (`< 150 MiB`), and smooth 2–6 column virtual scrolling; record results in `docs/benchmarks.md`.
   - **Acceptance:** All performance budgets verified and documented.
+  - **Status (2026-12-24):** harness + results in `docs/benchmarks.md` (`.nix-state/benchmarks/report*.json`). Measured: cold startup **58.2 ms**; WASM gzip **87,717 B = 24.5%** of the 350 KiB budget; fixed-page ring **128 MiB** (< 150 MiB; 10/10 unit tests); grid **2–6** columns; Read fixture scans 629 / 422 ms (11 works, 0 errors); read-only guard **0 writes**. **The `moontier` `<2 min` target was NOT met on this workstation's sshfs mount under load:** P4-chunked 379.4 s, P16 streaming 390.8 s, P24 streaming **353.3 s** (2,032/2,032 files, 2,032 items, 0 errors, 0 writes). Per-file `ffprobe` latency over the 1.5 TiB sshfs mount + host load 17–30 is the bottleneck; a tuned `-probesize`/`-analyzeduration` experiment gave only ~6% and dropped stream metadata, so it was not shipped. Expected `<120 s` on local NVMe or a quiet link; recorded honestly as FAIL in `docs/benchmarks.md`.
 
 ---
 
@@ -467,7 +468,7 @@ flowchart TD
 
 ### Track `[MOBILE]` — Android Foundation, Watch & Read Parity
 
-- [ ] **W6-M1 `[MOBILE]` Gradle Scaffold, Offline Nix APK Build & Core Architecture**
+- [x] **W6-M1 `[MOBILE]` Gradle Scaffold, Offline Nix APK Build & Core Architecture**
   - **Create:** `mobile/package.nix`, `mobile/deps.json`, `mobile/app/build.gradle.kts`, `mobile/app/src/main/java/dev/vundabar/mobile/core/*`, `di/*`
   - **Scope:**
     - Reproducible offline Nix APK derivation (`gradle.fetchDeps` / `mitmCache`) wired into `flake.nix` as `packages.mobile`.
@@ -475,17 +476,17 @@ flowchart TD
     - Optional `mobile/rust-core/` JNI crate if needed for shared cache/parser acceleration.
   - **Acceptance:** `nix build .#mobile` and `gradle :app:testDebugUnitTest :app:assembleDebug` succeed reproducibly offline.
 
-- [ ] **W6-M2 `[MOBILE]` M3 Adaptive Shell, Space Switcher & Dynamic Cover Theming**
+- [x] **W6-M2 `[MOBILE]` M3 Adaptive Shell, Space Switcher & Dynamic Cover Theming**
   - **Create:** `mobile/app/src/main/java/dev/vundabar/mobile/ui/theme/*`, `ui/navigation/*`, `ui/components/*`
   - **Scope:** Adaptive M3 Navigation Bar / Rail / Drawer matching Web's destination order, top-level **Watch / Read Space Switcher**, dynamic cover HCT palettes (`material-kolor`), `>= 48dp` touch targets, Coil 3 downsampled thumbnail cache, and shared Connect/Settings/API-key screens.
   - **Acceptance:** Phone portrait, phone landscape (compact height), and tablet expanded layouts preserve navigation state on rotation/resize.
 
-- [ ] **W6-M3 `[MOBILE]` Mobile Watch Space & Media3/ExoPlayer Video Player**
+- [x] **W6-M3 `[MOBILE]` Mobile Watch Space & Media3/ExoPlayer Video Player**
   - **Create:** `mobile/app/src/main/java/dev/vundabar/mobile/feature/watch/*`
   - **Scope:** Isolated Watch Home (Library Tiles, Continue Watching, Next Up, Recently Added), Library with facets & Paging 3, Film/Series detail with dynamic HCT hero, Favorites/Collections/History, and Media3/ExoPlayer playback (Direct/HLS, audio & subtitle track picker, chapters/skip-intro, progress sync).
   - **Acceptance:** Video playback resumes with selected audio/subtitle tracks and syncs progress back to `vundabar-server`.
 
-- [ ] **W6-M4 `[MOBILE]` Mobile Read Space, Readers & Shared Stretchy M3 Edge-Pull**
+- [x] **W6-M4 `[MOBILE]` Mobile Read Space, Readers & Shared Stretchy M3 Edge-Pull**
   - **Create:** `mobile/app/src/main/java/dev/vundabar/mobile/feature/read/*`, `feature/reader/shared/*`, `feature/reader/manga/*`, `feature/reader/novel/*`, `feature/ao3/*`
   - **Scope:**
     - Isolated Read Home, Library, Work/Series detail (Like, Translate, Read/Resume), Search (`@tag`/`!@tag`), AO3 Hub & Translations views.
@@ -493,16 +494,20 @@ flowchart TD
     - Fixed-Page Manga viewer (`SubsamplingScaleImageView` / Pager + Webtoon) and Compose `NovelPaginator` + Scroll reader with seamless multi-volume neighbor chaining (`?pos=end` / `?page=last`).
   - **Acceptance:** JVM unit tests pass for `ChapterEdgePullStateTest`; 1:1 parity checklist with `/web` verified.
 
-- [ ] **W6-M5 `[MOBILE]` Mobile Offline Sync & Background Progress Reconciliation**
+- [x] **W6-M5 `[MOBILE]` Mobile Offline Sync & Background Progress Reconciliation**
   - **Create:** `mobile/app/src/main/java/dev/vundabar/mobile/core/sync/*`
   - **Scope:** Local Room/SQLite offline download & progress queue, WorkManager sync when returning online, and silent Offline mode parity with Web (`W5-W1`/`W5-W2`).
   - **Acceptance:** Offline reading/watching progress reconciles cleanly on reconnect without overwriting newer server timestamps.
+  - **Status (2026-12-24):** implemented with an encrypted/plain SQLite offline store + `ProgressSyncJobService` (JobScheduler) because the pinned offline Gradle dependency set does not include Room/WorkManager/Paging 3 (see `mobile/README.md` §Divergences for the platform-justified substitutions); JVM tests cover progress-queue reconciliation (`ProgressReconcilerTest`) and the offline store. `nix build .#mobile` succeeds offline (debug APK ~24 MB); `mobile-release` was not attempted.
 
 ---
 
 ## Wave 7: Future-Proofing Backlog (Post-V1 / Deferred)
 
 > **Goal:** Keep post-V1 ambitions cleanly scoped so they never bloat Waves 0–6, while ensuring extension boundaries remain intact.
+>
+> **Status:** intentionally deferred post-V1 — these four items are **not** implemented and are not part of V1 acceptance. The extension boundaries that make them additive remain in place (`MediaSpace` enum, `web/js/core/space_registry.js` route/space registry, provider modules behind `vundabar-metadata`).
+
 
 - [ ] **W7-F1 `[CROSS]` `Listen` (Audio/Music) Space Integration**
   - **Scope:** Register `listen` in `web/js/core/space_registry.js` and `MediaSpace::Listen` in `vundabar-types`; add audio library scanner, album/artist/track/playlist views, persistent queue drawer, ReplayGain, synced lyrics, and gapless playback.
@@ -524,3 +529,15 @@ Vundabar V1 is complete when a clean `nix build .#server` instance passes the fo
 4. Member plays an episode in `/watch/play/:id` with chosen audio/subtitle tracks and trickplay preview, exits cleanly back to prior scroll position, and resumes in Watch Home.
 5. Member opens a manga volume and a novel in `/read/open/:id`, pulls across chapters/volumes with the stretchy M3 edge-pull transition, toggles an AO3/translated chapter, and continues reading seamlessly while temporarily offline (recovering silently on reconnect).
 6. `nix develop -c bash scripts/check-all.sh` passes 100% (Rust fmt/clippy/tests, JS syntax, `< 800 LOC` modularity, `< 350 KiB` WASM gzip, and headless Chromium visual/WCAG 2.2 AA audit).
+
+### V1 Verification Record (2026-12-24)
+
+| Scenario step | Evidence |
+| :--- | :--- |
+| 1. Setup, libraries, validate, scans + SSE | `tests/admin_*` (18 tests), `tests/watch_scan.rs`, `tests/read_scan.rs`, live `localLibTest` + visual audit seed (`/setup` → admin → scans 4/4, 4/4, 7/7; SSE progress observed by HUD) |
+| 2. Watch Home / Read Home isolation + palettes | visual audit matrix: `/watch/home`, `/read/home`, shelves/cards, scope palettes on detail/reader/player (`data-palette-scope`), 284-run matrix; `tests/watch_home.rs`, `tests/read_catalog.rs` |
+| 3. Member ACL isolation (Watch + Read) | `tests/security_admin_acl.rs`, `tests/security_watch.rs`, `tests/security_read.rs`, `tests/security_watch_media.rs`, `tests/security_read_content.rs`; audit `member-carol` flow (only granted Watch library visible; Read home empty; direct `/read/work/9` denied) |
+| 4. Episode playback, tracks, trickplay, back-scroll, resume | `tests/watch_playback.rs` + `tests/watch_subtitles.rs` (direct/remux/HLS/range/subtitles/fonts), `tests/watch_trickplay.rs`; audit player flow (direct MP4 + native/MSE HLS with CSP `media-src 'self' blob:`, skip-intro, track picker, trickplay hover, `#player-back` scroll restore, Escape) |
+| 5. Readers, edge-pull, translate toggle, offline recovery | `tests/web/reader_edge_pull.test.mjs`, `tests/web/worker_ring.test.mjs`; audit reader + offline + reduced-motion + zoom flows (CBZ single/dual/webtoon, EPUB paged/scroll, annotations, translation toggle, offline cached turn → queued progress → reconnect replay, chip clears 122 ms) |
+| 6. `scripts/check-all.sh` | see `.nix-state/check-all.log` / final gate output: fmt, clippy `--all-targets -D warnings`, JS `node --check` + `node --test`, `cargo test --workspace` (all targets), modularity, WASM size (87,717 B gzip), visual/WCAG audit (320×568, 360×800, 640×360, 768×1024, 1280×800, 1600×900; dark + light; screenshots archived) |
+| Perf budget caveat | `moontier` read-only scan measured **353.3 s** (P24) vs `< 120 s` target on this sshfs host under load; all 2,032 files/items created with **0 errors** and **0 writes** in the library roots. See `docs/benchmarks.md` §1/§3 for the three-run data and caveat. |

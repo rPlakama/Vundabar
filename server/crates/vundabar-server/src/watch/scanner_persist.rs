@@ -129,10 +129,22 @@ pub async fn persist_probed_file_tx(
     // --- item --------------------------------------------------------------
     let (item_id, created) = match existing {
         Some(existing) => {
+            // Preserve previously identified external metadata (title, sort_title,
+            // year, overview, rating) when a rescan has no local NFO metadata.
             sqlx::query(
-                "UPDATE watch_items SET series_id = ?1, season_id = ?2, kind = ?3, title = ?4,
-                    sort_title = ?5, year = ?6, season_number = ?7, episode_number = ?8,
-                    overview = ?9, duration_ms = ?10, rating = ?11, updated_at = ?12
+                "UPDATE watch_items SET
+                    series_id = COALESCE(series_id, ?1),
+                    season_id = COALESCE(season_id, ?2),
+                    kind = ?3,
+                    title = CASE WHEN overview IS NOT NULL AND trim(overview) != '' AND (?9 IS NULL OR trim(?9) = '') THEN title ELSE ?4 END,
+                    sort_title = CASE WHEN overview IS NOT NULL AND trim(overview) != '' AND (?9 IS NULL OR trim(?9) = '') THEN sort_title ELSE ?5 END,
+                    year = COALESCE(?6, year),
+                    season_number = ?7,
+                    episode_number = ?8,
+                    overview = COALESCE(?9, overview),
+                    duration_ms = ?10,
+                    rating = COALESCE(?11, rating),
+                    updated_at = ?12
                  WHERE id = ?13",
             )
             .bind(series_id)
@@ -186,6 +198,7 @@ pub async fn persist_probed_file_tx(
         &resolved.tags,
         &resolved.studios,
         &resolved.people,
+        !created,
     )
     .await?;
 
@@ -283,7 +296,7 @@ async fn upsert_series(
             (library_id, title, sort_title, year, overview, rating, palette_seed, added_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?7)
          ON CONFLICT(library_id, sort_title) DO UPDATE SET
-            title = excluded.title,
+            title = CASE WHEN watch_series.overview IS NOT NULL AND trim(watch_series.overview) != '' AND (excluded.overview IS NULL OR trim(excluded.overview) = '') THEN watch_series.title ELSE excluded.title END,
             year = COALESCE(excluded.year, watch_series.year),
             overview = COALESCE(excluded.overview, watch_series.overview),
             rating = COALESCE(excluded.rating, watch_series.rating),

@@ -126,7 +126,7 @@ pub async fn refresh_artwork(
             }
             None => {
                 artwork_store::clear_entry_artwork(state, ITEM_KIND, plan.item_id).await?;
-                None
+                artwork_store::existing_entry_palette(state, ITEM_KIND, plan.item_id).await?
             }
         };
         if let Some(palette) = own_palette {

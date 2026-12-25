@@ -290,19 +290,19 @@ async fn apply_series_identify(
     )
     .await?;
 
+    // Keep `sort_title` anchored to the library folder key so subsequent scans
+    // conflict on `(library_id, sort_title)` and never create a duplicate series.
     sqlx::query(
         "UPDATE watch_series
          SET title = ?1,
-             sort_title = ?2,
-             year = COALESCE(?3, year),
-             overview = COALESCE(?4, overview),
-             rating = COALESCE(?5, rating),
-             palette_seed = COALESCE(?6, palette_seed),
-             updated_at = ?7
-         WHERE id = ?8",
+             year = COALESCE(?2, year),
+             overview = COALESCE(?3, overview),
+             rating = COALESCE(?4, rating),
+             palette_seed = COALESCE(?5, palette_seed),
+             updated_at = ?6
+         WHERE id = ?7",
     )
     .bind(title)
-    .bind(title.to_lowercase())
     .bind(body.year)
     .bind(body.overview.as_deref())
     .bind(body.rating.map(f64::from))
@@ -376,45 +376,34 @@ async fn replace_watch_genres(
     entry_id: i64,
     genres: &[String],
 ) -> AppResult<()> {
-    if genres.is_empty() {
+    if genres.is_empty() || entry_kind != "watch_item" {
         return Ok(());
     }
-    let table_exists: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'watch_genres'",
-    )
-    .fetch_optional(state.db.library())
-    .await?;
-    if table_exists.is_none() {
-        return Ok(());
-    }
-    let cols = sqlx::query("PRAGMA table_info(watch_genres)")
-        .fetch_all(state.db.library())
+    let mut tx = state.db.library().begin().await?;
+    sqlx::query("DELETE FROM watch_item_genres WHERE item_id = ?1")
+        .bind(entry_id)
+        .execute(&mut *tx)
         .await?;
-    let has_entry_kind = cols.iter().any(|r| {
-        r.try_get::<String, _>("name")
-            .is_ok_and(|n| n == "entry_kind")
-    });
-    if has_entry_kind {
-        sqlx::query("DELETE FROM watch_genres WHERE entry_kind = ?1 AND entry_id = ?2")
-            .bind(entry_kind)
-            .bind(entry_id)
-            .execute(state.db.library())
-            .await?;
-        for g in genres.iter().take(12) {
-            let trimmed = g.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            sqlx::query(
-                "INSERT OR IGNORE INTO watch_genres (entry_kind, entry_id, genre) VALUES (?1, ?2, ?3)",
-            )
-            .bind(entry_kind)
-            .bind(entry_id)
-            .bind(trimmed)
-            .execute(state.db.library())
-            .await?;
+    for g in genres.iter().take(12) {
+        let trimmed = g.trim();
+        if trimmed.is_empty() {
+            continue;
         }
+        let genre_id: i64 = sqlx::query_scalar(
+            "INSERT INTO watch_genres (name) VALUES (?1)
+             ON CONFLICT(name) DO UPDATE SET name = excluded.name
+             RETURNING id",
+        )
+        .bind(trimmed)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("INSERT OR IGNORE INTO watch_item_genres (item_id, genre_id) VALUES (?1, ?2)")
+            .bind(entry_id)
+            .bind(genre_id)
+            .execute(&mut *tx)
+            .await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -448,32 +437,49 @@ async fn apply_watch_candidate(
         target.is_series,
     )
     .await?;
-    let table = if target.is_series {
-        "watch_series"
+    if target.is_series {
+        sqlx::query(
+            "UPDATE watch_series
+             SET title = ?1,
+                 year = COALESCE(?2, year),
+                 overview = COALESCE(?3, overview),
+                 rating = COALESCE(?4, rating),
+                 palette_seed = COALESCE(?5, palette_seed),
+                 updated_at = ?6
+             WHERE id = ?7",
+        )
+        .bind(title)
+        .bind(cand.year)
+        .bind(cand.overview.as_deref())
+        .bind(cand.rating.map(f64::from))
+        .bind(seed.map(i64::from))
+        .bind(now_ms())
+        .bind(target.id)
+        .execute(state.db.library())
+        .await?;
     } else {
-        "watch_items"
-    };
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {table}
-         SET title = ?1,
-             sort_title = ?2,
-             year = COALESCE(?3, year),
-             overview = COALESCE(?4, overview),
-             rating = COALESCE(?5, rating),
-             palette_seed = COALESCE(?6, palette_seed),
-             updated_at = ?7
-         WHERE id = ?8"
-    )))
-    .bind(title)
-    .bind(title.to_lowercase())
-    .bind(cand.year)
-    .bind(cand.overview.as_deref())
-    .bind(cand.rating.map(f64::from))
-    .bind(seed.map(i64::from))
-    .bind(now_ms())
-    .bind(target.id)
-    .execute(state.db.library())
-    .await?;
+        sqlx::query(
+            "UPDATE watch_items
+             SET title = ?1,
+                 sort_title = ?2,
+                 year = COALESCE(?3, year),
+                 overview = COALESCE(?4, overview),
+                 rating = COALESCE(?5, rating),
+                 palette_seed = COALESCE(?6, palette_seed),
+                 updated_at = ?7
+             WHERE id = ?8",
+        )
+        .bind(title)
+        .bind(title.to_lowercase())
+        .bind(cand.year)
+        .bind(cand.overview.as_deref())
+        .bind(cand.rating.map(f64::from))
+        .bind(seed.map(i64::from))
+        .bind(now_ms())
+        .bind(target.id)
+        .execute(state.db.library())
+        .await?;
+    }
     let genre_kind = if target.is_series {
         "watch_series"
     } else {

@@ -88,6 +88,9 @@ fn normalize_names(names: &[String]) -> Vec<String> {
 }
 
 /// Replace one item's genre/tag/studio/person links inside an active connection/transaction.
+/// When `preserve_when_empty` is `true` (rescanning an existing item), a
+/// taxonomy table is only replaced if the scan actually supplied non-empty
+/// entries for it — preventing scans from wiping externally identified genres.
 pub async fn replace_item_taxonomy(
     conn: &mut sqlx::SqliteConnection,
     item_id: i64,
@@ -95,90 +98,113 @@ pub async fn replace_item_taxonomy(
     tags: &[String],
     studios: &[String],
     people: &[ResolvedPerson],
+    preserve_when_empty: bool,
 ) -> AppResult<()> {
-    for table in [
-        "watch_item_genres",
-        "watch_item_tags",
-        "watch_item_studios",
-        "watch_item_people",
+    let norm_genres = normalize_names(genres);
+    let norm_tags = normalize_names(tags);
+    let norm_studios = normalize_names(studios);
+
+    let replace_genres = !preserve_when_empty || !norm_genres.is_empty();
+    let replace_tags = !preserve_when_empty || !norm_tags.is_empty();
+    let replace_studios = !preserve_when_empty || !norm_studios.is_empty();
+    let replace_people = !preserve_when_empty || !people.is_empty();
+
+    for (should_replace, table) in [
+        (replace_genres, "watch_item_genres"),
+        (replace_tags, "watch_item_tags"),
+        (replace_studios, "watch_item_studios"),
+        (replace_people, "watch_item_people"),
     ] {
+        if !should_replace {
+            continue;
+        }
         let sql = format!("DELETE FROM {table} WHERE item_id = ?1");
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(item_id)
             .execute(&mut *conn)
             .await?;
     }
-    for name in normalize_names(genres) {
-        let genre_id: i64 = sqlx::query_scalar(
-            "INSERT INTO watch_genres (name) VALUES (?1)
-             ON CONFLICT(name) DO UPDATE SET name = excluded.name
-             RETURNING id",
-        )
-        .bind(&name)
-        .fetch_one(&mut *conn)
-        .await?;
-        sqlx::query("INSERT OR IGNORE INTO watch_item_genres (item_id, genre_id) VALUES (?1, ?2)")
+    if replace_genres {
+        for name in norm_genres {
+            let genre_id: i64 = sqlx::query_scalar(
+                "INSERT INTO watch_genres (name) VALUES (?1)
+                 ON CONFLICT(name) DO UPDATE SET name = excluded.name
+                 RETURNING id",
+            )
+            .bind(&name)
+            .fetch_one(&mut *conn)
+            .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO watch_item_genres (item_id, genre_id) VALUES (?1, ?2)",
+            )
             .bind(item_id)
             .bind(genre_id)
             .execute(&mut *conn)
             .await?;
+        }
     }
-    for name in normalize_names(tags) {
-        let tag_id: i64 = sqlx::query_scalar(
-            "INSERT INTO watch_tags (name) VALUES (?1)
-             ON CONFLICT(name) DO UPDATE SET name = excluded.name
-             RETURNING id",
-        )
-        .bind(&name)
-        .fetch_one(&mut *conn)
-        .await?;
-        sqlx::query("INSERT OR IGNORE INTO watch_item_tags (item_id, tag_id) VALUES (?1, ?2)")
+    if replace_tags {
+        for name in norm_tags {
+            let tag_id: i64 = sqlx::query_scalar(
+                "INSERT INTO watch_tags (name) VALUES (?1)
+                 ON CONFLICT(name) DO UPDATE SET name = excluded.name
+                 RETURNING id",
+            )
+            .bind(&name)
+            .fetch_one(&mut *conn)
+            .await?;
+            sqlx::query("INSERT OR IGNORE INTO watch_item_tags (item_id, tag_id) VALUES (?1, ?2)")
+                .bind(item_id)
+                .bind(tag_id)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    if replace_studios {
+        for name in norm_studios {
+            let studio_id: i64 = sqlx::query_scalar(
+                "INSERT INTO watch_studios (name) VALUES (?1)
+                 ON CONFLICT(name) DO UPDATE SET name = excluded.name
+                 RETURNING id",
+            )
+            .bind(&name)
+            .fetch_one(&mut *conn)
+            .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO watch_item_studios (item_id, studio_id) VALUES (?1, ?2)",
+            )
             .bind(item_id)
-            .bind(tag_id)
+            .bind(studio_id)
             .execute(&mut *conn)
             .await?;
-    }
-    for name in normalize_names(studios) {
-        let studio_id: i64 = sqlx::query_scalar(
-            "INSERT INTO watch_studios (name) VALUES (?1)
-             ON CONFLICT(name) DO UPDATE SET name = excluded.name
-             RETURNING id",
-        )
-        .bind(&name)
-        .fetch_one(&mut *conn)
-        .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO watch_item_studios (item_id, studio_id) VALUES (?1, ?2)",
-        )
-        .bind(item_id)
-        .bind(studio_id)
-        .execute(&mut *conn)
-        .await?;
-    }
-    for person in people {
-        let name = person.name.trim();
-        if name.is_empty() {
-            continue;
         }
-        let person_id: i64 = sqlx::query_scalar(
-            "INSERT INTO watch_people (name) VALUES (?1)
-             ON CONFLICT(name) DO UPDATE SET name = excluded.name
-             RETURNING id",
-        )
-        .bind(name)
-        .fetch_one(&mut *conn)
-        .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO watch_item_people (item_id, person_id, role, character, ordering)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .bind(item_id)
-        .bind(person_id)
-        .bind(person.role)
-        .bind(&person.character)
-        .bind(person.ordering)
-        .execute(&mut *conn)
-        .await?;
+    }
+    if replace_people {
+        for person in people {
+            let name = person.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let person_id: i64 = sqlx::query_scalar(
+                "INSERT INTO watch_people (name) VALUES (?1)
+                 ON CONFLICT(name) DO UPDATE SET name = excluded.name
+                 RETURNING id",
+            )
+            .bind(name)
+            .fetch_one(&mut *conn)
+            .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO watch_item_people (item_id, person_id, role, character, ordering)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .bind(item_id)
+            .bind(person_id)
+            .bind(person.role)
+            .bind(&person.character)
+            .bind(person.ordering)
+            .execute(&mut *conn)
+            .await?;
+        }
     }
     Ok(())
 }

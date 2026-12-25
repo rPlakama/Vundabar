@@ -90,13 +90,54 @@ pub async fn palette_for_entry(
     }))
 }
 
+fn is_remote_artwork(source_path: &str, cache_path: &str) -> bool {
+    source_path == "remote" || (!cache_path.is_empty() && source_path == cache_path)
+}
+
+async fn load_entry_palette(
+    state: &AppState,
+    entry_kind: &str,
+    entry_id: i64,
+) -> AppResult<Option<EntryPalette>> {
+    let row = sqlx::query(
+        "SELECT seed_argb, source_hex, source_hash, scheme_json FROM palette_cache
+         WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
+    )
+    .bind(entry_kind)
+    .bind(entry_id)
+    .fetch_optional(state.db.media())
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let seed: i64 = row.try_get("seed_argb")?;
+    Ok(Some(EntryPalette {
+        seed: seed as u32,
+        source_hex: row.try_get("source_hex")?,
+        source_hash: row.try_get("source_hash")?,
+        scheme_json: row.try_get("scheme_json")?,
+    }))
+}
+
+/// Load an existing cached palette row (used to preserve remote-identified
+/// palettes when a library scan runs).
+pub async fn existing_entry_palette(
+    state: &AppState,
+    entry_kind: &str,
+    entry_id: i64,
+) -> AppResult<Option<EntryPalette>> {
+    load_entry_palette(state, entry_kind, entry_id).await
+}
+
 /// Ensure the artwork rows + cache files for one entry match `dir`.
 ///
 /// * `entry_kind` is [`ITEM_KIND`] or [`SERIES_KIND`].
 /// * `root` is the canonical library root (used to assert cache files are
 ///   never written inside it and source paths stay within it).
+/// * Remote-identified artwork (`source_path = 'remote'` or `source_path == cache_path`
+///   with an existing cache file) is **never** wiped by a library scan.
 /// * Returns the entry palette (poster preferred, then backdrop/logo/thumb) or
-///   `None` when the directory has no usable raster artwork.
+///   `None` when neither remote nor local raster artwork exists.
 pub async fn ensure_entry_artwork(
     state: &Arc<AppState>,
     root: &Path,
@@ -111,7 +152,7 @@ pub async fn ensure_entry_artwork(
             .unwrap_or_default();
 
     let existing_rows = sqlx::query(
-        "SELECT kind, content_hash, cache_path FROM artwork_cache
+        "SELECT kind, content_hash, source_path, cache_path FROM artwork_cache
          WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
     )
     .bind(entry_kind)
@@ -119,13 +160,21 @@ pub async fn ensure_entry_artwork(
     .fetch_all(state.db.media())
     .await?;
     let mut existing: HashMap<ArtworkKind, (String, String)> = HashMap::new();
+    let mut remote_kinds: HashSet<ArtworkKind> = HashSet::new();
     for row in &existing_rows {
         let kind_raw: String = row.try_get("kind")?;
         let Some(kind) = ArtworkKind::parse(&kind_raw) else {
             continue;
         };
         let hash: String = row.try_get("content_hash")?;
+        let source_path: String = row.try_get("source_path")?;
         let cache_path: String = row.try_get("cache_path")?;
+        if is_remote_artwork(&source_path, &cache_path)
+            && !cache_path.is_empty()
+            && Path::new(&cache_path).is_file()
+        {
+            remote_kinds.insert(kind);
+        }
         existing.insert(kind, (hash, cache_path));
     }
 
@@ -140,6 +189,10 @@ pub async fn ensure_entry_artwork(
     let mut prepared = Vec::new();
     let mut present_kinds: Vec<ArtworkKind> = Vec::new();
     for artwork in discovered {
+        if remote_kinds.contains(&artwork.kind) {
+            // Preserve externally identified artwork across library rescans.
+            continue;
+        }
         present_kinds.push(artwork.kind);
         let source = artwork.path.clone();
         let kind = artwork.kind;
@@ -173,9 +226,10 @@ pub async fn ensure_entry_artwork(
         }
     }
 
-    // Remove cache rows for artwork slots that no longer exist on disk.
+    // Remove cache rows for local artwork slots that no longer exist on disk,
+    // while preserving any live remote-identified artwork slots.
     for kind in ArtworkKind::ALL {
-        if present_kinds.contains(&kind) {
+        if present_kinds.contains(&kind) || remote_kinds.contains(&kind) {
             continue;
         }
         sqlx::query(
@@ -221,6 +275,13 @@ pub async fn ensure_entry_artwork(
         .await?;
     }
 
+    // Remote-identified poster palette takes precedence if still cached.
+    if !remote_kinds.is_empty()
+        && let Some(existing_palette) = load_entry_palette(state, entry_kind, entry_id).await?
+    {
+        return Ok(Some(existing_palette));
+    }
+
     // Poster first, then the remaining slots in preference order.
     let primary = prepared.iter().find_map(|item| {
         let palette = item.decoded.palette.as_ref()?;
@@ -235,7 +296,7 @@ pub async fn ensure_entry_artwork(
     if let Some(palette) = &primary {
         upsert_palette(state, entry_kind, entry_id, palette).await?;
         Ok(Some(palette.clone()))
-    } else {
+    } else if remote_kinds.is_empty() {
         sqlx::query(
             "DELETE FROM palette_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
         )
@@ -243,6 +304,8 @@ pub async fn ensure_entry_artwork(
         .bind(entry_id)
         .execute(state.db.media())
         .await?;
+        Ok(None)
+    } else {
         Ok(None)
     }
 }
@@ -402,7 +465,7 @@ pub async fn store_remote_artwork(
     .bind(entry_kind)
     .bind(entry_id)
     .bind(kind.as_str())
-    .bind(&cache_path)
+    .bind("remote")
     .bind(&cache_path)
     .bind(&decoded.mime_type)
     .bind(i64::from(decoded.width))
@@ -415,7 +478,8 @@ pub async fn store_remote_artwork(
     let mut seed_out = None;
     if kind == ArtworkKind::Poster
         && let Some(seed) = decoded.palette_seed
-        && let Ok(scheme_json) = serde_json::to_string(&decoded.palette)
+        && let Some(palette_scheme) = decoded.palette.as_ref()
+        && let Ok(scheme_json) = serde_json::to_string(palette_scheme)
     {
         let palette = EntryPalette {
             seed,
@@ -430,27 +494,39 @@ pub async fn store_remote_artwork(
     Ok(seed_out)
 }
 
-/// Remove every cached artwork/palette row for one entry (used when an
-/// episode has no item-level artwork of its own).
+/// Remove local cached artwork/palette rows for one entry while preserving
+/// any externally identified remote artwork.
 pub async fn clear_entry_artwork(
     state: &AppState,
     entry_kind: &str,
     entry_id: i64,
 ) -> AppResult<()> {
     sqlx::query(
-        "DELETE FROM artwork_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
+        "DELETE FROM artwork_cache
+         WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2
+           AND source_path != 'remote' AND source_path != cache_path",
     )
     .bind(entry_kind)
     .bind(entry_id)
     .execute(state.db.media())
     .await?;
-    sqlx::query(
-        "DELETE FROM palette_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM artwork_cache
+         WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
     )
     .bind(entry_kind)
     .bind(entry_id)
-    .execute(state.db.media())
+    .fetch_one(state.db.media())
     .await?;
+    if remaining == 0 {
+        sqlx::query(
+            "DELETE FROM palette_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
+        )
+        .bind(entry_kind)
+        .bind(entry_id)
+        .execute(state.db.media())
+        .await?;
+    }
     Ok(())
 }
 

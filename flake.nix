@@ -215,6 +215,8 @@
         default = vundabar-server;
         server = vundabar-server;
         inherit wasmAssets vundabar-server;
+        # Kebab-case alias documented in AGENTS.md/TASKS (`nix build .#wasm-assets`).
+        wasm-assets = wasmAssets;
         localLibTest = localLibTestRunner;
         inherit (mobileNix) mobile mobile-release;
       };

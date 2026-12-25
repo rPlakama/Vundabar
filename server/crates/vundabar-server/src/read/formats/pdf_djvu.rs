@@ -143,14 +143,6 @@ fn djvu_page_count(path: &Path) -> Result<u32, RenderError> {
         .map_err(|_| RenderError::Corrupt("could not determine DjVu page count".to_owned()))
 }
 
-fn read_cached_page(target: &Path) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(target).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_RENDERED_BYTES {
-        return None;
-    }
-    std::fs::read(target).ok()
-}
-
 fn unique_tmp(dir: &Path, page_idx: u32, suffix: &str) -> Result<PathBuf, RenderError> {
     let name = format!(".{page_idx}-{}-{suffix}", uuid::Uuid::now_v7());
     Ok(dir.join(name))
@@ -191,7 +183,11 @@ pub fn render_page(
     std::fs::create_dir_all(&dir)
         .map_err(|err| RenderError::Io(format!("create {}: {err}", dir.display())))?;
     let target = dir.join(format!("{page_idx}.png"));
-    if read_cached_page(&target).is_some() {
+    if let Ok(meta) = std::fs::metadata(&target)
+        && meta.is_file()
+        && meta.len() > 0
+        && meta.len() <= MAX_RENDERED_BYTES
+    {
         return Ok(target);
     }
     match format {
@@ -221,8 +217,8 @@ fn render_pdf(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<(
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
-    let bytes = match std::fs::read(&tmp) {
-        Ok(bytes) => bytes,
+    let meta = match std::fs::metadata(&tmp) {
+        Ok(meta) => meta,
         Err(err) => {
             let _ = std::fs::remove_file(&tmp);
             return Err(RenderError::Corrupt(format!(
@@ -230,18 +226,22 @@ fn render_pdf(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<(
             )));
         }
     };
-    let _ = std::fs::remove_file(&tmp);
-    if bytes.is_empty() {
+    if meta.len() == 0 {
+        let _ = std::fs::remove_file(&tmp);
         return Err(RenderError::Corrupt(
             "mutool produced an empty page".to_owned(),
         ));
     }
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_RENDERED_BYTES {
+    if meta.len() > MAX_RENDERED_BYTES {
+        let _ = std::fs::remove_file(&tmp);
         return Err(RenderError::TooLarge(
             "rendered PDF page is too large".to_owned(),
         ));
     }
-    write_atomic(target, &bytes)
+    std::fs::rename(&tmp, target).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        RenderError::Io(format!("rename {}: {err}", target.display()))
+    })
 }
 
 fn render_djvu(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<(), RenderError> {

@@ -173,6 +173,7 @@ impl JobRegistry {
         let excess = finished.len() - MAX_RECENT;
         for (id, _) in finished.into_iter().take(excess) {
             self.scans.remove(&id);
+            self.cancelled_scans.remove(&id);
         }
     }
 

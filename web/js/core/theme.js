@@ -215,6 +215,10 @@ function declarationsFor(paletteScheme, mode) {
     parts.push(`${name}: ${value};`);
   }
   const decls = parts.length > 0 ? parts.join(' ') : null;
+  if (cssCache.size >= 64) {
+    const oldest = cssCache.keys().next().value;
+    if (oldest !== undefined) cssCache.delete(oldest);
+  }
   cssCache.set(key, decls || '');
   return decls;
 }

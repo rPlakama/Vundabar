@@ -467,14 +467,7 @@ fn read_rar_page(path: &Path, entry_name: &str) -> Result<Vec<u8>, ArchiveError>
     if entry_name.is_empty() || entry_name.starts_with('-') {
         return Err(ArchiveError::EntryNotFound(entry_name.to_owned()));
     }
-    let archive = path_arg(path)?;
-    let output = run_unrar(&["p", "-inul", "-p-", archive, "--", entry_name], "extract")?;
-    if u64::try_from(output.stdout.len()).unwrap_or(u64::MAX) > MAX_PAGE_BYTES {
-        return Err(ArchiveError::TooLarge {
-            limit: MAX_PAGE_BYTES,
-        });
-    }
-    Ok(output.stdout)
+    read_rar_entry_limited(path, entry_name, MAX_PAGE_BYTES)
 }
 
 fn list_7z(path: &Path) -> Result<Vec<ArchivePage>, ArchiveError> {

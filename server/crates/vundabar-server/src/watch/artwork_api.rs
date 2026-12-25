@@ -41,9 +41,22 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/watch/artwork/{id}/{kind}", get(get_artwork))
 }
 
+fn static_raster_mime(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
 struct ArtworkRow {
     cache_path: String,
     source_path: String,
+    content_hash: String,
+    mime_type: String,
 }
 
 async fn load_artwork_row(
@@ -53,7 +66,7 @@ async fn load_artwork_row(
     kind: ArtworkKind,
 ) -> AppResult<Option<ArtworkRow>> {
     let row = sqlx::query(
-        "SELECT cache_path, source_path FROM artwork_cache
+        "SELECT cache_path, source_path, content_hash, mime_type FROM artwork_cache
          WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2 AND kind = ?3",
     )
     .bind(entry_kind)
@@ -65,6 +78,8 @@ async fn load_artwork_row(
         Some(row) => Ok(Some(ArtworkRow {
             cache_path: row.try_get("cache_path")?,
             source_path: row.try_get("source_path")?,
+            content_hash: row.try_get("content_hash")?,
+            mime_type: row.try_get("mime_type")?,
         })),
         None => Ok(None),
     }
@@ -251,6 +266,17 @@ async fn respond_with_artwork(
     let Some(row) = row else {
         return Err(AppError::not_found("artwork not found"));
     };
+    if !row.content_hash.is_empty()
+        && let Some(mime) = static_raster_mime(&row.mime_type)
+        && etag_matches(headers, &row.content_hash)
+    {
+        return Ok(artwork_response(
+            StatusCode::NOT_MODIFIED,
+            None,
+            mime,
+            &row.content_hash,
+        ));
+    }
     let Some(bytes) = read_artwork_bytes(state, &row, library_root).await else {
         return Err(AppError::not_found("artwork not found"));
     };

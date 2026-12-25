@@ -520,16 +520,22 @@ async fn record_audit(
     Ok(())
 }
 
+fn translation_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
 /// Spawn the background worker for a job (used by create + retry).
 pub fn spawn_translation_job(state: Arc<AppState>, job_id: String) {
     tokio::spawn(async move {
+        let _permit = translation_semaphore().acquire().await;
         run_translation_job(state, job_id).await;
     });
 }
 
 /// Worker entry point; any unexpected error marks a still-active job failed.
 pub async fn run_translation_job(state: Arc<AppState>, job_id: String) {
-    if let Err(err) = execute_job(&state, &job_id).await {
+    if let Err(err) = Box::pin(execute_job(&state, &job_id)).await {
         tracing::warn!(job_id = %job_id, error = %err, "translation job failed with internal error");
         if let Ok(job) = load_job(&state.db, &job_id).await
             && matches!(job.status.as_str(), "queued" | "running")

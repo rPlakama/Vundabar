@@ -69,6 +69,9 @@ const MAX_JOBS_PER_CALL: usize = 32;
 fn media_lock(media_file_id: i64) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<dashmap::DashMap<i64, Arc<tokio::sync::Mutex<()>>>> = OnceLock::new();
     let locks = LOCKS.get_or_init(dashmap::DashMap::new);
+    if locks.len() > 128 {
+        locks.retain(|_, arc| Arc::strong_count(arc) > 1);
+    }
     locks
         .entry(media_file_id)
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))

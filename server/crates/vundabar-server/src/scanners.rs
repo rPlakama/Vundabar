@@ -8,8 +8,9 @@
 //! entry. Cancellation is polled by the scanner via
 //! `state.jobs.is_scan_cancelled(scan_id)`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use tokio::sync::Semaphore;
 use vundabar_types::MediaSpace;
 use vundabar_types::admin::ScanProgressDto;
 use vundabar_types::events::{ScanPhase, SseEvent};
@@ -20,6 +21,13 @@ use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::jobs::JobRegistry;
 use crate::state::AppState;
+
+/// Global cap on concurrent library scans so multi-library bursts cannot stack
+/// multiple probe/index/artwork memory spikes simultaneously.
+fn scan_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(2))
+}
 
 /// Start a background scan for one library. Returns the initial snapshot
 /// (`phase: queued`) immediately; progress arrives over SSE and via
@@ -60,6 +68,7 @@ pub fn spawn_library_scan(
     let task_scan_id = scan_id.clone();
     let trigger_owned = trigger.to_owned();
     tokio::spawn(async move {
+        let _permit = scan_semaphore().acquire().await;
         let _ = log_activity(
             &task_state.db,
             "scan.started",
@@ -72,10 +81,20 @@ pub fn spawn_library_scan(
 
         let result = match task_library.space {
             MediaSpace::Watch => {
-                crate::watch::scanner::run_scan(&task_state, &task_library, &task_scan_id).await
+                Box::pin(crate::watch::scanner::run_scan(
+                    &task_state,
+                    &task_library,
+                    &task_scan_id,
+                ))
+                .await
             }
             MediaSpace::Read => {
-                crate::read::scanner::run_scan(&task_state, &task_library, &task_scan_id).await
+                Box::pin(crate::read::scanner::run_scan(
+                    &task_state,
+                    &task_library,
+                    &task_scan_id,
+                ))
+                .await
             }
         };
 

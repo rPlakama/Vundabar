@@ -67,13 +67,20 @@ fn extension_for_mime(mime: &str, fallback_name: &str) -> String {
 /// seed, scheme_json, source_hex)`; `None` when the image cannot be decoded or
 /// has no dominant colour (a cover row is still stored without a palette).
 fn compute_palette(bytes: &[u8]) -> Option<(i64, i64, i64, String, String)> {
-    let image = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return None;
     }
-    let rgba = image.to_rgba8();
-    let thumb = image::imageops::thumbnail(&rgba, 256, 256);
+    let thumb = image.thumbnail(256, 256).into_rgba8();
     let seed = vundabar_theme::dominant_seed_rgba(thumb.width(), thumb.height(), thumb.as_raw())?;
     let scheme = vundabar_theme::palette_for_seed(seed);
     let scheme_json = serde_json::to_string(&scheme).ok()?;

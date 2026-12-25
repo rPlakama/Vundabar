@@ -350,6 +350,34 @@ export function createWebtoonView({
     }
   }
 
+  function evictDistantPages(center) {
+    const keepRadius = 10;
+    for (let idx = 0; idx < pageCount; idx += 1) {
+      if (Math.abs(idx - center) <= keepRadius) continue;
+      const img = images[idx];
+      const wrapper = wrappers[idx];
+      if (!img || !wrapper) continue;
+      if (img.dataset.loaded === 'true' || img.getAttribute('src') || blobUrls.has(idx)) {
+        img.removeAttribute('src');
+        img.dataset.loaded = '';
+        img.dataset.fromCache = '';
+        wrapper.dataset.loaded = '';
+        revokeUrl(idx);
+      }
+    }
+  }
+
+  function ensureWindowLoaded(center) {
+    const start = Math.max(0, center - 2);
+    const end = Math.min(pageCount - 1, center + 4);
+    for (let idx = start; idx <= end; idx += 1) {
+      const img = images[idx];
+      if (img && img.dataset.loaded !== 'true' && !img.getAttribute('src')) {
+        void loadPage(idx);
+      }
+    }
+  }
+
   function updateFromScroll() {
     if (destroyed) return;
     if (measureRaf) {
@@ -363,11 +391,16 @@ export function createWebtoonView({
     const nextProgress = webtoonProgress({ scrollTop, viewportHeight, totalHeight: total });
     const nextAtTop = scrollTop <= 2;
     const nextAtBottom = maxScroll <= 2 || scrollTop >= maxScroll - 2;
-    const changed = page !== currentPage || Math.abs(nextProgress - progress) > 0.001 || nextAtTop !== atTop || nextAtBottom !== atBottom;
+    const pageChanged = page !== currentPage;
+    const changed = pageChanged || Math.abs(nextProgress - progress) > 0.001 || nextAtTop !== atTop || nextAtBottom !== atBottom;
     currentPage = page;
     progress = nextProgress;
     atTop = nextAtTop;
     atBottom = nextAtBottom;
+    if (pageChanged) {
+      ensureWindowLoaded(page);
+      evictDistantPages(page);
+    }
     if (changed) emit();
   }
 
@@ -411,6 +444,8 @@ export function createWebtoonView({
     progress = webtoonProgress({ scrollTop: y, viewportHeight, totalHeight: total });
     atTop = y <= 2;
     atBottom = maxScroll() <= 2 || y >= maxScroll() - 2;
+    ensureWindowLoaded(target);
+    evictDistantPages(target);
     emit();
   }
 

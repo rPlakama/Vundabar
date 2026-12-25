@@ -268,9 +268,13 @@ async fn connect(path: &Path) -> Result<SqlitePool, DbError> {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(10));
+        .busy_timeout(Duration::from_secs(10))
+        .pragma("cache_size", "-4000")
+        .pragma("journal_size_limit", "67108864")
+        .pragma("temp_store", "FILE");
     SqlitePoolOptions::new()
         .max_connections(8)
+        .idle_timeout(Duration::from_secs(60))
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)
         .await

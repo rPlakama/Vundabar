@@ -162,6 +162,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
       disposeList(entry.disposers);
     }
     viewCache.clear();
+    scrollPositions.clear();
   }
 
   function stashActiveView(root) {
@@ -227,6 +228,11 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
   function saveScroll(key) {
     if (!key) return;
     try {
+      scrollPositions.delete(key);
+      if (scrollPositions.size >= 64) {
+        const oldest = scrollPositions.keys().next().value;
+        if (oldest !== undefined) scrollPositions.delete(oldest);
+      }
       scrollPositions.set(key, window.scrollY || window.pageYOffset || 0);
     } catch {
       /* ignore */

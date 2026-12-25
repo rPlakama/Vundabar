@@ -197,6 +197,11 @@ pub async fn get_page(
     rendered_page(&state, &work, format, &path, idx, &headers).await
 }
 
+fn render_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
 async fn archive_page(
     state: &Arc<AppState>,
     work: &ReadWorkRow,
@@ -230,6 +235,10 @@ async fn archive_page(
     let path_owned: PathBuf = path.to_path_buf();
     let entry_name = entry.name.clone();
     let archive_index = entry.archive_index;
+    let _permit = render_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| AppError::internal("render semaphore closed"))?;
     let bytes = tokio::task::spawn_blocking(move || {
         archive::read_archive_page(&path_owned, format, archive_index, &entry_name)
     })
@@ -297,6 +306,10 @@ async fn rendered_page(
     let cache_dir = state.config.cache_dir.clone();
     let path_owned = path.to_path_buf();
     let work_id = work.id;
+    let _permit = render_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| AppError::internal("render semaphore closed"))?;
     let rendered =
         tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), RenderError> {
             let target = pdf_djvu::render_page(&path_owned, format, idx_u32, &cache_dir, work_id)?;

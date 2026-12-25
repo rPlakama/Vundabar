@@ -13,6 +13,7 @@ pub mod formats;
 pub mod home;
 pub mod identify_store;
 pub mod metadata_api;
+pub mod metadata_review;
 pub mod progress;
 pub mod scanner;
 pub mod series_order;

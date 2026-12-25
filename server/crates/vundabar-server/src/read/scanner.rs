@@ -41,7 +41,11 @@ use vundabar_types::events::ScanPhase;
 use super::formats::artwork_extract;
 use super::formats::discover::{self, DiscoveredFile};
 use super::formats::media;
+use super::formats::metadata_store::{apply_extract, replace_work_authors_and_tags};
 use super::formats::scan_extract::{self, ScanExtract};
+use super::formats::series_resolve::{
+    ExistingWork, is_external_meta, metadata_map, resolve_file_series,
+};
 use super::series_order::natural_key;
 use crate::activity::log_activity;
 use crate::auth::acl::LibraryRow;
@@ -77,17 +81,6 @@ pub fn work_kind_for(library_kind: &str, format: ReadFormat) -> &'static str {
 fn emit(state: &Arc<AppState>, snapshot: &mut ScanProgressDto) {
     snapshot.done = false;
     state.jobs.upsert_scan(&state.events, snapshot.clone());
-}
-
-#[derive(Clone)]
-struct ExistingWork {
-    id: i64,
-    fs_size: i64,
-    fs_mtime_ns: i64,
-    format: String,
-    page_count: i64,
-    chapter_count: i64,
-    palette_seed: Option<i64>,
 }
 
 struct CacheState {
@@ -136,7 +129,7 @@ async fn load_existing(
     library_id: i64,
 ) -> AppResult<HashMap<String, ExistingWork>> {
     let rows = sqlx::query(
-        "SELECT id, fs_path, fs_size, fs_mtime_ns, format, page_count, chapter_count, palette_seed
+        "SELECT id, fs_path, fs_size, fs_mtime_ns, format, page_count, chapter_count, palette_seed, metadata_json
          FROM read_works
          WHERE library_id = ?1 AND source = 'local' AND fs_path IS NOT NULL",
     )
@@ -156,6 +149,7 @@ async fn load_existing(
                 page_count: row.try_get("page_count")?,
                 chapter_count: row.try_get("chapter_count")?,
                 palette_seed: row.try_get("palette_seed")?,
+                metadata_json: row.try_get("metadata_json")?,
             },
         );
     }
@@ -260,167 +254,6 @@ async fn run_extract(
         Ok(result) => result,
         Err(err) => Err(format!("extraction task failed: {err}")),
     }
-}
-
-async fn apply_extract(
-    state: &Arc<AppState>,
-    file: &DiscoveredFile,
-    work_id: i64,
-    extract: &ScanExtract,
-    kind: &str,
-    now: i64,
-) -> AppResult<()> {
-    let format = file.format;
-    let (title, authors, year, language, overview, tags, chapter_count, word_count) =
-        match &extract.book {
-            Some(book) => {
-                let title = if file.series_title.is_some() {
-                    file.stem.clone()
-                } else {
-                    book.title
-                        .clone()
-                        .filter(|value| !value.trim().is_empty())
-                        .unwrap_or_else(|| file.stem.clone())
-                };
-                (
-                    title,
-                    book.authors.clone(),
-                    book.year,
-                    book.language.clone(),
-                    book.overview.clone(),
-                    book.tags.clone(),
-                    i64::try_from(book.chapters.len()).unwrap_or(i64::MAX),
-                    book.word_count(),
-                )
-            }
-            None => (
-                file.stem.clone(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                Vec::new(),
-                0,
-                0,
-            ),
-        };
-    let author = if authors.is_empty() {
-        None
-    } else {
-        Some(authors.join(", "))
-    };
-    let page_count = extract.page_count;
-    let palette_seed = extract.artwork.as_ref().and_then(|art| art.palette_seed);
-    let metadata_json = serde_json::json!({
-        "authors": authors,
-        "tags": tags,
-        "has_cover": extract.artwork.is_some(),
-    })
-    .to_string();
-
-    if let Some(book) = &extract.book {
-        media::replace_chapters(&state.db, work_id, &book.chapters).await?;
-        media::replace_resources(&state.db, work_id, &book.resources).await?;
-    }
-    if super::formats::archive_format(format) {
-        media::replace_archive_entries(&state.db, work_id, &extract.pages).await?;
-    }
-    if let Some(artwork) = &extract.artwork {
-        artwork_extract::save_artwork(&state.db, "read_work", work_id, "cover", artwork).await?;
-    }
-    let sort_title = natural_key(&title);
-    let cover_rel = extract.cover_rel.clone();
-    sqlx::query(
-        "UPDATE read_works SET
-            kind = ?1, title = ?2, sort_title = ?3, author = ?4, year = ?5, language = ?6,
-            overview = ?7, page_count = ?8, chapter_count = ?9, word_count = ?10,
-            palette_seed = ?11, cover_rel = ?12, fs_size = ?13, fs_mtime_ns = ?14,
-            metadata_json = ?15, updated_at = ?16
-         WHERE id = ?17",
-    )
-    .bind(kind)
-    .bind(&title)
-    .bind(&sort_title)
-    .bind(&author)
-    .bind(year)
-    .bind(&language)
-    .bind(&overview)
-    .bind(page_count)
-    .bind(chapter_count)
-    .bind(word_count)
-    .bind(palette_seed)
-    .bind(&cover_rel)
-    .bind(file.size)
-    .bind(file.mtime_ns)
-    .bind(&metadata_json)
-    .bind(now)
-    .bind(work_id)
-    .execute(state.db.library())
-    .await?;
-    Ok(())
-}
-
-async fn replace_work_authors_and_tags(
-    state: &Arc<AppState>,
-    work_id: i64,
-    extract: &ScanExtract,
-) -> AppResult<()> {
-    let Some(book) = &extract.book else {
-        return Ok(());
-    };
-    let mut library_tx = state.db.library().begin().await?;
-    sqlx::query("DELETE FROM read_work_authors WHERE work_id = ?1")
-        .bind(work_id)
-        .execute(&mut *library_tx)
-        .await?;
-    sqlx::query("DELETE FROM read_work_tags WHERE work_id = ?1")
-        .bind(work_id)
-        .execute(&mut *library_tx)
-        .await?;
-    for author in &book.authors {
-        let name = author.trim();
-        if name.is_empty() {
-            continue;
-        }
-        sqlx::query("INSERT INTO read_authors (name) VALUES (?1) ON CONFLICT(name) DO NOTHING")
-            .bind(name)
-            .execute(&mut *library_tx)
-            .await?;
-        let author_id: i64 =
-            sqlx::query_scalar("SELECT id FROM read_authors WHERE name = ?1 COLLATE NOCASE")
-                .bind(name)
-                .fetch_one(&mut *library_tx)
-                .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO read_work_authors (work_id, author_id, role) VALUES (?1, ?2, 'author')",
-        )
-        .bind(work_id)
-        .bind(author_id)
-        .execute(&mut *library_tx)
-        .await?;
-    }
-    for tag in &book.tags {
-        let name = tag.trim();
-        if name.is_empty() {
-            continue;
-        }
-        sqlx::query("INSERT INTO read_tags (name) VALUES (?1) ON CONFLICT(name) DO NOTHING")
-            .bind(name)
-            .execute(&mut *library_tx)
-            .await?;
-        let tag_id: i64 =
-            sqlx::query_scalar("SELECT id FROM read_tags WHERE name = ?1 COLLATE NOCASE")
-                .bind(name)
-                .fetch_one(&mut *library_tx)
-                .await?;
-        sqlx::query("INSERT OR IGNORE INTO read_work_tags (work_id, tag_id) VALUES (?1, ?2)")
-            .bind(work_id)
-            .bind(tag_id)
-            .execute(&mut *library_tx)
-            .await?;
-    }
-    library_tx.commit().await?;
-    Ok(())
 }
 
 /// Scan one Read library, emitting `ScanProgressDto` snapshots and updating
@@ -532,12 +365,14 @@ async fn run_scan_inner(
 
     let existing = load_existing(state, library.id).await?;
     let cache_state = load_cache_state(state).await?;
-    let series_titles: BTreeSet<String> = discovery
-        .files
-        .iter()
-        .filter_map(|file| file.series_title.clone())
-        .collect();
     let now = now_ms();
+    let library_kind = library.kind.as_str();
+    let folder_enabled = library_kind != "books";
+    let series_resolution = resolve_file_series(library_kind, &discovery.files, &existing).await?;
+    let series_titles: BTreeSet<String> = series_resolution
+        .values()
+        .filter_map(|info| info.title.clone())
+        .collect();
     let series_map = upsert_series(state, library.id, &series_titles, now).await?;
 
     snapshot.phase = ScanPhase::Persisting;
@@ -556,9 +391,9 @@ async fn run_scan_inner(
         seen_paths.insert(path_key.clone());
         let format = file.format;
         let kind = work_kind_for(library.kind.as_str(), format);
-        let series_id = file
-            .series_title
-            .as_ref()
+        let file_series = series_resolution.get(&path_key);
+        let series_id = file_series
+            .and_then(|info| info.title.as_deref())
             .and_then(|title| series_map.get(&natural_key(title)).map(|series| series.id));
         let action = match existing.get(&path_key) {
             Some(work) if work.fs_size == file.size && work.fs_mtime_ns == file.mtime_ns => {
@@ -585,17 +420,37 @@ async fn run_scan_inner(
                     create_placeholder(state, library, file, series_id, kind, now).await?;
                 match run_extract(&cache_dir, &root, file, work_id).await {
                     Ok(extract) => {
-                        if let Err(err) =
-                            apply_extract(state, file, work_id, &extract, kind, now).await
+                        let resolved = match apply_extract(
+                            state,
+                            file,
+                            work_id,
+                            &extract,
+                            kind,
+                            now,
+                            file_series,
+                            folder_enabled,
+                            None,
+                        )
+                        .await
                         {
-                            let _ = sqlx::query("DELETE FROM read_works WHERE id = ?1")
-                                .bind(work_id)
-                                .execute(state.db.library())
-                                .await;
-                            let _ = media::purge_work_media(&state.db, &cache_dir, work_id).await;
-                            return Err(err);
-                        }
-                        replace_work_authors_and_tags(state, work_id, &extract).await?;
+                            Ok(resolved) => resolved,
+                            Err(err) => {
+                                let _ = sqlx::query("DELETE FROM read_works WHERE id = ?1")
+                                    .bind(work_id)
+                                    .execute(state.db.library())
+                                    .await;
+                                let _ =
+                                    media::purge_work_media(&state.db, &cache_dir, work_id).await;
+                                return Err(err);
+                            }
+                        };
+                        replace_work_authors_and_tags(
+                            state,
+                            work_id,
+                            &resolved.authors,
+                            &resolved.tags,
+                        )
+                        .await?;
                         snapshot.items_created += 1;
                     }
                     Err(message) => {
@@ -609,18 +464,56 @@ async fn run_scan_inner(
                     }
                 }
             }
-            Action::Update(work_id) => match run_extract(&cache_dir, &root, file, work_id).await {
-                Ok(extract) => {
-                    media::purge_work_media(&state.db, &cache_dir, work_id).await?;
-                    apply_extract(state, file, work_id, &extract, kind, now).await?;
-                    replace_work_authors_and_tags(state, work_id, &extract).await?;
-                    snapshot.items_updated += 1;
+            Action::Update(work_id) => {
+                let existing_raw = existing
+                    .get(&path_key)
+                    .and_then(|work| work.metadata_json.as_deref());
+                match run_extract(&cache_dir, &root, file, work_id).await {
+                    Ok(extract) => {
+                        // An admin-applied external cover must survive cache
+                        // purges; only rebuildable content caches are cleared.
+                        let preserve_cover = is_external_meta(existing_raw)
+                            && metadata_map(existing_raw)
+                                .get("cover_source")
+                                .and_then(serde_json::Value::as_str)
+                                == Some("external");
+                        if preserve_cover {
+                            media::purge_work_content_keep_cover(&state.db, &cache_dir, work_id)
+                                .await?;
+                        } else {
+                            media::purge_work_media(&state.db, &cache_dir, work_id).await?;
+                        }
+                        let resolved = apply_extract(
+                            state,
+                            file,
+                            work_id,
+                            &extract,
+                            kind,
+                            now,
+                            file_series,
+                            folder_enabled,
+                            existing_raw,
+                        )
+                        .await?;
+                        // Admin-applied external metadata owns title/author/tags;
+                        // a rescan must not overwrite it.
+                        if !is_external_meta(existing_raw) {
+                            replace_work_authors_and_tags(
+                                state,
+                                work_id,
+                                &resolved.authors,
+                                &resolved.tags,
+                            )
+                            .await?;
+                        }
+                        snapshot.items_updated += 1;
+                    }
+                    Err(message) => {
+                        tracing::warn!(library = %library.name, path = %file.relative, error = %message, "read scan: keeping previous version of unreadable file");
+                        snapshot.errors += 1;
+                    }
                 }
-                Err(message) => {
-                    tracing::warn!(library = %library.name, path = %file.relative, error = %message, "read scan: keeping previous version of unreadable file");
-                    snapshot.errors += 1;
-                }
-            },
+            }
         }
         snapshot.files_done += 1;
         emit(state, &mut snapshot);
@@ -694,6 +587,7 @@ mod tests {
             page_count: 0,
             chapter_count: 2,
             palette_seed: Some(0xFF00_0000),
+            metadata_json: None,
         };
         let mut cache = CacheState {
             artwork_works: HashSet::from([7]),
@@ -721,6 +615,7 @@ mod tests {
             page_count: 3,
             chapter_count: 0,
             palette_seed: None,
+            metadata_json: None,
         };
         assert!(needs_cache_refresh(&archive, ReadFormat::Cbz, &cache));
         cache.archive_counts.insert(7, 3);

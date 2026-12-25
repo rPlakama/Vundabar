@@ -30,10 +30,15 @@ pub struct DiscoveredFile {
     pub mtime_ns: i64,
     /// Filename stem (fallback work/chapter title).
     pub stem: String,
-    /// Series title: the first directory component under the root when the file
-    /// is nested (`Test Manga/Vol. 1 Ch. 1.cbz` → `Test Manga`); `None` for
-    /// files directly in the root (standalone works).
+    /// Cleaned folder-derived series title: the first non-container directory
+    /// component under the root (`Test Manga/Vol. 1 Ch. 1.cbz` → `Test Manga`,
+    /// `mangas/mangas/Series/vol.cbz` → `Series`); `None` for files directly
+    /// in the root (standalone works). The scanner may replace this with a
+    /// declared-metadata majority for the folder.
     pub series_title: Option<String>,
+    /// Raw series-folder component (`mangas/mangas/Series/vol.cbz` → `Series`);
+    /// used to group works for the folder-majority vote.
+    pub series_folder: Option<String>,
 }
 
 /// Discovery result: valid files in deterministic path order plus files that
@@ -226,11 +231,11 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
                 trimmed.to_owned()
             }
         };
-        let series_title = if components.len() > 1 {
-            Some(components[0].to_owned())
-        } else {
-            None
-        };
+        let series_folder = super::fallback::series_folder_for(&relative);
+        let series_title = series_folder
+            .as_deref()
+            .map(super::fallback::clean_folder_series)
+            .filter(|title| !title.is_empty());
         discovery.files.push(DiscoveredFile {
             path: canonical,
             relative,
@@ -239,6 +244,7 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
             mtime_ns: unix_mtime_ns(&meta),
             stem,
             series_title,
+            series_folder,
         });
     }
     discovery.files.sort_by(|a, b| a.relative.cmp(&b.relative));
@@ -302,7 +308,9 @@ mod tests {
             ]
         );
         assert_eq!(found.files[0].series_title, None);
+        assert_eq!(found.files[0].series_folder, None);
         assert_eq!(found.files[1].series_title.as_deref(), Some("Test Manga"));
+        assert_eq!(found.files[1].series_folder.as_deref(), Some("Test Manga"));
         assert_eq!(found.files[1].stem, "Vol. 1 Ch. 1");
         assert_eq!(found.files[1].format, ReadFormat::Cbz);
         assert_eq!(found.rejected.len(), 1);

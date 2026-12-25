@@ -91,6 +91,9 @@ struct Fb2State {
     year: Option<i32>,
     overview: Option<String>,
     tags: Vec<String>,
+    /// `[sequence name="…" number="…"]` declared in `[title-info]`.
+    series: Option<String>,
+    series_index: Option<f64>,
     // Body
     builder: ChapterBuilder,
     inline: Vec<&'static str>,
@@ -137,6 +140,26 @@ fn flush_meta(state: &mut Fb2State, tag: &str, value: &str) {
 fn handle_metadata_start(state: &mut Fb2State, element: &BytesStart<'_>, empty: bool) {
     let name = local_name(element.name().as_ref()).to_ascii_lowercase();
     let attrs = attrs_map(element);
+    if name == "sequence" && state.in_title_info && !state.in_annotation {
+        if state.series.is_none()
+            && let Some(series) = attr_ci(&attrs, "name")
+                .map(|value| collapse_ws(&value))
+                .filter(|value| !value.is_empty())
+        {
+            state.series = Some(series);
+        }
+        if state.series_index.is_none()
+            && let Some(number) = attr_ci(&attrs, "number")
+            && let Ok(value) = number.trim().replace(',', ".").parse::<f64>()
+            && value.is_finite()
+            && value >= 0.0
+        {
+            state.series_index = Some(value);
+        }
+        if empty {
+            return;
+        }
+    }
     if name == "image" && state.in_coverpage {
         if let Some(href) = attr_ci(&attrs, "href") {
             let trimmed = href.trim();
@@ -565,6 +588,9 @@ pub fn extract(path: &Path, work_id: i64) -> Result<ExtractedBook, ExtractError>
         year: state.year,
         overview: state.overview,
         tags: state.tags,
+        publisher: None,
+        series: state.series,
+        series_index: state.series_index,
         cover,
         chapters,
         resources: state.resources,

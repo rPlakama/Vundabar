@@ -513,6 +513,37 @@ fn remove_artwork_files(cache_dir: &Path, cache_paths: &[String]) {
 /// Purge every media cache row/file belonging to one work (used on prune and
 /// before re-extracting an updated work). Best-effort for cache files; DB
 /// deletes are authoritative.
+/// Purge rebuildable content caches of a work (archive entries, chapters,
+/// resources, rendered pages) while **keeping** artwork/palette rows and
+/// cached cover files. Used when a rescan must preserve an admin-applied
+/// external cover.
+pub async fn purge_work_content_keep_cover(
+    db: &Db,
+    cache_dir: &Path,
+    work_id: i64,
+) -> AppResult<()> {
+    let mut tx = db.media().begin().await?;
+    for statement in [
+        "DELETE FROM archive_entries WHERE work_id = ?1",
+        "DELETE FROM chapter_cache WHERE work_id = ?1",
+        "DELETE FROM epub_resources WHERE work_id = ?1",
+        "DELETE FROM page_cache WHERE work_id = ?1",
+    ] {
+        sqlx::query(statement)
+            .bind(work_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let pages_dir = work_pages_dir(cache_dir, work_id);
+    if pages_dir.starts_with(cache_dir.join("pages")) {
+        let _ = std::fs::remove_dir_all(&pages_dir);
+    }
+    Ok(())
+}
+
+/// Purge every rebuildable media cache row/file of a work, including artwork
+/// and palette rows (error cleanup, prune).
 pub async fn purge_work_media(db: &Db, cache_dir: &Path, work_id: i64) -> AppResult<()> {
     let art_paths: Vec<String> = sqlx::query(
         "SELECT cache_path FROM artwork_cache
@@ -524,12 +555,9 @@ pub async fn purge_work_media(db: &Db, cache_dir: &Path, work_id: i64) -> AppRes
     .iter()
     .filter_map(|row| row.try_get::<String, _>("cache_path").ok())
     .collect();
+    purge_work_content_keep_cover(db, cache_dir, work_id).await?;
     let mut tx = db.media().begin().await?;
     for statement in [
-        "DELETE FROM archive_entries WHERE work_id = ?1",
-        "DELETE FROM chapter_cache WHERE work_id = ?1",
-        "DELETE FROM epub_resources WHERE work_id = ?1",
-        "DELETE FROM page_cache WHERE work_id = ?1",
         "DELETE FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_work' AND entry_id = ?1",
         "DELETE FROM palette_cache WHERE space = 'read' AND entry_kind = 'read_work' AND entry_id = ?1",
     ] {
@@ -540,10 +568,6 @@ pub async fn purge_work_media(db: &Db, cache_dir: &Path, work_id: i64) -> AppRes
     }
     tx.commit().await?;
     remove_artwork_files(cache_dir, &art_paths);
-    let pages_dir = work_pages_dir(cache_dir, work_id);
-    if pages_dir.starts_with(cache_dir.join("pages")) {
-        let _ = std::fs::remove_dir_all(&pages_dir);
-    }
     Ok(())
 }
 

@@ -68,6 +68,15 @@ pub struct ExtractedBook {
     pub year: Option<i32>,
     pub overview: Option<String>,
     pub tags: Vec<String>,
+    /// Publisher declared by the container (`dc:publisher` for EPUB; `None`
+    /// for formats without one).
+    pub publisher: Option<String>,
+    /// Series declared by the container (`calibre:series` /
+    /// `belongs-to-collection` for EPUB, `<sequence name>` for FB2).
+    pub series: Option<String>,
+    /// Series position declared by the container (`calibre:series_index` /
+    /// `group-position`, FB2 sequence `number`).
+    pub series_index: Option<f64>,
     pub cover: Option<ExtractedCover>,
     pub chapters: Vec<ExtractedChapter>,
     pub resources: Vec<ExtractedResource>,

@@ -69,6 +69,7 @@ pub fn candidate_json(req: &ApplyIdentifyRequest) -> AppResult<String> {
         "year": req.year,
         "cover_url": req.cover_url,
         "tags": req.tags,
+        "authors": req.authors,
     });
     serde_json::to_string(&value).map_err(|_| AppError::internal("failed to serialize candidate"))
 }
@@ -505,6 +506,15 @@ pub async fn apply_review_item(
     );
     metadata.insert("provider_id".to_owned(), Value::String(provider_id));
     metadata.insert("identified_at".to_owned(), json!(now));
+    if cover_seed.is_some() {
+        // Remember that the cached cover came from external metadata so a
+        // rescan preserves it instead of overwriting it with the file cover.
+        metadata.insert(
+            "cover_source".to_owned(),
+            Value::String("external".to_owned()),
+        );
+        metadata.insert("has_cover".to_owned(), Value::Bool(true));
+    }
     let metadata_json = serde_json::to_string(&Value::Object(metadata))
         .map_err(|_| AppError::internal("failed to serialize work metadata"))?;
 
@@ -624,6 +634,7 @@ mod tests {
             year: Some(1965),
             cover_url: Some("https://covers.openlibrary.org/b/id/1-M.jpg".to_owned()),
             tags: Some(vec!["Classic".to_owned()]),
+            authors: Some(vec!["Frank Herbert".to_owned()]),
         };
         let raw = candidate_json(&request).expect("json");
         let stored: StoredCandidate = serde_json::from_str(&raw).expect("parse");
@@ -632,5 +643,6 @@ mod tests {
         assert_eq!(stored.title.as_deref(), Some("Dune"));
         assert_eq!(stored.year, Some(1965));
         assert_eq!(stored.tags, Some(vec!["Classic".to_owned()]));
+        assert_eq!(stored.authors, Some(vec!["Frank Herbert".to_owned()]));
     }
 }

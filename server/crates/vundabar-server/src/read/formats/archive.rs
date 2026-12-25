@@ -30,6 +30,8 @@ use crate::read::series_order::natural_cmp;
 
 /// Maximum page bytes read from an archive in one request (64 MiB).
 pub const MAX_PAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum `ComicInfo.xml` entry size read from an archive (16 MiB).
+pub const MAX_COMIC_INFO_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One page-image entry in an archive, in natural page order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +190,160 @@ pub fn read_archive_page(
             "format '{}' is not an archive",
             other.as_str()
         ))),
+    }
+}
+
+/// Pick the `ComicInfo.xml` entry from archive member names: root-level entries
+/// win, then the shallowest directory, ties broken lexicographically. This is
+/// deterministic and tolerates archives that wrap the sidecar in a folder.
+fn comic_info_candidate(names: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut best: Option<(usize, String, String)> = None;
+    for raw in names {
+        let normalized = raw.replace('\\', "/");
+        let parts: Vec<&str> = normalized
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let Some(last) = parts.last() else {
+            continue;
+        };
+        if !last.eq_ignore_ascii_case("comicinfo.xml") {
+            continue;
+        }
+        let depth = parts.len().saturating_sub(1);
+        let replace = match &best {
+            None => true,
+            Some((best_depth, best_norm, _)) => {
+                depth < *best_depth || (depth == *best_depth && normalized < *best_norm)
+            }
+        };
+        if replace {
+            best = Some((depth, normalized, raw));
+        }
+    }
+    best.map(|(_, _, raw)| raw)
+}
+
+/// Read the raw `ComicInfo.xml` bytes from a CBZ/CBR/CB7 archive, bounded to
+/// `max_bytes` (hard-capped at [`MAX_COMIC_INFO_BYTES`]). Returns `None` when
+/// the entry is absent, unreadable, oversized or the archive tool is missing;
+/// callers treat that as "no sidecar metadata" and fall back silently.
+#[must_use]
+pub fn read_comic_info_bytes(path: &Path, format: ReadFormat, max_bytes: u64) -> Option<Vec<u8>> {
+    let limit = max_bytes.min(MAX_COMIC_INFO_BYTES);
+    match format {
+        ReadFormat::Cbz => read_zip_comic_info(path, limit),
+        ReadFormat::Cbr => read_rar_comic_info(path, limit),
+        ReadFormat::Cb7 => read_7z_comic_info(path, limit),
+        _ => None,
+    }
+}
+
+fn read_zip_comic_info(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut names = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        if let Ok(entry) = archive.by_index_raw(index)
+            && let Ok(name) = entry.name()
+        {
+            names.push(name.into_owned());
+        }
+    }
+    let candidate = comic_info_candidate(names)?;
+    let mut entry = archive.by_name(&candidate).ok()?;
+    if entry.size() > limit {
+        return None;
+    }
+    read_limited(&mut entry, limit).ok()
+}
+
+fn read_rar_comic_info(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let archive = path_arg(path).ok()?;
+    let output = run_unrar(&["lb", "-p-", archive], "list").ok()?;
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let names: Vec<String> = listing
+        .lines()
+        .map(|line| line.trim_end_matches('\r').trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let candidate = comic_info_candidate(names)?;
+    read_rar_entry_limited(path, &candidate, limit).ok()
+}
+
+fn read_7z_comic_info(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut reader = ArchiveReader::open(path, Password::empty()).ok()?;
+    let names: Vec<String> = reader
+        .archive()
+        .files
+        .iter()
+        .filter(|file| !file.is_directory() && file.has_stream())
+        .map(|file| file.name().to_owned())
+        .collect();
+    let candidate = comic_info_candidate(names)?;
+    if let Some(file) = reader
+        .archive()
+        .files
+        .iter()
+        .find(|file| file.name() == candidate)
+        && file.size() > limit
+    {
+        return None;
+    }
+    let bytes = reader.read_file(&candidate).ok()?;
+    (u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= limit).then_some(bytes)
+}
+
+/// Extract one RAR member while streaming its stdout through a byte cap, so a
+/// malicious/oversized sidecar cannot exhaust memory. The child is killed when
+/// the cap is exceeded.
+fn read_rar_entry_limited(
+    path: &Path,
+    entry_name: &str,
+    limit: u64,
+) -> Result<Vec<u8>, ArchiveError> {
+    if entry_name.is_empty() || entry_name.starts_with('-') {
+        return Err(ArchiveError::EntryNotFound(entry_name.to_owned()));
+    }
+    let archive = path_arg(path)?;
+    let mut child = Command::new("unrar")
+        .args(["p", "-inul", "-p-", archive, "--", entry_name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ArchiveError::ToolMissing("unrar")
+            } else {
+                io_error("run unrar", &err)
+            }
+        })?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ArchiveError::Io("unrar stdout unavailable".to_owned()));
+    };
+    match read_limited(&mut stdout, limit) {
+        Ok(bytes) => {
+            drop(stdout);
+            let output = child
+                .wait_with_output()
+                .map_err(|err| io_error("wait unrar", &err))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(ArchiveError::Corrupt(format!(
+                    "unrar extract failed: {}",
+                    truncate_message(&stderr)
+                )));
+            }
+            Ok(bytes)
+        }
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
     }
 }
 

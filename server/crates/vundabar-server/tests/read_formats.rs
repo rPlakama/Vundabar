@@ -565,7 +565,9 @@ async fn cbr_cb7_and_djvu_pages_are_served() {
     std::fs::write(cb7_src.join("010.png"), &p3).unwrap();
     std::fs::write(
         cb7_src.join("ComicInfo.xml"),
-        b"<ComicInfo><Title>x</Title></ComicInfo>",
+        // ComicInfo is now parsed: keep the work title equal to the filename
+        // stem so this archive-filtering test stays focused on page entries.
+        b"<ComicInfo><Title>Seven Archive</Title></ComicInfo>",
     )
     .unwrap();
     std::fs::write(cb7_src.join("notes.txt"), b"not a page").unwrap();

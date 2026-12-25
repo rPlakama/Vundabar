@@ -19,6 +19,8 @@ use std::process::{Command, Stdio};
 
 use vundabar_types::ReadFormat;
 
+use super::pdf_info::{PdfInfo, parse_mutool_info};
+
 /// Maximum pixels accepted from a rendered PDF/DjVu page (25 megapixels).
 pub const MAX_PAGE_PIXELS: u64 = 25_000_000;
 /// Maximum raw PPM bytes accepted from `ddjvu` (96 MiB).
@@ -106,32 +108,29 @@ fn run_tool(
 
 /// Count the pages of a PDF (`mutool info`) or DjVu (`djvused -e n`).
 pub fn page_count(path: &Path, format: ReadFormat) -> Result<u32, RenderError> {
+    pdf_probe(path, format).map(|(count, _info)| count)
+}
+
+/// Probe a PDF (`mutool info`) or DjVu (`djvused -e n`) once for both the page
+/// count and the declared document info (`/Info /Title`, `/Author`).
+pub fn pdf_probe(path: &Path, format: ReadFormat) -> Result<(u32, PdfInfo), RenderError> {
     match format {
-        ReadFormat::Pdf => pdf_page_count(path),
-        ReadFormat::Djvu => djvu_page_count(path),
+        ReadFormat::Pdf => {
+            let document = path_arg(path)?;
+            let output = run_tool("mutool", &["info", document], "info")?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let (pages, info) = parse_mutool_info(&stdout);
+            let count = pages.ok_or_else(|| {
+                RenderError::Corrupt("could not determine PDF page count".to_owned())
+            })?;
+            Ok((count, info))
+        }
+        ReadFormat::Djvu => Ok((djvu_page_count(path)?, PdfInfo::default())),
         other => Err(RenderError::Corrupt(format!(
             "format '{}' is not a rendered fixed-page format",
             other.as_str()
         ))),
     }
-}
-
-fn pdf_page_count(path: &Path) -> Result<u32, RenderError> {
-    let document = path_arg(path)?;
-    let output = run_tool("mutool", &["info", document], "info")?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("Pages:") {
-            let value = rest.trim();
-            if let Ok(count) = value.parse::<u32>() {
-                return Ok(count);
-            }
-        }
-    }
-    Err(RenderError::Corrupt(
-        "could not determine PDF page count".to_owned(),
-    ))
 }
 
 fn djvu_page_count(path: &Path) -> Result<u32, RenderError> {

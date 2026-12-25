@@ -124,13 +124,41 @@ impl ManifestItem {
 struct Opf {
     title: Option<String>,
     authors: Vec<String>,
+    publisher: Option<String>,
     language: Option<String>,
     date: Option<String>,
     description: Option<String>,
     subjects: Vec<String>,
     cover_meta: Option<String>,
+    /// `<meta>` entries: Calibre series + EPUB3 collection metadata.
+    metas: Vec<MetaEntry>,
     items: Vec<ManifestItem>,
     spine: Vec<String>,
+}
+
+/// One `<meta>` element in the OPF metadata block.
+#[derive(Debug, Clone, Default)]
+struct MetaEntry {
+    id: Option<String>,
+    name: Option<String>,
+    property: Option<String>,
+    refines: Option<String>,
+    content: Option<String>,
+    text: String,
+}
+
+impl MetaEntry {
+    fn property_is(&self, expected: &str) -> bool {
+        self.property
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+    }
+
+    fn name_is(&self, expected: &str) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+    }
 }
 
 fn push_unique(list: &mut Vec<String>, value: String) {
@@ -145,6 +173,7 @@ fn parse_opf(xml: &str) -> Result<Opf, ExtractError> {
     let mut reader = Reader::from_str(xml);
     let mut section = String::new();
     let mut current: Option<String> = None;
+    let mut current_meta: Option<MetaEntry> = None;
     let mut text = String::new();
 
     loop {
@@ -163,11 +192,26 @@ fn parse_opf(xml: &str) -> Result<Opf, ExtractError> {
                         }
                     }
                     "meta" => {
-                        if attr_ci(&attrs, "name")
-                            .is_some_and(|value| value.eq_ignore_ascii_case("cover"))
-                            && let Some(content) = attr_ci(&attrs, "content")
-                        {
+                        let content = attr_ci(&attrs, "content");
+                        let is_cover = attr_ci(&attrs, "name")
+                            .is_some_and(|value| value.eq_ignore_ascii_case("cover"));
+                        if is_cover && let Some(content) = content.clone() {
                             opf.cover_meta = Some(content);
+                        }
+                        let entry = MetaEntry {
+                            id: attr_ci(&attrs, "id"),
+                            name: attr_ci(&attrs, "name"),
+                            property: attr_ci(&attrs, "property"),
+                            refines: attr_ci(&attrs, "refines"),
+                            content,
+                            text: String::new(),
+                        };
+                        if is_empty {
+                            opf.metas.push(entry);
+                        } else {
+                            current_meta = Some(entry);
+                            current = Some("meta".to_owned());
+                            text.clear();
                         }
                     }
                     "item" if section == "manifest" => {
@@ -188,6 +232,7 @@ fn parse_opf(xml: &str) -> Result<Opf, ExtractError> {
                         }
                     }
                     "title" | "creator" | "language" | "date" | "description" | "subject"
+                    | "publisher"
                         if section == "metadata" && !is_empty =>
                     {
                         current = Some(name);
@@ -198,7 +243,15 @@ fn parse_opf(xml: &str) -> Result<Opf, ExtractError> {
             }
             Event::End(end) => {
                 let name = local_name(end.name().as_ref()).to_ascii_lowercase();
-                if current.as_deref() == Some(name.as_str()) {
+                if name == "meta"
+                    && let Some(mut entry) = current_meta.take()
+                    && current.as_deref() == Some("meta")
+                {
+                    entry.text = text.trim().to_owned();
+                    opf.metas.push(entry);
+                    current = None;
+                    text.clear();
+                } else if current.as_deref() == Some(name.as_str()) {
                     let value = text.trim().to_owned();
                     match name.as_str() {
                         "title" => {
@@ -207,6 +260,11 @@ fn parse_opf(xml: &str) -> Result<Opf, ExtractError> {
                             }
                         }
                         "creator" => push_unique(&mut opf.authors, value),
+                        "publisher" => {
+                            if opf.publisher.is_none() {
+                                opf.publisher = Some(value);
+                            }
+                        }
                         "language" => {
                             if opf.language.is_none() {
                                 opf.language = Some(value);
@@ -512,7 +570,7 @@ pub fn extract(path: &Path, work_id: i64) -> Result<ExtractedBook, ExtractError>
                 })
             })
         });
-    let cover = cover_item.and_then(|item| {
+    let mut cover = cover_item.and_then(|item| {
         let archive_path = normalize_path(&opf_dir, &item.href);
         let bytes = zip.read(&archive_path)?;
         let sniffed = sniff_image_mime(&bytes);
@@ -533,11 +591,39 @@ pub fn extract(path: &Path, work_id: i64) -> Result<ExtractedBook, ExtractError>
             source: normalize_path("", &item.href),
         })
     });
+    // First-image fallback when no cover is declared (a declared cover always
+    // wins). Only raster magic is accepted; SVG/HTML is never a cover.
+    if cover.is_none() {
+        for item in &opf.items {
+            let declared = base_mime(&item.media_type);
+            if !is_raster_image_mime(&declared) {
+                continue;
+            }
+            let archive_path = normalize_path(&opf_dir, &item.href);
+            let Some(bytes) = zip.read(&archive_path) else {
+                continue;
+            };
+            let Some(sniffed) = sniff_image_mime(&bytes) else {
+                continue;
+            };
+            if !is_raster_image_mime(sniffed) {
+                continue;
+            }
+            cover = Some(ExtractedCover {
+                bytes,
+                mime: sniffed.to_owned(),
+                source: normalize_path("", &item.href),
+            });
+            break;
+        }
+    }
 
+    let (series, series_index) = declared_series_from_metas(&opf);
     let title = opf.title.filter(|value| !value.trim().is_empty());
     let language = opf.language.filter(|value| !value.trim().is_empty());
     let year = opf.date.as_deref().and_then(parse_year);
     let overview = opf.description.as_deref().and_then(clean_overview);
+    let publisher = opf.publisher.filter(|value| !value.trim().is_empty());
     Ok(ExtractedBook {
         title,
         authors: opf.authors,
@@ -545,10 +631,103 @@ pub fn extract(path: &Path, work_id: i64) -> Result<ExtractedBook, ExtractError>
         year,
         overview,
         tags: opf.subjects,
+        publisher,
+        series,
+        series_index,
         cover,
         chapters,
         resources,
     })
+}
+
+/// Resolve the declared series from OPF `<meta>` entries:
+///
+/// * EPUB2/Calibre: `<meta name="calibre:series" content="…">` plus
+///   `calibre:series_index`.
+/// * EPUB3: `<meta property="belongs-to-collection">Name</meta>` (preferring a
+///   collection whose `collection-type` refines to `series`) plus
+///   `<meta refines="#id" property="group-position">N</meta>`.
+fn declared_series_from_metas(opf: &Opf) -> (Option<String>, Option<f64>) {
+    let parse_index = |raw: &str| {
+        raw.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
+    let mut series: Option<String> = None;
+    let mut index: Option<f64> = None;
+    if let Some(entry) = opf
+        .metas
+        .iter()
+        .find(|entry| entry.name_is("calibre:series"))
+        .and_then(|entry| entry.content.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        series = Some(entry.to_owned());
+    }
+    if let Some(entry) = opf
+        .metas
+        .iter()
+        .find(|entry| entry.name_is("calibre:series_index"))
+        .and_then(|entry| entry.content.as_deref())
+    {
+        index = parse_index(entry);
+    }
+    if series.is_none() {
+        let collections: Vec<&MetaEntry> = opf
+            .metas
+            .iter()
+            .filter(|entry| entry.property_is("belongs-to-collection"))
+            .filter(|entry| !entry.text.trim().is_empty())
+            .collect();
+        let is_series_collection = |entry: &MetaEntry| -> bool {
+            let Some(id) = entry.id.as_deref() else {
+                return false;
+            };
+            let reference = format!("#{id}");
+            opf.metas.iter().any(|meta| {
+                meta.property_is("collection-type")
+                    && meta.refines.as_deref() == Some(reference.as_str())
+                    && meta.text.trim().eq_ignore_ascii_case("series")
+            })
+        };
+        let chosen = collections
+            .iter()
+            .find(|entry| is_series_collection(entry))
+            .or_else(|| collections.first())
+            .copied();
+        if let Some(entry) = chosen {
+            series = Some(entry.text.trim().to_owned());
+            let reference = entry.id.as_deref().map(|id| format!("#{id}"));
+            let position = opf
+                .metas
+                .iter()
+                .find(|meta| meta.property_is("group-position"))
+                .filter(|meta| match (&reference, meta.refines.as_deref()) {
+                    (Some(expected), Some(actual)) => actual == expected,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                });
+            if let Some(position) = position {
+                index = parse_index(&position.text);
+            }
+        }
+    }
+    (series, index)
+}
+
+/// Cheap series probe used by the scanner's folder-majority vote before a
+/// full extraction: reads only `META-INF/container.xml` + the OPF metadata.
+#[must_use]
+pub fn probe_series(path: &Path) -> Option<(String, Option<f64>)> {
+    let mut zip = EpubZip::open(path).ok()?;
+    let opf_path = find_opf_path(&mut zip)?;
+    let xml = zip.read_text(&opf_path)?;
+    let opf = parse_opf(&xml).ok()?;
+    let (series, index) = declared_series_from_metas(&opf);
+    let series = series.filter(|value| !value.trim().is_empty())?;
+    Some((series, index))
 }
 
 /// Extract a chapter's plain text for tests/debugging: not used by the

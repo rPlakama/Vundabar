@@ -5,61 +5,31 @@
 //! server can score/rank provider candidates and unit-test the matching policy
 //! without any network or database access.
 //!
-//! Scoring model:
-//! * Title similarity is the dominant component: exact normalized equality
-//!   scores `1.0`; containment (`"dune"` vs `"dune messiah"`) floors at `0.86`;
-//!   otherwise Jaro-Winkler similarity is used.
-//! * An optional author hint carried in the query (`"Title by Author"` or
-//!   `"Title - Author"`) blends 18% author similarity into the score.
-//! * An optional year hint (`"Title (1965)"`) nudges the score slightly.
-//! * [`evaluate_candidates`] turns scores into an automatic decision:
-//!   `NoMatch` below the accept threshold, `Ambiguous` when the runner-up is
-//!   within the ambiguity margin, otherwise `AutoAccept`.
+//! Scoring lives in the private `score` submodule (re-exported here so the
+//! public API stays `vundabar_metadata::matcher::*`):
+//! * title similarity = exact normalized match (`1.0`), else a Jaro-Winkler +
+//!   token-set blend (`0.55·JW + 0.45·TS`), with a `0.86` floor only when the
+//!   candidate title extends the query title (`Dune` → `Dune Messiah`);
+//! * media-kind alignment: compatible `format_hint` `+0.08`, incompatible
+//!   `-0.18`, unknown `+0.04`; non-exact matches are scaled by `0.92`;
+//! * optional author hint (`Title by Author` / `Title - Author`) blends 18%
+//!   author similarity; an optional `(YYYY)` year hint nudges the score;
+//! * explicit external-ID hints (`provider:id` / provider URL) score `1.0`.
+//!
+//! `parse_magic_input` extracts provider URLs, `provider:id` prefixes,
+//! bracketed tags (`[alid-30002]`, `[isbn-…]`) and ISBN-10/13 values (with
+//! checksum validation).
 
-use vundabar_types::{IdentifyCandidate, MetadataProviderId};
+use vundabar_types::MetadataProviderId;
 
-/// Minimum combined score for a candidate to be accepted automatically.
-pub const ACCEPT_THRESHOLD: f32 = 0.78;
-/// Minimum score gap between the best and second-best candidate required to
-/// auto-accept; closer runners-up make the match ambiguous (manual review).
-pub const AMBIGUITY_MARGIN: f32 = 0.08;
-
-/// Tunable thresholds for [`evaluate_candidates`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MatchThresholds {
-    pub accept: f32,
-    pub ambiguity_margin: f32,
-}
-
-impl Default for MatchThresholds {
-    fn default() -> Self {
-        Self {
-            accept: ACCEPT_THRESHOLD,
-            ambiguity_margin: AMBIGUITY_MARGIN,
-        }
-    }
-}
-
-/// Result category of automatic candidate evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MatchDecision {
-    /// Best candidate clears the accept threshold and the ambiguity margin.
-    AutoAccept,
-    /// Best candidate clears the accept threshold but a runner-up is too close.
-    Ambiguous,
-    /// No candidate clears the accept threshold.
-    NoMatch,
-}
-
-/// Evaluation result for a candidate list.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MatchEvaluation {
-    pub decision: MatchDecision,
-    /// Index of the best-scoring candidate (into the evaluated slice).
-    pub best_index: Option<usize>,
-    pub best_score: f32,
-    pub runner_up_score: Option<f32>,
-}
+#[path = "matcher_score.rs"]
+mod score;
+pub use score::{
+    ACCEPT_THRESHOLD, AMBIGUITY_MARGIN, MatchDecision, MatchEvaluation, MatchThresholds,
+    REVIEW_THRESHOLD, evaluate_candidates, evaluate_scored, provider_query, rank_candidates,
+    rank_candidates_with_context, score_candidate, score_candidate_with_context,
+    score_candidate_with_hint,
+};
 
 /// What [`parse_magic_input`] extracted from a free-form Identify query.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -192,180 +162,6 @@ pub fn jaro_winkler(a: &str, b: &str) -> f64 {
     score.clamp(0.0, 1.0)
 }
 
-/// Title similarity used by [`score_candidate`].
-fn title_similarity(query: &str, title: &str) -> f64 {
-    let nq = normalize_title(query);
-    let nt = normalize_title(title);
-    if nq.is_empty() || nt.is_empty() {
-        return 0.0;
-    }
-    if nq == nt {
-        return 1.0;
-    }
-    let mut score = jaro_winkler(&nq, &nt);
-    let shorter = nq.chars().count().min(nt.chars().count());
-    if shorter >= 4 && (nq.contains(&nt) || nt.contains(&nq)) {
-        score = score.max(0.86);
-    }
-    score
-}
-
-/// Extract an author hint from `"Title by Author"` or `"Title - Author"`.
-fn author_hint(query: &str) -> Option<String> {
-    // `to_ascii_lowercase` keeps byte offsets identical to the original string.
-    let lower = query.to_ascii_lowercase();
-    if let Some(pos) = lower.rfind(" by ") {
-        let author = normalize_title(&query[pos + 4..]);
-        if !author.is_empty() {
-            return Some(author);
-        }
-    }
-    if let Some(pos) = query.rfind(" - ") {
-        let author = normalize_title(&query[pos + 3..]);
-        if !author.is_empty() {
-            return Some(author);
-        }
-    }
-    None
-}
-
-/// Extract a trailing `(YYYY)` or `[YYYY]` year hint from the query.
-fn year_hint(query: &str) -> Option<i32> {
-    let bytes = query.as_bytes();
-    let mut i = 0usize;
-    while i + 6 <= bytes.len() {
-        if matches!(bytes[i], b'(' | b'[')
-            && bytes[i + 1..i + 5].iter().all(u8::is_ascii_digit)
-            && matches!(bytes[i + 5], b')' | b']')
-            && let Ok(text) = std::str::from_utf8(&bytes[i + 1..i + 5])
-            && let Ok(year) = text.parse::<i32>()
-            && (1000..=2999).contains(&year)
-        {
-            return Some(year);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Strip a trailing author/year hint from the query before title scoring.
-fn title_only(query: &str) -> String {
-    let mut text = query.trim().to_owned();
-    let lower = text.to_ascii_lowercase();
-    if let Some(pos) = lower.rfind(" by ") {
-        text.truncate(pos);
-    } else if let Some(pos) = text.rfind(" - ") {
-        text.truncate(pos);
-    }
-    if let Some(year) = year_hint(&text) {
-        for needle in [format!("({year})"), format!("[{year}]")] {
-            if let Some(pos) = text.find(&needle) {
-                text.replace_range(pos..pos + needle.len(), " ");
-            }
-        }
-    }
-    text.trim().to_owned()
-}
-
-/// Score one candidate against the user's query in `0.0..=1.0`.
-///
-/// The score combines title similarity with optional author/year hints parsed
-/// out of the query. It is deterministic and pure.
-#[must_use]
-pub fn score_candidate(query: &str, candidate: &IdentifyCandidate) -> f32 {
-    let title_query = title_only(query);
-    let mut score = title_similarity(&title_query, &candidate.title);
-
-    if let Some(hint) = author_hint(query) {
-        let author_best = candidate
-            .authors
-            .iter()
-            .map(|author| jaro_winkler(&normalize_title(author), &hint))
-            .fold(0.0_f64, f64::max);
-        score = 0.82 * score + 0.18 * author_best;
-    }
-    if let Some(year) = year_hint(query) {
-        match candidate.year {
-            Some(candidate_year) if candidate_year == year => score += 0.03,
-            Some(_) => score -= 0.02,
-            None => {}
-        }
-    }
-    // Missing title is never a match even if other fields look plausible.
-    if normalize_title(&candidate.title).is_empty() {
-        return 0.0;
-    }
-    (score as f32).clamp(0.0, 1.0)
-}
-
-/// Score every candidate against `query` and sort descending by score (stable
-/// on ties so provider order / id acts as the deterministic tie-breaker).
-pub fn rank_candidates(query: &str, candidates: &mut [IdentifyCandidate]) {
-    for candidate in candidates.iter_mut() {
-        candidate.score = score_candidate(query, candidate);
-    }
-    candidates.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.provider.as_str().cmp(b.provider.as_str()))
-            .then_with(|| a.provider_id.cmp(&b.provider_id))
-    });
-}
-
-/// Evaluate a candidate list against the matching policy.
-///
-/// Scores are recomputed with [`score_candidate`]; the returned `best_index`
-/// indexes into `candidates` (the caller may have sorted beforehand).
-#[must_use]
-pub fn evaluate_candidates(
-    query: &str,
-    candidates: &[IdentifyCandidate],
-    thresholds: MatchThresholds,
-) -> MatchEvaluation {
-    let mut best: Option<(usize, f32)> = None;
-    let mut runner_up = 0.0_f32;
-    for (index, candidate) in candidates.iter().enumerate() {
-        let score = score_candidate(query, candidate);
-        match best {
-            None => best = Some((index, score)),
-            Some((_, best_score)) => {
-                if score > best_score {
-                    runner_up = runner_up.max(best_score);
-                    best = Some((index, score));
-                } else {
-                    runner_up = runner_up.max(score);
-                }
-            }
-        }
-    }
-    let Some((best_index, best_score)) = best else {
-        return MatchEvaluation {
-            decision: MatchDecision::NoMatch,
-            best_index: None,
-            best_score: 0.0,
-            runner_up_score: None,
-        };
-    };
-    let has_runner_up = candidates.len() > 1;
-    let runner_up_score = has_runner_up.then_some(runner_up);
-    let decision = if best_score < thresholds.accept {
-        MatchDecision::NoMatch
-    } else if let Some(runner) = runner_up_score
-        && best_score - runner < thresholds.ambiguity_margin
-    {
-        MatchDecision::Ambiguous
-    } else {
-        MatchDecision::AutoAccept
-    };
-    MatchEvaluation {
-        decision,
-        best_index: Some(best_index),
-        best_score,
-        runner_up_score,
-    }
-}
-
 fn provider_from_hint(raw: &str) -> Option<MetadataProviderId> {
     MetadataProviderId::parse(&raw.trim().to_ascii_lowercase())
 }
@@ -427,29 +223,116 @@ fn parse_provider_url(url: &str) -> Option<(MetadataProviderId, String)> {
     }
 }
 
-/// Normalize an ISBN candidate: strip hyphens/spaces, uppercase a trailing `X`
-/// and accept only ISBN-10 or ISBN-13 digit shapes.
+fn valid_isbn13(digits: &str) -> bool {
+    let mut sum = 0u32;
+    for (index, byte) in digits.bytes().enumerate() {
+        let Some(digit) = (byte as char).to_digit(10) else {
+            return false;
+        };
+        sum += if index % 2 == 0 { digit } else { digit * 3 };
+    }
+    sum.is_multiple_of(10)
+}
+
+fn valid_isbn10(digits: &str) -> bool {
+    let mut sum = 0u32;
+    for (index, byte) in digits.bytes().enumerate() {
+        let value = match byte {
+            b'0'..=b'9' => u32::from(byte - b'0'),
+            b'X' if index == 9 => 10,
+            _ => return false,
+        };
+        sum += value * u32::try_from(10 - index).unwrap_or(0);
+    }
+    sum.is_multiple_of(11)
+}
+
+/// Normalize an ISBN candidate: strip `urn:isbn:`, hyphens and spaces,
+/// uppercase a trailing `X`, accept ISBN-10 or ISBN-13 only when the check
+/// digit validates (so arbitrary 10/13-digit numbers are not misread as
+/// ISBNs).
 fn normalize_isbn(raw: &str) -> Option<String> {
-    let cleaned: String = raw
+    let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_prefix("urn:isbn:")
+        .or_else(|| trimmed.strip_prefix("URN:ISBN:"))
+        .unwrap_or(trimmed);
+    let cleaned: String = trimmed
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_uppercase())
         .collect();
     match cleaned.len() {
-        10 => {
-            let first_nine = cleaned.chars().take(9).all(|c| c.is_ascii_digit());
-            let last_ok = cleaned
-                .chars()
-                .nth(9)
-                .is_some_and(|c| c.is_ascii_digit() || c == 'X');
-            (first_nine && last_ok).then_some(cleaned)
-        }
-        13 => cleaned
-            .chars()
-            .all(|c| c.is_ascii_digit())
-            .then_some(cleaned),
+        10 => valid_isbn10(&cleaned).then_some(cleaned),
+        13 => valid_isbn13(&cleaned).then_some(cleaned),
         _ => None,
     }
+}
+
+/// Provider short tags used in bracketed folder/release markers
+/// (`[alid-30002]`, `[md-<uuid>]`, `[mu-123]`, `[rdb-42]`, `[olid-OL…]`,
+/// `[hc-123]`, `[isbn-978…]`).
+fn provider_from_tag(prefix: &str) -> Option<MetadataProviderId> {
+    match prefix.trim().to_ascii_lowercase().as_str() {
+        "alid" | "anilist" => Some(MetadataProviderId::Anilist),
+        "md" | "mangadex" => Some(MetadataProviderId::Mangadex),
+        "mu" | "mangaupdates" => Some(MetadataProviderId::Mangaupdates),
+        "rdb" | "ranobedb" => Some(MetadataProviderId::Ranobedb),
+        "olid" | "openlibrary" => Some(MetadataProviderId::Openlibrary),
+        "hc" | "hardcover" => Some(MetadataProviderId::Hardcover),
+        _ => None,
+    }
+}
+
+/// Parse one bracketed tag: `(Some(provider), id)` for a provider id,
+/// `(None, isbn)` for an ISBN tag, or `None` when the group is ordinary text
+/// (e.g. `[Group]`).
+fn parse_bracket_tag(inner: &str) -> Option<(Option<MetadataProviderId>, String)> {
+    let (prefix, value) = inner.split_once('-').or_else(|| inner.split_once(':'))?;
+    let value = value.trim();
+    if value.is_empty() || value.len() > 80 {
+        return None;
+    }
+    if prefix.trim().eq_ignore_ascii_case("isbn") {
+        return normalize_isbn(value).map(|isbn| (None, isbn));
+    }
+    provider_from_tag(prefix).map(|provider| (Some(provider), value.to_owned()))
+}
+
+/// Consume recognised bracketed tags from the front of the input and return
+/// the remaining text (unknown groups such as `[Group]` stay in the query).
+fn extract_bracket_tags(input: &str, result: &mut MagicInput) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '['
+            && let Some(offset) = chars[index + 1..].iter().position(|c| *c == ']')
+        {
+            let end = index + 1 + offset;
+            let inner: String = chars[index + 1..end].iter().collect();
+            if let Some((provider, id)) = parse_bracket_tag(&inner) {
+                match provider {
+                    Some(provider) => {
+                        if result.provider.is_none() {
+                            result.provider = Some(provider);
+                            result.provider_id = Some(id);
+                        }
+                    }
+                    None => {
+                        if result.isbn.is_none() {
+                            result.isbn = Some(id);
+                        }
+                    }
+                }
+                index = end + 1;
+                continue;
+            }
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
 }
 
 /// Extract provider ids, ISBN and provider URLs from free-form user input.
@@ -468,8 +351,9 @@ fn normalize_isbn(raw: &str) -> Option<String> {
 #[must_use]
 pub fn parse_magic_input(input: &str) -> MagicInput {
     let mut result = MagicInput::default();
+    let cleaned = extract_bracket_tags(input, &mut result);
     let mut remaining: Vec<String> = Vec::new();
-    let tokens: Vec<&str> = input.split_whitespace().collect();
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
 
     for (index, raw_token) in tokens.iter().enumerate() {
         let token = raw_token.trim_matches(|c: char| matches!(c, ',' | ';'));
@@ -514,262 +398,5 @@ pub fn parse_magic_input(input: &str) -> MagicInput {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn candidate(
-        provider: MetadataProviderId,
-        id: &str,
-        title: &str,
-        authors: &[&str],
-    ) -> IdentifyCandidate {
-        IdentifyCandidate {
-            provider,
-            provider_id: id.to_owned(),
-            title: title.to_owned(),
-            authors: authors.iter().map(|a| (*a).to_owned()).collect(),
-            year: None,
-            overview: None,
-            cover_url: None,
-            score: 0.0,
-        }
-    }
-
-    #[test]
-    fn normalize_title_folds_case_punctuation_and_diacritics() {
-        assert_eq!(
-            normalize_title("  The Café—Vol. 2: A Tale! "),
-            "the cafe vol 2 a tale"
-        );
-        assert_eq!(normalize_title("Dune"), "dune");
-        assert_eq!(normalize_title("---"), "");
-        assert_eq!(normalize_title("Pokémon"), "pokemon");
-    }
-
-    #[test]
-    fn jaro_winkler_basics() {
-        assert!((jaro_winkler("", "") - 1.0).abs() < 1e-9);
-        assert!(jaro_winkler("", "abc").abs() < 1e-9);
-        assert!((jaro_winkler("dune", "dune") - 1.0).abs() < 1e-9);
-        let close = jaro_winkler("dune", "dunes");
-        assert!(close > 0.9, "expected high similarity, got {close}");
-        let far = jaro_winkler("dune", "zzzzzz");
-        assert!(far < 0.3, "expected low similarity, got {far}");
-        let mid = jaro_winkler("martha", "marhta");
-        assert!(mid > 0.9 && mid < 1.0, "transposition score {mid}");
-        // Symmetric.
-        assert!(
-            (jaro_winkler("kitten", "sitting") - jaro_winkler("sitting", "kitten")).abs() < 1e-9
-        );
-    }
-
-    #[test]
-    fn score_prefers_exact_title_over_partial() {
-        let exact = candidate(
-            MetadataProviderId::Openlibrary,
-            "a",
-            "Dune",
-            &["Frank Herbert"],
-        );
-        let partial = candidate(
-            MetadataProviderId::Openlibrary,
-            "b",
-            "Dune Messiah",
-            &["Frank Herbert"],
-        );
-        let unrelated = candidate(
-            MetadataProviderId::Openlibrary,
-            "c",
-            "Pride and Prejudice",
-            &["Jane Austen"],
-        );
-        let s_exact = score_candidate("Dune", &exact);
-        let s_partial = score_candidate("Dune", &partial);
-        let s_unrelated = score_candidate("Dune", &unrelated);
-        assert!(s_exact > 0.99, "exact: {s_exact}");
-        assert!(s_partial > 0.8, "containment: {s_partial}");
-        assert!(s_partial < s_exact);
-        assert!(s_unrelated < 0.65, "unrelated: {s_unrelated}");
-        assert!(s_unrelated < ACCEPT_THRESHOLD);
-    }
-
-    #[test]
-    fn author_and_year_hints_nudge_scores() {
-        let mut match_a = candidate(
-            MetadataProviderId::Openlibrary,
-            "a",
-            "Dune",
-            &["Frank Herbert"],
-        );
-        match_a.year = Some(1965);
-        let mut match_b = candidate(
-            MetadataProviderId::Openlibrary,
-            "b",
-            "Dune",
-            &["Brian Herbert"],
-        );
-        match_b.year = Some(2000);
-
-        let q = "Dune by Frank Herbert";
-        let s_a = score_candidate(q, &match_a);
-        let s_b = score_candidate(q, &match_b);
-        assert!(
-            s_a > s_b,
-            "author hint should prefer Frank Herbert: {s_a} vs {s_b}"
-        );
-
-        let q_year = "Dune (1965)";
-        let s_a_year = score_candidate(q_year, &match_a);
-        let s_b_year = score_candidate(q_year, &match_b);
-        assert!(
-            s_a_year > s_b_year,
-            "year hint should prefer 1965: {s_a_year} vs {s_b_year}"
-        );
-    }
-
-    #[test]
-    fn evaluate_candidates_thresholds_and_ambiguity() {
-        let dune = candidate(
-            MetadataProviderId::Openlibrary,
-            "a",
-            "Dune",
-            &["Frank Herbert"],
-        );
-        let dune_2 = candidate(MetadataProviderId::Anilist, "b", "Dune", &["Frank Herbert"]);
-        let other = candidate(
-            MetadataProviderId::Openlibrary,
-            "c",
-            "Something Else Entirely",
-            &["Nobody"],
-        );
-
-        let one = evaluate_candidates(
-            "Dune",
-            std::slice::from_ref(&dune),
-            MatchThresholds::default(),
-        );
-        assert_eq!(one.decision, MatchDecision::AutoAccept);
-        assert_eq!(one.best_index, Some(0));
-        assert!(one.runner_up_score.is_none());
-
-        let two = evaluate_candidates(
-            "Dune",
-            &[dune.clone(), dune_2.clone()],
-            MatchThresholds::default(),
-        );
-        assert_eq!(two.decision, MatchDecision::Ambiguous);
-        assert_eq!(two.runner_up_score, Some(two.best_score));
-
-        let clear = evaluate_candidates(
-            "Dune",
-            &[dune.clone(), other.clone()],
-            MatchThresholds::default(),
-        );
-        assert_eq!(clear.decision, MatchDecision::AutoAccept);
-        assert_eq!(clear.best_index, Some(0));
-
-        let none = evaluate_candidates("Dune", &[other], MatchThresholds::default());
-        assert_eq!(none.decision, MatchDecision::NoMatch);
-        assert_eq!(none.best_index, Some(0));
-
-        let empty = evaluate_candidates("Dune", &[], MatchThresholds::default());
-        assert_eq!(empty.decision, MatchDecision::NoMatch);
-        assert!(empty.best_index.is_none());
-    }
-
-    #[test]
-    fn evaluate_respects_custom_thresholds() {
-        let c = candidate(MetadataProviderId::Openlibrary, "a", "Dune Messiah", &[]);
-        let strict = MatchThresholds {
-            accept: 0.99,
-            ambiguity_margin: 0.08,
-        };
-        assert_eq!(
-            evaluate_candidates("Dune", std::slice::from_ref(&c), strict).decision,
-            MatchDecision::NoMatch
-        );
-        let loose = MatchThresholds {
-            accept: 0.5,
-            ambiguity_margin: 0.08,
-        };
-        assert_eq!(
-            evaluate_candidates("Dune", &[c], loose).decision,
-            MatchDecision::AutoAccept
-        );
-    }
-
-    #[test]
-    fn rank_candidates_scores_and_sorts_deterministically() {
-        let mut list = vec![
-            candidate(MetadataProviderId::Openlibrary, "b", "Dune Messiah", &[]),
-            candidate(MetadataProviderId::Openlibrary, "a", "Dune", &[]),
-            candidate(MetadataProviderId::Anilist, "c", "Dune", &[]),
-        ];
-        rank_candidates("Dune", &mut list);
-        assert_eq!(list[0].title, "Dune");
-        assert_eq!(list[0].provider, MetadataProviderId::Anilist);
-        assert_eq!(list[1].provider, MetadataProviderId::Openlibrary);
-        assert!(list[0].score >= list[1].score);
-        assert!(list[1].score > list[2].score);
-        assert!(list.iter().all(|c| (0.0..=1.0).contains(&c.score)));
-    }
-
-    #[test]
-    fn magic_input_extracts_provider_urls() {
-        let m = parse_magic_input("https://anilist.co/manga/12345");
-        assert_eq!(m.provider, Some(MetadataProviderId::Anilist));
-        assert_eq!(m.provider_id.as_deref(), Some("12345"));
-        assert!(m.url.is_some());
-        assert_eq!(m.query, "");
-
-        let m = parse_magic_input("https://www.mangadex.org/title/abc-123");
-        assert_eq!(m.provider, Some(MetadataProviderId::Mangadex));
-        assert_eq!(m.provider_id.as_deref(), Some("abc-123"));
-
-        let m = parse_magic_input("https://openlibrary.org/works/OL45804W");
-        assert_eq!(m.provider, Some(MetadataProviderId::Openlibrary));
-        assert_eq!(m.provider_id.as_deref(), Some("OL45804W"));
-
-        let m = parse_magic_input("https://ranobedb.org/book/77");
-        assert_eq!(m.provider, Some(MetadataProviderId::Ranobedb));
-        assert_eq!(m.provider_id.as_deref(), Some("77"));
-
-        let m = parse_magic_input("https://hardcover.app/books/123");
-        assert_eq!(m.provider, Some(MetadataProviderId::Hardcover));
-        assert_eq!(m.provider_id.as_deref(), Some("123"));
-
-        let m = parse_magic_input("https://example.com/whatever");
-        assert_eq!(m.provider, None);
-        assert_eq!(m.query, "https://example.com/whatever");
-    }
-
-    #[test]
-    fn magic_input_extracts_prefixes_and_isbn() {
-        let m = parse_magic_input("anilist:42 Dune");
-        assert_eq!(m.provider, Some(MetadataProviderId::Anilist));
-        assert_eq!(m.provider_id.as_deref(), Some("42"));
-        assert_eq!(m.query, "Dune");
-
-        let m = parse_magic_input("mangadex:abc-123");
-        assert_eq!(m.provider, Some(MetadataProviderId::Mangadex));
-        assert_eq!(m.provider_id.as_deref(), Some("abc-123"));
-
-        let m = parse_magic_input("isbn:978-0-441-17271-9");
-        assert_eq!(m.isbn.as_deref(), Some("9780441172719"));
-        assert_eq!(m.query, "");
-
-        let m = parse_magic_input("0-441-17271-7 Dune");
-        assert_eq!(m.isbn.as_deref(), Some("0441172717"));
-        assert_eq!(m.query, "Dune");
-
-        // Not an ISBN: too short / non-numeric.
-        let m = parse_magic_input("Dune 1965");
-        assert_eq!(m.isbn, None);
-        assert_eq!(m.query, "Dune 1965");
-
-        let m = parse_magic_input("Dune by Frank Herbert");
-        assert_eq!(m.provider, None);
-        assert_eq!(m.isbn, None);
-        assert_eq!(m.query, "Dune by Frank Herbert");
-    }
-}
+#[path = "matcher_tests.rs"]
+mod tests;

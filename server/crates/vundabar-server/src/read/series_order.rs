@@ -386,6 +386,47 @@ pub fn title_order_key(title: &str) -> String {
     work_order_key(title, parts.volume, parts.chapter, parts.extra)
 }
 
+/// Fixed-width lexicographic component for a numeric series order
+/// (`1.0` → `!00000000010000`, `10.5` → `!00000000105000`), so `Vol. 2` sorts
+/// before `Vol. 10` and decimals compare numerically. The leading `!` keeps
+/// ordered works ahead of unordered titles within the same series.
+#[must_use]
+pub fn order_sort_component(order: f64) -> String {
+    let value = if order.is_finite() && order >= 0.0 {
+        order.min(9_999_999.999_9)
+    } else {
+        0.0
+    };
+    let scaled = (value * 10_000.0).round() as u64;
+    format!("!{scaled:016}")
+}
+
+/// Sortable key for a scanned work (`read_works.sort_title`):
+///
+/// * standalone work (no series): natural key of its title;
+/// * series work with a volume/chapter order: series natural key, then the
+///   numeric order, so `Vol. 2` sorts before `Vol. 10` regardless of the
+///   title format;
+/// * series work without an order: series natural key, then `~` (after all
+///   ordered volumes) and the natural title key.
+///
+/// Series keys share the series natural key as prefix, so a library title
+/// sort keeps every series contiguous and orders its volumes/chapters
+/// naturally.
+#[must_use]
+pub fn work_sort_key(series: Option<&str>, order: Option<f64>, title: &str) -> String {
+    match (
+        series.map(str::trim).filter(|value| !value.is_empty()),
+        order,
+    ) {
+        (Some(series), Some(order)) => {
+            format!("{}|{}", natural_key(series), order_sort_component(order))
+        }
+        (Some(series), None) => format!("{}|~{}", natural_key(series), natural_key(title)),
+        (None, _) => natural_key(title),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 mod tests {
@@ -394,6 +435,31 @@ mod tests {
     fn sorted(mut items: Vec<&str>) -> Vec<&str> {
         items.sort_by(|a, b| natural_cmp(a, b));
         items
+    }
+
+    #[test]
+    fn work_sort_key_groups_series_and_orders_numerically() {
+        let v1 = work_sort_key(Some("Test Manga"), Some(1.0), "Vol. 1 Ch. 1");
+        let v2 = work_sort_key(Some("Test Manga"), Some(2.0), "Vol. 2 Ch. 10.5");
+        let v10 = work_sort_key(Some("Test Manga"), Some(10.0), "Vol. 10");
+        assert!(
+            v1 < v2 && v2 < v10,
+            "ordered volumes sort numerically: {v1} {v2} {v10}"
+        );
+        // Decimal order (8.5 after 8, before 9).
+        let d8 = work_sort_key(Some("S"), Some(8.0), "Vol. 8");
+        let d85 = work_sort_key(Some("S"), Some(8.5), "Vol. 8.5");
+        let d9 = work_sort_key(Some("S"), Some(9.0), "Vol. 9");
+        assert!(d8 < d85 && d85 < d9, "decimal order: {d8} {d85} {d9}");
+        // Unordered series works sort after ordered ones, then naturally.
+        let ordered = work_sort_key(Some("S"), Some(100.0), "Late");
+        let unordered = work_sort_key(Some("S"), None, "Bonus");
+        assert!(ordered < unordered);
+        // Standalone works use their natural title key.
+        assert_eq!(
+            work_sort_key(None, Some(5.0), "Solo Comic"),
+            natural_key("Solo Comic")
+        );
     }
 
     #[test]

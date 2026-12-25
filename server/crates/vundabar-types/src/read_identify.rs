@@ -1,0 +1,167 @@
+//! External-metadata DTOs: providers, manual Identify, the admin review
+//! queue's apply request, and the auto-match / do-not-match lock requests.
+//!
+//! Re-exported from `vundabar_types::read` (and the crate root) so the public
+//! path is unchanged.
+
+use serde::{Deserialize, Serialize};
+
+use crate::read::ReadWorkCard;
+
+// ---------------------------------------------------------------------------
+// External metadata & manual identify
+// ---------------------------------------------------------------------------
+
+/// Metadata provider identifiers (opt-in).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataProviderId {
+    Anilist,
+    Mangadex,
+    Mangaupdates,
+    Ranobedb,
+    Openlibrary,
+    Hardcover,
+}
+
+impl MetadataProviderId {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anilist => "anilist",
+            Self::Mangadex => "mangadex",
+            Self::Mangaupdates => "mangaupdates",
+            Self::Ranobedb => "ranobedb",
+            Self::Openlibrary => "openlibrary",
+            Self::Hardcover => "hardcover",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "anilist" => Some(Self::Anilist),
+            "mangadex" => Some(Self::Mangadex),
+            "mangaupdates" => Some(Self::Mangaupdates),
+            "ranobedb" => Some(Self::Ranobedb),
+            "openlibrary" => Some(Self::Openlibrary),
+            "hardcover" => Some(Self::Hardcover),
+            _ => None,
+        }
+    }
+}
+
+/// A candidate returned by manual Identify search.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdentifyCandidate {
+    pub provider: MetadataProviderId,
+    pub provider_id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub cover_url: Option<String>,
+    pub score: f32,
+    /// Provider-reported media format hint as lowercase tokens (`manga`,
+    /// `novel`, `one_shot`, `book`, ...); used for media-kind alignment so a
+    /// light novel is not matched by a manga entry of the same title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_hint: Option<String>,
+}
+
+/// Per-provider outcome of one Identify search. `error` is a short safe
+/// category (`http_status_401`, `timeout`, `ssrf_blocked`, `parse`,
+/// `missing_api_key`, `request_failed`), never a body or credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentifyProviderStatus {
+    pub provider: MetadataProviderId,
+    pub candidates: u32,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Response for `GET /api/v1/read/works/:id/identify?q=...`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdentifySearchResponse {
+    pub work_id: i64,
+    pub query: String,
+    pub candidates: Vec<IdentifyCandidate>,
+    /// True when at least one provider is enabled; false means the UI should
+    /// point the admin at the provider settings.
+    pub providers_enabled: bool,
+    /// Providers that were queried and failed (timeout/HTTP/parse/SSRF/missing
+    /// key). Optional for backwards compatibility; empty when all succeeded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_providers: Vec<MetadataProviderId>,
+    /// Per-provider result for diagnostics (`ok`, candidate count, safe error
+    /// category). Omitted when no provider was queried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_status: Vec<IdentifyProviderStatus>,
+}
+
+/// Apply an external metadata candidate to a local work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApplyIdentifyRequest {
+    pub provider: MetadataProviderId,
+    pub provider_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// Candidate authors (`identify` candidates carry them); applied on admin
+    /// approval when present.
+    #[serde(default)]
+    pub authors: Option<Vec<String>>,
+}
+
+/// Body for `POST /api/v1/admin/metadata/match` (trigger an opt-in auto-match
+/// sweep). All fields optional: `work_id` targets one work, `library_id`
+/// targets a library, neither targets the first `limit` eligible works.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataMatchRequest {
+    #[serde(default)]
+    pub work_id: Option<i64>,
+    #[serde(default)]
+    pub library_id: Option<i64>,
+    /// Maximum works to inspect in this sweep (1–100, default 20).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// Response for `POST /api/v1/admin/metadata/match`: the background job id
+/// (`metadata-match-…`, progress over SSE `job_progress`) and selected count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataMatchAccepted {
+    pub job_id: String,
+    pub works: u32,
+}
+
+/// Body for `PATCH /api/v1/admin/metadata/locks` — mark works as
+/// *Do Not Match* (`locked: true`) or clear the lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataLocksUpdate {
+    pub work_ids: Vec<i64>,
+    pub locked: bool,
+}
+
+/// Response for `GET /api/v1/admin/metadata/locks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataLocksResponse {
+    pub work_ids: Vec<i64>,
+}
+
+/// Result of applying metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApplyIdentifyResponse {
+    pub work: ReadWorkCard,
+    pub applied: bool,
+    /// True when the change was queued for admin review instead of applied.
+    pub queued_for_review: bool,
+}

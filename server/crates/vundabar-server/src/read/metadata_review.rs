@@ -292,6 +292,22 @@ async fn match_start(
         return Err(AppError::conflict("no metadata providers are enabled"));
     }
     let limit = body.limit.unwrap_or(20).clamp(1, 100);
+    if body.work_id.is_none()
+        && let Some(library_id) = body.library_id
+        && let Ok(lib) = crate::auth::acl::get_library(&state.db, library_id).await
+        && lib.space == vundabar_types::MediaSpace::Watch
+    {
+        let accepted = crate::watch::metadata_api::batch_match_watch_library(
+            Arc::clone(&state),
+            library_id,
+            lib.kind.as_str(),
+            body.rematch,
+            limit,
+            auth.account.id,
+        )
+        .await?;
+        return Ok(Json(accepted));
+    }
     let fetch_limit = i64::from(limit.saturating_mul(3).min(300));
     let rows = if let Some(work_id) = body.work_id {
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -319,7 +335,10 @@ async fn match_start(
     let mut works: Vec<ReadWorkRow> = Vec::new();
     for row in &rows {
         let work = work_from_row(row)?;
-        if work.library_id.is_none() || is_locked(&work) || has_external_metadata(&work) {
+        if work.library_id.is_none()
+            || is_locked(&work)
+            || (!body.rematch && has_external_metadata(&work))
+        {
             continue;
         }
         let configs = provider_configs_for(&settings, work.work_kind(), None);

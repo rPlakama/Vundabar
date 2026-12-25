@@ -145,12 +145,12 @@ async fn security_headers_on_every_route_class() {
         (
             "/css/tokens.css",
             |ct| ct.starts_with("text/css"),
-            "max-age=3600",
+            "no-cache",
         ),
         (
             "/js/app.js",
             |ct| ct.starts_with("text/javascript") || ct.starts_with("application/javascript"),
-            "max-age=3600",
+            "no-cache",
         ),
     ];
     for (path, predicate, cache) in checks {

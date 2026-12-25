@@ -6,7 +6,17 @@
 
 import { el, icon, button, formatDate, openDialog, showSnackbar } from './components.js';
 import { api } from './api.js';
-import { getThemePreference, setThemePreference } from './theme.js';
+import { getAccentColor, getThemePreference, setAccentColor, setThemePreference } from './theme.js';
+
+const ACCENT_PRESETS = [
+  { id: 'default', label: 'Default Violet', hex: null },
+  { id: 'ocean', label: 'Ocean Blue', hex: '#2563eb' },
+  { id: 'teal', label: 'Teal', hex: '#0d9488' },
+  { id: 'forest', label: 'Forest Green', hex: '#2e7d32' },
+  { id: 'amber', label: 'Amber', hex: '#d97706' },
+  { id: 'terracotta', label: 'Terracotta', hex: '#c2410c' },
+  { id: 'rose', label: 'Rose', hex: '#e11d48' },
+];
 import {
   navigateTo,
   focusElement,
@@ -210,6 +220,67 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
     );
     group.append(label);
   }
+  const currentAccent = getAccentColor();
+  const accentLabelId = `${idPrefix}-accent-label`;
+  const swatches = el('div', { class: 'settings-accent-swatches', role: 'group', 'aria-labelledby': accentLabelId });
+  const picker = el('input', {
+    class: 'settings-accent-picker',
+    type: 'color',
+    id: `${idPrefix}-accent-picker`,
+    value: currentAccent || '#6750a4',
+    'aria-label': 'Pick custom accent color',
+  });
+  const hexInput = el('input', {
+    class: 'field-input settings-accent-hex',
+    type: 'text',
+    id: `${idPrefix}-accent-hex`,
+    value: currentAccent || '',
+    maxlength: 7,
+    spellcheck: 'false',
+    autocomplete: 'off',
+    placeholder: '#6750a4',
+    'aria-label': 'Accent color hex value',
+  });
+  const resetBtn = button({
+    label: 'Reset',
+    variant: 'text',
+    onClick: () => applyAccent(null),
+  });
+  const swatchButtons = [];
+  function syncAccentUi(activeHex) {
+    for (const entry of swatchButtons) {
+      const selected = (entry.hex || null) === (activeHex || null);
+      entry.btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
+    hexInput.value = activeHex || '';
+    picker.value = activeHex || '#6750a4';
+    resetBtn.disabled = !activeHex;
+  }
+  function applyAccent(nextHex) {
+    const applied = setAccentColor(nextHex);
+    syncAccentUi(applied);
+    status.textContent = applied ? `Accent color set to ${applied}.` : 'Accent color reset to default.';
+  }
+  for (const preset of ACCENT_PRESETS) {
+    const btn = el('button', {
+      type: 'button',
+      class: `settings-accent-swatch settings-accent-swatch--${preset.id}`,
+      title: preset.label,
+      'aria-label': preset.label,
+      'aria-pressed': 'false',
+      onClick: () => applyAccent(preset.hex),
+    });
+    swatchButtons.push({ hex: preset.hex, btn });
+    swatches.append(btn);
+  }
+  picker.addEventListener('input', () => applyAccent(picker.value));
+  hexInput.addEventListener('change', () => {
+    const v = hexInput.value.trim();
+    if (!v) applyAccent(null);
+    else if (/^#[0-9a-fA-F]{6}$/.test(v)) applyAccent(v);
+  });
+  syncAccentUi(currentAccent);
+  const accentRow = el('div', { class: 'settings-accent-row' }, swatches, picker, hexInput, resetBtn);
   return el(
     'section',
     { class: 'card settings-section settings-appearance', 'aria-labelledby': headingId },
@@ -217,6 +288,8 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
     el('p', { class: 'muted settings-section-desc' }, description),
     el('p', { class: 'field-label settings-theme-label', id: labelId }, 'Theme'),
     group,
+    el('p', { class: 'field-label settings-accent-label', id: accentLabelId }, 'Accent color'),
+    accentRow,
     status,
   );
 }

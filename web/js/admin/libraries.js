@@ -1,7 +1,7 @@
 // Admin · Libraries & Scans — library CRUD (Watch/Read), read-only path
 // validation, scan-one / scan-all / cancel, and live SSE scan progress.
 
-import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState } from '../core/components.js';
+import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, splitButton } from '../core/components.js';
 import {
   listLibraries, listScans, createLibrary, updateLibrary, updateLibraryOptions,
   deleteLibrary, validateLibraryPath, startScan, startScanAll, cancelScans,
@@ -279,11 +279,19 @@ export async function mount(container, ctx = {}) {
         ? badge('Declarative — config managed, read-only', 'neutral', 'Defined in server configuration; edit the server config to change it.')
         : el('span', { class: 'muted' }, 'Admin managed')),
     el('td', { class: 'admin-cell-actions' }, el('div', { class: 'admin-row-actions' },
-      adminButton({
-        action: 'match', label: 'Match unmatched', iconName: 'search', variant: 'tonal',
-        dataset: { libraryId: key }, ariaLabel: `Match unmatched metadata for ${name}`,
+      splitButton({
+        label: 'Match unmatched', icon: 'search', variant: 'tonal',
+        ariaLabel: `Match unmatched metadata for ${name}`,
         title: `Run metadata auto-match for unmatched items in ${name}`,
-        onClick: (ev) => { void matchUnmatched(lib, ev.currentTarget); },
+        onClick: (ev) => { void matchUnmatched(lib, ev.currentTarget, false); },
+        menuLabel: `More metadata match actions for ${name}`,
+        menuItems: [
+          {
+            label: 'Rematch',
+            icon: 'refresh',
+            onSelect: () => { void matchUnmatched(lib, null, true); },
+          },
+        ],
       }),
       adminButton({
         action: 'scan', label: 'Scan', iconName: 'refresh', variant: 'tonal',
@@ -367,26 +375,23 @@ export async function mount(container, ctx = {}) {
     }
   }
 
-  async function matchUnmatched(lib, btn) {
-    if (lib.space !== 'read') {
-      showSnackbar('Watch items can be identified from their detail page split menu.', { variant: 'info' });
-      return;
-    }
-    setBtnBusy(btn, true, 'Matching…');
+  async function matchUnmatched(lib, btn, rematch = false) {
+    if (btn) setBtnBusy(btn, true, rematch ? 'Rematching…' : 'Matching…');
     try {
-      const res = await startMetadataMatch(lib.id);
+      const res = await startMetadataMatch(lib.id, { rematch });
       if (state.disposed) return;
       const count = Number(res && res.works) || 0;
+      const verb = rematch ? 'rematch' : 'auto-match';
       showSnackbar(
-        count ? `Metadata auto-match started for ${count} work${count === 1 ? '' : 's'} in ${lib.name}.`
-          : `Metadata auto-match started for ${lib.name}.`,
+        count ? `Metadata ${verb} started for ${count} item${count === 1 ? '' : 's'} in ${lib.name}.`
+          : `Metadata ${verb} started for ${lib.name}.`,
         { variant: 'success' },
       );
     } catch (err) {
       if (state.disposed) return;
-      showSnackbar(errorMessage(err, `Could not start metadata match for ${lib.name}.`), { variant: 'error' });
+      showSnackbar(errorMessage(err, `Could not start metadata ${rematch ? 'rematch' : 'match'} for ${lib.name}.`), { variant: 'error' });
     } finally {
-      if (!state.disposed) setBtnBusy(btn, false);
+      if (btn && !state.disposed) setBtnBusy(btn, false);
     }
   }
 

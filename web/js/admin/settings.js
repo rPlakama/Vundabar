@@ -172,9 +172,6 @@ export async function mount(container, ctx = {}) {
     const r = refs;
     r.title.value = settings.branding.title || '';
     r.tagline.value = settings.branding.tagline || '';
-    const accent = settings.branding.accent && HEX_RE.test(settings.branding.accent) ? settings.branding.accent : '';
-    r.accent.value = accent;
-    r.accentPicker.value = accent || '#6750a4';
     r.budget.value = String(settings.search_index_budget_mib ?? 64);
     setSelectValue(r.hw, settings.hw_transcode || 'auto');
     setSelectValue(r.translationProvider, settings.translation.default_provider || 'libre_translate');
@@ -214,14 +211,6 @@ export async function mount(container, ctx = {}) {
       class: 'admin-input', type: 'text', id: 'settings-tagline', name: 'branding.tagline',
       maxlength: 96, autocomplete: 'off', placeholder: 'Watch & Read',
     });
-    const accent = el('input', {
-      class: 'admin-input admin-input--mono', type: 'text', id: 'settings-accent', name: 'branding.accent',
-      maxlength: 7, autocomplete: 'off', spellcheck: 'false', placeholder: '#6750a4',
-    });
-    const accentPicker = el('input', {
-      class: 'admin-color', type: 'color', id: 'settings-accent-picker', 'aria-label': 'Pick accent color',
-    });
-    const accentRow = el('div', { class: 'admin-accent-row' }, accentPicker, accent);
     const budget = el('input', {
       class: 'admin-input admin-input--num', type: 'number', id: 'settings-search-budget',
       name: 'search_index_budget_mib', min: '8', max: '1024', step: '1', inputmode: 'numeric', required: true,
@@ -307,11 +296,7 @@ export async function mount(container, ctx = {}) {
       description: 'Shown in the app bar, login screen and browser title. Saving refreshes /api/v1/meta for every client.',
       body: el('div', { class: 'admin-form-grid' },
         adminField({ id: 'settings-title', label: 'Title', control: title, required: true, hint: '1–48 characters.' }),
-        adminField({ id: 'settings-tagline', label: 'Tagline', control: tagline, hint: 'At most 96 characters; shown under the title.' }),
-        adminField({
-          id: 'settings-accent', label: 'Accent color', control: accentRow, className: 'admin-field--full',
-          hint: 'Hex #RRGGBB for the resting accent palette; leave blank for the default. Pick a color or type a hex value.',
-        })),
+        adminField({ id: 'settings-tagline', label: 'Tagline', control: tagline, hint: 'At most 96 characters; shown under the title.' })),
     }),
     panel({
       title: 'Search & transcoding',
@@ -368,31 +353,17 @@ export async function mount(container, ctx = {}) {
 
     Object.assign(refs, {
       form, error, saveBtn, resetBtn, status,
-      title, tagline, accent, accentPicker, budget, hw, providersTbody,
+      title, tagline, budget, hw, providersTbody,
       translationProvider, translationSource, translationTarget, translationModel,
       translationEndpoint, translationAuditDays, ao3Enabled, ao3BaseUrl, ao3Rate, ao3Flare,
       backupRetention,
     });
 
-    accent.setAttribute('aria-describedby', 'settings-accent-hint');
-    accent.addEventListener('input', () => {
-      const value = accent.value.trim();
-      if (HEX_RE.test(value)) accentPicker.value = value;
-      accent.removeAttribute('aria-invalid');
-      clearFormError();
-    });
-    accentPicker.addEventListener('input', () => {
-      accent.value = accentPicker.value;
-      accent.removeAttribute('aria-invalid');
-      clearFormError();
-    });
     form.addEventListener('input', (event) => {
       const target = event.target;
       if (target && typeof target.removeAttribute === 'function') target.removeAttribute('aria-invalid');
       if (refs.error && refs.error.childNodes.length) clearFormError();
-      if (refs.status && refs.status.textContent && event.target !== accent && event.target !== accentPicker) {
-        refs.status.textContent = '';
-      }
+      if (refs.status && refs.status.textContent) refs.status.textContent = '';
     });
 
     formHost.replaceChildren(form);
@@ -417,12 +388,7 @@ export async function mount(container, ctx = {}) {
     if (title.length > 48) return fail('Branding title must be at most 48 characters.', r.title);
     const tagline = r.tagline.value.trim();
     if (tagline.length > 96) return fail('Branding tagline must be at most 96 characters.', r.tagline);
-    const accentRaw = r.accent.value.trim();
-    let accent = null;
-    if (accentRaw) {
-      if (!HEX_RE.test(accentRaw)) return fail('Accent must be a hex color like #6750a4, or leave it blank.', r.accent);
-      accent = accentRaw.toLowerCase();
-    }
+    const accent = state.settings && state.settings.branding ? state.settings.branding.accent || null : null;
     const budget = intValue(r.budget);
     if (budget === null || budget < 8 || budget > 1024) return fail('Search index budget must be a whole number from 8 to 1024 MiB.', r.budget);
     const hw = r.hw.value;

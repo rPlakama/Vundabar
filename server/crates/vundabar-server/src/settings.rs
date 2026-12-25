@@ -45,6 +45,12 @@ pub fn default_metadata_providers() -> Vec<MetadataProviderConfigDto> {
             &["films", "series", "anime"],
         ),
         provider(
+            MetadataProviderId::Imdb,
+            "IMDb",
+            "https://v3.sg.media-imdb.com",
+            &["films", "series", "anime"],
+        ),
+        provider(
             MetadataProviderId::Tvmaze,
             "TVMaze",
             "https://api.tvmaze.com",

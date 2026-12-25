@@ -54,6 +54,7 @@ const ANILIST_SEARCH_QUERY: &str = r#"query ($search: String, $page: Int, $perPa
 pub enum WatchProvider {
     AniList,
     Tmdb,
+    Imdb,
     TvMaze,
     Omdb,
     Jikan,
@@ -66,18 +67,20 @@ impl WatchProvider {
         match self {
             Self::AniList => "anilist",
             Self::Tmdb => "tmdb",
+            Self::Imdb => "imdb",
             Self::TvMaze => "tvmaze",
             Self::Omdb => "omdb",
             Self::Jikan => "jikan",
         }
     }
 
-    /// Parse a config provider name (`anilist` | `tmdb` | `tvmaze` | `omdb` | `jikan`).
+    /// Parse a config provider name (`anilist` | `tmdb` | `imdb` | `tvmaze` | `omdb` | `jikan`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "anilist" => Some(Self::AniList),
             "tmdb" => Some(Self::Tmdb),
+            "imdb" => Some(Self::Imdb),
             "tvmaze" => Some(Self::TvMaze),
             "omdb" => Some(Self::Omdb),
             "jikan" => Some(Self::Jikan),
@@ -278,6 +281,16 @@ impl WatchProviderClient {
         match self.config.provider {
             WatchProvider::AniList => self.search_anilist(query).await,
             WatchProvider::Tmdb => self.search_tmdb(query, year, is_series).await,
+            WatchProvider::Imdb => {
+                crate::watch_providers_extra::search_imdb(
+                    &self.http,
+                    &self.config.base_url,
+                    query,
+                    year,
+                    is_series,
+                )
+                .await
+            }
             WatchProvider::TvMaze => {
                 crate::watch_providers_extra::search_tvmaze(
                     &self.http,

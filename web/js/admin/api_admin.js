@@ -190,9 +190,9 @@ export function updateLibraryOptions(id, patch, opts = {}) {
   return api.patch(`${BASE}/libraries/${enc(id)}/options`, patch, opts);
 }
 
-/** POST /api/v1/admin/metadata/match — start background metadata auto-match for a library. */
-export function startMetadataMatch(libraryId, opts = {}) {
-  return api.post(`${BASE}/metadata/match`, { library_id: Number(libraryId) }, opts);
+/** POST /api/v1/admin/metadata/match — start background metadata match (or rematch) for a library. */
+export function startMetadataMatch(libraryId, { rematch = false, ...opts } = {}) {
+  return api.post(`${BASE}/metadata/match`, { library_id: Number(libraryId), rematch: Boolean(rematch) }, opts);
 }
 
 // --- shared helpers ----------------------------------------------------------

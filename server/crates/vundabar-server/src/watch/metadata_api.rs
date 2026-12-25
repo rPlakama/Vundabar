@@ -21,14 +21,17 @@ use vundabar_metadata::watch_providers::{
     ProviderError, WatchProvider, WatchProviderClient, WatchProviderConfig, fetch_cover,
 };
 use vundabar_types::{
-    ApiKeyScope, IdentifyProviderStatus, MetadataProviderId, WatchApplyIdentifyRequest,
-    WatchApplyIdentifyResponse, WatchIdentifyCandidate, WatchIdentifySearchResponse,
+    ApiKeyScope, IdentifyProviderStatus, JobStatus, MetadataMatchAccepted, MetadataProviderId,
+    WatchApplyIdentifyRequest, WatchApplyIdentifyResponse, WatchIdentifyCandidate,
+    WatchIdentifySearchResponse,
 };
 
+use crate::activity::log_activity;
 use crate::auth::extractors::AuthUser;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
+use crate::jobs::new_job;
 use crate::settings::{load_provider_api_key, load_settings};
 use crate::state::AppState;
 use crate::watch::access::{require_item_access, require_series_access};
@@ -413,4 +416,211 @@ async fn replace_watch_genres(
         }
     }
     Ok(())
+}
+
+struct WatchBatchTarget {
+    id: i64,
+    title: String,
+    year: Option<i32>,
+    is_series: bool,
+}
+
+async fn apply_watch_candidate(
+    state: &AppState,
+    target: &WatchBatchTarget,
+    cand: &WatchIdentifyCandidate,
+) -> AppResult<()> {
+    let title = cand.title.trim();
+    if title.is_empty() {
+        return Ok(());
+    }
+    let entry_kind = if target.is_series {
+        SERIES_KIND
+    } else {
+        ITEM_KIND
+    };
+    let (_poster, _backdrop, seed) = fetch_and_store_artwork(
+        state,
+        entry_kind,
+        target.id,
+        cand.poster_url.as_deref(),
+        cand.backdrop_url.as_deref(),
+        target.is_series,
+    )
+    .await?;
+    let table = if target.is_series {
+        "watch_series"
+    } else {
+        "watch_items"
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table}
+         SET title = ?1,
+             sort_title = ?2,
+             year = COALESCE(?3, year),
+             overview = COALESCE(?4, overview),
+             rating = COALESCE(?5, rating),
+             palette_seed = COALESCE(?6, palette_seed),
+             updated_at = ?7
+         WHERE id = ?8"
+    )))
+    .bind(title)
+    .bind(title.to_lowercase())
+    .bind(cand.year)
+    .bind(cand.overview.as_deref())
+    .bind(cand.rating.map(f64::from))
+    .bind(seed.map(i64::from))
+    .bind(now_ms())
+    .bind(target.id)
+    .execute(state.db.library())
+    .await?;
+    let genre_kind = if target.is_series {
+        "watch_series"
+    } else {
+        "watch_item"
+    };
+    replace_watch_genres(state, genre_kind, target.id, &cand.genres).await?;
+    state.db.bump_write_epoch();
+    Ok(())
+}
+
+/// Start a background metadata auto-match (or rematch) sweep for a Watch library.
+pub async fn batch_match_watch_library(
+    state: Arc<AppState>,
+    library_id: i64,
+    library_kind: &str,
+    rematch: bool,
+    limit: u32,
+    actor: i64,
+) -> AppResult<MetadataMatchAccepted> {
+    let limit_i64 = i64::from(limit.clamp(1, 100));
+    let mut targets: Vec<WatchBatchTarget> = Vec::new();
+    let series_first = matches!(library_kind, "series" | "anime");
+    if series_first {
+        let sql = if rematch {
+            "SELECT id, title, year FROM watch_series WHERE library_id = ?1 ORDER BY id ASC LIMIT ?2"
+        } else {
+            "SELECT id, title, year FROM watch_series WHERE library_id = ?1 AND (overview IS NULL OR trim(overview) = '') ORDER BY id ASC LIMIT ?2"
+        };
+        let rows = sqlx::query(sql)
+            .bind(library_id)
+            .bind(limit_i64)
+            .fetch_all(state.db.library())
+            .await?;
+        for row in rows {
+            targets.push(WatchBatchTarget {
+                id: row.try_get("id")?,
+                title: row.try_get("title")?,
+                year: row.try_get("year")?,
+                is_series: true,
+            });
+        }
+    }
+    if targets.is_empty() {
+        let sql = if rematch {
+            "SELECT id, title, year FROM watch_items WHERE library_id = ?1 AND series_id IS NULL ORDER BY id ASC LIMIT ?2"
+        } else {
+            "SELECT id, title, year FROM watch_items WHERE library_id = ?1 AND series_id IS NULL AND (overview IS NULL OR trim(overview) = '') ORDER BY id ASC LIMIT ?2"
+        };
+        let rows = sqlx::query(sql)
+            .bind(library_id)
+            .bind(limit_i64)
+            .fetch_all(state.db.library())
+            .await?;
+        for row in rows {
+            targets.push(WatchBatchTarget {
+                id: row.try_get("id")?,
+                title: row.try_get("title")?,
+                year: row.try_get("year")?,
+                is_series: false,
+            });
+        }
+    }
+    if targets.is_empty() {
+        return Err(AppError::conflict(if rematch {
+            "no watch items found to rematch"
+        } else {
+            "no unmatched watch items to auto-match"
+        }));
+    }
+    let selected = targets.len();
+    let job_id = format!("metadata-match-{}", uuid::Uuid::now_v7());
+    let label = if rematch {
+        "Metadata rematch"
+    } else {
+        "Metadata auto-match"
+    };
+    let mut job = new_job(&job_id, "metadata_match", label);
+    job.pct = Some(0);
+    job.message = Some(format!("matching {selected} watch item(s)"));
+    state.jobs.upsert_job(&state.events, job);
+
+    let state_clone = Arc::clone(&state);
+    let job_id_clone = job_id.clone();
+    let kind_owned = library_kind.to_owned();
+    tokio::spawn(async move {
+        let total = targets.len().max(1);
+        let mut applied = 0usize;
+        for (idx, target) in targets.iter().enumerate() {
+            if let Ok(search) = run_watch_search(
+                &state_clone,
+                &kind_owned,
+                &target.title,
+                target.year,
+                target.is_series,
+            )
+            .await
+                && let Some(best) = search.candidates.first()
+                && apply_watch_candidate(&state_clone, target, best)
+                    .await
+                    .is_ok()
+            {
+                applied += 1;
+            }
+            let pct = u32::try_from(((idx + 1) * 100) / total).unwrap_or(100);
+            let mut progress = state_clone
+                .jobs
+                .job(&job_id_clone)
+                .unwrap_or_else(|| new_job(&job_id_clone, "metadata_match", label));
+            progress.status = JobStatus::Running;
+            progress.pct = Some(pct.min(99));
+            progress.message = Some(format!(
+                "processed {}/{total} watch item(s) ({applied} matched)",
+                idx + 1
+            ));
+            state_clone.jobs.upsert_job(&state_clone.events, progress);
+        }
+        let mut done_job = state_clone
+            .jobs
+            .job(&job_id_clone)
+            .unwrap_or_else(|| new_job(&job_id_clone, "metadata_match", label));
+        done_job.status = JobStatus::Completed;
+        done_job.pct = Some(100);
+        done_job.done = true;
+        done_job.finished_at = Some(now_ms());
+        done_job.message = Some(format!("matched {applied}/{total} watch item(s)"));
+        state_clone.jobs.upsert_job(&state_clone.events, done_job);
+    });
+
+    if let Err(err) = log_activity(
+        &state.db,
+        if rematch {
+            "metadata.rematch"
+        } else {
+            "metadata.auto_match"
+        },
+        "info",
+        &format!("started watch metadata match for {selected} item(s) (job {job_id})"),
+        Some(actor),
+        Some(library_id),
+    )
+    .await
+    {
+        tracing::warn!(error = %err, "activity log write failed");
+    }
+    Ok(Json(MetadataMatchAccepted {
+        job_id,
+        works: u32::try_from(selected).unwrap_or(u32::MAX),
+    })
+    .0)
 }

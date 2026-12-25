@@ -14,23 +14,7 @@ export { el, icon, button, linkButton, setButtonBusy } from './dom.js';
 export { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 export { virtualGrid } from './virtual_grid.js';
 
-/**
- * Material 3 Expressive split button: primary link CTA on the left + rounded
- * dropdown chevron toggle on the right that opens an anchored menu.
- */
-export function splitLinkButton({
-  href = '#',
-  label = '',
-  icon: iconName,
-  variant = 'filled',
-  id,
-  className = '',
-  ariaLabel,
-  menuItems = [],
-  menuLabel = 'More actions',
-} = {}) {
-  const main = linkButton({ href, label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim() });
-  if (ariaLabel) main.setAttribute('aria-label', ariaLabel);
+function wrapSplit(main, { variant = 'filled', menuItems = [], menuLabel = 'More actions' } = {}) {
   const toggle = el(
     'button',
     {
@@ -57,8 +41,45 @@ export function splitLinkButton({
   });
   const wrap = el('div', { class: 'split-btn' }, main, toggle);
   wrap.mainLink = main;
+  wrap.mainBtn = main;
   wrap.toggleBtn = toggle;
   return wrap;
+}
+
+/** Material 3 Expressive split link button (primary link + chevron menu). */
+export function splitLinkButton({
+  href = '#',
+  label = '',
+  icon: iconName,
+  variant = 'filled',
+  id,
+  className = '',
+  ariaLabel,
+  menuItems = [],
+  menuLabel = 'More actions',
+} = {}) {
+  const main = linkButton({ href, label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim() });
+  if (ariaLabel) main.setAttribute('aria-label', ariaLabel);
+  return wrapSplit(main, { variant, menuItems, menuLabel });
+}
+
+/** Material 3 Expressive split button (primary button + chevron menu). */
+export function splitButton({
+  label = '',
+  icon: iconName,
+  variant = 'tonal',
+  id,
+  className = '',
+  ariaLabel,
+  title,
+  onClick,
+  menuItems = [],
+  menuLabel = 'More actions',
+} = {}) {
+  const main = button({ label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim(), onClick });
+  if (ariaLabel) main.setAttribute('aria-label', ariaLabel);
+  if (title) main.setAttribute('title', title);
+  return wrapSplit(main, { variant, menuItems, menuLabel });
 }
 
 /** Skeleton block (`grid | shelf | detail | table | text`), aria-hidden. */

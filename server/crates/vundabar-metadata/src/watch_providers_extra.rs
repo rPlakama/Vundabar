@@ -10,9 +10,117 @@ use url::Url;
 use crate::http_safe::SafeHttpClient;
 use crate::watch_providers::{MAX_RESULTS, ProviderCandidate, ProviderError, sanitize_http_error};
 
+pub const IMDB_ENDPOINT: &str = "https://v3.sg.media-imdb.com";
 pub const TVMAZE_ENDPOINT: &str = "https://api.tvmaze.com";
 pub const OMDB_ENDPOINT: &str = "https://www.omdbapi.com";
 pub const JIKAN_ENDPOINT: &str = "https://api.jikan.moe/v4";
+
+pub(crate) async fn search_imdb(
+    http: &SafeHttpClient,
+    base_url: &str,
+    query: &str,
+    year: Option<i32>,
+    is_series: bool,
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let base = base_url.trim_end_matches('/');
+    let mut url = Url::parse(&format!("{base}/suggestion/x/"))
+        .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
+    let slug: String = query
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '/' | '?' | '#'))
+        .collect();
+    if slug.is_empty() {
+        return Err(ProviderError::InvalidQuery);
+    }
+    url.path_segments_mut()
+        .map_err(|_| ProviderError::InvalidConfig("base_url cannot be a base".to_owned()))?
+        .pop_if_empty()
+        .push(&format!("{slug}.json"));
+    let response = http
+        .get(url.as_str(), &[("accept", "application/json")])
+        .await
+        .map_err(|err| sanitize_http_error(&err))?;
+    if !response.is_success() {
+        return Err(ProviderError::Status(response.status));
+    }
+    parse_imdb_search(&response.text(), year, is_series)
+}
+
+pub fn parse_imdb_search(
+    json: &str,
+    year: Option<i32>,
+    is_series: bool,
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let parsed: Value =
+        serde_json::from_str(json).map_err(|err| ProviderError::Parse(err.to_string()))?;
+    let Some(items) = parsed.get("d").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !id.starts_with("tt") {
+            continue;
+        }
+        let qid = item
+            .get("qid")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let entry_is_series = matches!(qid.as_str(), "tvseries" | "tvminiseries" | "tvepisode");
+        if is_series && qid == "movie" {
+            continue;
+        }
+        if !is_series && entry_is_series {
+            continue;
+        }
+        let Some(title) = item.get("l").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if title.is_empty() {
+            continue;
+        }
+        let item_year = item
+            .get("y")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok());
+        let poster_url = item
+            .get("i")
+            .and_then(|img| img.get("imageUrl"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http"))
+            .map(str::to_owned);
+        let overview = item
+            .get("s")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|cast| format!("Starring: {cast}"));
+        out.push(ProviderCandidate {
+            provider: "imdb".to_owned(),
+            external_id: id.to_owned(),
+            title: title.to_owned(),
+            original_title: None,
+            year: item_year,
+            overview,
+            poster_url,
+            backdrop_url: None,
+            rating: None,
+            genres: Vec::new(),
+        });
+        if out.len() >= MAX_RESULTS {
+            break;
+        }
+    }
+    if let Some(target_year) = year {
+        out.sort_by_key(|c| i32::from(c.year != Some(target_year)));
+    }
+    Ok(out)
+}
 
 pub(crate) async fn search_tvmaze(
     http: &SafeHttpClient,

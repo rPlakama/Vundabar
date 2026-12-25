@@ -209,6 +209,25 @@ const SETTINGS_CSS = `
 .settings-theme-option:has(input:focus-visible) { outline: 2px solid var(--md-sys-color-primary, #d0bcff); outline-offset: 2px; }
 .settings-theme-input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--md-sys-color-primary, #d0bcff); }
 .settings-theme-option-label { font-size: 0.9rem; font-weight: 600; }
+.settings-accent-label { margin: 14px 0 8px; }
+.settings-accent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.settings-accent-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings-accent-swatch {
+  width: 32px; height: 32px; padding: 0; border-radius: 999px; cursor: pointer;
+  border: 2px solid var(--md-sys-color-outline-variant, #49454f);
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+.settings-accent-swatch[aria-pressed="true"] { border-color: var(--md-sys-color-on-surface, #e6e1e5); transform: scale(1.12); }
+.settings-accent-swatch:focus-visible { outline: 2px solid var(--md-sys-color-primary, #d0bcff); outline-offset: 2px; }
+.settings-accent-swatch--default { background: #6750a4; }
+.settings-accent-swatch--ocean { background: #2563eb; }
+.settings-accent-swatch--teal { background: #0d9488; }
+.settings-accent-swatch--forest { background: #2e7d32; }
+.settings-accent-swatch--amber { background: #d97706; }
+.settings-accent-swatch--terracotta { background: #c2410c; }
+.settings-accent-swatch--rose { background: #e11d48; }
+.settings-accent-picker { width: 40px; height: 40px; padding: 2px; border: 1px solid var(--md-sys-color-outline, #938f99); border-radius: 10px; background: transparent; cursor: pointer; }
+.settings-accent-hex { width: 6.5rem; font-family: var(--vnd-font-mono, monospace); }
 .settings-session-list, .api-key-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .settings-session, .api-key-item {
   display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px;

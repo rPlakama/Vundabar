@@ -23,6 +23,7 @@ pub enum MetadataProviderId {
     Openlibrary,
     Hardcover,
     Tmdb,
+    Imdb,
     Tvmaze,
     Omdb,
     Jikan,
@@ -39,6 +40,7 @@ impl MetadataProviderId {
             Self::Openlibrary => "openlibrary",
             Self::Hardcover => "hardcover",
             Self::Tmdb => "tmdb",
+            Self::Imdb => "imdb",
             Self::Tvmaze => "tvmaze",
             Self::Omdb => "omdb",
             Self::Jikan => "jikan",
@@ -55,6 +57,7 @@ impl MetadataProviderId {
             "openlibrary" => Some(Self::Openlibrary),
             "hardcover" => Some(Self::Hardcover),
             "tmdb" => Some(Self::Tmdb),
+            "imdb" => Some(Self::Imdb),
             "tvmaze" => Some(Self::Tvmaze),
             "omdb" => Some(Self::Omdb),
             "jikan" => Some(Self::Jikan),
@@ -162,6 +165,9 @@ pub struct MetadataMatchRequest {
     /// Maximum works to inspect in this sweep (1–100, default 20).
     #[serde(default)]
     pub limit: Option<u32>,
+    /// When `true`, re-match already-matched items (still respecting locks).
+    #[serde(default)]
+    pub rematch: bool,
 }
 
 /// Response for `POST /api/v1/admin/metadata/match`: the background job id

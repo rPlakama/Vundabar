@@ -39,6 +39,10 @@ fn cache_control(rel: &str) -> &'static str {
         "no-store"
     } else if rel.starts_with("wasm/") {
         "public, max-age=86400"
+    } else if rel.starts_with("js/") || rel.starts_with("css/") {
+        // Revalidate unversioned JS/CSS modules via ETag (304) so server
+        // upgrades never leave browsers running stale code from disk cache.
+        "no-cache"
     } else {
         "public, max-age=3600"
     }
@@ -155,7 +159,7 @@ mod tests {
             cache_control("wasm/vundabar_wasm_bg.wasm"),
             "public, max-age=86400"
         );
-        assert_eq!(cache_control("js/app.js"), "public, max-age=3600");
+        assert_eq!(cache_control("js/app.js"), "no-cache");
         assert!(
             content_type("js/app.js").starts_with("text/javascript")
                 || content_type("js/app.js").starts_with("application/javascript")

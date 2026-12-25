@@ -6,13 +6,21 @@
 // = light). `html[data-appearance]` records the user preference
 // (`dark|light|auto`) and `html[data-theme]` the resolved `dark|light`.
 
+import { paletteCssVars } from './wasm.js';
+
 const STORAGE_KEY = 'vundabar.theme';
+const ACCENT_STORAGE_KEY = 'vundabar.accent';
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const VALID_PREFERENCES = new Set(['dark', 'light', 'auto']);
 const PALETTE_ATTR = 'data-palette-scope';
 const SYSTEM_DARK = '(prefers-color-scheme: dark)';
 
 let preference = 'auto';
 let resolved = 'dark';
+let accentHex = null;
+let accentPalette = null;
+let accentSheet = null;
+let accentLoadSeq = 0;
 let initialized = false;
 let mediaQuery = null;
 let mediaHandler = null;
@@ -24,20 +32,75 @@ const scopeRegistry = new Map();
 const cssCache = new Map();
 let scopeCounter = 0;
 
-function safeStorageGet() {
+function safeStorageGet(key = STORAGE_KEY) {
   try {
-    return window.localStorage.getItem(STORAGE_KEY);
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function safeStorageSet(value) {
+function safeStorageSet(value, key = STORAGE_KEY) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, value);
+    if (value === null || value === undefined || value === '') window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
   } catch {
     /* private mode / quota: preference stays in memory */
   }
+}
+
+function normalizeAccent(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : null;
+}
+
+function hexToSeedArgb(hex) {
+  const rgb = parseInt(hex.slice(1), 16);
+  return (0xff000000 | rgb) >>> 0;
+}
+
+function mountAccentSheet() {
+  if (!supportsAdoptedSheets()) return;
+  if (!accentHex || !accentPalette) {
+    removeAdoptedSheet(accentSheet);
+    accentSheet = null;
+    return;
+  }
+  const mode = resolved === 'light' ? 'light' : 'dark';
+  const decls = declarationsFor(accentPalette, mode);
+  if (!decls) {
+    removeAdoptedSheet(accentSheet);
+    accentSheet = null;
+    return;
+  }
+  const css = `:root, html[data-theme="light"] {\n  ${decls}\n}`;
+  try {
+    if (accentSheet) {
+      accentSheet.replaceSync(css);
+      return;
+    }
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    accentSheet = sheet;
+    // Prepend so scoped cover palettes (appended later) still override on detail/reader views.
+    document.adoptedStyleSheets = [sheet, ...document.adoptedStyleSheets];
+  } catch {
+    /* ignore */
+  }
+}
+
+async function applyAccentAsync(hex) {
+  const seq = ++accentLoadSeq;
+  if (!hex) {
+    accentPalette = null;
+    mountAccentSheet();
+    return;
+  }
+  const vars = await paletteCssVars(hexToSeedArgb(hex));
+  if (seq !== accentLoadSeq) return;
+  accentPalette = vars;
+  mountAccentSheet();
 }
 
 function systemTheme() {
@@ -64,7 +127,7 @@ function paint() {
 }
 
 function notify() {
-  const detail = { preference, resolved, theme: resolved };
+  const detail = { preference, resolved, theme: resolved, accent: accentHex };
   for (const handler of Array.from(changeHandlers)) {
     try {
       handler(detail);
@@ -86,9 +149,10 @@ export function initTheme() {
     return resolved;
   }
   initialized = true;
-  const stored = safeStorageGet();
+  const stored = safeStorageGet(STORAGE_KEY);
   preference = VALID_PREFERENCES.has(stored) ? stored : 'auto';
   resolved = resolvePreference(preference);
+  accentHex = normalizeAccent(safeStorageGet(ACCENT_STORAGE_KEY));
 
   try {
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
@@ -99,6 +163,7 @@ export function initTheme() {
         if (next === resolved) return;
         resolved = next;
         paint();
+        mountAccentSheet();
         refreshCoverPalettes();
         notify();
       };
@@ -112,7 +177,16 @@ export function initTheme() {
   try {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       storageHandler = (event) => {
-        if (!event || event.key !== STORAGE_KEY) return;
+        if (!event) return;
+        if (event.key === ACCENT_STORAGE_KEY) {
+          const nextAccent = normalizeAccent(event.newValue);
+          if (nextAccent === accentHex) return;
+          accentHex = nextAccent;
+          void applyAccentAsync(accentHex);
+          notify();
+          return;
+        }
+        if (event.key !== STORAGE_KEY) return;
         const nextPref = VALID_PREFERENCES.has(event.newValue) ? event.newValue : 'auto';
         if (nextPref === preference) return;
         preference = nextPref;
@@ -120,6 +194,7 @@ export function initTheme() {
         const changed = nextResolved !== resolved;
         resolved = nextResolved;
         paint();
+        mountAccentSheet();
         refreshCoverPalettes();
         if (changed || nextPref !== event.oldValue) notify();
       };
@@ -130,6 +205,7 @@ export function initTheme() {
   }
 
   paint();
+  if (accentHex) void applyAccentAsync(accentHex);
   refreshCoverPalettes();
   return resolved;
 }
@@ -158,9 +234,29 @@ export function setThemePreference(pref) {
   const resolvedChanged = nextResolved !== resolved;
   resolved = nextResolved;
   paint();
-  if (resolvedChanged) refreshCoverPalettes();
+  if (resolvedChanged) {
+    mountAccentSheet();
+    refreshCoverPalettes();
+  }
   if (prefChanged || resolvedChanged) notify();
   return resolved;
+}
+
+/** Current user accent color (`'#rrggbb'` or `null` for M3 baseline default). */
+export function getAccentColor() {
+  return accentHex;
+}
+
+/** Persist + apply a user accent color (`'#rrggbb'` or `null`/empty to reset). */
+export function setAccentColor(hex) {
+  if (!initialized) initTheme();
+  const next = normalizeAccent(hex);
+  const changed = next !== accentHex;
+  accentHex = next;
+  safeStorageSet(accentHex, ACCENT_STORAGE_KEY);
+  void applyAccentAsync(accentHex);
+  if (changed) notify();
+  return accentHex;
 }
 
 /**
@@ -335,6 +431,8 @@ export default {
   getThemePreference,
   getResolvedTheme,
   setThemePreference,
+  getAccentColor,
+  setAccentColor,
   onChange,
   applyCoverPalette,
   clearCoverPalette,

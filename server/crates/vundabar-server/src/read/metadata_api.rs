@@ -41,11 +41,11 @@ use crate::activity::log_activity;
 use crate::auth::extractors::{AdminUser, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
-use crate::read::access::{ReadWorkRow, require_work_access};
+use crate::read::access::{ReadWorkRow, require_series_access, require_work_access};
 use crate::read::catalog_queries::build_card;
 use crate::read::formats::fallback::clean_title_from_stem;
 use crate::read::identify_store::{
-    apply_review_item, enqueue_candidate, list_queue, reject_review_item,
+    apply_review_item, apply_series_candidate, enqueue_candidate, list_queue, reject_review_item,
 };
 use crate::settings::load_settings;
 use crate::state::AppState;
@@ -66,6 +66,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/api/v1/read/works/{id}/identify/apply",
             post(identify_apply),
+        )
+        .route(
+            "/api/v1/read/series/{id}/identify",
+            get(identify_series_search),
+        )
+        .route(
+            "/api/v1/read/series/{id}/identify/apply",
+            post(identify_series_apply),
         )
         .route("/api/v1/admin/metadata/queue", get(admin_queue))
         .route(
@@ -376,7 +384,8 @@ async fn identify_search(
 }
 
 /// `POST /api/v1/read/works/:id/identify/apply` — enqueue a candidate for admin
-/// review; metadata is NOT applied until an admin approves it.
+/// review, or apply immediately when `apply_immediately: true` and the caller
+/// is an admin.
 async fn identify_apply(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -391,6 +400,10 @@ async fn identify_apply(
     request.provider_id = request.provider_id.trim().to_owned();
     validate_apply(&request)?;
     let item_id = enqueue_candidate(&state.db, work.id, &request).await?;
+    if request.apply_immediately && auth.is_admin() {
+        let applied = apply_review_item(&state, auth.account.id, item_id).await?;
+        return Ok(Json(applied));
+    }
     if let Err(err) = log_activity(
         &state.db,
         "metadata.identify",
@@ -413,6 +426,142 @@ async fn identify_apply(
         applied: false,
         queued_for_review: true,
     }))
+}
+
+fn series_work_kind(library_kind: &str, sample_kind: Option<&str>) -> ReadWorkKind {
+    if let Some(raw) = sample_kind
+        && let Some(parsed) = ReadWorkKind::parse(raw)
+    {
+        return parsed;
+    }
+    match library_kind.trim().to_ascii_lowercase().as_str() {
+        "manga" => ReadWorkKind::Manga,
+        "comics" | "comic" => ReadWorkKind::Comic,
+        "books" | "book" => ReadWorkKind::Book,
+        _ => ReadWorkKind::Novel,
+    }
+}
+
+/// `GET /api/v1/read/series/:id/identify?q=...` — search enabled providers
+/// using the series title (or explicit `q`), never a chapter/volume title.
+async fn identify_series_search(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(series_id): Path<i64>,
+    ApiQuery(query): ApiQuery<IdentifyQuery>,
+) -> AppResult<Json<IdentifySearchResponse>> {
+    auth.require_scope(ApiKeyScope::ReadRead)?;
+    let (series, library) = require_series_access(&state.db, &auth, series_id).await?;
+    let sample_kind: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM read_works WHERE series_id = ?1 ORDER BY sort_title ASC, id ASC LIMIT 1",
+    )
+    .bind(series.id)
+    .fetch_optional(state.db.library())
+    .await?;
+    let kind = series_work_kind(library.kind.as_str(), sample_kind.as_deref());
+    let explicit = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let raw_query = explicit.unwrap_or(series.title.trim());
+    let magic = parse_magic_input(raw_query);
+    let scoring_query = if !magic.query.trim().is_empty() {
+        magic.query.trim().to_owned()
+    } else if magic.provider_id.is_some() || magic.isbn.is_some() {
+        String::new()
+    } else {
+        raw_query.to_owned()
+    };
+    let provider_query = matcher::provider_query(&magic.query);
+    let settings = load_settings(&state.db, &state.config).await?;
+    let limit = query.limit.unwrap_or(10).clamp(1, 25);
+    let configs = provider_configs_for(&settings, kind, magic.provider);
+    let providers_enabled = configs.iter().any(|config| config.enabled);
+    if !providers_enabled {
+        return Ok(Json(IdentifySearchResponse {
+            work_id: series.id,
+            query: raw_query.to_owned(),
+            candidates: Vec::new(),
+            providers_enabled: false,
+            failed_providers: Vec::new(),
+            provider_status: Vec::new(),
+        }));
+    }
+    let request = ProviderSearchRequest {
+        query: provider_query,
+        score_query: scoring_query,
+        kind: Some(kind),
+        limit: limit as usize,
+        provider_id: magic.provider_id,
+        isbn: magic.isbn,
+    };
+    let outcome = search_enabled_providers(
+        &state.config.user_agent,
+        &configs,
+        &request,
+        state.config.allow_private_provider_endpoints,
+    )
+    .await;
+    let mut candidates = outcome.candidates;
+    candidates.truncate(limit as usize);
+    let provider_status = outcome
+        .runs
+        .into_iter()
+        .map(|run| IdentifyProviderStatus {
+            provider: run.provider,
+            candidates: u32::try_from(run.candidates).unwrap_or(u32::MAX),
+            ok: run.ok,
+            error: run.error,
+        })
+        .collect();
+    Ok(Json(IdentifySearchResponse {
+        work_id: series.id,
+        query: raw_query.to_owned(),
+        candidates,
+        providers_enabled: true,
+        failed_providers: outcome.failed,
+        provider_status,
+    }))
+}
+
+/// `POST /api/v1/read/series/:id/identify/apply` — apply external metadata
+/// directly to a Read series (admin) or enqueue on its first work (member).
+async fn identify_series_apply(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(series_id): Path<i64>,
+    ApiJson(body): ApiJson<ApplyIdentifyRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_scope(ApiKeyScope::WriteProgress)?;
+    auth.require_csrf(&headers)?;
+    let (series, _library) = require_series_access(&state.db, &auth, series_id).await?;
+    let mut request = body;
+    request.provider_id = request.provider_id.trim().to_owned();
+    validate_apply(&request)?;
+    if auth.is_admin() && request.apply_immediately {
+        apply_series_candidate(&state, auth.account.id, series.id, &request).await?;
+        return Ok(Json(serde_json::json!({
+            "series_id": series.id,
+            "applied": true,
+            "queued_for_review": false,
+        })));
+    }
+    let first_work: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM read_works WHERE series_id = ?1 ORDER BY sort_title ASC, id ASC LIMIT 1",
+    )
+    .bind(series.id)
+    .fetch_optional(state.db.library())
+    .await?;
+    if let Some(work_id) = first_work {
+        let _ = enqueue_candidate(&state.db, work_id, &request).await?;
+    }
+    Ok(Json(serde_json::json!({
+        "series_id": series.id,
+        "applied": false,
+        "queued_for_review": true,
+    })))
 }
 
 /// `GET /api/v1/admin/metadata/queue` (AdminUser) — pending items first.

@@ -15,6 +15,7 @@
 // works list renders emptyState.
 
 import {
+  button,
   clearChildren,
   el,
   emptyState,
@@ -166,16 +167,16 @@ function buildHero(series, works, resumeWork, ctx, onReload) {
   if (series.overview) main.append(el('p', { class: 'hero-overview read-hero-overview' }, series.overview));
 
   const actions = el('div', { class: 'read-hero-actions' });
+  const openManualIdentify = () => openIdentifyDialog({
+    kind: 'read_series',
+    id: series.id,
+    title,
+    onApplied: () => { if (typeof onReload === 'function') onReload(); },
+  });
+  const isAdmin = Boolean(ctx && ctx.user && ctx.user.role === 'admin');
   if (resumeWork && resumeWork.id !== undefined && resumeWork.id !== null) {
     const resumeTitle = resumeWork.title || title;
     const label = resumeWork.progress ? 'Resume' : 'Start reading';
-    const openManualIdentify = () => openIdentifyDialog({
-      kind: 'read_work',
-      id: resumeWork.id,
-      title: resumeTitle,
-      onApplied: () => { if (typeof onReload === 'function') onReload(); },
-    });
-    const isAdmin = Boolean(ctx && ctx.user && ctx.user.role === 'admin');
     const split = splitLinkButton({
       id: 'read-resume',
       href: read.openRoute(resumeWork.id),
@@ -211,6 +212,15 @@ function buildHero(series, works, resumeWork, ctx, onReload) {
         },
         el('span', {}, 'Details'),
       ),
+    );
+  } else {
+    actions.append(
+      button({
+        label: 'Identify metadata…',
+        icon: 'search',
+        variant: 'tonal',
+        onClick: openManualIdentify,
+      }),
     );
   }
   if (actions.childNodes.length) main.append(actions);

@@ -24,7 +24,7 @@ use vundabar_types::{
 use crate::activity::log_activity;
 use crate::db::{Db, now_ms};
 use crate::error::{AppError, AppResult};
-use crate::read::access::load_work;
+use crate::read::access::{load_series, load_work};
 use crate::read::catalog_queries::{
     build_card, normalize_names, replace_work_authors, replace_work_tags, sha256_hex,
 };
@@ -255,8 +255,13 @@ fn cover_extension(mime: &str) -> &'static str {
 
 /// Fetch a candidate cover through the **strict** client, validate it as a
 /// raster image, decode it off the async runtime and persist artwork/palette
-/// cache rows. Any failure is reported as a safe warning (never an SSRF bypass).
-async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOutcome {
+/// cache rows for `entry_kind` (`"read_work"` or `"read_series"`).
+async fn cache_cover_for(
+    state: &AppState,
+    entry_kind: &str,
+    entry_id: i64,
+    cover_url: &str,
+) -> CoverOutcome {
     let client = SafeHttpClient::strict(state.config.user_agent.clone());
     let fetched = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -304,18 +309,23 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
     let now = now_ms();
     let dir = state.config.cache_dir.join("read-covers");
     if let Err(err) = tokio::fs::create_dir_all(&dir).await {
-        tracing::warn!(work_id, error = %err, "cover cache dir creation failed");
+        tracing::warn!(entry_kind, entry_id, error = %err, "cover cache dir creation failed");
         return CoverOutcome::Skipped {
             warning: "cover cache directory unavailable".to_owned(),
         };
     }
     let short_hash: String = content_hash.chars().take(16).collect();
+    let prefix = if entry_kind == "read_series" {
+        "series"
+    } else {
+        "work"
+    };
     let cache_path = dir.join(format!(
-        "work-{work_id}-{short_hash}.{}",
+        "{prefix}-{entry_id}-{short_hash}.{}",
         cover_extension(mime)
     ));
     if let Err(err) = tokio::fs::write(&cache_path, &bytes).await {
-        tracing::warn!(work_id, error = %err, "cover cache write failed");
+        tracing::warn!(entry_kind, entry_id, error = %err, "cover cache write failed");
         return CoverOutcome::Skipped {
             warning: "cover cache write failed".to_owned(),
         };
@@ -336,7 +346,7 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
     let media_result: Result<(), sqlx::Error> = async {
         sqlx::query(
             "INSERT INTO artwork_cache (space, entry_kind, entry_id, kind, content_hash, mime_type, width, height, palette_seed, source_path, cache_path, updated_at)
-             VALUES ('read', 'read_work', ?1, 'cover', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             VALUES ('read', ?1, ?2, 'cover', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(space, entry_kind, entry_id, kind) DO UPDATE SET
                 content_hash = excluded.content_hash,
                 mime_type = excluded.mime_type,
@@ -347,7 +357,8 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
                 cache_path = excluded.cache_path,
                 updated_at = excluded.updated_at",
         )
-        .bind(work_id)
+        .bind(entry_kind)
+        .bind(entry_id)
         .bind(&content_hash)
         .bind(mime)
         .bind(i64::from(decoded.width))
@@ -363,7 +374,7 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
                 .map_err(|_| sqlx::Error::Protocol("palette serialization".into()))?;
             sqlx::query(
                 "INSERT INTO palette_cache (space, entry_kind, entry_id, seed_argb, source_hex, source_hash, scheme_json, updated_at)
-                 VALUES ('read', 'read_work', ?1, ?2, ?3, ?4, ?5, ?6)
+                 VALUES ('read', ?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(space, entry_kind, entry_id) DO UPDATE SET
                     seed_argb = excluded.seed_argb,
                     source_hex = excluded.source_hex,
@@ -371,7 +382,8 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
                     scheme_json = excluded.scheme_json,
                     updated_at = excluded.updated_at",
             )
-            .bind(work_id)
+            .bind(entry_kind)
+            .bind(entry_id)
             .bind(i64::from(seed))
             .bind(&scheme.source_hex)
             .bind(&content_hash)
@@ -384,13 +396,17 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
     }
     .await;
     if let Err(err) = media_result {
-        tracing::warn!(work_id, error = %err, "cover cache persistence failed");
+        tracing::warn!(entry_kind, entry_id, error = %err, "cover cache persistence failed");
         let _ = tokio::fs::remove_file(&cache_path).await;
         return CoverOutcome::Skipped {
             warning: "cover cache persistence failed".to_owned(),
         };
     }
     CoverOutcome::Cached { seed: decoded.seed }
+}
+
+async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOutcome {
+    cache_cover_for(state, "read_work", work_id, cover_url).await
 }
 
 /// Approve a pending review item: apply title/overview/year/tags/authors to the
@@ -590,6 +606,140 @@ pub async fn apply_review_item(
     })
 }
 
+/// Immediately apply a manually identified metadata candidate to a Read series
+/// (updating `read_series` title/overview/year/palette/cover and propagating
+/// author/tags/overview/year to child works without clobbering volume titles).
+pub async fn apply_series_candidate(
+    state: &AppState,
+    actor_account_id: i64,
+    series_id: i64,
+    req: &ApplyIdentifyRequest,
+) -> AppResult<()> {
+    let db = &state.db;
+    let series = load_series(db, series_id).await?;
+    let now = now_ms();
+    let new_title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| series.title.clone());
+    let overview = req
+        .overview
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| series.overview.clone());
+    let year = req.year.or(series.year);
+    let authors = req
+        .authors
+        .as_ref()
+        .map(|list| normalize_names(list, MAX_AUTHORS, MAX_AUTHOR_CHARS))
+        .filter(|list| !list.is_empty());
+    let author_string = authors.as_ref().map(|list| list.join(", "));
+    let tags = req
+        .tags
+        .as_ref()
+        .map(|list| normalize_names(list, MAX_TAGS, MAX_TAG_CHARS))
+        .filter(|list| !list.is_empty());
+
+    let cover_url = req
+        .cover_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(str::to_owned);
+    let cover_seed = match &cover_url {
+        Some(url) => match cache_cover_for(state, "read_series", series.id, url).await {
+            CoverOutcome::Cached { seed } => seed,
+            CoverOutcome::Skipped { warning } => {
+                let _ = log_activity(
+                    db,
+                    "metadata.cover",
+                    "warning",
+                    &format!("cover skipped for series #{}: {warning}", series.id),
+                    Some(actor_account_id),
+                    Some(series.library_id),
+                )
+                .await;
+                None
+            }
+        },
+        None => None,
+    };
+
+    // Keep `sort_title` anchored to the folder key so subsequent scans never
+    // create a duplicate series row on `(library_id, sort_title)`.
+    let work_ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM read_works WHERE series_id = ?1 ORDER BY id")
+            .bind(series.id)
+            .fetch_all(db.library())
+            .await?;
+
+    let mut tx = db.library().begin().await?;
+    sqlx::query(
+        "UPDATE read_series
+         SET title = ?1,
+             overview = COALESCE(?2, overview),
+             year = COALESCE(?3, year),
+             palette_seed = COALESCE(?4, palette_seed),
+             updated_at = ?5
+         WHERE id = ?6",
+    )
+    .bind(&new_title)
+    .bind(&overview)
+    .bind(year)
+    .bind(cover_seed.map(i64::from))
+    .bind(now)
+    .bind(series.id)
+    .execute(&mut *tx)
+    .await?;
+
+    for work_id in &work_ids {
+        sqlx::query(
+            "UPDATE read_works
+             SET author = COALESCE(?1, author),
+                 overview = COALESCE(overview, ?2),
+                 year = COALESCE(year, ?3),
+                 palette_seed = COALESCE(palette_seed, ?4),
+                 updated_at = ?5
+             WHERE id = ?6",
+        )
+        .bind(&author_string)
+        .bind(&overview)
+        .bind(year)
+        .bind(cover_seed.map(i64::from))
+        .bind(now)
+        .bind(work_id)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(list) = &authors {
+            replace_work_authors(&mut tx, *work_id, list).await?;
+        }
+        if let Some(list) = &tags {
+            replace_work_tags(&mut tx, *work_id, list).await?;
+        }
+    }
+    tx.commit().await?;
+    db.bump_write_epoch();
+    let _ = log_activity(
+        db,
+        "metadata.apply",
+        "info",
+        &format!(
+            "applied metadata from {} for read series #{}",
+            req.provider.as_str(),
+            series.id
+        ),
+        Some(actor_account_id),
+        Some(series.library_id),
+    )
+    .await;
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 mod tests {
@@ -635,6 +785,7 @@ mod tests {
             cover_url: Some("https://covers.openlibrary.org/b/id/1-M.jpg".to_owned()),
             tags: Some(vec!["Classic".to_owned()]),
             authors: Some(vec!["Frank Herbert".to_owned()]),
+            apply_immediately: false,
         };
         let raw = candidate_json(&request).expect("json");
         let stored: StoredCandidate = serde_json::from_str(&raw).expect("parse");

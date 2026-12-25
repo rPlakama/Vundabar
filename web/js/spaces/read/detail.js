@@ -193,6 +193,14 @@ export async function mount(root, ctx) {
 
     const resumeHref = read.openRoute(workId);
     const resumeLabel = hasProgress ? 'Resume' : 'Read';
+    const identifyQuery = (detail.series && detail.series.title) || title;
+    const openManualIdentify = () => openIdentifyDialog({
+      kind: 'read_work',
+      id: workId,
+      title,
+      initialQuery: identifyQuery,
+      onApplied: () => load(),
+    });
     const resumeBtn = splitLinkButton({
       href: resumeHref,
       label: resumeLabel,
@@ -207,13 +215,13 @@ export async function mount(root, ctx) {
           icon: 'search',
           onSelect: () => {
             if (ctx.auth && ctx.auth.role === 'admin' && typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata');
-            else openIdentifyDialog({ kind: 'read_work', id: workId, title, onApplied: () => load() });
+            else openManualIdentify();
           },
         },
         {
           label: 'Manual identify / lock…',
           icon: 'edit',
-          onSelect: () => openIdentifyDialog({ kind: 'read_work', id: workId, title, onApplied: () => load() }),
+          onSelect: openManualIdentify,
         },
       ],
     });

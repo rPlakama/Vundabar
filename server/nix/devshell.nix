@@ -33,6 +33,7 @@ pkgs.mkShell {
       python3
       gzip
       coreutils
+      waydroid
     ]);
 
   inherit buildInputs;

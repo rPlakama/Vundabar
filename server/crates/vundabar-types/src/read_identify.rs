@@ -151,6 +151,10 @@ pub struct ApplyIdentifyRequest {
     /// approval when present.
     #[serde(default)]
     pub authors: Option<Vec<String>>,
+    /// When `true` and the caller is an admin, apply immediately instead of
+    /// leaving the candidate pending in the review queue.
+    #[serde(default)]
+    pub apply_immediately: bool,
 }
 
 /// Body for `POST /api/v1/admin/metadata/match` (trigger an opt-in auto-match

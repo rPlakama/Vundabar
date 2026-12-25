@@ -8,24 +8,26 @@ function endpointFor(kind, id) {
   const seg = encodeURIComponent(String(id));
   if (kind === 'watch_item') return `/api/v1/watch/items/${seg}/identify`;
   if (kind === 'watch_series') return `/api/v1/watch/series/${seg}/identify`;
+  if (kind === 'read_series') return `/api/v1/read/series/${seg}/identify`;
   return `/api/v1/read/works/${seg}/identify`;
 }
 
 /**
  * Open the Manual Identify dialog.
  * @param {object} opts
- * @param {'read_work'|'watch_item'|'watch_series'} opts.kind
+ * @param {'read_work'|'read_series'|'watch_item'|'watch_series'} opts.kind
  * @param {number|string} opts.id
  * @param {string} opts.title
+ * @param {string} [opts.initialQuery]
  * @param {function} [opts.onApplied]
  */
-export function openIdentifyDialog({ kind = 'read_work', id, title = '', onApplied } = {}) {
+export function openIdentifyDialog({ kind = 'read_work', id, title = '', initialQuery = '', onApplied } = {}) {
   const base = endpointFor(kind, id);
   const input = el('input', {
     class: 'field-input',
     id: 'identify-query-input',
     type: 'search',
-    value: String(title || ''),
+    value: String(initialQuery || title || ''),
     placeholder: 'Search title, author, or provider:id…',
     autocomplete: 'off',
   });
@@ -40,12 +42,14 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', onAppli
     busy = true;
     applyBtn.disabled = true;
     try {
-      const payload = kind === 'read_work'
+      const isRead = kind === 'read_work' || kind === 'read_series';
+      const payload = isRead
         ? {
             provider: candidate.provider,
             provider_id: candidate.provider_id,
             title: candidate.title,
             authors: candidate.authors || [],
+            tags: candidate.tags || [],
             year: candidate.year ?? null,
             overview: candidate.overview ?? null,
             cover_url: candidate.cover_url ?? null,
@@ -62,8 +66,14 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', onAppli
             rating: candidate.rating ?? null,
             genres: candidate.genres || [],
           };
-      await api.post(`${base}/apply`, payload);
-      showSnackbar(`Applied metadata from ${candidate.provider}.`, { variant: 'success' });
+      const res = await api.post(`${base}/apply`, payload);
+      const queuedOnly = Boolean(res && res.queued_for_review && !res.applied);
+      showSnackbar(
+        queuedOnly
+          ? `Queued metadata from ${candidate.provider} for admin review.`
+          : `Applied metadata from ${candidate.provider}.`,
+        { variant: queuedOnly ? 'info' : 'success' },
+      );
       if (dlg && typeof dlg.close === 'function') dlg.close();
       if (typeof onApplied === 'function') onApplied();
     } catch (err) {

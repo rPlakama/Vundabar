@@ -559,6 +559,7 @@ async fn auto_match_one(
         } else {
             Some(best.authors.clone())
         },
+        apply_immediately: false,
     };
     let item_id = enqueue_candidate(&state.db, work.id, &request).await?;
     apply_review_item(state, actor, item_id).await?;

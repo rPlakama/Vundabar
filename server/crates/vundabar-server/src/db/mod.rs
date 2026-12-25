@@ -141,8 +141,9 @@ impl Db {
                 source,
             })?;
         }
-        let library = connect(library_path).await?;
-        let media = connect(media_path).await?;
+        let disable_autocheckpoint = fsync_interval_secs > 0;
+        let library = connect(library_path, disable_autocheckpoint).await?;
+        let media = connect(media_path, disable_autocheckpoint).await?;
         run_migrations(&library, "library.db", LIBRARY_MIGRATIONS).await?;
         run_migrations(&media, "media.db", MEDIA_MIGRATIONS).await?;
         ensure_wal(&library, "library.db").await?;
@@ -225,6 +226,28 @@ impl Db {
         }
     }
 
+    /// Combined byte size of `library.db-wal` and `media.db-wal` (0 if absent).
+    #[must_use]
+    pub fn wal_size_bytes(&self) -> u64 {
+        let wal_len = |base: &Path| -> u64 {
+            let mut s = base.as_os_str().to_os_string();
+            s.push("-wal");
+            std::fs::metadata(PathBuf::from(s))
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
+        wal_len(&self.library_path).saturating_add(wal_len(&self.media_path))
+    }
+
+    /// Trigger a `PASSIVE` checkpoint early if the combined WAL exceeds
+    /// `threshold_bytes` (keeps WAL bounded during bulk scans when
+    /// `wal_autocheckpoint = 0`).
+    pub async fn maybe_checkpoint_large_wal(&self, threshold_bytes: u64) {
+        self.fsync
+            .checkpoint_if_wal_exceeds(self, threshold_bytes)
+            .await;
+    }
+
     /// Run `PRAGMA wal_checkpoint(PASSIVE)` on both databases.
     pub async fn checkpoint_passive(&self) -> Result<(), sqlx::Error> {
         sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
@@ -261,8 +284,8 @@ impl Db {
     }
 }
 
-async fn connect(path: &Path) -> Result<SqlitePool, DbError> {
-    let options = SqliteConnectOptions::new()
+async fn connect(path: &Path, disable_autocheckpoint: bool) -> Result<SqlitePool, DbError> {
+    let mut options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
@@ -272,6 +295,9 @@ async fn connect(path: &Path) -> Result<SqlitePool, DbError> {
         .pragma("cache_size", "-4000")
         .pragma("journal_size_limit", "67108864")
         .pragma("temp_store", "FILE");
+    if disable_autocheckpoint {
+        options = options.pragma("wal_autocheckpoint", "0");
+    }
     SqlitePoolOptions::new()
         .max_connections(8)
         .idle_timeout(Duration::from_secs(60))

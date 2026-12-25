@@ -22,7 +22,11 @@
 //! consulted for implementation; the parser is original Vundabar code.
 
 pub mod ffprobe;
+pub mod mkv;
+pub mod mp4;
 pub mod naming;
+pub mod pipeline;
+pub mod uring_io;
 
 pub use ffprobe::{
     ProbeChapter, ProbeError, ProbeOutput, ProbeStream, StreamKind, container_for_path, probe_json,
@@ -32,4 +36,12 @@ pub use naming::{
     CleanText, EpisodeMarker, ParsedEntry, ParsedKind, clean_title_text, is_nfo_extension,
     is_subtitle_extension, is_video_extension, normalize_for_compare, parse_episode_marker,
     parse_season_dir, parse_watch_path, sort_title,
+};
+pub use pipeline::{
+    PROBE_ENGINE_ENV, ProbeEngine, ProbePoolConfig, probe_batch_stream, probe_path_fast,
+    probe_path_with_engine,
+};
+pub use uring_io::{
+    DEFAULT_HEADER_BYTES, DEFAULT_URING_DEPTH, HeaderRead, StatxMeta, UringBatchReader,
+    is_uring_available, statx_batch, uring_depth,
 };

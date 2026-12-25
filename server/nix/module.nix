@@ -55,7 +55,7 @@ let
       space = l.space;
       kind = l.kind;
       root_path = l.rootPath;
-      options = l.options;
+      options = (lib.optionalAttrs l.autoMatchMetadata { auto_match_metadata = true; }) // l.options;
     }) cfg.libraries;
     imperative_libraries = cfg.imperativeLibraries;
     ao3 = ao3Config;
@@ -308,6 +308,11 @@ in
               ];
             };
             rootPath = lib.mkOption { type = lib.types.str; };
+            autoMatchMetadata = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = "Enable automatic metadata matching (`options.auto_match_metadata`) for this library.";
+            };
             options = lib.mkOption {
               type = lib.types.attrsOf lib.types.anything;
               default = { };

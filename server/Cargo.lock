@@ -1377,6 +1377,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-uring"
+version = "0.7.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42a8b27af47f173c8ccb750868620435d2afc8190ca314356f9dc29470274123"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3156,6 +3167,9 @@ dependencies = [
 name = "vundabar-probe"
 version = "0.0.1"
 dependencies = [
+ "io-uring",
+ "libc",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
@@ -3191,6 +3205,7 @@ dependencies = [
  "openssl",
  "parking_lot",
  "quick-xml",
+ "rayon",
  "reqwest",
  "serde",
  "serde_json",

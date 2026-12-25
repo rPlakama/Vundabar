@@ -3,37 +3,42 @@
 //! record external subtitle sidecars. All writes target `library.db`; the
 //! media root is read-only.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 
 use sqlx::Row;
 use vundabar_probe::{ParsedKind, ProbeOutput, StreamKind, parse_watch_path};
 
 use crate::db::now_ms;
 use crate::error::AppResult;
-use crate::state::AppState;
 use crate::watch::scanner_fs::{DiscoveredFile, ExistingFile};
-use crate::watch::scanner_resolve::{SeriesMeta, read_optional_nfo, resolve_episode, resolve_film};
-use crate::watch::scanner_sidecars::collect_external_subtitles;
+use crate::watch::scanner_resolve::{
+    Resolved, SeriesMeta, read_optional_nfo, resolve_episode, resolve_film,
+};
+use crate::watch::scanner_sidecars::{ExternalSub, collect_external_subtitles};
 use crate::watch::scanner_taxonomy::replace_item_taxonomy;
 
-pub struct PersistOutcome {
-    pub item_id: i64,
-    pub series_id: Option<i64>,
-    /// `true` when a new item/media file row was created, `false` when an
-    /// existing row was re-probed and updated.
-    pub created: bool,
+/// Scan-scoped cache of already-upserted series/season IDs to eliminate
+/// redundant per-episode upserts within one scan.
+#[derive(Default)]
+pub struct PersistCache {
+    series_ids: HashMap<String, i64>,
+    season_ids: HashMap<(i64, i32), i64>,
 }
 
-pub async fn persist_probed_file(
-    state: &Arc<AppState>,
+/// Filesystem sidecars (NFO + external subtitles) preloaded outside the SQLite
+/// write transaction so no disk I/O happens while holding the DB writer lock.
+pub struct PreparedPersist {
+    resolved: Resolved,
+    label: Option<String>,
+    subtitles: Vec<ExternalSub>,
+}
+
+pub async fn prepare_persist(
     root: &Path,
-    library_id: i64,
-    existing: Option<&ExistingFile>,
     file: &DiscoveredFile,
     probe: &ProbeOutput,
-    scan_ts: i64,
-) -> AppResult<PersistOutcome> {
+) -> PreparedPersist {
     let parsed = parse_watch_path(Path::new(&file.rel_key));
     let rel_dir = file.rel_path.parent().unwrap_or_else(|| Path::new(""));
     let media_dir = root.join(rel_dir);
@@ -62,18 +67,61 @@ pub async fn persist_probed_file(
             resolve_episode(&parsed, probe, episode_nfo.as_ref(), series_nfo.as_ref())
         }
     };
+    let subtitles = collect_external_subtitles(root, &media_dir, stem).await;
+    PreparedPersist {
+        resolved,
+        label: parsed.label,
+        subtitles,
+    }
+}
 
+pub struct PersistOutcome {
+    pub item_id: i64,
+    pub series_id: Option<i64>,
+    /// `true` when a new item/media file row was created, `false` when an
+    /// existing row was re-probed and updated.
+    pub created: bool,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "transactional watch item upsert takes scan context and preloaded sidecars"
+)]
+pub async fn persist_probed_file_tx(
+    conn: &mut sqlx::SqliteConnection,
+    cache: &mut PersistCache,
+    library_id: i64,
+    existing: Option<&ExistingFile>,
+    file: &DiscoveredFile,
+    probe: &ProbeOutput,
+    prepared: PreparedPersist,
+    scan_ts: i64,
+) -> AppResult<PersistOutcome> {
+    let resolved = prepared.resolved;
     let now = now_ms();
-    let pool = state.db.library();
 
     // --- series + season ---------------------------------------------------
     let series_id = match &resolved.series {
-        Some(meta) => Some(upsert_series(state, library_id, meta, scan_ts).await?),
+        Some(meta) => {
+            if let Some(&cached) = cache.series_ids.get(&meta.sort_title) {
+                Some(cached)
+            } else {
+                let id = upsert_series(conn, library_id, meta, scan_ts).await?;
+                cache.series_ids.insert(meta.sort_title.clone(), id);
+                Some(id)
+            }
+        }
         None => None,
     };
     let season_id = match (series_id, resolved.season_number) {
         (Some(series_id), Some(season_number)) => {
-            Some(upsert_season(state, series_id, season_number).await?)
+            if let Some(&cached) = cache.season_ids.get(&(series_id, season_number)) {
+                Some(cached)
+            } else {
+                let id = upsert_season(conn, series_id, season_number).await?;
+                cache.season_ids.insert((series_id, season_number), id);
+                Some(id)
+            }
         }
         _ => None,
     };
@@ -100,7 +148,7 @@ pub async fn persist_probed_file(
             .bind(resolved.rating.map(f64::from))
             .bind(now)
             .bind(existing.item_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
             (existing.item_id, false)
         }
@@ -126,13 +174,13 @@ pub async fn persist_probed_file(
             .bind(probe.duration_ms)
             .bind(resolved.rating.map(f64::from))
             .bind(scan_ts)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
             (row.try_get::<i64, _>("id")?, true)
         }
     };
     replace_item_taxonomy(
-        state,
+        conn,
         item_id,
         &resolved.genres,
         &resolved.tags,
@@ -146,7 +194,7 @@ pub async fn persist_probed_file(
     let audio = probe.audio_stream();
     let container = probe.container(&file.abs_path);
     let fs_size = file.size;
-    let label = parsed.label.clone();
+    let label = prepared.label;
     let media_file_id = match existing {
         Some(existing) => {
             sqlx::query(
@@ -168,7 +216,7 @@ pub async fn persist_probed_file(
             .bind(audio.map(|a| a.codec.as_str()))
             .bind(now)
             .bind(existing.media_file_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
             existing.media_file_id
         }
@@ -194,7 +242,7 @@ pub async fn persist_probed_file(
             .bind(video.map(|v| v.codec.as_str()))
             .bind(audio.map(|a| a.codec.as_str()))
             .bind(now)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
             row.try_get::<i64, _>("id")?
         }
@@ -210,12 +258,12 @@ pub async fn persist_probed_file(
         let sql = format!("DELETE FROM {table} WHERE media_file_id = ?1");
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(media_file_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
     }
-    write_streams(state, root, probe, media_file_id, &media_dir, stem).await?;
-    write_chapters_and_segments(state, probe, media_file_id).await?;
-    write_attachments(state, probe, media_file_id).await?;
+    write_streams(conn, probe, media_file_id, &prepared.subtitles).await?;
+    write_chapters_and_segments(conn, probe, media_file_id).await?;
+    write_attachments(conn, probe, media_file_id).await?;
 
     Ok(PersistOutcome {
         item_id,
@@ -225,7 +273,7 @@ pub async fn persist_probed_file(
 }
 
 async fn upsert_series(
-    state: &Arc<AppState>,
+    conn: &mut sqlx::SqliteConnection,
     library_id: i64,
     meta: &SeriesMeta,
     scan_ts: i64,
@@ -249,13 +297,13 @@ async fn upsert_series(
     .bind(&meta.overview)
     .bind(meta.rating.map(f64::from))
     .bind(scan_ts)
-    .fetch_one(state.db.library())
+    .fetch_one(&mut *conn)
     .await?;
     Ok(row.try_get("id")?)
 }
 
 async fn upsert_season(
-    state: &Arc<AppState>,
+    conn: &mut sqlx::SqliteConnection,
     series_id: i64,
     season_number: i32,
 ) -> AppResult<i64> {
@@ -273,20 +321,17 @@ async fn upsert_season(
     .bind(series_id)
     .bind(season_number)
     .bind(&title)
-    .fetch_one(state.db.library())
+    .fetch_one(&mut *conn)
     .await?;
     Ok(row.try_get("id")?)
 }
 
 async fn write_streams(
-    state: &Arc<AppState>,
-    root: &Path,
+    conn: &mut sqlx::SqliteConnection,
     probe: &ProbeOutput,
     media_file_id: i64,
-    media_dir: &Path,
-    video_stem: &str,
+    subtitles: &[ExternalSub],
 ) -> AppResult<()> {
-    let pool = state.db.library();
     for stream in &probe.streams {
         if !stream.kind.is_persistable() {
             continue;
@@ -313,14 +358,12 @@ async fn write_streams(
         .bind(i64::from(stream.is_default))
         .bind(i64::from(stream.is_forced))
         .bind(&stream.hdr_format)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
     }
-    // External subtitle sidecars: sibling files named after the video stem or
-    // the bare episode prefix (`Show.S01E01.en.srt`, `Test Film (2020).srt`).
-    let mut next_index = probe.streams.iter().map(|s| s.index).max().unwrap_or(-1) + 1;
-    let subtitles = collect_external_subtitles(root, media_dir, video_stem).await;
-    for sub in subtitles {
+    let base_index = probe.streams.iter().map(|s| s.index).max().unwrap_or(-1) + 1;
+    for (offset, sub) in subtitles.iter().enumerate() {
+        let next_index = base_index + i32::try_from(offset).unwrap_or(0);
         sqlx::query(
             "INSERT INTO watch_streams
                 (media_file_id, stream_index, kind, codec, profile, language, title,
@@ -333,9 +376,8 @@ async fn write_streams(
         .bind(sub.codec)
         .bind(&sub.language)
         .bind(&sub.path)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
-        next_index += 1;
     }
     Ok(())
 }
@@ -374,11 +416,10 @@ pub fn classify_chapter_title(title: &str) -> Option<&'static str> {
 }
 
 async fn write_chapters_and_segments(
-    state: &Arc<AppState>,
+    conn: &mut sqlx::SqliteConnection,
     probe: &ProbeOutput,
     media_file_id: i64,
 ) -> AppResult<()> {
-    let pool = state.db.library();
     let chapters = &probe.chapters;
     for (index, chapter) in chapters.iter().enumerate() {
         let end_ms = chapter.end_ms.or_else(|| {
@@ -394,7 +435,7 @@ async fn write_chapters_and_segments(
         .bind(chapter.start_ms)
         .bind(end_ms)
         .bind(&chapter.title)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
 
         let Some(title) = chapter.title.as_deref() else {
@@ -415,18 +456,17 @@ async fn write_chapters_and_segments(
         .bind(kind)
         .bind(chapter.start_ms)
         .bind(end_ms)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())
 }
 
 async fn write_attachments(
-    state: &Arc<AppState>,
+    conn: &mut sqlx::SqliteConnection,
     probe: &ProbeOutput,
     media_file_id: i64,
 ) -> AppResult<()> {
-    let pool = state.db.library();
     let attachments: Vec<_> = probe
         .streams
         .iter()
@@ -452,7 +492,7 @@ async fn write_attachments(
         .bind(stream.index)
         .bind(&file_name)
         .bind(&mime_type)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())

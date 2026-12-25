@@ -80,6 +80,15 @@ impl FsyncBatcher {
         count
     }
 
+    /// Trigger an immediate `PASSIVE` checkpoint when the combined WAL size
+    /// exceeds `threshold_bytes` (used between bulk scanner transaction batches).
+    pub async fn checkpoint_if_wal_exceeds(&self, db: &Db, threshold_bytes: u64) -> u64 {
+        if threshold_bytes == 0 || db.wal_size_bytes() < threshold_bytes {
+            return 0;
+        }
+        self.tick(db).await
+    }
+
     /// Spawn the periodic checkpoint task. Returns a handle that stops the
     /// task on drop (via `Notify`) and awaits its completion.
     pub fn spawn(self: &Arc<Self>, db: Arc<Db>) -> FsyncTaskHandle {

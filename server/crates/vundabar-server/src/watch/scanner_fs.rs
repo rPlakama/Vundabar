@@ -4,12 +4,11 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use sqlx::Row;
-use vundabar_probe::is_video_extension;
+use vundabar_probe::{is_video_extension, statx_batch};
 use walkdir::WalkDir;
 
 use crate::db::Db;
@@ -68,75 +67,115 @@ fn skip_entry_name(name: &OsStr) -> bool {
 pub fn discover_root(root: &Path) -> AppResult<(PathBuf, Vec<DiscoveredFile>, u64)> {
     let canonical_root = std::fs::canonicalize(root)
         .map_err(|_| AppError::bad_request("library root is not accessible"))?;
-    std::fs::read_dir(&canonical_root)
+    let top_entries = std::fs::read_dir(&canonical_root)
         .map_err(|_| AppError::bad_request("library root is not readable"))?;
 
-    let mut files: Vec<DiscoveredFile> = Vec::new();
+    // Partition top-level entries so subdirectories can be walked in parallel.
+    let mut top_dirs: Vec<PathBuf> = Vec::new();
+    let mut top_files: Vec<PathBuf> = Vec::new();
     let mut errors = 0u64;
-    let walker = WalkDir::new(&canonical_root)
-        .follow_links(false)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || !skip_entry_name(entry.file_name()));
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => {
-                errors = errors.saturating_add(1);
-                continue;
-            }
+    for entry in top_entries {
+        let Ok(entry) = entry else {
+            errors = errors.saturating_add(1);
+            continue;
         };
-        // Only regular files: directories are traversed, symlinks are ignored
-        // (`follow_links(false)` reports a symlink as its own file type).
-        if !entry.file_type().is_file() {
+        if skip_entry_name(&entry.file_name()) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            errors = errors.saturating_add(1);
+            continue;
+        };
+        if ft.is_symlink() {
             continue;
         }
         let path = entry.path();
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        if !is_video_extension(ext) {
-            continue;
+        if ft.is_dir() {
+            top_dirs.push(path);
+        } else if ft.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_video_extension)
+        {
+            top_files.push(path);
         }
-        let Ok(meta) = entry.metadata() else {
+    }
+
+    let walked: Vec<(Vec<PathBuf>, u64)> = top_dirs
+        .par_iter()
+        .map(|dir| {
+            let mut local_paths = Vec::new();
+            let mut local_errs = 0u64;
+            let walker = WalkDir::new(dir)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|entry| entry.depth() == 0 || !skip_entry_name(entry.file_name()));
+            for entry in walker {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        local_errs = local_errs.saturating_add(1);
+                        continue;
+                    }
+                };
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(is_video_extension)
+                {
+                    local_paths.push(path.to_path_buf());
+                }
+            }
+            (local_paths, local_errs)
+        })
+        .collect();
+
+    let mut candidate_paths = top_files;
+    for (paths, err_count) in walked {
+        errors = errors.saturating_add(err_count);
+        candidate_paths.extend(paths);
+    }
+    if candidate_paths.len() > MAX_DISCOVERED_FILES {
+        tracing::warn!(
+            limit = MAX_DISCOVERED_FILES,
+            "watch discovery hit the file cap; remaining files ignored"
+        );
+        candidate_paths.truncate(MAX_DISCOVERED_FILES);
+    }
+
+    // Batch non-following `statx` via io_uring (with lstat fallback).
+    let path_refs: Vec<&Path> = candidate_paths.iter().map(PathBuf::as_path).collect();
+    let stats = statx_batch(&path_refs);
+
+    let mut files: Vec<DiscoveredFile> = Vec::with_capacity(candidate_paths.len());
+    for (abs_path, stat_res) in candidate_paths.into_iter().zip(stats) {
+        let Ok(meta) = stat_res else {
             errors = errors.saturating_add(1);
             continue;
         };
-        let Ok(canonical) = std::fs::canonicalize(path) else {
-            errors = errors.saturating_add(1);
-            continue;
-        };
-        if !canonical.starts_with(&canonical_root) {
+        if !meta.is_regular || !abs_path.starts_with(&canonical_root) {
             continue;
         }
-        let Ok(rel) = canonical.strip_prefix(&canonical_root) else {
+        let Ok(rel) = abs_path.strip_prefix(&canonical_root) else {
             continue;
         };
         let rel_path = rel.to_path_buf();
         let rel_key = rel.to_string_lossy().into_owned();
-        let abs_key = canonical.to_string_lossy().into_owned();
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
+        let abs_key = abs_path.to_string_lossy().into_owned();
         files.push(DiscoveredFile {
-            abs_path: canonical,
+            abs_path,
             abs_key,
             rel_path,
             rel_key,
-            size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
-            mtime_ns,
-            inode: meta.ino() as i64,
+            size: meta.size,
+            mtime_ns: meta.mtime_ns,
+            inode: meta.inode,
         });
-        if files.len() >= MAX_DISCOVERED_FILES {
-            tracing::warn!(
-                limit = MAX_DISCOVERED_FILES,
-                "watch discovery hit the file cap; remaining files ignored"
-            );
-            break;
-        }
     }
     files.sort_by(|a, b| a.rel_key.cmp(&b.rel_key));
     Ok((canonical_root, files, errors))

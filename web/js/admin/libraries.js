@@ -276,7 +276,7 @@ export async function mount(container, ctx = {}) {
     el('td', { class: 'admin-cell-num admin-tabular' }, lib.entry_count === null || lib.entry_count === undefined ? '—' : String(lib.entry_count)),
     el('td', { class: 'admin-cell-source' },
       declarative
-        ? badge('Declarative — config managed, read-only', 'neutral', 'Defined in server configuration; edit the server config to change it.')
+        ? badge('Read-only config', 'neutral', 'Defined in server configuration; edit the server config to change it.')
         : el('span', { class: 'muted' }, 'Admin managed')),
     el('td', { class: 'admin-cell-actions' }, el('div', { class: 'admin-row-actions' },
       splitButton({

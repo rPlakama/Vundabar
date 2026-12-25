@@ -654,10 +654,13 @@ body input.admin-color[type="color"] {
   align-items: center;
   gap: 0.45rem;
   margin-top: 0.35rem;
+  white-space: nowrap;
   font: var(--md-sys-typescale-label-medium);
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
 }
+.admin-libraries-table .admin-cell-name { min-width: 11.5rem; }
+.admin-libraries-table .admin-cell-source .badge { white-space: nowrap; }
 
 .admin-quick-link:focus-visible,
 .admin-check--bare:focus-visible,

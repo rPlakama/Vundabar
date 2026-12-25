@@ -87,16 +87,15 @@ fn normalize_names(names: &[String]) -> Vec<String> {
     out
 }
 
-/// Replace one item's genre/tag/studio/person links.
+/// Replace one item's genre/tag/studio/person links inside an active connection/transaction.
 pub async fn replace_item_taxonomy(
-    state: &AppState,
+    conn: &mut sqlx::SqliteConnection,
     item_id: i64,
     genres: &[String],
     tags: &[String],
     studios: &[String],
     people: &[ResolvedPerson],
 ) -> AppResult<()> {
-    let pool = state.db.library();
     for table in [
         "watch_item_genres",
         "watch_item_tags",
@@ -106,7 +105,7 @@ pub async fn replace_item_taxonomy(
         let sql = format!("DELETE FROM {table} WHERE item_id = ?1");
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(item_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
     }
     for name in normalize_names(genres) {
@@ -116,12 +115,12 @@ pub async fn replace_item_taxonomy(
              RETURNING id",
         )
         .bind(&name)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         sqlx::query("INSERT OR IGNORE INTO watch_item_genres (item_id, genre_id) VALUES (?1, ?2)")
             .bind(item_id)
             .bind(genre_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
     }
     for name in normalize_names(tags) {
@@ -131,12 +130,12 @@ pub async fn replace_item_taxonomy(
              RETURNING id",
         )
         .bind(&name)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         sqlx::query("INSERT OR IGNORE INTO watch_item_tags (item_id, tag_id) VALUES (?1, ?2)")
             .bind(item_id)
             .bind(tag_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
     }
     for name in normalize_names(studios) {
@@ -146,14 +145,14 @@ pub async fn replace_item_taxonomy(
              RETURNING id",
         )
         .bind(&name)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         sqlx::query(
             "INSERT OR IGNORE INTO watch_item_studios (item_id, studio_id) VALUES (?1, ?2)",
         )
         .bind(item_id)
         .bind(studio_id)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
     }
     for person in people {
@@ -167,7 +166,7 @@ pub async fn replace_item_taxonomy(
              RETURNING id",
         )
         .bind(name)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         sqlx::query(
             "INSERT OR IGNORE INTO watch_item_people (item_id, person_id, role, character, ordering)
@@ -178,7 +177,7 @@ pub async fn replace_item_taxonomy(
         .bind(person.role)
         .bind(&person.character)
         .bind(person.ordering)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())

@@ -22,11 +22,12 @@
 //! * Cancellation is polled between probe batches and files; a cancelled scan
 //!   returns `Ok(())` and never prunes.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use vundabar_probe::{ProbeOutput, probe_path};
+use vundabar_probe::{ProbeEngine, ProbeOutput, ProbePoolConfig, probe_batch_stream};
 use vundabar_types::MediaSpace;
 use vundabar_types::admin::ScanProgressDto;
 use vundabar_types::events::ScanPhase;
@@ -39,7 +40,12 @@ use crate::watch::scanner_artwork;
 use crate::watch::scanner_fs::{
     DiscoveredFile, ExistingFile, discover_root, load_existing, load_item_series,
 };
-use crate::watch::scanner_persist::persist_probed_file;
+use crate::watch::scanner_persist::{PersistCache, persist_probed_file_tx, prepare_persist};
+
+/// Maximum probed files committed per single SQLite transaction batch.
+const DB_TX_BATCH_SIZE: usize = 64;
+/// Combined WAL watermark (32 MiB) that triggers an early PASSIVE checkpoint.
+const WAL_CHECKPOINT_WATERMARK: u64 = 32 * 1024 * 1024;
 
 /// Default probe concurrency cap: network filesystems (sshfs/SMB/NFS) are
 /// latency-bound, so a wide pool keeps many `ffprobe` processes in flight.
@@ -165,12 +171,12 @@ pub async fn run_scan(state: &Arc<AppState>, library: &LibraryRow, scan_id: &str
     snapshot.items_skipped = skipped_count;
     publish(state, &snapshot);
 
-    // --- Probing + Persisting (streaming, overlapped) -----------------------
-    // A continuous bounded pool keeps up to `probe_concurrency()` ffprobes in
-    // flight with no chunk barrier; each completed result is persisted as soon
-    // as it and every earlier file are ready. Item ids therefore stay in
-    // discovery order while DB writes overlap with network-bound probes, and
-    // `ScanProgress` advances on every completion.
+    // --- Probing + Persisting (io_uring + multithreaded + batched tx) -------
+    // A dedicated blocking thread runs `vundabar_probe::probe_batch_stream`
+    // (io_uring header batching + rayon native MKV/MP4 + ffprobe fallback) and
+    // streams results over a bounded channel. The async writer drains ready
+    // in-order results in batched SQLite transactions (up to DB_TX_BATCH_SIZE
+    // files per commit) with sidecars preloaded outside the write lock.
     snapshot.phase = ScanPhase::Probing;
     let concurrency = probe_concurrency();
     let scan_ts = now_ms();
@@ -179,118 +185,149 @@ pub async fn run_scan(state: &Arc<AppState>, library: &LibraryRow, scan_id: &str
         .iter()
         .map(|(path, row)| (path.clone(), row.item_id))
         .collect();
-    let mut pending: VecDeque<usize> = plans
+    let targets: Vec<(usize, PathBuf)> = plans
         .iter()
         .enumerate()
-        .filter_map(|(index, plan)| (*plan == FilePlan::Probe).then_some(index))
+        .filter(|(_, plan)| **plan == FilePlan::Probe)
+        .map(|(index, _)| (index, files[index].abs_path.clone()))
         .collect();
-    let mut in_flight = 0usize;
-    let mut probes_done = 0u64;
-    let mut next_persist = 0usize;
-    let mut results: HashMap<usize, Result<ProbeOutput, String>> = HashMap::new();
-    let mut set: tokio::task::JoinSet<(usize, Result<ProbeOutput, String>)> =
-        tokio::task::JoinSet::new();
-    while !pending.is_empty() || !set.is_empty() {
-        while in_flight < concurrency {
-            let Some(index) = pending.pop_front() else {
-                break;
-            };
-            let path = files[index].abs_path.clone();
-            set.spawn(async move {
-                let outcome = match tokio::task::spawn_blocking(move || probe_path(&path)).await {
-                    Ok(Ok(probe)) => Ok(probe),
-                    Ok(Err(err)) => Err(err.to_string()),
-                    Err(_) => Err("probe worker failed".to_owned()),
-                };
-                (index, outcome)
-            });
-            in_flight += 1;
-        }
-        let Some(joined) = set.join_next().await else {
-            break;
+
+    if !targets.is_empty() {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel_flag);
+        let (tx, mut rx) =
+            tokio::sync::mpsc::channel::<(usize, Result<ProbeOutput, String>)>(concurrency * 2);
+        let pool_cfg = ProbePoolConfig {
+            engine: ProbeEngine::from_env(),
+            concurrency,
+            ..ProbePoolConfig::default()
         };
-        in_flight = in_flight.saturating_sub(1);
-        if state.jobs.is_scan_cancelled(scan_id) {
-            return Ok(());
-        }
-        match joined {
-            Ok((index, outcome)) => {
+        let probe_handle = tokio::task::spawn_blocking(move || {
+            probe_batch_stream(&targets, pool_cfg, &cancel_worker, |index, outcome| {
+                let mapped = outcome.map_err(|err| err.to_string());
+                if tx.blocking_send((index, mapped)).is_err() {
+                    cancel_worker.store(true, Ordering::Relaxed);
+                }
+            });
+        });
+
+        let mut probes_done = 0u64;
+        let mut next_persist = 0usize;
+        let mut results: HashMap<usize, Result<ProbeOutput, String>> = HashMap::new();
+        let mut persist_cache = PersistCache::default();
+
+        while let Some((index, outcome)) = rx.recv().await {
+            if state.jobs.is_scan_cancelled(scan_id) {
+                cancel_flag.store(true, Ordering::Relaxed);
+                drop(rx);
+                let _ = probe_handle.await;
+                return Ok(());
+            }
+            probes_done = probes_done.saturating_add(1);
+            if let Err(message) = &outcome {
+                snapshot.errors = snapshot.errors.saturating_add(1);
+                tracing::warn!(
+                    library = %library.name,
+                    rel_path = %files[index].rel_key,
+                    error = %message,
+                    "watch probe failed"
+                );
+            }
+            results.insert(index, outcome);
+            // Drain any additional buffered completions before starting a DB tx.
+            while let Ok((idx, out)) = rx.try_recv() {
                 probes_done = probes_done.saturating_add(1);
-                if let Err(message) = &outcome {
+                if let Err(message) = &out {
                     snapshot.errors = snapshot.errors.saturating_add(1);
                     tracing::warn!(
                         library = %library.name,
-                        rel_path = %files[index].rel_key,
+                        rel_path = %files[idx].rel_key,
                         error = %message,
                         "watch probe failed"
                     );
                 }
-                results.insert(index, outcome);
+                results.insert(idx, out);
             }
-            Err(_) => {
-                probes_done = probes_done.saturating_add(1);
-                snapshot.errors = snapshot.errors.saturating_add(1);
-                tracing::warn!(library = %library.name, "watch probe worker failed");
-            }
-        }
-        snapshot.files_done = skipped_count.saturating_add(probes_done);
+            snapshot.files_done = skipped_count.saturating_add(probes_done);
 
-        // Persist every ready result in discovery order.
-        while next_persist < total_files {
-            if plans[next_persist] == FilePlan::Skipped {
-                next_persist += 1;
-                continue;
-            }
-            let Some(outcome) = results.remove(&next_persist) else {
-                break;
-            };
-            let index = next_persist;
-            next_persist += 1;
-            let Ok(probe) = outcome else {
-                continue;
-            };
-            let file = &files[index];
-            let existing_row = existing.get(abs_path_text(file));
-            match persist_probed_file(
-                state,
-                &root,
-                library.id,
-                existing_row,
-                file,
-                &probe,
-                scan_ts,
-            )
-            .await
-            {
-                Ok(result) => {
-                    if result.created {
-                        snapshot.items_created = snapshot.items_created.saturating_add(1);
-                    } else {
-                        snapshot.items_updated = snapshot.items_updated.saturating_add(1);
+            // Collect and commit all contiguous in-order ready files in batches of DB_TX_BATCH_SIZE.
+            loop {
+                let mut batch: Vec<(usize, ProbeOutput)> = Vec::new();
+                while next_persist < total_files && batch.len() < DB_TX_BATCH_SIZE {
+                    if plans[next_persist] == FilePlan::Skipped {
+                        next_persist += 1;
+                        continue;
                     }
-                    file_items.insert(file.abs_key.clone(), result.item_id);
-                    item_series.insert(result.item_id, result.series_id);
+                    let Some(outcome) = results.remove(&next_persist) else {
+                        break;
+                    };
+                    let idx = next_persist;
+                    next_persist += 1;
+                    if let Ok(probe) = outcome {
+                        batch.push((idx, probe));
+                    }
                 }
-                Err(err) => {
-                    snapshot.errors = snapshot.errors.saturating_add(1);
-                    tracing::warn!(
-                        library = %library.name,
-                        rel_path = %file.rel_key,
-                        error = %err,
-                        "watch persist failed"
-                    );
+                if batch.is_empty() {
+                    break;
                 }
+                // Preload NFO/subtitle sidecars before acquiring the SQLite write lock.
+                let mut prepared_batch = Vec::with_capacity(batch.len());
+                for (idx, probe) in batch {
+                    let prepared = prepare_persist(&root, &files[idx], &probe).await;
+                    prepared_batch.push((idx, probe, prepared));
+                }
+
+                let mut sql_tx = state.db.library().begin().await?;
+                for (idx, probe, prepared) in prepared_batch {
+                    let file = &files[idx];
+                    let existing_row = existing.get(abs_path_text(file));
+                    match persist_probed_file_tx(
+                        &mut sql_tx,
+                        &mut persist_cache,
+                        library.id,
+                        existing_row,
+                        file,
+                        &probe,
+                        prepared,
+                        scan_ts,
+                    )
+                    .await
+                    {
+                        Ok(result) => {
+                            if result.created {
+                                snapshot.items_created = snapshot.items_created.saturating_add(1);
+                            } else {
+                                snapshot.items_updated = snapshot.items_updated.saturating_add(1);
+                            }
+                            file_items.insert(file.abs_key.clone(), result.item_id);
+                            item_series.insert(result.item_id, result.series_id);
+                        }
+                        Err(err) => {
+                            snapshot.errors = snapshot.errors.saturating_add(1);
+                            tracing::warn!(
+                                library = %library.name,
+                                rel_path = %file.rel_key,
+                                error = %err,
+                                "watch persist failed"
+                            );
+                        }
+                    }
+                }
+                sql_tx.commit().await?;
+                state.db.bump_write_epoch();
+                state
+                    .db
+                    .maybe_checkpoint_large_wal(WAL_CHECKPOINT_WATERMARK)
+                    .await;
             }
-            if state.jobs.is_scan_cancelled(scan_id) {
-                return Ok(());
-            }
+            snapshot.phase = if snapshot.items_created + snapshot.items_updated > 0 {
+                ScanPhase::Persisting
+            } else {
+                ScanPhase::Probing
+            };
+            publish(state, &snapshot);
         }
-        snapshot.phase = if snapshot.items_created + snapshot.items_updated > 0 {
-            ScanPhase::Persisting
-        } else {
-            ScanPhase::Probing
-        };
-        publish(state, &snapshot);
+        let _ = probe_handle.await;
     }
     snapshot.phase = ScanPhase::Persisting;
     snapshot.files_done = total_files as u64;

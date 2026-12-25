@@ -205,6 +205,13 @@ pub struct WatchSeriesDetail {
     pub collections: Vec<CollectionRef>,
 }
 
+/// One library's horizontal row on Watch home / libraries views.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchLibraryShelf {
+    pub library: LibraryDto,
+    pub items: Vec<WatchItemCard>,
+}
+
 /// Watch home shelves (`GET /api/v1/watch/home`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WatchHomeDto {
@@ -212,6 +219,8 @@ pub struct WatchHomeDto {
     pub continue_watching: Vec<WatchItemCard>,
     pub next_up: Vec<WatchItemCard>,
     pub recently_added: Vec<WatchItemCard>,
+    #[serde(default)]
+    pub library_shelves: Vec<WatchLibraryShelf>,
 }
 
 /// Watch library listing (`GET /api/v1/watch/libraries/:id/items`).

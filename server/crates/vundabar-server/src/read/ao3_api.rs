@@ -23,14 +23,16 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
 use vundabar_ao3::{
-    Ao3Client, Ao3ClientConfig, Ao3Error, Ao3Query, SecretString, SessionKey, decrypt_text,
-    encrypt_text,
+    Ao3Client, Ao3ClientConfig, Ao3Error, Ao3Query, HandoffError, HandoffMode, SecretString,
+    SessionKey, SessionState, StoredCookie, StoredSession, decrypt_text, decrypt_text_aad,
+    encrypt_text_aad, login_with_password, parse_handoff_payload, refresh_csrf_token,
+    session_from_cookies, verify_session,
 };
 use vundabar_types::{
-    Ao3Cookie, Ao3HandoffRequest, Ao3ImportRequest, Ao3ImportResponse, Ao3SearchQuery,
-    Ao3SearchResponse, Ao3SessionStatus, Ao3WorkDetail, ApiKeyScope, ErrorCode, ServerSettingsDto,
+    Ao3HandoffRequest, Ao3ImportRequest, Ao3ImportResponse, Ao3LoginRequest, Ao3PingResponse,
+    Ao3SearchQuery, Ao3SearchResponse, Ao3SessionStatus, Ao3TokenResponse, Ao3WorkDetail,
+    ApiKeyScope, ErrorCode, ServerSettingsDto,
 };
 
 use crate::auth::extractors::AuthUser;
@@ -38,15 +40,14 @@ use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
 use crate::read::ao3_store::{
-    cached_chapter_titles, cached_search, cached_work_card, delete_session_row, load_session_row,
-    local_work_id_for_external, local_work_ids_for_external, persist_import, upsert_session_row,
+    SessionRow, UpsertSessionParams, cached_chapter_titles, cached_search, cached_work_card,
+    delete_session_row, load_session_row, local_work_id_for_external, local_work_ids_for_external,
+    persist_import, upsert_session_row,
 };
 use crate::settings::load_settings;
 use crate::state::AppState;
 
-const MAX_HANDOFF_COOKIES: usize = 32;
-const MAX_COOKIE_NAME_CHARS: usize = 128;
-const MAX_COOKIE_VALUE_CHARS: usize = 4096;
+const KEY_VERSION_AAD: i64 = 2;
 
 /// Routes for the AO3 module.
 pub fn router() -> Router<Arc<AppState>> {
@@ -56,24 +57,29 @@ pub fn router() -> Router<Arc<AppState>> {
             get(get_session).delete(clear_session),
         )
         .route("/api/v1/read/ao3/session/handoff", post(handoff_session))
+        .route("/api/v1/read/ao3/session/cookies", post(import_cookie_file))
+        .route("/api/v1/read/ao3/session/login", post(login_session))
+        .route("/api/v1/read/ao3/session/ping", post(ping_session))
+        .route("/api/v1/read/ao3/session/token", post(refresh_token))
         .route("/api/v1/read/ao3/search", get(search))
         .route("/api/v1/read/ao3/works/{ao3_id}", get(get_work))
         .route("/api/v1/read/ao3/works/{ao3_id}/import", post(import_work))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredCookies {
-    cookies: Vec<StoredCookie>,
+fn session_aad(account_id: i64) -> String {
+    format!("vundabar/ao3-session/{account_id}")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredCookie {
-    name: String,
-    value: String,
+fn now_secs() -> i64 {
+    now_ms() / 1000
 }
 
 fn disabled_error() -> AppError {
     AppError::new(ErrorCode::ServiceUnavailable, "AO3 integration is disabled")
+}
+
+fn map_handoff_error(err: HandoffError) -> AppError {
+    AppError::validation(err.to_string())
 }
 
 fn validate_ao3_id(ao3_id: &str) -> AppResult<()> {
@@ -84,62 +90,10 @@ fn validate_ao3_id(ao3_id: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Validate + normalize posted cookies: skip empty names/values, reject control
-/// characters and header separators (prevents cookie-header injection).
-fn sanitize_cookies(cookies: &[Ao3Cookie]) -> AppResult<Vec<StoredCookie>> {
-    let mut out: Vec<StoredCookie> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for cookie in cookies {
-        let name = cookie.name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        let value = cookie.value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        if name.chars().count() > MAX_COOKIE_NAME_CHARS
-            || value.chars().count() > MAX_COOKIE_VALUE_CHARS
-            || !name
-                .chars()
-                .all(|ch| ch.is_ascii_graphic() && ch != ';' && ch != '=')
-            || !value.chars().all(|ch| !ch.is_control() && ch != ';')
-        {
-            return Err(AppError::validation("invalid AO3 cookie in handoff"));
-        }
-        if seen.iter().any(|existing| existing == name) {
-            continue;
-        }
-        seen.push(name.to_owned());
-        out.push(StoredCookie {
-            name: name.to_owned(),
-            value: value.to_owned(),
-        });
-        if out.len() > MAX_HANDOFF_COOKIES {
-            return Err(AppError::validation(format!(
-                "at most {MAX_HANDOFF_COOKIES} AO3 cookies may be handed off"
-            )));
-        }
-    }
-    if out.is_empty() {
-        return Err(AppError::validation(
-            "at least one non-empty AO3 cookie is required",
-        ));
-    }
-    Ok(out)
-}
-
-fn cookie_header_from(cookies: &[StoredCookie]) -> String {
-    cookies
-        .iter()
-        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
 fn session_status(
     settings: &ServerSettingsDto,
-    row: Option<&crate::read::ao3_store::SessionRow>,
+    row: Option<&SessionRow>,
+    has_user_agent: bool,
 ) -> Ao3SessionStatus {
     let configured = settings.ao3.enabled && !settings.ao3.base_url.trim().is_empty();
     match row {
@@ -148,12 +102,24 @@ fn session_status(
             authenticated: row.authenticated,
             username: row.username.clone(),
             updated_at: Some(row.updated_at),
+            has_session: true,
+            state: row.state.clone(),
+            pseuds: row.pseuds.clone(),
+            verified_at: row.verified_at,
+            source: Some(row.source.clone()),
+            has_user_agent,
         },
         None => Ao3SessionStatus {
             configured,
             authenticated: false,
             username: None,
             updated_at: None,
+            has_session: false,
+            state: SessionState::LoggedOut.as_str().to_owned(),
+            pseuds: Vec::new(),
+            verified_at: None,
+            source: None,
+            has_user_agent: false,
         },
     }
 }
@@ -174,40 +140,69 @@ pub(crate) async fn load_key(state: &AppState) -> AppResult<SessionKey> {
     }
 }
 
-async fn store_session(state: &AppState, account_id: i64, header: &SecretString) -> AppResult<()> {
+async fn store_stored_session(
+    state: &AppState,
+    account_id: i64,
+    session: &StoredSession,
+    username: Option<&str>,
+    session_state: SessionState,
+    pseuds: &[String],
+    verified_at: Option<i64>,
+) -> AppResult<()> {
+    let payload = serde_json::to_string(session)
+        .map_err(|_| AppError::internal("failed to encode AO3 session"))?;
+    let secret = SecretString::new(payload);
     let key = load_key(state).await?;
-    let encrypted = encrypt_text(&key, header.expose()).map_err(|err| {
+    let aad = session_aad(account_id);
+    let encrypted = encrypt_text_aad(&key, secret.expose(), aad.as_bytes()).map_err(|err| {
         tracing::error!(error = %err, "AO3 session encryption failed");
         AppError::internal("secret storage unavailable")
     })?;
+    let authenticated = matches!(session_state, SessionState::Active | SessionState::Imported);
+    let source = session.source.as_deref().unwrap_or("cookies");
     upsert_session_row(
         &state.db,
-        account_id,
-        &encrypted.ciphertext,
-        &encrypted.nonce,
-        None,
-        true,
-        now_ms(),
+        &UpsertSessionParams {
+            account_id,
+            ciphertext: &encrypted.ciphertext,
+            nonce: &encrypted.nonce,
+            key_version: KEY_VERSION_AAD,
+            username,
+            authenticated,
+            state: session_state.as_str(),
+            pseuds,
+            verified_at,
+            source,
+            updated_at: now_ms(),
+        },
     )
     .await
 }
 
-/// Decrypt the stored session and rebuild the `Cookie` header value. Returns
-/// `None` when there is no session or it cannot be decrypted (treated as
-/// signed out); failures are logged without any secret material.
-async fn load_cookie_header(state: &AppState, account_id: i64) -> AppResult<Option<SecretString>> {
+/// Decrypt the stored `StoredSession` (supporting both legacy `key_version = 1`
+/// without AAD and `key_version = 2` with account-bound AAD).
+async fn load_stored_session(
+    state: &AppState,
+    account_id: i64,
+) -> AppResult<Option<(SessionRow, StoredSession)>> {
     let Some(row) = load_session_row(&state.db, account_id).await? else {
         return Ok(None);
     };
     let key = load_key(state).await?;
-    let plain = match decrypt_text(&key, &row.ciphertext, &row.nonce) {
+    let plain = if row.key_version >= KEY_VERSION_AAD {
+        let aad = session_aad(account_id);
+        decrypt_text_aad(&key, &row.ciphertext, &row.nonce, aad.as_bytes())
+    } else {
+        decrypt_text(&key, &row.ciphertext, &row.nonce)
+    };
+    let plain = match plain {
         Ok(plain) => plain,
         Err(err) => {
             tracing::warn!(account_id, error = %err, "stored AO3 session could not be decrypted; treating as signed out");
             return Ok(None);
         }
     };
-    let stored: StoredCookies = match serde_json::from_str(plain.expose()) {
+    let stored: StoredSession = match serde_json::from_str(plain.expose()) {
         Ok(stored) => stored,
         Err(_) => {
             tracing::warn!(
@@ -217,7 +212,14 @@ async fn load_cookie_header(state: &AppState, account_id: i64) -> AppResult<Opti
             return Ok(None);
         }
     };
-    let header = cookie_header_from(&stored.cookies);
+    Ok(Some((row, stored)))
+}
+
+async fn load_cookie_header(state: &AppState, account_id: i64) -> AppResult<Option<SecretString>> {
+    let Some((_, stored)) = load_stored_session(state, account_id).await? else {
+        return Ok(None);
+    };
+    let header = stored.cookie_header(now_secs());
     if header.is_empty() {
         return Ok(None);
     }
@@ -233,7 +235,7 @@ fn build_client(state: &AppState, settings: &ServerSettingsDto) -> Ao3Client {
     )
     .with_allow_private(state.config.allow_private_provider_endpoints)
     .with_flaresolverr(settings.ao3.flaresolverr_url.clone());
-    Ao3Client::new(config)
+    Ao3Client::new(config).with_governor(Arc::clone(&state.ao3_governor))
 }
 
 /// Map client failures to safe typed errors: bad ids → 400, everything upstream
@@ -263,16 +265,24 @@ async fn get_session(
 ) -> AppResult<Json<Ao3SessionStatus>> {
     auth.require_scope(ApiKeyScope::ReadRead)?;
     let settings = load_settings(&state.db, &state.config).await?;
-    let row = load_session_row(&state.db, auth.account.id).await?;
-    Ok(Json(session_status(&settings, row.as_ref())))
+    let loaded = load_stored_session(&state, auth.account.id).await?;
+    match loaded {
+        Some((row, stored)) => Ok(Json(session_status(
+            &settings,
+            Some(&row),
+            stored.user_agent.is_some(),
+        ))),
+        None => Ok(Json(session_status(&settings, None, false))),
+    }
 }
 
-/// `POST /api/v1/read/ao3/session/handoff` — encrypt + store browser cookies.
-async fn handoff_session(
-    State(state): State<Arc<AppState>>,
+/// Shared handler for `/session/handoff` and `/session/cookies`.
+async fn handle_handoff(
+    state: Arc<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
-    ApiJson(body): ApiJson<Ao3HandoffRequest>,
+    body: Ao3HandoffRequest,
+    default_mode: HandoffMode,
 ) -> AppResult<Json<Ao3SessionStatus>> {
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     auth.require_csrf(&headers)?;
@@ -280,13 +290,234 @@ async fn handoff_session(
     if !settings.ao3.enabled {
         return Err(disabled_error());
     }
-    let cookies = sanitize_cookies(&body.cookies)?;
-    let payload = serde_json::to_string(&StoredCookies { cookies })
-        .map_err(|_| AppError::internal("failed to encode AO3 session"))?;
-    let secret = SecretString::new(payload);
-    store_session(&state, auth.account.id, &secret).await?;
+    let mode = match body.mode.as_deref().map(str::trim) {
+        Some("cookie_file") => HandoffMode::CookieFile,
+        Some("handoff") => HandoffMode::Handoff,
+        _ => default_mode,
+    };
+
+    let mut stored = if let Some(raw) = body
+        .payload
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parse_handoff_payload(raw, mode).map_err(map_handoff_error)?
+    } else if !body.cookies.is_empty() {
+        let converted: Vec<StoredCookie> = body
+            .cookies
+            .into_iter()
+            .map(|c| StoredCookie {
+                name: c.name,
+                value: c.value,
+                domain: c.domain,
+                expires: None,
+            })
+            .collect();
+        session_from_cookies(converted, body.user_agent.clone(), None, "cookies", mode)
+            .map_err(map_handoff_error)?
+    } else {
+        return Err(AppError::validation(
+            "at least one non-empty AO3 cookie or handoff payload is required",
+        ));
+    };
+
+    if stored.user_agent.is_none()
+        && let Some(ua) = body
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+    {
+        stored.user_agent = vundabar_ao3::sanitize_user_agent(ua).map_err(map_handoff_error)?;
+    }
+
+    let username_hint = body
+        .username_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(ToOwned::to_owned);
+    let complete = stored.is_complete(now_secs());
+    let initial_state = if complete {
+        SessionState::Imported
+    } else {
+        SessionState::SessionIncomplete
+    };
+
+    store_stored_session(
+        &state,
+        auth.account.id,
+        &stored,
+        username_hint.as_deref(),
+        initial_state,
+        &[],
+        None,
+    )
+    .await?;
     let row = load_session_row(&state.db, auth.account.id).await?;
-    Ok(Json(session_status(&settings, row.as_ref())))
+    Ok(Json(session_status(
+        &settings,
+        row.as_ref(),
+        stored.user_agent.is_some(),
+    )))
+}
+
+/// `POST /api/v1/read/ao3/session/handoff` — encrypt + store browser session.
+async fn handoff_session(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<Ao3HandoffRequest>,
+) -> AppResult<Json<Ao3SessionStatus>> {
+    handle_handoff(state, auth, headers, body, HandoffMode::Handoff).await
+}
+
+/// `POST /api/v1/read/ao3/session/cookies` — cookie-file import (strips volatile edge cookies).
+async fn import_cookie_file(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<Ao3HandoffRequest>,
+) -> AppResult<Json<Ao3SessionStatus>> {
+    handle_handoff(state, auth, headers, body, HandoffMode::CookieFile).await
+}
+
+/// `POST /api/v1/read/ao3/session/login` — username + password sign-in via
+/// `/token_dispenser.json` + `POST /users/login`. Never returns `401` on AO3
+/// auth rejection (uses `403 Forbidden` so the Web Shell does not log out).
+async fn login_session(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<Ao3LoginRequest>,
+) -> AppResult<Json<Ao3SessionStatus>> {
+    auth.require_scope(ApiKeyScope::WriteProgress)?;
+    auth.require_csrf(&headers)?;
+    let settings = load_settings(&state.db, &state.config).await?;
+    if !settings.ao3.enabled {
+        return Err(disabled_error());
+    }
+    let login = body.login.trim();
+    if login.is_empty() || body.password.is_empty() {
+        return Err(AppError::validation("AO3 login and password are required"));
+    }
+    let client = build_client(&state, &settings);
+    let outcome = login_with_password(&client, login, &body.password, None)
+        .await
+        .map_err(map_ao3_error)?;
+    if outcome.state != SessionState::Active {
+        return Err(AppError::new(
+            ErrorCode::Forbidden,
+            "AO3 rejected the login credentials or returned an incomplete session",
+        ));
+    }
+    store_stored_session(
+        &state,
+        auth.account.id,
+        &outcome.session,
+        outcome.username.as_deref(),
+        SessionState::Active,
+        &outcome.pseuds,
+        Some(now_ms()),
+    )
+    .await?;
+    let row = load_session_row(&state.db, auth.account.id).await?;
+    Ok(Json(session_status(
+        &settings,
+        row.as_ref(),
+        outcome.session.user_agent.is_some(),
+    )))
+}
+
+/// `POST /api/v1/read/ao3/session/ping` — verify stored session live without
+/// erasing cookies on transient errors.
+async fn ping_session(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> AppResult<Json<Ao3PingResponse>> {
+    auth.require_scope(ApiKeyScope::WriteProgress)?;
+    auth.require_csrf(&headers)?;
+    let settings = load_settings(&state.db, &state.config).await?;
+    if !settings.ao3.enabled {
+        return Err(disabled_error());
+    }
+    let Some((row, stored)) = load_stored_session(&state, auth.account.id).await? else {
+        return Err(AppError::new(
+            ErrorCode::Forbidden,
+            "No AO3 session is stored for this account",
+        ));
+    };
+    let client = build_client(&state, &settings);
+    let outcome = verify_session(&client, &stored, row.username.as_deref())
+        .await
+        .map_err(map_ao3_error)?;
+    let verified_at = (outcome.state == SessionState::Active).then_some(now_ms());
+    store_stored_session(
+        &state,
+        auth.account.id,
+        &outcome.updated_session,
+        outcome.username.as_deref(),
+        outcome.state,
+        &outcome.pseuds,
+        verified_at.or(row.verified_at),
+    )
+    .await?;
+    let fresh = load_session_row(&state.db, auth.account.id).await?;
+    Ok(Json(Ao3PingResponse {
+        status: session_status(
+            &settings,
+            fresh.as_ref(),
+            outcome.updated_session.user_agent.is_some(),
+        ),
+        latency_ms: outcome.latency_ms,
+        message: outcome.message,
+    }))
+}
+
+/// `POST /api/v1/read/ao3/session/token` — refresh CSRF token via `/token_dispenser.json`.
+async fn refresh_token(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> AppResult<Json<Ao3TokenResponse>> {
+    auth.require_scope(ApiKeyScope::WriteProgress)?;
+    auth.require_csrf(&headers)?;
+    let settings = load_settings(&state.db, &state.config).await?;
+    if !settings.ao3.enabled {
+        return Err(disabled_error());
+    }
+    let Some((row, stored)) = load_stored_session(&state, auth.account.id).await? else {
+        return Err(AppError::new(
+            ErrorCode::Forbidden,
+            "No AO3 session is stored for this account",
+        ));
+    };
+    let client = build_client(&state, &settings);
+    let outcome = refresh_csrf_token(&client, &stored)
+        .await
+        .map_err(map_ao3_error)?;
+    let state_enum = SessionState::parse(&row.state);
+    store_stored_session(
+        &state,
+        auth.account.id,
+        &outcome.updated_session,
+        row.username.as_deref(),
+        state_enum,
+        &row.pseuds,
+        row.verified_at,
+    )
+    .await?;
+    let fresh = load_session_row(&state.db, auth.account.id).await?;
+    Ok(Json(Ao3TokenResponse {
+        status: session_status(
+            &settings,
+            fresh.as_ref(),
+            outcome.updated_session.user_agent.is_some(),
+        ),
+        refreshed: outcome.refreshed,
+    }))
 }
 
 /// `DELETE /api/v1/read/ao3/session` — forget stored cookies (key material is
@@ -300,7 +531,7 @@ async fn clear_session(
     auth.require_csrf(&headers)?;
     delete_session_row(&state.db, auth.account.id).await?;
     let settings = load_settings(&state.db, &state.config).await?;
-    Ok(Json(session_status(&settings, None)))
+    Ok(Json(session_status(&settings, None, false)))
 }
 
 /// `GET /api/v1/read/ao3/search?...` — remote search with cached fallback.

@@ -207,6 +207,14 @@ export function getLibraryWorks(libraryId, query = {}) {
   return api.get(`${READ}/libraries/${seg(libraryId)}/works${toQuery(query)}`);
 }
 
+/**
+ * `GET /read/libraries/:id/series` → ReadSeriesPage `{library, series}`.
+ * `query`: `{q, tag}`.
+ */
+export function getLibrarySeries(libraryId, query = {}) {
+  return api.get(`${READ}/libraries/${seg(libraryId)}/series${toQuery(query)}`);
+}
+
 /** `GET /read/libraries/:id/facets` → ReadFacetsDto `{tags, years, authors, kinds}`. */
 export function getFacets(libraryId) {
   return api.get(`${READ}/libraries/${seg(libraryId)}/facets`);
@@ -352,17 +360,44 @@ export function applyIdentify(workId, payload) {
 
 // --- AO3 ----------------------------------------------------------------------
 
-/** `GET /read/ao3/session` → Ao3SessionStatus `{configured, authenticated, username, updated_at}`. */
+/** `GET /read/ao3/session` → Ao3SessionStatus. */
 export function getAo3Session() {
   return api.get(`${READ}/ao3/session`);
 }
 
-/** `POST /read/ao3/session/handoff` `{cookies: Ao3Cookie[]}` → Ao3SessionStatus. */
-export function handoffAo3Session(cookies) {
-  return api.post(`${READ}/ao3/session/handoff`, { cookies: Array.isArray(cookies) ? cookies : [] });
+/**
+ * `POST /read/ao3/session/handoff` → Ao3SessionStatus.
+ * Accepts either an `Ao3Cookie[]` array (legacy) or a handoff object
+ * `{payload?, mode?, username_hint?, user_agent?, cookies?}`.
+ */
+export function handoffAo3Session(input) {
+  const body = Array.isArray(input) ? { cookies: input } : input || {};
+  return api.post(`${READ}/ao3/session/handoff`, body);
 }
 
-/** `DELETE /read/ao3/session` → Ao3SessionStatus / `{ok:true}`. */
+/** `POST /read/ao3/session/cookies` `{payload, username_hint?}` → Ao3SessionStatus. */
+export function importAo3CookieFile(payload, usernameHint) {
+  const body = { payload: String(payload ?? ''), mode: 'cookie_file' };
+  if (usernameHint) body.username_hint = String(usernameHint).trim();
+  return api.post(`${READ}/ao3/session/cookies`, body);
+}
+
+/** `POST /read/ao3/session/login` `{login, password}` → Ao3SessionStatus. */
+export function loginAo3Session(login, password) {
+  return api.post(`${READ}/ao3/session/login`, { login: String(login ?? ''), password: String(password ?? '') });
+}
+
+/** `POST /read/ao3/session/ping` → Ao3PingResponse `{status, latency_ms, message}`. */
+export function pingAo3Session() {
+  return api.post(`${READ}/ao3/session/ping`, {});
+}
+
+/** `POST /read/ao3/session/token` → Ao3TokenResponse `{status, refreshed}`. */
+export function refreshAo3Token() {
+  return api.post(`${READ}/ao3/session/token`, {});
+}
+
+/** `DELETE /read/ao3/session` → Ao3SessionStatus. */
 export function deleteAo3Session() {
   return api.del(`${READ}/ao3/session`);
 }

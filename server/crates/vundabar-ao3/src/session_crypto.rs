@@ -245,6 +245,16 @@ pub enum SecretError {
 
 /// Encrypt UTF-8 plaintext with AES-256-GCM using a fresh random nonce.
 pub fn encrypt_text(key: &SessionKey, plaintext: &str) -> Result<EncryptedSecret, SecretError> {
+    encrypt_text_aad(key, plaintext, b"")
+}
+
+/// Encrypt UTF-8 plaintext with AES-256-GCM and optional Associated Authenticated
+/// Data (AAD), binding the ciphertext to a specific purpose and account id.
+pub fn encrypt_text_aad(
+    key: &SessionKey,
+    plaintext: &str,
+    aad: &[u8],
+) -> Result<EncryptedSecret, SecretError> {
     let mut nonce = [0u8; NONCE_LEN];
     if getrandom::fill(&mut nonce).is_err() {
         return Err(SecretError::Random);
@@ -252,6 +262,9 @@ pub fn encrypt_text(key: &SessionKey, plaintext: &str) -> Result<EncryptedSecret
     let mut crypter = Crypter::new(Cipher::aes_256_gcm(), Mode::Encrypt, &key.0, Some(&nonce))
         .map_err(|_| SecretError::Encrypt)?;
     crypter.pad(false);
+    if !aad.is_empty() && crypter.aad_update(aad).is_err() {
+        return Err(SecretError::Encrypt);
+    }
     let mut out = vec![0u8; plaintext.len() + TAG_LEN + 16];
     let mut count = crypter
         .update(plaintext.as_bytes(), &mut out)
@@ -286,6 +299,16 @@ pub fn decrypt_text(
     ciphertext: &[u8],
     nonce: &[u8],
 ) -> Result<SecretString, SecretError> {
+    decrypt_text_aad(key, ciphertext, nonce, b"")
+}
+
+/// Decrypt ciphertext produced by [`encrypt_text_aad`] with matching AAD.
+pub fn decrypt_text_aad(
+    key: &SessionKey,
+    ciphertext: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+) -> Result<SecretString, SecretError> {
     if nonce.len() != NONCE_LEN || ciphertext.len() < TAG_LEN {
         return Err(SecretError::Decrypt);
     }
@@ -293,6 +316,9 @@ pub fn decrypt_text(
     let mut crypter = Crypter::new(Cipher::aes_256_gcm(), Mode::Decrypt, &key.0, Some(nonce))
         .map_err(|_| SecretError::Decrypt)?;
     crypter.pad(false);
+    if !aad.is_empty() && crypter.aad_update(aad).is_err() {
+        return Err(SecretError::Decrypt);
+    }
     if crypter.set_tag(tag).is_err() {
         return Err(SecretError::Decrypt);
     }

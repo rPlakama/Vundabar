@@ -347,6 +347,54 @@ impl SafeHttpClient {
         self.request_owned(method, url, &owned, body).await
     }
 
+    /// Issue a single-hop request without following redirects (returning `3xx`
+    /// status, `location`, and `set-cookie` headers directly to the caller).
+    /// Still enforces full SSRF validation, DNS pinning, timeouts, and byte cap.
+    pub async fn request_once(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<FetchedResponse, HttpError> {
+        let target = self.validate_target(url).await?;
+        let client = self.build_client(&target)?;
+        let http_method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+            .map_err(|e| HttpError::Request(e.to_string()))?;
+        let mut request = client.request(http_method, target.url.clone());
+        for (k, v) in headers {
+            request = request.header(*k, *v);
+        }
+        if let Some((ct, bytes)) = body {
+            request = request.header("content-type", ct).body(bytes);
+        }
+        let mut response = request
+            .send()
+            .await
+            .map_err(|e| HttpError::Request(e.to_string()))?;
+        let status = response.status();
+        let resp_headers = header_pairs(response.headers());
+        let mut out_body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| HttpError::Request(e.to_string()))?
+        {
+            if out_body.len().saturating_add(chunk.len()) > self.policy.max_bytes {
+                return Err(HttpError::TooLarge {
+                    limit: self.policy.max_bytes,
+                });
+            }
+            out_body.extend_from_slice(&chunk);
+        }
+        Ok(FetchedResponse {
+            status: status.as_u16(),
+            final_url: target.url.to_string(),
+            headers: resp_headers,
+            body: out_body,
+        })
+    }
+
     async fn request_owned(
         &self,
         method: &str,

@@ -577,21 +577,14 @@ export async function mount(root, ctx) {
     }
     const token = ++loadToken;
     try {
-      const params = { sort: 'title', order: 'asc', limit: 100 };
+      const params = {};
       if (state.includeTags.size) params.tag = [...state.includeTags][0];
       if (state.q) params.q = state.q;
-      const page = await read.getLibraryWorks(libraryId, params);
+      const page = await read.getLibrarySeries(libraryId, params);
       if (disposed || token !== loadToken) return;
-      setLibraryMeta(page.library, page.page);
-      const works = (Array.isArray(page.works) ? page.works : []).filter(itemMatches);
-      const groups = new Map();
-      for (const work of works) {
-        if (work.series_id === null || work.series_id === undefined) continue;
-        const key = String(work.series_id);
-        if (!groups.has(key)) groups.set(key, { id: work.series_id, title: work.series_title || 'Series', works: [] });
-        groups.get(key).works.push(work);
-      }
-      renderSeriesResults([...groups.values()]);
+      const list = Array.isArray(page?.series) ? page.series : [];
+      setLibraryMeta(page?.library, { total: list.length });
+      renderSeriesResults(list);
     } catch (err) {
       if (disposed || token !== loadToken) return;
       if (silent && resultsHost.childElementCount) {

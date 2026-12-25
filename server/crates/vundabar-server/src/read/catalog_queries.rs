@@ -366,6 +366,7 @@ pub async fn series_summary(db: &Db, series: &ReadSeriesRow) -> AppResult<ReadSe
         cover_url: cover.then(|| format!("/api/v1/read/artwork/series/{}/cover", series.id)),
         palette_seed: series.palette_seed,
         work_count,
+        progress_pct: 0.0,
         added_at: series.added_at,
         updated_at: series.updated_at,
     })

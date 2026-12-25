@@ -1,6 +1,7 @@
 //! Read catalog routes: ACL-filtered libraries, keyset-paginated work listings,
 //! facets, work/series detail payloads and library-sequence neighbors.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -8,8 +9,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use sqlx::Row;
 use vundabar_types::{
-    LibraryDto, MediaSpace, PageInfo, ReadFacetsDto, ReadSeriesDetail, ReadWorkDetail,
-    ReadWorkKind, ReadWorksPage, ReadWorksQuery,
+    LibraryDto, MediaSpace, PageInfo, ReadFacetsDto, ReadSeriesDetail, ReadSeriesPage,
+    ReadSeriesQuery, ReadSeriesSummary, ReadWorkDetail, ReadWorkKind, ReadWorksPage,
+    ReadWorksQuery,
 };
 
 use crate::auth::acl::{accessible_libraries, library_dtos};
@@ -22,9 +24,9 @@ use crate::read::access::{
     require_work_access,
 };
 use crate::read::catalog_queries::{
-    build_card, build_cards, clamp_limit, decode_cursor, encode_cursor, list_series_works,
-    load_annotations, load_bookmarks, load_chapters, metadata_source, placeholders,
-    resolve_neighbors, series_palette, series_summary, work_from_row, work_palette,
+    build_card, build_cards, clamp_limit, cover_work_ids, decode_cursor, encode_cursor,
+    list_series_works, load_annotations, load_bookmarks, load_chapters, metadata_source,
+    placeholders, resolve_neighbors, series_palette, series_summary, work_from_row, work_palette,
 };
 use crate::state::AppState;
 
@@ -33,6 +35,10 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/read/libraries", get(list_libraries))
         .route("/api/v1/read/libraries/{id}/works", get(list_library_works))
+        .route(
+            "/api/v1/read/libraries/{id}/series",
+            get(list_library_series),
+        )
         .route(
             "/api/v1/read/libraries/{id}/facets",
             get(get_library_facets),
@@ -432,7 +438,15 @@ async fn get_series(
     let account_id = auth.account.id;
     let works = list_series_works(db, series.id).await?;
     let cards = build_cards(db, account_id, &works).await?;
-    let summary = series_summary(db, &series).await?;
+    let mut summary = series_summary(db, &series).await?;
+    if summary.cover_url.is_none()
+        && let Some(first_with_cover) = cards.iter().find(|card| card.cover_url.is_some())
+    {
+        summary.cover_url = first_with_cover.cover_url.clone();
+        if summary.palette_seed.is_none() {
+            summary.palette_seed = first_with_cover.palette_seed;
+        }
+    }
     let work_ids: Vec<i64> = works.iter().map(|work| work.id).collect();
     let palette = series_palette(db, series.id, &work_ids).await?;
     let collections =
@@ -483,4 +497,182 @@ async fn get_neighbors(
     let (work, _library) = require_work_access(&state.db, &auth, work_id).await?;
     let neighbors = resolve_neighbors(&state.db, auth.account.id, &work).await?;
     Ok(Json(neighbors))
+}
+
+/// `GET /api/v1/read/libraries/{id}/series` — every series in a Read library
+/// with work count, reading progress, and resolved cover URL (preferring the
+/// series' own metadata/folder cover, falling back to its first volume's cover).
+async fn list_library_series(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(library_id): Path<i64>,
+    ApiQuery(query): ApiQuery<ReadSeriesQuery>,
+) -> AppResult<Json<ReadSeriesPage>> {
+    let library_row = require_read_library_access(&state.db, &auth, library_id).await?;
+    let db = &state.db;
+    let account_id = auth.account.id;
+    let library = library_dtos(db, vec![library_row])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::not_found("library not found"))?;
+
+    let mut sql = String::from(
+        "SELECT s.id, s.library_id, s.title, s.sort_title, s.year, s.overview,
+                s.palette_seed, s.added_at, s.updated_at,
+                COUNT(w.id) AS work_count,
+                COALESCE(AVG(COALESCE(p.pct, 0.0)), 0.0) AS avg_pct
+         FROM read_series s
+         JOIN read_works w ON w.series_id = s.id AND w.library_id = ?1
+         LEFT JOIN read_progress p ON p.work_id = w.id AND p.account_id = ?2
+         WHERE s.library_id = ?1",
+    );
+    let mut binds: Vec<String> = Vec::new();
+    let mut next_param = 3usize;
+    if let Some(q) = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let pat = like_pattern(q);
+        sql.push_str(&format!(
+            " AND (s.title LIKE ?{next_param} ESCAPE '\\' OR w.title LIKE ?{next_param} ESCAPE '\\' OR COALESCE(w.author, '') LIKE ?{next_param} ESCAPE '\\')"
+        ));
+        binds.push(pat);
+        next_param += 1;
+    }
+    if let Some(tag) = query
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM read_tags t WHERE t.work_id = w.id AND LOWER(t.tag) = LOWER(?{next_param}))"
+        ));
+        binds.push(tag.to_owned());
+    }
+    sql.push_str(" GROUP BY s.id ORDER BY s.sort_title ASC, s.id ASC");
+
+    let mut stmt = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(library_id)
+        .bind(account_id);
+    for value in &binds {
+        stmt = stmt.bind(value);
+    }
+    let rows = stmt.fetch_all(db.library()).await?;
+    if rows.is_empty() {
+        return Ok(Json(ReadSeriesPage {
+            library,
+            series: Vec::new(),
+        }));
+    }
+
+    let mut series_ids: Vec<i64> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        series_ids.push(row.try_get("id")?);
+    }
+
+    // 1. Check direct `read_series` covers in media.db (metadata / folder cover).
+    let series_cover_set = series_cover_ids(db, &series_ids).await?;
+
+    // 2. For series missing a direct cover, batch-load their works in natural
+    // volume order and pick the first volume that has a cached `read_work` cover.
+    let missing_ids: Vec<i64> = series_ids
+        .iter()
+        .copied()
+        .filter(|id| !series_cover_set.contains(id))
+        .collect();
+    let fallback_covers = first_volume_covers(db, &missing_ids).await?;
+
+    let mut series = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: i64 = row.try_get("id")?;
+        let palette_seed: Option<i64> = row.try_get("palette_seed")?;
+        let mut palette_seed_u32 = palette_seed.and_then(|v| u32::try_from(v).ok());
+        let cover_url = if series_cover_set.contains(&id) {
+            Some(format!("/api/v1/read/artwork/series/{id}/cover"))
+        } else if let Some((work_id, work_palette_seed)) = fallback_covers.get(&id) {
+            if palette_seed_u32.is_none() {
+                palette_seed_u32 = *work_palette_seed;
+            }
+            Some(format!("/api/v1/read/artwork/{work_id}/cover"))
+        } else {
+            None
+        };
+        series.push(ReadSeriesSummary {
+            id,
+            library_id: row.try_get("library_id")?,
+            title: row.try_get("title")?,
+            sort_title: row.try_get("sort_title")?,
+            year: row.try_get("year")?,
+            overview: row.try_get("overview")?,
+            cover_url,
+            palette_seed: palette_seed_u32,
+            work_count: row.try_get("work_count")?,
+            progress_pct: row.try_get::<f64, _>("avg_pct")?.clamp(0.0, 100.0),
+            added_at: row.try_get("added_at")?,
+            updated_at: row.try_get("updated_at")?,
+        });
+    }
+
+    Ok(Json(ReadSeriesPage { library, series }))
+}
+
+async fn series_cover_ids(db: &Db, ids: &[i64]) -> AppResult<HashSet<i64>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let in_sql = placeholders(1, ids.len());
+    let sql = format!(
+        "SELECT entry_id FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_series' AND kind = 'cover' AND entry_id IN ({in_sql})"
+    );
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for id in ids {
+        query = query.bind(*id);
+    }
+    let rows = query.fetch_all(db.media()).await?;
+    Ok(rows.into_iter().collect())
+}
+
+async fn first_volume_covers(
+    db: &Db,
+    series_ids: &[i64],
+) -> AppResult<HashMap<i64, (i64, Option<u32>)>> {
+    if series_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let in_sql = placeholders(1, series_ids.len());
+    let sql = format!(
+        "SELECT id, series_id, palette_seed FROM read_works
+         WHERE series_id IN ({in_sql})
+         ORDER BY series_id ASC, sort_title ASC, id ASC"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for id in series_ids {
+        query = query.bind(*id);
+    }
+    let work_rows = query.fetch_all(db.library()).await?;
+    let mut work_ids: Vec<i64> = Vec::with_capacity(work_rows.len());
+    for row in &work_rows {
+        work_ids.push(row.try_get("id")?);
+    }
+    let covered_works = cover_work_ids(db, &work_ids).await?;
+    let mut result: HashMap<i64, (i64, Option<u32>)> = HashMap::new();
+    for row in &work_rows {
+        let series_id: i64 = row.try_get("series_id")?;
+        if result.contains_key(&series_id) {
+            continue;
+        }
+        let work_id: i64 = row.try_get("id")?;
+        if covered_works.contains(&work_id) {
+            let seed: Option<i64> = row.try_get("palette_seed")?;
+            result.insert(
+                series_id,
+                (work_id, seed.and_then(|v| u32::try_from(v).ok())),
+            );
+        }
+    }
+    Ok(result)
 }

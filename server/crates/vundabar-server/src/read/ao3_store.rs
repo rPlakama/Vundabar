@@ -32,15 +32,36 @@ const MAX_AO3_AUTHOR_CHARS: usize = 200;
 pub struct SessionRow {
     pub ciphertext: Vec<u8>,
     pub nonce: Vec<u8>,
+    pub key_version: i64,
     pub username: Option<String>,
     pub authenticated: bool,
+    pub state: String,
+    pub pseuds: Vec<String>,
+    pub verified_at: Option<i64>,
+    pub source: String,
+    pub updated_at: i64,
+}
+
+/// Parameters for persisting an AO3 session row.
+pub struct UpsertSessionParams<'a> {
+    pub account_id: i64,
+    pub ciphertext: &'a [u8],
+    pub nonce: &'a [u8],
+    pub key_version: i64,
+    pub username: Option<&'a str>,
+    pub authenticated: bool,
+    pub state: &'a str,
+    pub pseuds: &'a [String],
+    pub verified_at: Option<i64>,
+    pub source: &'a str,
     pub updated_at: i64,
 }
 
 /// Load the encrypted session row for an account.
 pub async fn load_session_row(db: &Db, account_id: i64) -> AppResult<Option<SessionRow>> {
     let row = sqlx::query(
-        "SELECT ciphertext, nonce, username, authenticated, updated_at FROM ao3_sessions WHERE account_id = ?1",
+        "SELECT ciphertext, nonce, key_version, username, authenticated, state, pseuds_json, verified_at, source, updated_at
+         FROM ao3_sessions WHERE account_id = ?1",
     )
     .bind(account_id)
     .fetch_optional(db.library())
@@ -48,42 +69,54 @@ pub async fn load_session_row(db: &Db, account_id: i64) -> AppResult<Option<Sess
     let Some(row) = row else {
         return Ok(None);
     };
+    let pseuds_raw: String = row.try_get("pseuds_json")?;
+    let pseuds: Vec<String> = serde_json::from_str(&pseuds_raw).unwrap_or_default();
     Ok(Some(SessionRow {
         ciphertext: row.try_get("ciphertext")?,
         nonce: row.try_get("nonce")?,
+        key_version: row.try_get("key_version")?,
         username: row.try_get("username")?,
         authenticated: row.try_get::<i64, _>("authenticated")? != 0,
+        state: row.try_get("state")?,
+        pseuds,
+        verified_at: row.try_get("verified_at")?,
+        source: row.try_get("source")?,
         updated_at: row.try_get("updated_at")?,
     }))
 }
 
 /// Insert or replace the encrypted session row for an account.
-pub async fn upsert_session_row(
-    db: &Db,
-    account_id: i64,
-    ciphertext: &[u8],
-    nonce: &[u8],
-    username: Option<&str>,
-    authenticated: bool,
-    updated_at: i64,
-) -> AppResult<()> {
+pub async fn upsert_session_row(db: &Db, params: &UpsertSessionParams<'_>) -> AppResult<()> {
+    let pseuds_json = serde_json::to_string(params.pseuds).unwrap_or_else(|_| "[]".to_owned());
     sqlx::query(
-        "INSERT INTO ao3_sessions (account_id, ciphertext, nonce, key_version, username, authenticated, updated_at)
-         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)
+        "INSERT INTO ao3_sessions (
+            account_id, ciphertext, nonce, key_version, username, authenticated,
+            state, pseuds_json, verified_at, source, updated_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(account_id) DO UPDATE SET
             ciphertext = excluded.ciphertext,
             nonce = excluded.nonce,
             key_version = excluded.key_version,
             username = excluded.username,
             authenticated = excluded.authenticated,
+            state = excluded.state,
+            pseuds_json = excluded.pseuds_json,
+            verified_at = excluded.verified_at,
+            source = excluded.source,
             updated_at = excluded.updated_at",
     )
-    .bind(account_id)
-    .bind(ciphertext)
-    .bind(nonce)
-    .bind(username)
-    .bind(i64::from(authenticated))
-    .bind(updated_at)
+    .bind(params.account_id)
+    .bind(params.ciphertext)
+    .bind(params.nonce)
+    .bind(params.key_version)
+    .bind(params.username)
+    .bind(i64::from(params.authenticated))
+    .bind(params.state)
+    .bind(pseuds_json)
+    .bind(params.verified_at)
+    .bind(params.source)
+    .bind(params.updated_at)
     .execute(db.library())
     .await?;
     db.bump_write_epoch();

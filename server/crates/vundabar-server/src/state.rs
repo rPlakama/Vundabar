@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use vundabar_ao3::{RateGovernor, SharedGovernor};
 use vundabar_metadata::SafeHttpClient;
 
 use crate::config::Config;
@@ -27,6 +28,7 @@ pub struct AppState {
     pub events: Arc<EventBus>,
     pub jobs: Arc<JobRegistry>,
     pub http: Arc<SafeHttpClient>,
+    pub ao3_governor: SharedGovernor,
     pub search: Arc<SearchService>,
     pub transcode: Arc<TranscodeManager>,
     pub started_at: Instant,
@@ -78,6 +80,7 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
     let events = Arc::new(EventBus::new(EVENT_CHANNEL_CAPACITY).with_identity(VERSION, GIT_REV));
     let jobs = Arc::new(JobRegistry::new());
     let http = Arc::new(SafeHttpClient::strict(config.user_agent.clone()));
+    let ao3_governor = Arc::new(RateGovernor::new(20));
     let search = Arc::new(SearchService::new(
         &config,
         Arc::clone(&db),
@@ -97,6 +100,7 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
         events,
         jobs,
         http,
+        ao3_governor,
         search,
         transcode,
         started_at: Instant::now(),

@@ -21,7 +21,7 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use sqlx::Row;
-use vundabar_types::watch::{WatchHomeDto, WatchItemCard};
+use vundabar_types::watch::{WatchHomeDto, WatchItemCard, WatchLibraryShelf};
 use vundabar_types::{ApiKeyScope, LibraryDto, MediaSpace};
 
 use crate::auth::acl::accessible_libraries;
@@ -68,11 +68,13 @@ pub async fn home(
     let continue_watching = load_continue_watching(&state, account_id, admin).await?;
     let next_up = load_next_up(&state, account_id, admin).await?;
     let recently_added = load_recently_added(&state, account_id, admin).await?;
+    let library_shelves = load_library_shelves(&state, account_id, &libraries).await?;
     Ok(Json(WatchHomeDto {
         libraries,
         continue_watching,
         next_up,
         recently_added,
+        library_shelves,
     }))
 }
 
@@ -199,4 +201,73 @@ async fn load_next_up(
         }
     }
     cards::cards_for_sources(state, account_id, &chosen).await
+}
+
+/// Per-library horizontal shelves (up to `HOME_SHELF_LIMIT` newest items per
+/// library, deduplicated by `series_id` so Series libraries show distinct shows
+/// rather than repeated episodes of one show). Single SQL query + one batched
+/// card enrichment pass.
+async fn load_library_shelves(
+    state: &AppState,
+    account_id: i64,
+    libraries: &[LibraryDto],
+) -> AppResult<Vec<WatchLibraryShelf>> {
+    if libraries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut placeholders = String::new();
+    for index in 0..libraries.len() {
+        if index > 0 {
+            placeholders.push(',');
+        }
+        placeholders.push('?');
+    }
+    let sql = format!(
+        "WITH dedup AS (
+            SELECT i.id, i.library_id, i.added_at,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY i.library_id, COALESCE(i.series_id, -i.id)
+                       ORDER BY i.added_at DESC, i.id DESC
+                   ) AS series_rn
+            FROM watch_items i
+            WHERE i.kind IN ('film', 'episode') AND i.library_id IN ({placeholders})
+         ),
+         ranked AS (
+            SELECT id, library_id, added_at,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY library_id
+                       ORDER BY added_at DESC, id DESC
+                   ) AS lib_rn
+            FROM dedup
+            WHERE series_rn = 1
+         )
+         SELECT {CARD_COLUMNS}
+         FROM ranked r
+         JOIN watch_items i ON i.id = r.id
+         LEFT JOIN watch_series s ON s.id = i.series_id
+         WHERE r.lib_rn <= ?
+         ORDER BY r.library_id ASC, r.lib_rn ASC"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for lib in libraries {
+        query = query.bind(lib.id);
+    }
+    query = query.bind(HOME_SHELF_LIMIT);
+    let rows = query.fetch_all(state.db.library()).await?;
+    let sources: Vec<CardSource> = rows
+        .iter()
+        .map(card_source_from_row)
+        .collect::<AppResult<Vec<_>>>()?;
+    let cards = cards::cards_for_sources(state, account_id, &sources).await?;
+    let mut by_library: HashMap<i64, Vec<WatchItemCard>> = HashMap::new();
+    for card in cards {
+        by_library.entry(card.library_id).or_default().push(card);
+    }
+    Ok(libraries
+        .iter()
+        .map(|lib| WatchLibraryShelf {
+            library: lib.clone(),
+            items: by_library.remove(&lib.id).unwrap_or_default(),
+        })
+        .collect())
 }

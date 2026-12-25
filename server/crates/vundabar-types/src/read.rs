@@ -207,6 +207,8 @@ pub struct ReadSeriesSummary {
     pub cover_url: Option<String>,
     pub palette_seed: Option<u32>,
     pub work_count: i64,
+    #[serde(default)]
+    pub progress_pct: f64,
     pub added_at: i64,
     pub updated_at: i64,
 }
@@ -357,11 +359,36 @@ pub struct ReadWorkDetail {
 }
 
 /// Read home shelves (`GET /api/v1/read/home`).
+/// One library's horizontal row on Read home / libraries views.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadLibraryShelf {
+    pub library: LibraryDto,
+    pub works: Vec<ReadWorkCard>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadHomeDto {
     pub libraries: Vec<LibraryDto>,
     pub continue_reading: Vec<ReadWorkCard>,
     pub recently_added: Vec<ReadWorkCard>,
+    #[serde(default)]
+    pub library_shelves: Vec<ReadLibraryShelf>,
+}
+
+/// Read library series listing (`GET /api/v1/read/libraries/:id/series`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadSeriesPage {
+    pub library: LibraryDto,
+    pub series: Vec<ReadSeriesSummary>,
+}
+
+/// Query parameters for `GET /api/v1/read/libraries/:id/series`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadSeriesQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
 }
 
 /// Read library listing (`GET /api/v1/read/libraries/:id/works`).
@@ -440,6 +467,20 @@ pub struct Ao3SessionStatus {
     pub authenticated: bool,
     pub username: Option<String>,
     pub updated_at: Option<i64>,
+    /// True when the current account has a stored AO3 session row.
+    #[serde(default)]
+    pub has_session: bool,
+    /// 5-state lifecycle: `imported` | `active` | `logged_out` | `session_incomplete` | `blocked`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub pseuds: Vec<String>,
+    #[serde(default)]
+    pub verified_at: Option<i64>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub has_user_agent: bool,
 }
 
 /// One browser cookie imported through the handoff route.
@@ -451,10 +492,52 @@ pub struct Ao3Cookie {
     pub domain: Option<String>,
 }
 
-/// Request for `POST /api/v1/read/ao3/session/handoff`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Request for `POST /api/v1/read/ao3/session/handoff` or `/session/cookies`.
+/// Accepts either structured `cookies` (legacy) or a raw `payload` (Copy as
+/// cURL, Cookie-Editor/StoredSession JSON, Netscape cookies.txt, or Cookie header).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ao3HandoffRequest {
+    #[serde(default)]
     pub cookies: Vec<Ao3Cookie>,
+    #[serde(default)]
+    pub payload: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub username_hint: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+/// Request for `POST /api/v1/read/ao3/session/login`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ao3LoginRequest {
+    pub login: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Ao3LoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ao3LoginRequest")
+            .field("login", &self.login)
+            .field("password", &"[redacted]")
+            .finish()
+    }
+}
+
+/// Response for `POST /api/v1/read/ao3/session/ping`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ao3PingResponse {
+    pub status: Ao3SessionStatus,
+    pub latency_ms: u64,
+    pub message: String,
+}
+
+/// Response for `POST /api/v1/read/ao3/session/token`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ao3TokenResponse {
+    pub status: Ao3SessionStatus,
+    pub refreshed: bool,
 }
 
 /// Search parameters for AO3 works.

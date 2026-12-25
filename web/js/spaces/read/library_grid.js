@@ -11,7 +11,10 @@ import {
   errorState,
   formatPct,
   icon,
+  mediaCard,
   renderSkeleton,
+  shelf,
+  showSnackbar,
 } from '../../core/components.js';
 import * as read from './api_read.js';
 
@@ -109,17 +112,29 @@ export async function mountIndex(root, ctx) {
   let disposed = false;
   let seq = 0;
 
+  function handleCardLike(work, next) {
+    const previous = Boolean(work.liked);
+    work.liked = Boolean(next);
+    read.likeWork(work, next).catch((err) => {
+      work.liked = previous;
+      showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
+    });
+  }
+
   async function load() {
     const token = ++seq;
     content.setAttribute('aria-busy', 'true');
     content.textContent = '';
-    content.appendChild(renderSkeleton({ kind: 'grid', count: 6 }));
+    content.appendChild(renderSkeleton({ kind: 'shelf', count: 2 }));
     try {
-      const libraries = await read.getLibraries();
+      const homeData = await read.getHome().catch(async () => ({ libraries: await read.getLibraries(), library_shelves: [] }));
       if (disposed || token !== seq) return;
       content.setAttribute('aria-busy', 'false');
       content.textContent = '';
-      const list = Array.isArray(libraries) ? libraries : [];
+      const libraryShelves = Array.isArray(homeData?.library_shelves) ? homeData.library_shelves : [];
+      const list = libraryShelves.length
+        ? libraryShelves.map((entry) => entry.library).filter(Boolean)
+        : (Array.isArray(homeData?.libraries) ? homeData.libraries : []);
       if (!list.length) {
         const isAdmin = ctx.auth && ctx.auth.role === 'admin';
         content.appendChild(
@@ -135,7 +150,25 @@ export async function mountIndex(root, ctx) {
         );
         return;
       }
-      content.appendChild(el('div', { class: 'read-library-grid' }, ...list.map(libraryTile)));
+      const rows = (libraryShelves.length ? libraryShelves : list.map((library) => ({ library, works: [] }))).map(
+        ({ library, works }) => {
+          const items = Array.isArray(works) ? works : [];
+          return shelf({
+            id: `read-library-shelf-${library.id}`,
+            title: library.name || 'Library',
+            href: read.libraryRoute(library.id),
+            items,
+            renderItem: (work) => read.workCard(work, { onFavorite: (next) => handleCardLike(work, next) }),
+            emptyState: el(
+              'p',
+              { class: 'read-subtle' },
+              'No works in this library yet. ',
+              el('a', { href: read.libraryRoute(library.id) }, 'Open library'),
+            ),
+          });
+        },
+      );
+      content.appendChild(el('div', { class: 'read-home-body', id: 'read-library-shelves' }, ...rows));
     } catch (err) {
       if (disposed || token !== seq) return;
       content.setAttribute('aria-busy', 'false');
@@ -309,7 +342,7 @@ export function buildFiltersPanel({
   return panel;
 }
 
-/** Series tab: one card per `series_id` aggregated from works, ordered by title. */
+/** Series tab: poster grid with series metadata cover or first-volume fallback. */
 export function buildSeriesGrid(groups = [], { onBrowseWorks } = {}) {
   if (!groups.length) {
     return emptyState({
@@ -320,23 +353,40 @@ export function buildSeriesGrid(groups = [], { onBrowseWorks } = {}) {
       onAction: typeof onBrowseWorks === 'function' ? onBrowseWorks : undefined,
     });
   }
-  const gridEl = el('div', { class: 'read-series-grid' });
+  const gridEl = el('div', { class: 'read-grid read-series-poster-grid' });
   for (const group of groups) {
-    const count = group.works.length;
-    const avg = count ? Math.round(group.works.reduce((sum, work) => sum + (Number(work.progress_pct) || 0), 0) / count) : 0;
-    const meta = `${count} ${count === 1 ? 'work' : 'works'}${avg > 0 ? ` · ${formatPct(avg)} read` : ''}`;
-    const card = el(
-      'a',
-      { class: 'read-series-card', href: read.seriesRoute(group.id) },
-      el('span', { class: 'read-series-card-title' }, group.title || 'Series'),
-      el('span', { class: 'read-series-card-meta' }, meta),
+    const count =
+      typeof group.work_count === 'number'
+        ? group.work_count
+        : Array.isArray(group.works)
+          ? group.works.length
+          : 0;
+    const avg =
+      typeof group.progress_pct === 'number'
+        ? Math.round(group.progress_pct)
+        : count && Array.isArray(group.works)
+          ? Math.round(group.works.reduce((sum, work) => sum + (Number(work.progress_pct) || 0), 0) / count)
+          : 0;
+    const fallbackCover = Array.isArray(group.works)
+      ? group.works.find((work) => work && work.cover_url)?.cover_url || null
+      : null;
+    const coverUrl = group.cover_url || fallbackCover;
+    const countLabel = `${count} ${count === 1 ? 'work' : 'works'}`;
+    const subtitle = [countLabel, group.year ? String(group.year) : null, avg > 0 ? `${formatPct(avg)} read` : null]
+      .filter(Boolean)
+      .join(' · ');
+    gridEl.appendChild(
+      mediaCard({
+        href: read.seriesRoute(group.id),
+        title: group.title || 'Series',
+        subtitle,
+        posterUrl: coverUrl,
+        paletteSeed: group.palette_seed ?? null,
+        progressPct: avg,
+        badge: count > 0 ? `${count} ${count === 1 ? 'vol' : 'vols'}` : undefined,
+        kind: 'read',
+      }),
     );
-    if (avg > 0) {
-      const fill = el('span', { class: 'read-progress-fill' });
-      fill.style.setProperty('--vnd-progress', `${Math.max(0, Math.min(100, avg))}%`);
-      card.appendChild(el('span', { class: 'read-progress', 'aria-hidden': 'true' }, fill));
-    }
-    gridEl.appendChild(card);
   }
   return gridEl;
 }

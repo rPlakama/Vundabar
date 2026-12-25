@@ -91,6 +91,7 @@ export async function mount(root, ctx) {
     const libraries = Array.isArray(data?.libraries) ? data.libraries : [];
     const continueReading = Array.isArray(data?.continue_reading) ? data.continue_reading : [];
     const recentlyAdded = Array.isArray(data?.recently_added) ? data.recently_added : [];
+    const libraryShelves = Array.isArray(data?.library_shelves) ? data.library_shelves : [];
 
     if (offline) content.appendChild(read.offlineNote('Offline — showing the last cached Read home.'));
 
@@ -144,7 +145,24 @@ export async function mount(root, ctx) {
       );
     }
 
-    if (recentlyAdded.length) {
+    let renderedLibraryShelf = false;
+    for (const entry of libraryShelves) {
+      const lib = entry?.library;
+      const works = Array.isArray(entry?.works) ? entry.works : [];
+      if (!lib || !works.length) continue;
+      renderedLibraryShelf = true;
+      content.appendChild(
+        shelf({
+          title: lib.name || 'Library',
+          href: read.libraryRoute(lib.id),
+          items: works,
+          id: `read-home-lib-${lib.id}`,
+          renderItem: (work) => read.workCard(work, { onFavorite: (next) => handleCardLike(work, next) }),
+        }),
+      );
+    }
+
+    if (!renderedLibraryShelf && recentlyAdded.length) {
       content.appendChild(
         shelf({
           title: 'Recently Added',

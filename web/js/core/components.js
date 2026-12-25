@@ -299,7 +299,15 @@ export function shelf({ title, href, items = [], renderItem, emptyState: emptyNo
   }
   if (title || href) {
     const header = el('div', { class: 'shelf-header' });
-    if (title) header.appendChild(el('h2', { class: 'shelf-title' }, String(title)));
+    if (title) {
+      const heading = el('h2', { class: 'shelf-title' });
+      if (href) {
+        heading.appendChild(el('a', { class: 'shelf-title-link', href: String(href) }, String(title), icon('chevron-right', { size: 20 })));
+      } else {
+        heading.textContent = String(title);
+      }
+      header.appendChild(heading);
+    }
     if (href) header.appendChild(el('a', { class: 'shelf-more', href: String(href) }, 'See all', icon('chevron-right', { size: 18 })));
     root.appendChild(header);
   }

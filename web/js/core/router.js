@@ -116,6 +116,13 @@ function isImmersivePath(pathname) {
   return /^\/watch\/play\/[^/]+$/.test(pathname) || /^\/read\/open\/[^/]+$/.test(pathname);
 }
 
+const MAX_CACHED_VIEWS = 8;
+
+function isCacheableTabRoute(route, pathname) {
+  if (!route || route.immersive || route.public || route.admin || route.path === '*') return false;
+  return /^\/(watch|read)\/(home|libraries|collections|likes|history|ao3|translations|library\/[^/]+)$/.test(pathname);
+}
+
 /**
  * Create the SPA router. Call `setShell(shell)` then `start()`.
  * Returns `{ start, stop, navigate, replace, goBack, rerender, setShell, getCurrent }`.
@@ -138,6 +145,56 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
   let rerenderScrollY = 0;
   let unsubscribeFns = [];
   const scrollPositions = new Map();
+  const viewCache = new Map();
+
+  function disposeList(list) {
+    for (const fn of list) {
+      try {
+        fn();
+      } catch (err) {
+        warn('view disposer failed', err);
+      }
+    }
+  }
+
+  function clearViewCache() {
+    for (const entry of viewCache.values()) {
+      disposeList(entry.disposers);
+    }
+    viewCache.clear();
+  }
+
+  function stashActiveView(root) {
+    if (!root || !current || !currentKey) return false;
+    if (!isCacheableTabRoute(current, normalizePath(currentKey))) return false;
+    if (!root.childNodes.length || root.querySelector('.error-state') || root.querySelector('.route-loading')) {
+      return false;
+    }
+    const existing = viewCache.get(currentKey);
+    if (existing) {
+      disposeList(existing.disposers);
+      viewCache.delete(currentKey);
+    }
+    while (viewCache.size >= MAX_CACHED_VIEWS) {
+      const oldestKey = viewCache.keys().next().value;
+      const oldest = viewCache.get(oldestKey);
+      viewCache.delete(oldestKey);
+      if (oldest) disposeList(oldest.disposers);
+    }
+    const fragment = document.createDocumentFragment();
+    while (root.firstChild) fragment.appendChild(root.firstChild);
+    viewCache.set(currentKey, {
+      key: currentKey,
+      route: current,
+      ctx: currentCtx,
+      title: currentTitle,
+      disposers,
+      fragment,
+      scrollY: window.scrollY || window.pageYOffset || 0,
+    });
+    disposers = [];
+    return true;
+  }
 
   function refreshEls() {
     return {
@@ -366,15 +423,53 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
       }
     }
 
-    // --- Tear down previous view ---
+    // --- Tear down or stash previous view ---
     if (mode === 'rerender') {
       rerenderScrollY = window.scrollY || window.pageYOffset || 0;
+      const cached = viewCache.get(key);
+      if (cached) {
+        disposeList(cached.disposers);
+        viewCache.delete(key);
+      }
     }
     closeOpenMenu();
     closeOpenDialogs();
-    runDisposers();
+    const stashed = mode !== 'rerender' && currentKey !== key && stashActiveView(root);
+    if (!stashed) runDisposers();
+
     const immersive = Boolean(route.immersive);
     setImmersive(immersive);
+
+    // --- Fast path: restore cached tab DOM instantaneously ---
+    if (mode !== 'rerender' && viewCache.has(key)) {
+      const entry = viewCache.get(key);
+      viewCache.delete(key);
+      current = entry.route;
+      currentCtx = entry.ctx;
+      currentTitle = entry.title;
+      disposers = entry.disposers;
+      currentKey = key;
+      root.removeAttribute('aria-busy');
+      root.replaceChildren(entry.fragment);
+      applyTitle();
+      try {
+        if (currentShell && typeof currentShell.refresh === 'function') currentShell.refresh();
+      } catch (err) {
+        warn('shell refresh failed', err);
+      }
+      const targetY = mode === 'pop' ? (scrollPositions.get(key) ?? entry.scrollY) : entry.scrollY;
+      scrollToY(targetY || 0);
+      if (mode !== 'initial') focusMainIfLost(main);
+      if (typeof onRoute === 'function') {
+        try {
+          onRoute(currentCtx, null);
+        } catch (err) {
+          warn('onRoute callback failed', err);
+        }
+      }
+      return;
+    }
+
     current = route;
     currentCtx = null;
     currentTitle = null;
@@ -577,6 +672,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
   }
 
   function handleAuthExpired() {
+    clearViewCache();
     try {
       if (api.getAuthState().authenticated) api.clearAuthState();
     } catch {
@@ -621,6 +717,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
     window.addEventListener('popstate', handlePopState);
     if (api && typeof api.on === 'function') {
       unsubscribeFns.push(api.on('auth:expired', handleAuthExpired));
+      unsubscribeFns.push(api.on('auth:changed', clearViewCache));
       unsubscribeFns.push(api.on('meta:changed', onMetaChanged));
     }
     return enqueueRender({ mode: 'initial' });
@@ -639,6 +736,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
       }
     }
     unsubscribeFns = [];
+    clearViewCache();
     runDisposers();
     closeOpenMenu();
     closeOpenDialogs();

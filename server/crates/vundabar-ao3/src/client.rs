@@ -67,7 +67,10 @@ impl Ao3Query {
             ));
         }
         if let Some(tag) = self.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!("work_search[tag_names]={}", encode_query(tag)));
+            parts.push(format!(
+                "work_search[other_tag_names]={}",
+                encode_query(tag)
+            ));
         }
         if let Some(rating) = self
             .rating
@@ -75,7 +78,11 @@ impl Ao3Query {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            parts.push(format!("work_search[rating]={}", encode_query(rating)));
+            let rating_val = ao3_rating_id(rating);
+            parts.push(format!(
+                "work_search[rating_ids]={}",
+                encode_query(rating_val)
+            ));
         }
         if let Some(sort) = self
             .sort
@@ -90,6 +97,17 @@ impl Ao3Query {
         }
         parts.push(format!("page={}", self.page_or_first()));
         format!("/works/search?{}", parts.join("&"))
+    }
+}
+
+fn ao3_rating_id(rating: &str) -> &str {
+    match rating.to_ascii_lowercase().as_str() {
+        "not_rated" | "not rated" | "none" | "9" => "9",
+        "general" | "g" | "general audiences" | "10" => "10",
+        "teen" | "t" | "teen and up audiences" | "11" => "11",
+        "mature" | "m" | "12" => "12",
+        "explicit" | "e" | "13" => "13",
+        _ => rating,
     }
 }
 
@@ -263,6 +281,17 @@ impl Ao3Client {
             governor: std::sync::Arc::new(RateGovernor::new(config.rate_limit_rpm)),
             retry: config.retry,
         }
+    }
+
+    /// Replace the internal rate governor with a shared server-wide instance.
+    #[must_use]
+    pub fn with_governor(mut self, governor: SharedGovernor) -> Self {
+        self.governor = governor;
+        self
+    }
+
+    pub(crate) fn http_client(&self) -> &SafeHttpClient {
+        &self.http
     }
 
     /// Normalized base URL (no trailing slash).
@@ -608,7 +637,7 @@ mod tests {
             "path: {path}"
         );
         assert!(
-            path.contains("work_search[tag_names]=Fluff"),
+            path.contains("work_search[other_tag_names]=Fluff"),
             "path: {path}"
         );
         assert!(path.contains("page=1"), "path: {path}");
@@ -736,8 +765,8 @@ mod tests {
         assert!(path.starts_with("/works/search?"));
         assert!(path.contains("work_search[query]=slow+burn+%26+angst"));
         assert!(path.contains("work_search[fandom_names]=Original+Work"));
-        assert!(path.contains("work_search[tag_names]=Fluff"));
-        assert!(path.contains("work_search[rating]=Teen+And+Up+Audiences"));
+        assert!(path.contains("work_search[other_tag_names]=Fluff"));
+        assert!(path.contains("work_search[rating_ids]=11"));
         assert!(path.contains("work_search[sort_column]=kudos_count"));
         assert!(path.contains("page=3"));
         assert_eq!(Ao3Query::default().search_path(), "/works/search?page=1");

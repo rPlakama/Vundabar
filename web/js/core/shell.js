@@ -238,6 +238,32 @@ export function initShell({ api: apiArg = api, router } = {}) {
     els.drawer.appendChild(footer);
   }
 
+  let pillResizeBound = false;
+
+  function syncSpaceIndicator(activeBtn) {
+    if (!els.spaceSwitcher) return;
+    const indicator = els.spaceSwitcher.querySelector('.space-switcher-indicator');
+    if (!indicator) return;
+    const target = activeBtn || els.spaceSwitcher.querySelector('.space-switch[aria-pressed="true"]');
+    if (!target || target.offsetWidth <= 0) {
+      els.spaceSwitcher.dataset.pillReady = 'false';
+      return;
+    }
+    indicator.style.setProperty('--vnd-pill-x', `${target.offsetLeft}px`);
+    indicator.style.setProperty('--vnd-pill-w', `${target.offsetWidth}px`);
+    const wasReady = els.spaceSwitcher.dataset.pillReady === 'true';
+    els.spaceSwitcher.dataset.pillReady = 'true';
+    if (!wasReady && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (els.spaceSwitcher) els.spaceSwitcher.dataset.pillAnimated = 'true';
+      });
+    }
+    if (!pillResizeBound) {
+      pillResizeBound = true;
+      window.addEventListener('resize', () => syncSpaceIndicator(null), { passive: true });
+    }
+  }
+
   function renderNav() {
     const pathname = window.location.pathname || '/';
     const search = window.location.search || '';
@@ -263,11 +289,15 @@ export function initShell({ api: apiArg = api, router } = {}) {
       els.bottomBar.appendChild(buildNavList(core, activeId));
     }
     if (els.spaceSwitcher) {
+      let activeBtn = null;
       for (const btn of els.spaceSwitcher.querySelectorAll('[data-space]')) {
         const id = btn.getAttribute('data-space');
-        btn.setAttribute('aria-pressed', space === id ? 'true' : 'false');
-        btn.classList.toggle('is-active', space === id);
+        const active = space === id;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('is-active', active);
+        if (active) activeBtn = btn;
       }
+      syncSpaceIndicator(activeBtn);
     }
     const searchSpace = getSpace(navSpace) || getSpace('watch');
     if (els.searchForm && searchSpace) {

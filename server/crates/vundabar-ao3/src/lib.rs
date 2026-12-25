@@ -26,8 +26,10 @@
 
 pub mod client;
 pub mod governor;
+pub mod handoff;
 pub mod parser;
 pub mod session_crypto;
+pub mod session_ops;
 pub mod translate;
 
 #[cfg(test)]
@@ -36,13 +38,23 @@ mod test_http;
 
 pub use client::{Ao3Client, Ao3ClientConfig, Ao3Error, Ao3Query, FetchedChapter, FetchedWork};
 pub use governor::{RateGovernor, RetryPolicy, SharedGovernor};
+pub use handoff::{
+    COOKIE_CF_BM, COOKIE_CF_CLEARANCE, COOKIE_REMEMBER_TOKEN, COOKIE_SESSION,
+    COOKIE_USER_CREDENTIALS, HandoffError, HandoffMode, SessionState, StoredCookie, StoredSession,
+    is_ao3_domain, parse_handoff_payload, sanitize_user_agent, session_from_cookies,
+};
 pub use parser::{
     ChapterLink, ParseError, ParsedChapter, ParsedWorkPage, count_words, html_to_text,
     parse_chapter_page, parse_search_results, parse_work_page, sanitize_html,
 };
 pub use session_crypto::{
     EncryptedSecret, KEY_FILE_NAME, SecretError, SecretString, SessionKey, decrypt_text,
-    encrypt_text,
+    decrypt_text_aad, encrypt_text, encrypt_text_aad,
+};
+pub use session_ops::{
+    SessionLoginOutcome, SessionVerifyOutcome, TokenRefreshOutcome, extract_csrf_token,
+    extract_logged_in_username, extract_pseuds, login_with_password, refresh_csrf_token,
+    verify_session,
 };
 pub use translate::{
     ChatMessage, TranslateError, TranslatedText, TranslationEngine, TranslationSettings,

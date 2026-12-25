@@ -455,9 +455,12 @@ export async function mountLibrariesIndex(root, ctx = {}) {
     content.setAttribute('aria-busy', 'true');
     content.append(renderSkeleton({ kind: 'grid', count: 6 }));
     try {
-      const rows = await getLibraries();
+      const homeData = await getHome().catch(async () => ({ libraries: await getLibraries(), library_shelves: [] }));
       if (disposed) return;
-      const libraries = Array.isArray(rows) ? rows : [];
+      const libraryShelves = Array.isArray(homeData?.library_shelves) ? homeData.library_shelves : [];
+      const libraries = libraryShelves.length
+        ? libraryShelves.map((entry) => entry.library).filter(Boolean)
+        : (Array.isArray(homeData?.libraries) ? homeData.libraries : []);
       content.setAttribute('aria-busy', 'false');
       clearChildren(content);
       if (!libraries.length) {
@@ -475,7 +478,26 @@ export async function mountLibrariesIndex(root, ctx = {}) {
         content.append(emptyState(options));
         return;
       }
-      content.append(el('div', { class: 'watch-library-grid', id: 'watch-library-grid' }, ...libraries.map((lib) => libraryTile(lib))));
+      const shelves = (libraryShelves.length
+        ? libraryShelves
+        : libraries.map((library) => ({ library, items: [] }))
+      ).map(({ library, items }) => {
+        const list = Array.isArray(items) ? items : [];
+        return shelf({
+          id: `watch-library-shelf-${library.id}`,
+          title: library.name || 'Library',
+          href: `/watch/library/${library.id}`,
+          items: list,
+          renderItem: (card) => watchCard(card, { onFavorite: (next, event) => toggleFavorite(card, next, event) }),
+          emptyState: el(
+            'p',
+            { class: 'read-subtle' },
+            'No titles in this library yet. ',
+            el('a', { href: `/watch/library/${library.id}` }, 'Open library'),
+          ),
+        });
+      });
+      content.append(el('div', { class: 'watch-home-shelves', id: 'watch-library-shelves' }, ...shelves));
     } catch (error) {
       if (disposed) return;
       content.setAttribute('aria-busy', 'false');
@@ -615,6 +637,7 @@ export async function mount(root, ctx = {}) {
     const continueWatching = Array.isArray(data && data.continue_watching) ? data.continue_watching : [];
     const nextUp = Array.isArray(data && data.next_up) ? data.next_up : [];
     const recentlyAdded = Array.isArray(data && data.recently_added) ? data.recently_added : [];
+    const libraryShelves = Array.isArray(data && data.library_shelves) ? data.library_shelves : [];
     const shelves = [];
 
     if (libraries.length) {
@@ -659,7 +682,23 @@ export async function mount(root, ctx = {}) {
         }),
       );
     }
-    if (recentlyAdded.length) {
+    let renderedLibraryShelf = false;
+    for (const entry of libraryShelves) {
+      const lib = entry && entry.library;
+      const items = Array.isArray(entry && entry.items) ? entry.items : [];
+      if (!lib || !items.length) continue;
+      renderedLibraryShelf = true;
+      shelves.push(
+        shelf({
+          id: `watch-shelf-lib-${lib.id}`,
+          title: lib.name || 'Library',
+          href: `/watch/library/${lib.id}`,
+          items,
+          renderItem: (card) => watchCard(card, { onFavorite: (next, event) => toggleFavorite(card, next, event) }),
+        }),
+      );
+    }
+    if (!renderedLibraryShelf && recentlyAdded.length) {
       shelves.push(
         shelf({
           id: 'watch-shelf-recent',

@@ -27,8 +27,10 @@ import {
   renderSkeleton,
   shelf,
   showSnackbar,
+  splitLinkButton,
   tabs,
 } from '../../core/components.js';
+import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import { getSeries, setSeriesFavorite } from './api_watch.js';
 import { episodeLabel, initials, toggleFavorite, watchCard } from './home.js';
@@ -397,13 +399,28 @@ export async function mount(root, ctx = {}) {
       const targetCode = episodeLabel(target);
       const label = nextEpisode ? `Next Up${targetCode ? ` · ${targetCode}` : ''}` : `Play${targetCode ? ` · ${targetCode}` : ''}`;
       actions.append(
-        el(
-          'a',
-          { id: 'watch-series-play', class: 'btn btn--filled watch-cta', href: `/watch/play/${target.id}` },
-          icon('play', { size: 20 }),
-          el('span', {}, label),
-          el('span', { class: 'visually-hidden' }, ` ${title}`),
-        ),
+        splitLinkButton({
+          href: `/watch/play/${target.id}`,
+          label,
+          icon: 'play',
+          variant: 'filled',
+          id: 'watch-series-play',
+          className: 'watch-cta',
+          ariaLabel: `${label} ${title}`,
+          menuLabel: 'Metadata actions',
+          menuItems: () => [
+            {
+              label: 'Review / match metadata',
+              icon: 'search',
+              onSelect: () => openIdentifyDialog({ kind: 'watch_series', id: seriesId, title, onApplied: () => load() }),
+            },
+            {
+              label: 'Manual identify / lock…',
+              icon: 'edit',
+              onSelect: () => openIdentifyDialog({ kind: 'watch_series', id: seriesId, title, onApplied: () => load() }),
+            },
+          ],
+        }),
       );
     }
     actions.append(favoriteBtn);

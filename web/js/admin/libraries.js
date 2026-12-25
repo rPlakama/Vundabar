@@ -3,8 +3,9 @@
 
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState } from '../core/components.js';
 import {
-  listLibraries, listScans, createLibrary, updateLibrary, deleteLibrary,
-  validateLibraryPath, startScan, startScanAll, cancelScans, errorMessage, onAdminEvent,
+  listLibraries, listScans, createLibrary, updateLibrary, updateLibraryOptions,
+  deleteLibrary, validateLibraryPath, startScan, startScanAll, cancelScans,
+  startMetadataMatch, errorMessage, onAdminEvent,
 } from './api_admin.js';
 import {
   adminButton, adminField, badge, panel, progressBar, setBtnBusy,
@@ -249,6 +250,17 @@ export async function mount(container, ctx = {}) {
     const declarative = Boolean(lib.declarative);
     const opts = lib.options && typeof lib.options === 'object' ? lib.options : {};
     const name = lib.name || `Library ${key}`;
+    const autoMatchInput = el('input', {
+      type: 'checkbox',
+      id: `library-automatch-${key}`,
+      class: 'admin-check--bare',
+      'aria-label': `Auto-match metadata for ${name}`,
+    });
+    autoMatchInput.checked = Boolean(opts.auto_match_metadata);
+    autoMatchInput.addEventListener('change', () => { void toggleAutoMatch(lib, autoMatchInput); });
+    const autoMatchToggle = el('label', { class: 'admin-inline-check', htmlFor: `library-automatch-${key}` },
+      autoMatchInput,
+      el('span', {}, 'Auto-match metadata'));
     return el('tr', {
       dataset: { libraryId: key, declarative: declarative ? 'true' : 'false', space: lib.space || '', kind: lib.kind || '' },
     },
@@ -256,7 +268,8 @@ export async function mount(container, ctx = {}) {
       el('div', { class: 'admin-name-wrap' },
         el('strong', { class: 'admin-strong' }, name),
         el('span', { class: 'admin-row-scan-badge', dataset: { scanBadge: key } })),
-      opts.trickplay_enabled ? el('span', { class: 'admin-sub muted' }, 'Trickplay previews on') : null),
+      opts.trickplay_enabled ? el('span', { class: 'admin-sub muted' }, 'Trickplay previews on') : null,
+      autoMatchToggle),
     el('td', { class: 'admin-cell-space' }, badge(spaceLabel(lib.space), lib.space === 'read' ? 'read' : 'watch')),
     el('td', { class: 'admin-cell-kind' }, kindLabel(lib.kind)),
     el('td', { class: 'admin-cell-path' }, el('code', { class: 'admin-path', title: lib.root_path || '' }, lib.root_path || '—')),
@@ -266,6 +279,12 @@ export async function mount(container, ctx = {}) {
         ? badge('Declarative — config managed, read-only', 'neutral', 'Defined in server configuration; edit the server config to change it.')
         : el('span', { class: 'muted' }, 'Admin managed')),
     el('td', { class: 'admin-cell-actions' }, el('div', { class: 'admin-row-actions' },
+      adminButton({
+        action: 'match', label: 'Match unmatched', iconName: 'search', variant: 'tonal',
+        dataset: { libraryId: key }, ariaLabel: `Match unmatched metadata for ${name}`,
+        title: `Run metadata auto-match for unmatched items in ${name}`,
+        onClick: (ev) => { void matchUnmatched(lib, ev.currentTarget); },
+      }),
       adminButton({
         action: 'scan', label: 'Scan', iconName: 'refresh', variant: 'tonal',
         dataset: { libraryId: key }, ariaLabel: `Scan ${name}`, title: `Scan ${name} now`,
@@ -330,6 +349,46 @@ export async function mount(container, ctx = {}) {
   }
 
   // --- actions ----------------------------------------------------------------
+
+  async function toggleAutoMatch(lib, input) {
+    const next = Boolean(input.checked);
+    input.disabled = true;
+    try {
+      const updated = await updateLibraryOptions(lib.id, { auto_match_metadata: next });
+      if (state.disposed) return;
+      lib.options = (updated && updated.options) || { ...(lib.options || {}), auto_match_metadata: next };
+      showSnackbar(`Auto-match metadata ${next ? 'enabled' : 'disabled'} for ${lib.name}.`, { variant: 'success' });
+    } catch (err) {
+      if (state.disposed) return;
+      input.checked = !next;
+      showSnackbar(errorMessage(err, `Could not update auto-match for ${lib.name}.`), { variant: 'error' });
+    } finally {
+      if (!state.disposed) input.disabled = false;
+    }
+  }
+
+  async function matchUnmatched(lib, btn) {
+    if (lib.space !== 'read') {
+      showSnackbar('Watch items can be identified from their detail page split menu.', { variant: 'info' });
+      return;
+    }
+    setBtnBusy(btn, true, 'Matching…');
+    try {
+      const res = await startMetadataMatch(lib.id);
+      if (state.disposed) return;
+      const count = Number(res && res.works) || 0;
+      showSnackbar(
+        count ? `Metadata auto-match started for ${count} work${count === 1 ? '' : 's'} in ${lib.name}.`
+          : `Metadata auto-match started for ${lib.name}.`,
+        { variant: 'success' },
+      );
+    } catch (err) {
+      if (state.disposed) return;
+      showSnackbar(errorMessage(err, `Could not start metadata match for ${lib.name}.`), { variant: 'error' });
+    } finally {
+      if (!state.disposed) setBtnBusy(btn, false);
+    }
+  }
 
   async function scanOne(lib) {
     const key = String(lib.id);
@@ -481,6 +540,8 @@ export async function mount(container, ctx = {}) {
       id: 'library-validate', label: 'Validate path', iconName: 'check', variant: 'outlined',
       onClick: () => runValidation(),
     });
+    const autoMatchDialogInput = el('input', { type: 'checkbox', id: 'library-auto-match', name: 'auto_match_metadata' });
+    autoMatchDialogInput.checked = Boolean(existingOptions.auto_match_metadata);
     const trickplayInput = el('input', { type: 'checkbox', id: 'library-trickplay', name: 'trickplay_enabled' });
     trickplayInput.checked = Boolean(existingOptions.trickplay_enabled);
     const trickplayRow = el('div', { class: 'admin-form-options', id: 'library-trickplay-row' },
@@ -489,6 +550,12 @@ export async function mount(container, ctx = {}) {
         el('span', { class: 'admin-check-text' },
           el('span', { class: 'admin-check-title' }, 'Generate trickplay previews'),
           el('span', { class: 'admin-check-hint muted' }, 'Builds thumbnail sprite sheets for the video player timeline when watch items are scanned. Uses extra CPU and cache space.'))));
+    const autoMatchRow = el('div', { class: 'admin-form-options', id: 'library-automatch-row' },
+      el('label', { class: 'admin-check-row', htmlFor: 'library-auto-match' },
+        autoMatchDialogInput,
+        el('span', { class: 'admin-check-text' },
+          el('span', { class: 'admin-check-title' }, 'Auto-match metadata'),
+          el('span', { class: 'admin-check-hint muted' }, 'Automatically match unmatched items against enabled metadata providers.'))));
     const validationHost = el('div', { class: 'admin-validation', id: 'library-validation-result', role: 'status', 'aria-live': 'polite' });
     const formError = alertRegion('library-form-error');
     const cancelBtn = adminButton({ id: 'library-cancel', label: 'Cancel', variant: 'text', onClick: () => { if (dlg) dlg.close(); } });
@@ -575,7 +642,7 @@ export async function mount(container, ctx = {}) {
     }
 
     function buildOptionsPayload() {
-      const options = { ...existingOptions };
+      const options = { ...existingOptions, auto_match_metadata: Boolean(autoMatchDialogInput.checked) };
       if (spaceSelect.value === 'watch') options.trickplay_enabled = Boolean(trickplayInput.checked);
       else delete options.trickplay_enabled;
       return options;
@@ -653,6 +720,7 @@ export async function mount(container, ctx = {}) {
         hint: 'Absolute path on the server. Read-only: Vundabar never writes inside library roots.',
       })),
     trickplayRow,
+    autoMatchRow,
     validationHost,
     formError,
     el('div', { class: 'admin-dialog-actions' }, cancelBtn, saveBtn));

@@ -28,7 +28,9 @@ import {
   openDialog,
   renderSkeleton,
   showSnackbar,
+  splitLinkButton,
 } from '../../core/components.js';
+import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { clearCoverPalette, applyCoverPalette } from '../../core/theme.js';
 import {
   addToCollection,
@@ -613,7 +615,28 @@ export async function mount(root, ctx = {}) {
     }
 
     // Actions
-    playLink = el('a', { id: 'watch-play', class: 'btn btn--filled watch-cta', href: `/watch/play/${itemId}` });
+    const playSplit = splitLinkButton({
+      href: `/watch/play/${itemId}`,
+      label: playCta(),
+      icon: 'play',
+      variant: 'filled',
+      id: 'watch-play',
+      className: 'watch-cta',
+      menuLabel: 'Metadata actions',
+      menuItems: () => [
+        {
+          label: 'Review / match metadata',
+          icon: 'search',
+          onSelect: () => openIdentifyDialog({ kind: 'watch_item', id: itemId, title, onApplied: () => load() }),
+        },
+        {
+          label: 'Manual identify / lock…',
+          icon: 'edit',
+          onSelect: () => openIdentifyDialog({ kind: 'watch_item', id: itemId, title, onApplied: () => load() }),
+        },
+      ],
+    });
+    playLink = playSplit.mainLink;
     playedBtn = el('button', { id: 'watch-played', type: 'button', class: 'btn btn--tonal watch-action-btn', onClick: () => onTogglePlayed() });
     favoriteBtn = el('button', { id: 'watch-favorite', type: 'button', class: 'btn btn--outlined watch-action-btn', onClick: () => onToggleFavorite() });
     collectionBtn = el('button', { id: 'watch-collection', type: 'button', class: 'btn btn--outlined watch-action-btn', onClick: () => openCollectionDialog() });
@@ -622,7 +645,7 @@ export async function mount(root, ctx = {}) {
     refreshActions();
     refreshCollections();
     body.append(
-      el('div', { class: 'detail-actions watch-hero-actions' }, playLink, playedBtn, favoriteBtn, collectionBtn),
+      el('div', { class: 'detail-actions watch-hero-actions' }, playSplit, playedBtn, favoriteBtn, collectionBtn),
       collectionsRow,
     );
 

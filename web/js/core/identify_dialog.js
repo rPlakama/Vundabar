@@ -1,0 +1,158 @@
+// Vundabar — Shared Manual Identify / Metadata Match dialog for Read works,
+// Watch items, and Watch series. Uses the core M3 <dialog> primitive.
+
+import { api } from './api.js';
+import { el, button, openDialog, showSnackbar } from './components.js';
+
+function endpointFor(kind, id) {
+  const seg = encodeURIComponent(String(id));
+  if (kind === 'watch_item') return `/api/v1/watch/items/${seg}/identify`;
+  if (kind === 'watch_series') return `/api/v1/watch/series/${seg}/identify`;
+  return `/api/v1/read/works/${seg}/identify`;
+}
+
+/**
+ * Open the Manual Identify dialog.
+ * @param {object} opts
+ * @param {'read_work'|'watch_item'|'watch_series'} opts.kind
+ * @param {number|string} opts.id
+ * @param {string} opts.title
+ * @param {function} [opts.onApplied]
+ */
+export function openIdentifyDialog({ kind = 'read_work', id, title = '', onApplied } = {}) {
+  const base = endpointFor(kind, id);
+  const input = el('input', {
+    class: 'field-input',
+    id: 'identify-query-input',
+    type: 'search',
+    value: String(title || ''),
+    placeholder: 'Search title, author, or provider:id…',
+    autocomplete: 'off',
+  });
+  const resultsHost = el('div', { class: 'identify-results', id: 'identify-results', role: 'region', 'aria-live': 'polite' });
+  const statusEl = el('p', { class: 'identify-row-meta' }, 'Searching enabled metadata providers…');
+
+  let busy = false;
+  let dlg = null;
+
+  async function applyCandidate(candidate, applyBtn) {
+    if (busy) return;
+    busy = true;
+    applyBtn.disabled = true;
+    try {
+      const payload = kind === 'read_work'
+        ? {
+            provider: candidate.provider,
+            provider_id: candidate.provider_id,
+            title: candidate.title,
+            authors: candidate.authors || [],
+            year: candidate.year ?? null,
+            overview: candidate.overview ?? null,
+            cover_url: candidate.cover_url ?? null,
+            apply_immediately: true,
+          }
+        : {
+            provider: candidate.provider,
+            provider_id: candidate.provider_id,
+            title: candidate.title,
+            year: candidate.year ?? null,
+            overview: candidate.overview ?? null,
+            poster_url: candidate.poster_url ?? null,
+            backdrop_url: candidate.backdrop_url ?? null,
+            rating: candidate.rating ?? null,
+            genres: candidate.genres || [],
+          };
+      await api.post(`${base}/apply`, payload);
+      showSnackbar(`Applied metadata from ${candidate.provider}.`, { variant: 'success' });
+      if (dlg && typeof dlg.close === 'function') dlg.close();
+      if (typeof onApplied === 'function') onApplied();
+    } catch (err) {
+      showSnackbar((err && err.message) || 'Could not apply metadata.', { variant: 'error' });
+      applyBtn.disabled = false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function runSearch() {
+    const q = input.value.trim();
+    if (!q) {
+      statusEl.textContent = 'Enter a title to search.';
+      return;
+    }
+    statusEl.textContent = 'Searching enabled metadata providers…';
+    resultsHost.replaceChildren();
+    try {
+      const res = await api.get(`${base}?q=${encodeURIComponent(q)}`);
+      const candidates = Array.isArray(res && res.candidates) ? res.candidates : [];
+      const providers = Array.isArray(res && (res.providers || res.provider_status)) ? (res.providers || res.provider_status) : [];
+      if (!providers.length) {
+        statusEl.textContent = 'No metadata providers are enabled for this media kind. Enable providers under Admin → Settings.';
+        return;
+      }
+      if (!candidates.length) {
+        const errors = providers.filter((p) => !p.ok && p.error).map((p) => `${p.provider}: ${p.error}`);
+        statusEl.textContent = errors.length
+          ? `No matches (${errors.join(', ')}).`
+          : 'No matches found. Try a shorter title or provider:id.';
+        return;
+      }
+      statusEl.textContent = `Found ${candidates.length} ${candidates.length === 1 ? 'candidate' : 'candidates'}.`;
+      for (const candidate of candidates) {
+        const thumbUrl = candidate.cover_url || candidate.poster_url || null;
+        const metaParts = [
+          String(candidate.provider || '').toUpperCase(),
+          candidate.year ? String(candidate.year) : null,
+          Array.isArray(candidate.authors) && candidate.authors.length ? candidate.authors.slice(0, 2).join(', ') : null,
+          candidate.rating ? `★ ${Number(candidate.rating).toFixed(1)}` : null,
+        ].filter(Boolean);
+        const applyBtn = button({
+          label: 'Apply',
+          variant: 'tonal',
+          onClick: () => applyCandidate(candidate, applyBtn),
+        });
+        const row = el(
+          'div',
+          { class: 'identify-row' },
+          thumbUrl ? el('img', { class: 'identify-thumb', src: thumbUrl, alt: '', loading: 'lazy', decoding: 'async' }) : null,
+          el(
+            'div',
+            { class: 'identify-row-main' },
+            el('div', { class: 'identify-row-title' }, candidate.title || 'Untitled'),
+            el('div', { class: 'identify-row-meta' }, metaParts.join(' · ')),
+            candidate.overview ? el('div', { class: 'identify-row-overview' }, candidate.overview) : null,
+          ),
+          applyBtn,
+        );
+        resultsHost.appendChild(row);
+      }
+    } catch (err) {
+      statusEl.textContent = (err && err.message) || 'Metadata search failed.';
+    }
+  }
+
+  const form = el(
+    'form',
+    {
+      class: 'identify-search-row',
+      onSubmit: (event) => {
+        event.preventDefault();
+        void runSearch();
+      },
+    },
+    input,
+    button({ label: 'Search', icon: 'search', variant: 'filled', type: 'submit' }),
+  );
+
+  const body = el('div', { class: 'identify-dialog' }, form, statusEl, resultsHost);
+  dlg = openDialog({
+    title: `Identify: ${title || 'Item'}`,
+    body,
+    size: 'large',
+    actions: [{ label: 'Close', variant: 'text' }],
+  });
+  void runSearch();
+  return dlg;
+}
+
+export default { openIdentifyDialog };

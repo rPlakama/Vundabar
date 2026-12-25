@@ -649,6 +649,16 @@ body input.admin-color[type="color"] {
 
 /* --- Focus / motion / responsive ------------------------------------------- */
 
+.admin-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+  font: var(--md-sys-typescale-label-medium);
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+}
+
 .admin-quick-link:focus-visible,
 .admin-check--bare:focus-visible,
 .admin-panel a:focus-visible { outline: 2px solid var(--vnd-focus-ring); outline-offset: 2px; }

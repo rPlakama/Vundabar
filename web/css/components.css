@@ -47,6 +47,28 @@
 .btn--danger:hover { background-color: color-mix(in srgb, var(--md-sys-color-error) 88%, var(--md-sys-color-on-error)); }
 .btn--icon,
 .btn.icon-only { width: 44px; min-width: 44px; padding: 0.5rem; border-radius: var(--md-sys-shape-corner-full); }
+.split-btn { display: inline-flex; align-items: stretch; gap: 2px; max-width: 100%; }
+.split-btn-main { border-radius: var(--md-sys-shape-corner-full) 4px 4px var(--md-sys-shape-corner-full); }
+.split-btn-toggle {
+  min-width: 44px; padding: 0 0.75rem;
+  border-radius: 4px var(--md-sys-shape-corner-full) var(--md-sys-shape-corner-full) 4px;
+}
+.split-btn-toggle .icon { transition: transform var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard); }
+.split-btn-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.identify-dialog { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.identify-search-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.identify-search-row .field-input { flex: 1 1 12rem; min-width: 0; }
+.identify-results { display: flex; flex-direction: column; gap: 0.5rem; max-height: 55vh; overflow-y: auto; }
+.identify-row {
+  display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.625rem 0.75rem;
+  border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-medium);
+  background-color: var(--md-sys-color-surface-container-low);
+}
+.identify-thumb { width: 3.25rem; aspect-ratio: 2 / 3; object-fit: cover; border-radius: var(--md-sys-shape-corner-small); flex: none; background-color: var(--md-sys-color-surface-container-highest); }
+.identify-row-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.identify-row-title { font-size: 0.9375rem; font-weight: 600; color: var(--md-sys-color-on-surface); overflow-wrap: anywhere; }
+.identify-row-meta { font-size: 0.75rem; color: var(--md-sys-color-on-surface-variant); }
+.identify-row-overview { font-size: 0.8125rem; color: var(--md-sys-color-on-surface-variant); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .btn[disabled],
 .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; pointer-events: none; }
 .btn.is-busy { opacity: 1; cursor: progress; pointer-events: none; }

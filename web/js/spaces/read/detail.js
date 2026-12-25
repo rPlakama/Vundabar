@@ -19,7 +19,9 @@ import {
   openDialog,
   renderSkeleton,
   showSnackbar,
+  splitLinkButton,
 } from '../../core/components.js';
+import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { ledger } from '../../core/offline_ledger.js';
 import * as theme from '../../core/theme.js';
 import * as read from './api_read.js';
@@ -191,13 +193,29 @@ export async function mount(root, ctx) {
 
     const resumeHref = read.openRoute(workId);
     const resumeLabel = hasProgress ? 'Resume' : 'Read';
-    const resumeBtn = linkButton({
+    const resumeBtn = splitLinkButton({
       href: resumeHref,
       label: resumeLabel,
       icon: 'read',
       variant: 'filled',
       id: 'read-resume',
       className: 'read-cta',
+      menuLabel: 'Metadata actions',
+      menuItems: () => [
+        {
+          label: 'Review / match metadata',
+          icon: 'search',
+          onSelect: () => {
+            if (ctx.auth && ctx.auth.role === 'admin' && typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata');
+            else openIdentifyDialog({ kind: 'read_work', id: workId, title, onApplied: () => load() });
+          },
+        },
+        {
+          label: 'Manual identify / lock…',
+          icon: 'edit',
+          onSelect: () => openIdentifyDialog({ kind: 'read_work', id: workId, title, onApplied: () => load() }),
+        },
+      ],
     });
     actions.appendChild(resumeBtn);
 

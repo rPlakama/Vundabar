@@ -23,7 +23,9 @@ import {
   icon,
   linkButton,
   renderSkeleton,
+  splitLinkButton,
 } from '../../core/components.js';
+import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import * as read from './api_read.js';
 
@@ -124,7 +126,7 @@ function workRow(work, index, currentId) {
   );
 }
 
-function buildHero(series, works, resumeWork) {
+function buildHero(series, works, resumeWork, ctx, onReload) {
   const title = series.title || 'Series';
   const hero = el('header', {
     class: 'hero hero-palette read-hero',
@@ -167,18 +169,39 @@ function buildHero(series, works, resumeWork) {
   if (resumeWork && resumeWork.id !== undefined && resumeWork.id !== null) {
     const resumeTitle = resumeWork.title || title;
     const label = resumeWork.progress ? 'Resume' : 'Start reading';
-    actions.append(
-      el(
-        'a',
+    const openManualIdentify = () => openIdentifyDialog({
+      kind: 'read_work',
+      id: resumeWork.id,
+      title: resumeTitle,
+      onApplied: () => { if (typeof onReload === 'function') onReload(); },
+    });
+    const isAdmin = Boolean(ctx && ctx.user && ctx.user.role === 'admin');
+    const split = splitLinkButton({
+      id: 'read-resume',
+      href: read.openRoute(resumeWork.id),
+      label,
+      icon: 'book',
+      variant: 'filled',
+      ariaLabel: `${label} ${resumeTitle}`,
+      menuLabel: `Metadata actions for ${title}`,
+      menuItems: [
         {
-          id: 'read-resume',
-          class: 'btn btn--filled',
-          href: read.openRoute(resumeWork.id),
-          'aria-label': `${label} ${resumeTitle}`,
+          label: 'Review / match metadata',
+          icon: 'search',
+          onSelect: () => {
+            if (isAdmin && typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata');
+            else openManualIdentify();
+          },
         },
-        icon('book', { size: 18 }),
-        el('span', {}, label),
-      ),
+        {
+          label: 'Manual identify / lock…',
+          icon: 'settings',
+          onSelect: openManualIdentify,
+        },
+      ],
+    });
+    actions.append(
+      split,
       el(
         'a',
         {
@@ -277,7 +300,7 @@ export async function mount(root, ctx = {}) {
     const title = series.title || 'Series';
     ctx.setTitle?.(title);
 
-    const hero = buildHero(series, works, resumeWork);
+    const hero = buildHero(series, works, resumeWork, ctx, () => { void load(); });
     heroEl = hero;
     page.append(hero);
     if (data && data.palette) applyCoverPalette(hero, data.palette);

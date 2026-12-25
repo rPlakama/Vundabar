@@ -14,6 +14,53 @@ export { el, icon, button, linkButton, setButtonBusy } from './dom.js';
 export { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 export { virtualGrid } from './virtual_grid.js';
 
+/**
+ * Material 3 Expressive split button: primary link CTA on the left + rounded
+ * dropdown chevron toggle on the right that opens an anchored menu.
+ */
+export function splitLinkButton({
+  href = '#',
+  label = '',
+  icon: iconName,
+  variant = 'filled',
+  id,
+  className = '',
+  ariaLabel,
+  menuItems = [],
+  menuLabel = 'More actions',
+} = {}) {
+  const main = linkButton({ href, label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim() });
+  if (ariaLabel) main.setAttribute('aria-label', ariaLabel);
+  const toggle = el(
+    'button',
+    {
+      type: 'button',
+      class: `btn btn--${variant} split-btn-toggle`,
+      'aria-haspopup': 'menu',
+      'aria-expanded': 'false',
+      'aria-label': menuLabel,
+      title: menuLabel,
+    },
+    icon('chevron-down', { size: 18 }),
+  );
+  toggle.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const items = typeof menuItems === 'function' ? menuItems() : menuItems;
+    if (!Array.isArray(items) || !items.length) return;
+    toggle.setAttribute('aria-expanded', 'true');
+    openMenu(toggle, items, {
+      align: 'end',
+      label: menuLabel,
+      onClose: () => toggle.setAttribute('aria-expanded', 'false'),
+    });
+  });
+  const wrap = el('div', { class: 'split-btn' }, main, toggle);
+  wrap.mainLink = main;
+  wrap.toggleBtn = toggle;
+  return wrap;
+}
+
 /** Skeleton block (`grid | shelf | detail | table | text`), aria-hidden. */
 export function renderSkeleton({ kind = 'grid', count = 6 } = {}) {
   const safeKind = ['grid', 'shelf', 'detail', 'table', 'text'].includes(kind) ? kind : 'grid';

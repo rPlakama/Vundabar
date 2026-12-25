@@ -7,15 +7,17 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use axum::routing::get;
+use axum::routing::{get, patch};
 use axum::{Json, Router};
-use vundabar_types::{ServerSettingsDto, ServerSettingsUpdate};
+use serde_json::Value;
+use vundabar_types::{LibraryDto, ServerSettingsDto, ServerSettingsUpdate};
 
 use crate::activity::log_admin;
+use crate::auth::acl::{get_library, library_dtos};
 use crate::auth::extractors::AdminUser;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::http::extract::ApiJson;
 use crate::state::AppState;
 
@@ -81,10 +83,49 @@ pub async fn put_settings(
     Ok(Json(updated))
 }
 
-/// Admin settings routes.
+/// PATCH /api/v1/admin/libraries/{id}/options — merge runtime library options
+/// (`auto_match_metadata`, `trickplay_enabled`); works on both admin-managed
+/// and declarative (`env.yaml`) libraries.
+pub async fn patch_library_options(
+    State(state): State<Arc<AppState>>,
+    auth: AdminUser,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    ApiJson(patch): ApiJson<serde_json::Map<String, Value>>,
+) -> AppResult<Json<LibraryDto>> {
+    auth.require_csrf(&headers)?;
+    let existing = get_library(&state.db, id).await?;
+    let mut map = existing.options.as_object().cloned().unwrap_or_default();
+    for (k, v) in patch {
+        if matches!(k.as_str(), "auto_match_metadata" | "trickplay_enabled") {
+            map.insert(k, v);
+        }
+    }
+    let options_json = serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_owned());
+    sqlx::query("UPDATE libraries SET options_json = ?1 WHERE id = ?2")
+        .bind(&options_json)
+        .bind(id)
+        .execute(state.db.library())
+        .await?;
+    state.db.bump_meta_counter("library_rev").await?;
+    let rows = vec![get_library(&state.db, id).await?];
+    let dto = library_dtos(&state.db, rows)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::internal("library disappeared after options update"))?;
+    Ok(Json(dto))
+}
+
+/// Admin settings + runtime library options routes.
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new().route(
-        "/api/v1/admin/settings",
-        get(get_settings).put(put_settings),
-    )
+    Router::new()
+        .route(
+            "/api/v1/admin/settings",
+            get(get_settings).put(put_settings),
+        )
+        .route(
+            "/api/v1/admin/libraries/{id}/options",
+            patch(patch_library_options),
+        )
 }

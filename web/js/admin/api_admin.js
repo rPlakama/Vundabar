@@ -185,6 +185,16 @@ export function updateSettings(patch, opts = {}) {
   return api.put(`${BASE}/settings`, patch, opts);
 }
 
+/** PATCH /api/v1/admin/libraries/:id/options — works on declarative & admin libraries. */
+export function updateLibraryOptions(id, patch, opts = {}) {
+  return api.patch(`${BASE}/libraries/${enc(id)}/options`, patch, opts);
+}
+
+/** POST /api/v1/admin/metadata/match — start background metadata auto-match for a library. */
+export function startMetadataMatch(libraryId, opts = {}) {
+  return api.post(`${BASE}/metadata/match`, { library_id: Number(libraryId) }, opts);
+}
+
 // --- shared helpers ----------------------------------------------------------
 
 /** Human-readable message for an ApiError / Error / string, never empty. */

@@ -630,7 +630,20 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
         VideoMode::Sw => {
             args.extend(
                 [
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-g",
+                    "48",
+                    "-keyint_min",
+                    "48",
+                    "-sc_threshold",
+                    "0",
                 ]
                 .map(str::to_owned),
             );
@@ -711,6 +724,8 @@ fn ffmpeg_args(session: &Session) -> Vec<String> {
     let playlist = format!("{dir}/stream.m3u8");
     args.extend(
         [
+            "-avoid_negative_ts",
+            "make_zero",
             "-f",
             "hls",
             "-hls_time",

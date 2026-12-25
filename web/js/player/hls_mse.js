@@ -122,11 +122,19 @@ export class MseLoader {
     this.sourceBuffer = null;
     this.objectUrl = null;
     this.usesBlob = false;
+    this.initialOffsetSec = 0;
     this._srcObject = false;
     this._abort = null;
     this._cancelAppend = null;
     this._cancelOpen = null;
     this._pumpPromise = null;
+    this._initialReady = false;
+    this._resolveReady = null;
+    this._rejectReady = null;
+  }
+
+  getInitialOffsetSec() {
+    return Number.isFinite(this.initialOffsetSec) && this.initialOffsetSec >= 0 ? this.initialOffsetSec : 0;
   }
 
   /** Validate support, attach a MediaSource to the video and start pumping. */
@@ -197,10 +205,37 @@ export class MseLoader {
       throw new Error(`This browser rejected the stream codec (${codecs}).`);
     }
     this.sourceBuffer = sb;
-    this._pumpPromise = this._pump().catch((error) => {
-      if (this.stopped || isAbortName(error)) return;
-      this.onError(error instanceof Error ? error : new Error('Playback failed.'));
+    const readyPromise = new Promise((resolve, reject) => {
+      this._resolveReady = resolve;
+      this._rejectReady = reject;
     });
+    this._pumpPromise = this._pump().catch((error) => {
+      if (this.stopped || isAbortName(error)) {
+        this._settleReady(abortError());
+        return;
+      }
+      const err = error instanceof Error ? error : new Error('Playback failed.');
+      if (!this._initialReady) {
+        this._settleReady(err);
+        return;
+      }
+      this.onError(err);
+    });
+    await readyPromise;
+  }
+
+  _settleReady(errorOrNull) {
+    if (this._initialReady && !errorOrNull) return;
+    const resolve = this._resolveReady;
+    const reject = this._rejectReady;
+    this._resolveReady = null;
+    this._rejectReady = null;
+    if (errorOrNull) {
+      if (reject) reject(errorOrNull);
+    } else {
+      this._initialReady = true;
+      if (resolve) resolve(this.initialOffsetSec);
+    }
   }
 
   /** Stop pumping, abort fetches/waits, close the MediaSource and revoke the URL. */
@@ -224,6 +259,7 @@ export class MseLoader {
     }
     this._cancelAppend = null;
     this._cancelOpen = null;
+    this._settleReady(abortError());
     try {
       if (this.mediaSource && this.mediaSource.readyState === 'open') this.mediaSource.endOfStream();
     } catch {
@@ -268,7 +304,8 @@ export class MseLoader {
       }
       while (segIndex < playlist.segments.length) {
         if (this.stopped) return;
-        const aheadMs = this.baseMs + appendedEndSec * 1000 - this.getPositionMs();
+        const bufferedAheadSec = this._bufferedAheadSec(appendedEndSec);
+        const aheadMs = bufferedAheadSec * 1000;
         if (aheadMs > HLS_AHEAD_MS) {
           if (this.isPlaying()) await sleep(1200, signal);
           else if (aheadMs > HLS_AHEAD_HARD_MS) await sleep(1500, signal);
@@ -278,14 +315,22 @@ export class MseLoader {
         const bytes = await this._fetchBytes(segment.url);
         await this._appendWithRetry(this.sourceBuffer, bytes);
         appendedEndSec += segment.duration;
+        if (segIndex === 0) {
+          this.initialOffsetSec = this._readBufferedStart(this.sourceBuffer);
+          this._settleReady(null);
+        }
         segIndex += 1;
         this.onBuffer();
       }
-      if (playlist.ended) break;
+      if (playlist.ended) {
+        this._settleReady(null);
+        break;
+      }
       await sleep(HLS_POLL_MS, signal);
       if (this.stopped) return;
       playlist = await this._fetchPlaylist();
     }
+    this._settleReady(null);
     if (!this.stopped && playlist.ended) {
       try {
         if (this.mediaSource && this.mediaSource.readyState === 'open') this.mediaSource.endOfStream();
@@ -406,6 +451,38 @@ export class MseLoader {
         }
       }
     });
+  }
+
+  _readBufferedStart(sb) {
+    try {
+      if (sb && sb.buffered && sb.buffered.length > 0) {
+        const start = sb.buffered.start(0);
+        if (Number.isFinite(start) && start >= 0) return start;
+      }
+    } catch {
+      /* ignore */
+    }
+    return 0;
+  }
+
+  _bufferedAheadSec(fallbackEndSec) {
+    try {
+      const ranges = this.sourceBuffer ? this.sourceBuffer.buffered : this.video.buffered;
+      if (ranges && ranges.length > 0) {
+        const now = Number.isFinite(this.video.currentTime) ? this.video.currentTime : this.initialOffsetSec;
+        for (let i = 0; i < ranges.length; i += 1) {
+          if (now >= ranges.start(i) - 0.5 && now <= ranges.end(i) + 0.5) {
+            return Math.max(0, ranges.end(i) - now);
+          }
+        }
+        const maxEnd = ranges.end(ranges.length - 1);
+        return Math.max(0, maxEnd - Math.max(this.initialOffsetSec, now));
+      }
+    } catch {
+      /* ignore */
+    }
+    const posRelSec = Math.max(0, (this.getPositionMs() - this.baseMs) / 1000);
+    return Math.max(0, fallbackEndSec - posRelSec);
   }
 
   /** Drop already-played media so the SourceBuffer quota is freed (best effort). */

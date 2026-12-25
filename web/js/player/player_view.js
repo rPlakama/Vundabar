@@ -3,16 +3,10 @@
 // Mounted inside the shell's `<main>` with `#app-shell[data-immersive="true"]`.
 // The player owns the full viewport via a fixed `#player-stage`; the shell DOM
 // stays mounted underneath so `ctx.goBack(fallback)` restores the previous
-// view and its scroll position. Playback itself lives in `playback_engine.js`
-// (DirectPlay / native HLS / MSE fMP4), progress sync in `player_progress.js`,
-// audio/subtitle selection in `track_picker.js`, and trickplay previews in
-// `trickplay.js`.
-//
-// Keyboard (only when no `<dialog>`/menu is open and focus is not editable):
-//   Space / K  play·pause (replay when ended)     ←/→  seek ∓10 s
-//   M          mute/unmute                         F    fullscreen (#player-stage)
-//   Escape     exit fullscreen → close stats → leave player
-//   Timeline:  ←/→ ∓5 s (Shift 30 s), PageUp/PageDown ∓30 s, Home/End start/end.
+// view and its scroll position. Playback lives in `playback_engine.js`,
+// timeline/scrubbing in `player_timeline.js`, keyboard shortcuts in
+// `player_shortcuts.js`, audio/subtitle selection in `track_picker.js`, and
+// trickplay previews in `trickplay.js`.
 
 import {
   clearChildren,
@@ -26,6 +20,7 @@ import {
 import { getItem } from '../spaces/watch/api_watch.js';
 import { PlaybackEngine } from './playback_engine.js';
 import { buildPlayerChrome } from './player_chrome.js';
+import { bindPlayerShortcuts } from './player_shortcuts.js';
 import { renderPlayerStats } from './player_stats.js';
 import { createTimelineController } from './player_timeline.js';
 import { openTrackPicker } from './track_picker.js';
@@ -33,6 +28,8 @@ import { createTrickplay } from './trickplay.js';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const IDLE_MS = 3000;
+const SKIP_STEP_MS = 10000;
+const SKIP_DEBOUNCE_MS = 220;
 
 function fmt(ms) {
   const value = Number(ms);
@@ -52,6 +49,12 @@ function episodeTag(item) {
   }
   if (episode !== null && episode !== undefined) return `E${pad2(episode)}`;
   return '';
+}
+
+function blurOnPointerClick(event) {
+  if (event && event.detail > 0 && event.currentTarget && typeof event.currentTarget.blur === 'function') {
+    event.currentTarget.blur();
+  }
 }
 
 /**
@@ -77,6 +80,7 @@ export async function mount(root, ctx = {}) {
   let engine = null;
   let timeline = null;
   let currentState = 'loading';
+  let currentPlayIntent = true;
   let rate = 1;
   let volumeLevel = 1;
   let muted = false;
@@ -85,6 +89,7 @@ export async function mount(root, ctx = {}) {
   let trackPicker = null;
   let idleTimer = 0;
   let reducedMotion = false;
+  let lastSubtitleIndex = null;
   let trackState = {
     audioStreams: [],
     subtitleTracks: [],
@@ -99,7 +104,6 @@ export async function mount(root, ctx = {}) {
     reducedMotion = false;
   }
 
-  // Trickplay manifest + hover preview (safe when unavailable).
   const trickplay = createTrickplay({
     itemId: validId ? itemId : 0,
     previewEl: refs.trickplay.previewEl,
@@ -114,6 +118,9 @@ export async function mount(root, ctx = {}) {
     trickplay,
     onSeek: (ms) => {
       if (engine) void engine.seek(ms);
+    },
+    onSeekRelative: (deltaMs) => {
+      if (engine) void engine.seekRelative(deltaMs, { debounceMs: SKIP_DEBOUNCE_MS });
     },
     onInteract: () => {
       revealControls();
@@ -218,17 +225,22 @@ export async function mount(root, ctx = {}) {
   }
 
   // --- Playback state presentation -------------------------------------------
-  function applyState(next) {
+  function applyState(next, playIntent) {
     currentState = String(next || 'paused');
+    if (typeof playIntent === 'boolean') currentPlayIntent = playIntent;
+    else if (currentState === 'playing') currentPlayIntent = true;
+    else if (currentState === 'paused' || currentState === 'ended' || currentState === 'error') currentPlayIntent = false;
+
     stage.dataset.state = currentState;
-    const playing = currentState === 'playing' || currentState === 'buffering';
+    const showPause = currentState === 'playing' || ((currentState === 'buffering' || currentState === 'loading') && currentPlayIntent);
     const endedNow = currentState === 'ended';
-    const playLabel = playing ? 'Pause' : endedNow ? 'Replay' : 'Play';
-    refs.playBtn.replaceChildren(icon(playing ? 'pause' : 'play', { size: 24 }));
+    const playLabel = showPause ? 'Pause' : endedNow ? 'Replay' : 'Play';
+    refs.playBtn.replaceChildren(icon(showPause ? 'pause' : 'play', { size: 24 }));
     refs.playBtn.setAttribute('aria-label', playLabel);
     refs.playBtn.setAttribute('title', playLabel);
     refs.bigPlayBtn.replaceChildren(icon('play', { size: 32 }));
     refs.bigPlayBtn.setAttribute('aria-label', endedNow ? 'Replay' : 'Play');
+    refs.spinner.setAttribute('aria-label', currentState === 'buffering' ? 'Buffering playback' : 'Loading playback');
     refs.ended.hidden = !endedNow;
     timeline.settleForState(currentState);
     if (currentState === 'playing') scheduleIdle();
@@ -274,8 +286,24 @@ export async function mount(root, ctx = {}) {
       selectedSubtitle: next.selectedSubtitle !== undefined ? next.selectedSubtitle : trackState.selectedSubtitle,
       switching: !!next.switching,
     };
+    if (trackState.selectedSubtitle !== null && trackState.selectedSubtitle !== undefined) {
+      lastSubtitleIndex = Number(trackState.selectedSubtitle);
+    }
     if (trackPicker) trackPicker.refresh();
     if (statsOpen) renderStats();
+  }
+
+  function toggleSubtitles() {
+    if (!engine) return;
+    const tracks = Array.isArray(trackState.subtitleTracks) ? trackState.subtitleTracks : [];
+    if (!tracks.length) return;
+    if (trackState.selectedSubtitle !== null && trackState.selectedSubtitle !== undefined) {
+      engine.selectSubtitle(null);
+      return;
+    }
+    const remembered = tracks.find((t) => t && Number(t.index) === lastSubtitleIndex);
+    const preferred = remembered || tracks.find((t) => t && (t.is_default || t.is_forced)) || tracks[0];
+    if (preferred && preferred.index !== undefined) engine.selectSubtitle(Number(preferred.index));
   }
 
   function applyVolume(payload) {
@@ -313,7 +341,7 @@ export async function mount(root, ctx = {}) {
         handleTracks(payload);
         break;
       case 'state':
-        applyState(payload && payload.state);
+        applyState(payload && payload.state, payload && payload.playIntent);
         break;
       case 'time':
         timeline.handleTime(payload);
@@ -355,8 +383,6 @@ export async function mount(root, ctx = {}) {
     const pos = Number(progress.position_ms) || 0;
     const dur = Number(item.duration_ms) || 0;
     if (pos <= 0) return 0;
-    // Resume only when the stored position is consistent with the media and
-    // not in the final moments; otherwise start from the beginning.
     if (dur > 0 && pos >= dur - 1500) return 0;
     return pos;
   }
@@ -514,7 +540,7 @@ export async function mount(root, ctx = {}) {
         if (pending && typeof pending.catch === 'function') pending.catch(() => {});
       }
     } catch {
-      /* fullscreen unavailable or denied — never an unhandled error */
+      /* fullscreen unavailable or denied */
     }
   }
 
@@ -526,81 +552,9 @@ export async function mount(root, ctx = {}) {
     }
   }
 
-  // --- Global keyboard shortcuts ---------------------------------------------------
-  function onWindowKeydown(event) {
-    if (disposed || event.defaultPrevented) return;
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
-    if (target && target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
-    if (document.querySelector('dialog[open]')) return;
-    const key = event.key;
-
-    if (key === 'Escape') {
-      if (document.querySelector('.menu[role="menu"]')) return;
-      if (document.fullscreenElement) {
-        event.preventDefault();
-        toggleFullscreen();
-        return;
-      }
-      if (statsOpen) {
-        event.preventDefault();
-        event.stopPropagation();
-        setStats(false);
-        refs.statsBtn.focus({ preventScroll: true });
-        return;
-      }
-      event.preventDefault();
-      leave();
-      return;
-    }
-    if (document.querySelector('.menu[role="menu"]')) return;
-    if (currentState === 'error') return;
-
-    if (key === ' ' || key === 'Spacebar') {
-      if (target && target.closest('button, a, input, select, textarea, [role="slider"], [contenteditable]')) return;
-      event.preventDefault();
-      if (event.repeat || !engine) return;
-      revealControls();
-      scheduleIdle();
-      void engine.toggle();
-      return;
-    }
-    if (key === 'k' || key === 'K') {
-      event.preventDefault();
-      if (event.repeat || !engine) return;
-      revealControls();
-      scheduleIdle();
-      void engine.toggle();
-      return;
-    }
-    if (key === 'ArrowLeft' || key === 'ArrowRight') {
-      if (target && target.closest('button, a, input, select, textarea, [role="slider"], [contenteditable]')) return;
-      event.preventDefault();
-      if (!engine) return;
-      revealControls();
-      scheduleIdle();
-      void engine.seekBy(key === 'ArrowLeft' ? -10000 : 10000);
-      return;
-    }
-    if (key === 'm' || key === 'M') {
-      if (event.repeat || !engine) return;
-      event.preventDefault();
-      engine.toggleMuted();
-      revealControls();
-      scheduleIdle();
-      return;
-    }
-    if (key === 'f' || key === 'F') {
-      if (event.repeat) return;
-      event.preventDefault();
-      toggleFullscreen();
-      revealControls();
-      scheduleIdle();
-    }
-  }
-
   // --- Control wiring ---------------------------------------------------------------
-  function togglePlayback() {
+  function togglePlayback(event) {
+    blurOnPointerClick(event);
     if (!engine) return;
     revealControls();
     scheduleIdle();
@@ -610,22 +564,28 @@ export async function mount(root, ctx = {}) {
   refs.playBtn.addEventListener('click', togglePlayback);
   refs.bigPlayBtn.addEventListener('click', togglePlayback);
   refs.backBtn.addEventListener('click', leave);
-  refs.skipBackBtn.addEventListener('click', () => {
-    if (engine) void engine.seekBy(-10000);
+  refs.skipBackBtn.addEventListener('click', (event) => {
+    blurOnPointerClick(event);
+    if (engine) void engine.seekRelative(-SKIP_STEP_MS, { debounceMs: SKIP_DEBOUNCE_MS });
     revealControls();
     scheduleIdle();
   });
-  refs.skipForwardBtn.addEventListener('click', () => {
-    if (engine) void engine.seekBy(10000);
+  refs.skipForwardBtn.addEventListener('click', (event) => {
+    blurOnPointerClick(event);
+    if (engine) void engine.seekRelative(SKIP_STEP_MS, { debounceMs: SKIP_DEBOUNCE_MS });
     revealControls();
     scheduleIdle();
   });
-  refs.muteBtn.addEventListener('click', () => {
+  refs.muteBtn.addEventListener('click', (event) => {
+    blurOnPointerClick(event);
     if (engine) engine.toggleMuted();
   });
   refs.volumeSlider.addEventListener('input', () => {
     if (!engine) return;
     engine.setVolume(clamp(Number(refs.volumeSlider.value) / 100, 0, 1));
+  });
+  refs.volumeSlider.addEventListener('pointerup', () => {
+    if (typeof refs.volumeSlider.blur === 'function') refs.volumeSlider.blur();
   });
   refs.speedBtn.addEventListener('click', () => {
     speedMenu = openMenu(
@@ -665,12 +625,16 @@ export async function mount(root, ctx = {}) {
       },
     });
   });
-  refs.statsBtn.addEventListener('click', () => setStats());
+  refs.statsBtn.addEventListener('click', (event) => {
+    blurOnPointerClick(event);
+    setStats();
+  });
   refs.statsCloseBtn.addEventListener('click', () => {
     setStats(false);
     refs.statsBtn.focus({ preventScroll: true });
   });
-  refs.fullscreenBtn.addEventListener('click', () => {
+  refs.fullscreenBtn.addEventListener('click', (event) => {
+    blurOnPointerClick(event);
     toggleFullscreen();
     revealControls();
     scheduleIdle();
@@ -704,15 +668,49 @@ export async function mount(root, ctx = {}) {
     if (currentState === 'playing') scheduleIdle();
   });
 
-  // --- Global listeners + cleanup -----------------------------------------------------
-  window.addEventListener('keydown', onWindowKeydown);
+  // --- Global listeners + cleanup ---------------------------------------------------
+  const unbindShortcuts = bindPlayerShortcuts({
+    getState: () => currentState,
+    isStatsOpen: () => statsOpen,
+    onToggle: () => {
+      if (engine) void engine.toggle();
+    },
+    onSeekRelative: (deltaMs) => {
+      if (engine) void engine.seekRelative(deltaMs, { debounceMs: SKIP_DEBOUNCE_MS });
+    },
+    onSeekPercent: (ratio) => {
+      if (!engine) return;
+      const duration = engine.getDurationMs();
+      if (duration > 0) void engine.seek(Math.round(duration * clamp(ratio, 0, 1)));
+    },
+    onVolumeDelta: (delta) => {
+      if (!engine) return;
+      const base = muted ? 0 : volumeLevel;
+      engine.setVolume(clamp(base + delta, 0, 1));
+    },
+    onToggleMute: () => {
+      if (engine) engine.toggleMuted();
+    },
+    onToggleFullscreen: () => toggleFullscreen(),
+    onToggleSubtitles: () => toggleSubtitles(),
+    onCloseStats: () => {
+      setStats(false);
+      refs.statsBtn.focus({ preventScroll: true });
+    },
+    onLeave: () => leave(),
+    onInteract: () => {
+      revealControls();
+      scheduleIdle();
+    },
+  });
+
   window.addEventListener('pagehide', onPageHide);
   document.addEventListener('fullscreenchange', applyFullscreenUi);
 
   function cleanup() {
     if (disposed) return;
     disposed = true;
-    window.removeEventListener('keydown', onWindowKeydown);
+    unbindShortcuts();
     window.removeEventListener('pagehide', onPageHide);
     document.removeEventListener('fullscreenchange', applyFullscreenUi);
     stopIdle();
@@ -756,11 +754,11 @@ export async function mount(root, ctx = {}) {
   }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(cleanup);
 
-  // --- Initial state + load ------------------------------------------------------------
+  // --- Initial state + load ---------------------------------------------------------
   applyFullscreenUi();
   applyVolume({ volume: 1, muted: false, rawVolume: 1 });
   applyRate(1);
-  applyState('loading');
+  applyState('loading', true);
 
   if (!validId) {
     refs.heading.textContent = 'Playback unavailable';

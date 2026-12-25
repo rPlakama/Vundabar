@@ -21,6 +21,7 @@ static. */
 .player-subtitle { margin: 0; overflow: hidden; color: var(--vnd-media-on-scrim-muted, #e6e6e6); font-size: 0.8125rem; line-height: 1.125rem; white-space: nowrap; text-overflow: ellipsis; }
 .player-overlay--bottom { bottom: 0; display: flex; flex-direction: column; gap: 0.125rem; padding: 0.125rem max(0.75rem, env(safe-area-inset-right)) calc(0.5rem + env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left)); transition: opacity 180ms var(--md-sys-motion-easing-standard, ease); }
 .player-stage.is-controls-hidden .player-overlay--bottom { opacity: 0; pointer-events: none; }
+.player-stage.is-controls-hidden .player-video { cursor: none; }
 /* Icon buttons + text buttons on the scrim. */
 .player-icon-btn, .player-text-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 0.25rem; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--md-sys-shape-corner-full); background-color: transparent; color: var(--vnd-media-on-scrim, #ffffff); font: inherit; font-size: 0.875rem; font-weight: 600; cursor: pointer; transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard); }
 .player-text-btn { padding: 0 0.5rem; }
@@ -31,7 +32,7 @@ static. */
 /* Center: loading/buffering spinner + big play button (visible when paused). */
 .player-center { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .player-center > * { pointer-events: auto; }
-.player-spinner { display: none; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 50%; background-color: var(--vnd-media-scrim, rgba(0, 0, 0, 0.78)); }
+.player-spinner { display: none; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 50%; background-color: var(--vnd-media-scrim, rgba(0, 0, 0, 0.78)); pointer-events: none; }
 .player-stage[data-state="loading"] .player-spinner, .player-stage[data-state="buffering"] .player-spinner { display: inline-flex; }
 .player-spinner-ring { display: block; width: 30px; height: 30px; border: 3px solid color-mix(in srgb, var(--vnd-media-on-scrim, #ffffff) 32%, transparent); border-top-color: var(--vnd-media-on-scrim, #ffffff); border-radius: 50%; animation: vnd-player-spin 0.9s linear infinite; }
 @keyframes vnd-player-spin {

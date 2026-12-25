@@ -31,22 +31,22 @@ function fmt(ms) {
  *   onInteract?: () => void,
  * }} options
  */
-export function createTimelineController({ refs, trickplay, onSeek, onInteract } = {}) {
+export function createTimelineController({ refs, trickplay, onSeek, onSeekRelative, onInteract } = {}) {
   const ac = new AbortController();
   const signal = ac.signal;
   const seek = typeof onSeek === 'function' ? onSeek : () => {};
+  const seekRelative = typeof onSeekRelative === 'function' ? onSeekRelative : null;
   const interact = typeof onInteract === 'function' ? onInteract : () => {};
 
   let durationMs = 0;
   let positionMs = 0;
+  let lastEnginePosMs = 0;
   let bufferedMs = 0;
   let segments = [];
   let skipEl = null;
   let skipKey = '';
   let dragging = false;
-  let dragStartX = 0;
   let dragTarget = 0;
-  let dragMoved = false;
   let ignoreNextClick = false;
   let ignoreTimer = 0;
   let disposed = false;
@@ -132,6 +132,7 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
   function reset(nextDurationMs) {
     durationMs = Number(nextDurationMs) > 0 ? Number(nextDurationMs) : 0;
     positionMs = 0;
+    lastEnginePosMs = 0;
     bufferedMs = 0;
     segments = [];
     clearSkip();
@@ -154,12 +155,13 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
   function handleTime(payload) {
     const data = payload || {};
     if (Number(data.durationMs) > 0) durationMs = Number(data.durationMs);
-    positionMs = Number(data.positionMs) || 0;
+    lastEnginePosMs = Number(data.positionMs) || 0;
     bufferedMs = Number(data.bufferedMs) || 0;
     if (dragging) {
       updateBufferUi();
       return;
     }
+    positionMs = lastEnginePosMs;
     updateTimeUi(positionMs, currentDuration(), bufferedMs);
   }
 
@@ -222,8 +224,6 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (currentDuration() <= 0) return;
       dragging = true;
-      dragMoved = false;
-      dragStartX = event.clientX;
       dragTarget = timeFromClientX(event.clientX);
       try {
         refs.timelineEl.setPointerCapture(event.pointerId);
@@ -233,11 +233,6 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
       refs.timelineEl.classList.add('is-scrubbing');
       interact();
       event.preventDefault();
-      try {
-        refs.timelineEl.focus({ preventScroll: true });
-      } catch {
-        /* ignore */
-      }
       scrubTo(event.clientX);
     },
     { signal },
@@ -247,7 +242,6 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
     'pointermove',
     (event) => {
       if (dragging) {
-        if (Math.abs(event.clientX - dragStartX) > 4) dragMoved = true;
         scrubTo(event.clientX);
         return;
       }
@@ -267,15 +261,16 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
     } catch {
       /* ignore */
     }
-    if (dragMoved) {
-      ignoreNextClick = true;
-      clearTimeout(ignoreTimer);
-      ignoreTimer = window.setTimeout(() => {
-        ignoreNextClick = false;
-        ignoreTimer = 0;
-      }, 80);
-      seekTo(dragTarget);
+    if (typeof event.clientX === 'number' && Number.isFinite(event.clientX)) {
+      dragTarget = timeFromClientX(event.clientX);
     }
+    ignoreNextClick = true;
+    clearTimeout(ignoreTimer);
+    ignoreTimer = window.setTimeout(() => {
+      ignoreNextClick = false;
+      ignoreTimer = 0;
+    }, 300);
+    seekTo(dragTarget);
     if (event.pointerType === 'touch') hideTrickplay();
     interact();
   }
@@ -292,6 +287,8 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
       } catch {
         /* ignore */
       }
+      positionMs = lastEnginePosMs;
+      updateTimeUi(positionMs, currentDuration(), bufferedMs);
     },
     { signal },
   );
@@ -321,38 +318,40 @@ export function createTimelineController({ refs, trickplay, onSeek, onInteract }
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       const step = event.shiftKey ? 30000 : 5000;
       const duration = currentDuration();
-      let target = null;
+      let delta = null;
+      let absolute = null;
       switch (event.key) {
         case 'ArrowLeft':
         case 'ArrowDown':
-          target = positionMs - step;
+          delta = -step;
           break;
         case 'ArrowRight':
         case 'ArrowUp':
-          target = positionMs + step;
+          delta = step;
           break;
         case 'PageUp':
-          target = positionMs - 30000;
+          delta = -30000;
           break;
         case 'PageDown':
-          target = positionMs + 30000;
+          delta = 30000;
           break;
         case 'Home':
-          target = 0;
+          absolute = 0;
           break;
         case 'End':
-          target = duration;
+          absolute = duration;
           break;
         default:
           return;
       }
       event.preventDefault();
       event.stopPropagation();
-      if (event.repeat) {
-        // Allow held-key scrubbing; still suppress the global shortcut.
-      }
       interact();
-      seekTo(target);
+      if (delta !== null && seekRelative) {
+        seekRelative(delta);
+      } else {
+        seekTo(absolute !== null ? absolute : positionMs + (delta || 0));
+      }
     },
     { signal },
   );

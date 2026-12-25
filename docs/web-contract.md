@@ -13,7 +13,7 @@ sections first. The server contract (DTOs, routes, ACLs) is
 - `node --check web/js/**/*.js` must pass for every module you add.
 - No bundler, no npm packages, no external URLs/fonts/icons; all assets are
   same-origin. Strict CSP is enforced:
-  `default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'`.
+  `default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`.
   - No inline `<script>`, no inline `on*=` attributes in HTML, no `style=""`
     attributes authored in HTML/templates, no `eval`/`new Function`, no
     external stylesheets. Constructable stylesheets (`new CSSStyleSheet()` +
@@ -67,7 +67,7 @@ fallback.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <!-- strict CSP meta matching the server header (defense in depth) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'">
   <title>Vundabar</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <!-- one render-blocking <link> per CSS layer, no @import; absolute /css/... paths -->

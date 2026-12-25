@@ -36,13 +36,18 @@ async fn backup_paths_are_confined_and_restore_requires_confirmation() {
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
 
-    let export = admin.post("/api/v1/admin/backup/export", Some(json!({}))).await;
+    let export = admin
+        .post("/api/v1/admin/backup/export", Some(json!({})))
+        .await;
     assert_eq!(export.status, StatusCode::OK, "export: {}", export.text());
     let backup_name = export.json_value()["backup"]["file_name"]
         .as_str()
         .expect("backup file name")
         .to_owned();
-    assert!(backup_name.starts_with("library-"), "server-generated name: {backup_name}");
+    assert!(
+        backup_name.starts_with("library-"),
+        "server-generated name: {backup_name}"
+    );
 
     // An outside file with a unique marker: no traversal request may expose it.
     let marker = "OUTSIDE_BACKUP_SECRET_MARKER_7f3a";
@@ -64,14 +69,7 @@ async fn backup_paths_are_confined_and_restore_requires_confirmation() {
         "/api/v1/admin/backup/download/library-evil.db",
     ];
     for path in traversal_paths {
-        let response = raw_request(
-            &app,
-            "GET",
-            path,
-            &[("cookie", &admin.cookies)],
-            None,
-        )
-        .await;
+        let response = raw_request(&app, "GET", path, &[("cookie", &admin.cookies)], None).await;
         assert!(
             response.status == StatusCode::BAD_REQUEST || response.status == StatusCode::NOT_FOUND,
             "traversal download `{path}` must be 400/404, got {} ({})",
@@ -153,7 +151,12 @@ async fn backup_paths_are_confined_and_restore_requires_confirmation() {
             Some(json!({"file_name": backup_name, "confirm": false})),
         )
         .await;
-    assert_eq!(dry.status, StatusCode::OK, "dry-run restore: {}", dry.text());
+    assert_eq!(
+        dry.status,
+        StatusCode::OK,
+        "dry-run restore: {}",
+        dry.text()
+    );
     assert_eq!(dry.json_value()["restored"], false);
     assert_eq!(
         scalar_i64(&app, "SELECT count(*) FROM accounts").await,

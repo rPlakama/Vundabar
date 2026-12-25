@@ -13,7 +13,7 @@ use axum::response::Response;
 use crate::state::AppState;
 
 /// Strict Content-Security-Policy matching the Web Shell contract.
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'";
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'";
 
 /// Apply the shared hardening headers to a response header map.
 pub fn apply_security_headers(headers: &mut HeaderMap) {
@@ -91,7 +91,7 @@ mod tests {
         assert!(csp.contains("worker-src 'self'"));
         assert!(csp.contains("style-src 'self'"));
         assert!(csp.contains("img-src 'self' data:"));
-        assert!(csp.contains("media-src 'self'"));
+        assert!(csp.contains("media-src 'self' blob:"));
         assert!(csp.contains("connect-src 'self'"));
         assert!(csp.contains("object-src 'none'"));
         assert!(!csp.contains("unsafe-inline"));

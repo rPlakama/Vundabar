@@ -893,7 +893,7 @@ with public base URLs and `enabled: false` in Admin → Settings
   `secureCookies = true`; bind `127.0.0.1` (default) unless the host is on a
   trusted LAN and `openFirewall` is intentional. The server speaks plain HTTP.
 - **Headers (every response, via one middleware):**
-  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'`,
+  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`,
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`,
   `Cross-Origin-Resource-Policy: same-origin`. API responses are

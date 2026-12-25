@@ -15,3 +15,7 @@ result-*
 server/crates/vundabar-wasm/pkg/
 /tests/fixtures/.generated/
 core.*
+
+# Python bytecode (benchmark/audit helpers)
+__pycache__/
+*.pyc

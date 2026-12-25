@@ -177,7 +177,6 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
     // Combined filters.
     check(
         &listing(
-            &app,
             &admin,
             library_id,
             "genre=Drama&year=2021&tag=fixture&studio=Fixture%20Studio",
@@ -216,7 +215,6 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
         .expect("next cursor on first page");
     assert_eq!(page1.page.next_cursor.as_deref(), Some(cursor.as_str()));
     let page2 = listing(
-        &app,
         &admin,
         library_id,
         &format!("sort=title&order=asc&limit=2&cursor={cursor}"),
@@ -246,7 +244,6 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
     let year_page1 = listing(&admin, library_id, "sort=year&order=desc&limit=1").await;
     let year_cursor = year_page1.next_cursor.clone().expect("year cursor");
     let year_page2 = listing(
-        &app,
         &admin,
         library_id,
         &format!("sort=year&order=desc&limit=1&cursor={year_cursor}"),

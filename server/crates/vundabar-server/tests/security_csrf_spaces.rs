@@ -21,7 +21,7 @@
 mod security_support;
 
 use axum::http::StatusCode;
-use security_support::common::{TestApp, TestClient, TestResponse};
+use security_support::common::{TestApp, TestClient};
 use security_support::*;
 use serde_json::{Value, json};
 
@@ -63,14 +63,14 @@ async fn seed_spaces(app: &TestApp) -> SpaceFixture {
 }
 
 async fn count0(app: &TestApp, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .fetch_one(app.state.db.library())
         .await
         .unwrap_or_else(|err| panic!("count `{sql}`: {err}"))
 }
 
 async fn count1(app: &TestApp, sql: &str, a: i64) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .bind(a)
         .fetch_one(app.state.db.library())
         .await
@@ -78,7 +78,7 @@ async fn count1(app: &TestApp, sql: &str, a: i64) -> i64 {
 }
 
 async fn count2(app: &TestApp, sql: &str, a: i64, b: i64) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .bind(a)
         .bind(b)
         .fetch_one(app.state.db.library())
@@ -96,10 +96,12 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     let item = fx.watch_item;
     let work = fx.read_work;
 
-    let watch_progress_body = json!({"position_ms": 30_000, "duration_ms": 90_000, "watched": false});
+    let watch_progress_body =
+        json!({"position_ms": 30_000, "duration_ms": 90_000, "watched": false});
     let watch_played_body = json!({"watched": true});
     let watch_favorite_body = json!({"favorite": true});
-    let read_progress_body = json!({"chapter_idx": 0, "block_idx": 0, "char_offset": 0, "pct": 0.25, "page_idx": 0});
+    let read_progress_body =
+        json!({"chapter_idx": 0, "block_idx": 0, "char_offset": 0, "pct": 0.25, "page_idx": 0});
     let read_like_body = json!({"liked": true});
     let bookmark_body = json!({"chapter_idx": 0, "block_idx": 0, "char_offset": 0, "pct": 0.1, "label": "csrf-mark"});
     let annotation_body = json!({
@@ -124,19 +126,40 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM watch_progress WHERE account_id = ?1 AND item_id = ?2", fx.bob_id, item).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM watch_progress WHERE account_id = ?1 AND item_id = ?2",
+            fx.bob_id,
+            item
+        )
+        .await,
         0,
         "rejected CSRF watch progress must not write a row"
     );
     let ok = bob
-        .post(&format!("/api/v1/watch/items/{item}/progress"), Some(watch_progress_body))
+        .post(
+            &format!("/api/v1/watch/items/{item}/progress"),
+            Some(watch_progress_body),
+        )
         .await;
-    assert_eq!(ok.status, StatusCode::OK, "valid watch progress: {} {}", ok.status, ok.text());
+    assert_eq!(
+        ok.status,
+        StatusCode::OK,
+        "valid watch progress: {} {}",
+        ok.status,
+        ok.text()
+    );
     let progress: Value = ok.json();
     assert_eq!(progress["position_ms"], 30_000);
     assert_eq!(progress["duration_ms"], 90_000);
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM watch_progress WHERE account_id = ?1 AND item_id = ?2", fx.bob_id, item).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM watch_progress WHERE account_id = ?1 AND item_id = ?2",
+            fx.bob_id,
+            item
+        )
+        .await,
         1
     );
 
@@ -156,9 +179,18 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         "rejected CSRF watch played must not mark watched"
     );
     let ok = bob
-        .post(&format!("/api/v1/watch/items/{item}/played"), Some(watch_played_body))
+        .post(
+            &format!("/api/v1/watch/items/{item}/played"),
+            Some(watch_played_body),
+        )
         .await;
-    assert_eq!(ok.status, StatusCode::OK, "valid watch played: {} {}", ok.status, ok.text());
+    assert_eq!(
+        ok.status,
+        StatusCode::OK,
+        "valid watch played: {} {}",
+        ok.status,
+        ok.text()
+    );
     assert_eq!(
         count2(&app, "SELECT count(*) FROM watch_progress WHERE account_id = ?1 AND item_id = ?2 AND watched = 1", fx.bob_id, item).await,
         1,
@@ -181,9 +213,18 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         "rejected CSRF favorite must not write a like row"
     );
     let ok = bob
-        .post(&format!("/api/v1/watch/items/{item}/favorite"), Some(watch_favorite_body))
+        .post(
+            &format!("/api/v1/watch/items/{item}/favorite"),
+            Some(watch_favorite_body),
+        )
         .await;
-    assert_eq!(ok.status, StatusCode::OK, "valid watch favorite: {} {}", ok.status, ok.text());
+    assert_eq!(
+        ok.status,
+        StatusCode::OK,
+        "valid watch favorite: {} {}",
+        ok.status,
+        ok.text()
+    );
     assert_eq!(
         count2(&app, "SELECT count(*) FROM likes WHERE account_id = ?1 AND space = 'watch' AND entry_id = ?2", fx.bob_id, item).await,
         1
@@ -199,7 +240,10 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         "watch trickplay regenerate",
     )
     .await;
-    let trickplay_rows: i64 = count0(&app, "SELECT count(*) FROM trickplay_cache").await;
+    let trickplay_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM trickplay_cache")
+        .fetch_one(app.state.db.media())
+        .await
+        .expect("count trickplay_cache rows");
     assert_eq!(
         trickplay_rows, 0,
         "rejected CSRF trickplay regenerate must not generate or cache a sprite sheet"
@@ -217,16 +261,37 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_progress WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM read_progress WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         0,
         "rejected CSRF read progress must not write a row"
     );
     let ok = bob
-        .post(&format!("/api/v1/read/works/{work}/progress"), Some(read_progress_body))
+        .post(
+            &format!("/api/v1/read/works/{work}/progress"),
+            Some(read_progress_body),
+        )
         .await;
-    assert_eq!(ok.status, StatusCode::OK, "valid read progress: {} {}", ok.status, ok.text());
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_progress WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        ok.status,
+        StatusCode::OK,
+        "valid read progress: {} {}",
+        ok.status,
+        ok.text()
+    );
+    assert_eq!(
+        count2(
+            &app,
+            "SELECT count(*) FROM read_progress WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         1
     );
 
@@ -241,16 +306,37 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM likes WHERE account_id = ?1 AND space = 'read' AND entry_id = ?2", fx.bob_id, work).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM likes WHERE account_id = ?1 AND space = 'read' AND entry_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         0,
         "rejected CSRF like must not write a like row"
     );
     let ok = bob
-        .post(&format!("/api/v1/read/works/{work}/like"), Some(read_like_body))
+        .post(
+            &format!("/api/v1/read/works/{work}/like"),
+            Some(read_like_body),
+        )
         .await;
-    assert_eq!(ok.status, StatusCode::OK, "valid read like: {} {}", ok.status, ok.text());
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM likes WHERE account_id = ?1 AND space = 'read' AND entry_id = ?2", fx.bob_id, work).await,
+        ok.status,
+        StatusCode::OK,
+        "valid read like: {} {}",
+        ok.status,
+        ok.text()
+    );
+    assert_eq!(
+        count2(
+            &app,
+            "SELECT count(*) FROM likes WHERE account_id = ?1 AND space = 'read' AND entry_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         1
     );
 
@@ -265,26 +351,67 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_bookmarks WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM read_bookmarks WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         0,
         "rejected CSRF bookmark create must not write a row"
     );
     let bookmark = bob
-        .post(&format!("/api/v1/read/works/{work}/bookmarks"), Some(bookmark_body))
+        .post(
+            &format!("/api/v1/read/works/{work}/bookmarks"),
+            Some(bookmark_body),
+        )
         .await;
-    assert_eq!(bookmark.status, StatusCode::OK, "valid bookmark create: {} {}", bookmark.status, bookmark.text());
+    assert_eq!(
+        bookmark.status,
+        StatusCode::OK,
+        "valid bookmark create: {} {}",
+        bookmark.status,
+        bookmark.text()
+    );
     let bookmark_id = bookmark.json_value()["id"].as_i64().expect("bookmark id");
     let bookmark_del_path = format!("/api/v1/read/bookmarks/{bookmark_id}");
-    assert_csrf_rejected(&app, bob, "DELETE", &bookmark_del_path, None, "bookmark delete").await;
+    assert_csrf_rejected(
+        &app,
+        bob,
+        "DELETE",
+        &bookmark_del_path,
+        None,
+        "bookmark delete",
+    )
+    .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_bookmarks WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM read_bookmarks WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         1,
         "rejected CSRF bookmark delete must keep the bookmark"
     );
     let deleted = bob.delete(&bookmark_del_path).await;
-    assert_eq!(deleted.status, StatusCode::OK, "valid bookmark delete: {} {}", deleted.status, deleted.text());
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_bookmarks WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        deleted.status,
+        StatusCode::OK,
+        "valid bookmark delete: {} {}",
+        deleted.status,
+        deleted.text()
+    );
+    assert_eq!(
+        count2(
+            &app,
+            "SELECT count(*) FROM read_bookmarks WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         0
     );
 
@@ -299,12 +426,21 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_annotations WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM read_annotations WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         0,
         "rejected CSRF annotation create must not write a row"
     );
     let annotation = bob
-        .post(&format!("/api/v1/read/works/{work}/annotations"), Some(annotation_body))
+        .post(
+            &format!("/api/v1/read/works/{work}/annotations"),
+            Some(annotation_body),
+        )
         .await;
     assert_eq!(
         annotation.status,
@@ -313,7 +449,9 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         annotation.status,
         annotation.text()
     );
-    let annotation_id = annotation.json_value()["id"].as_i64().expect("annotation id");
+    let annotation_id = annotation.json_value()["id"]
+        .as_i64()
+        .expect("annotation id");
     let annotation_path = format!("/api/v1/read/annotations/{annotation_id}");
     let patch_body = json!({"note": "updated-note"});
     assert_csrf_rejected(
@@ -330,25 +468,60 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         .fetch_one(app.state.db.library())
         .await
         .expect("annotation note");
-    assert_eq!(stored_note, "csrf-note", "rejected CSRF annotation update must not change the note");
+    assert_eq!(
+        stored_note, "csrf-note",
+        "rejected CSRF annotation update must not change the note"
+    );
     let patched = bob.patch(&annotation_path, Some(patch_body)).await;
-    assert_eq!(patched.status, StatusCode::OK, "valid annotation update: {} {}", patched.status, patched.text());
+    assert_eq!(
+        patched.status,
+        StatusCode::OK,
+        "valid annotation update: {} {}",
+        patched.status,
+        patched.text()
+    );
     let stored_note: String = sqlx::query_scalar("SELECT note FROM read_annotations WHERE id = ?1")
         .bind(annotation_id)
         .fetch_one(app.state.db.library())
         .await
         .expect("annotation note");
     assert_eq!(stored_note, "updated-note");
-    assert_csrf_rejected(&app, bob, "DELETE", &annotation_path, None, "annotation delete").await;
+    assert_csrf_rejected(
+        &app,
+        bob,
+        "DELETE",
+        &annotation_path,
+        None,
+        "annotation delete",
+    )
+    .await;
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_annotations WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        count2(
+            &app,
+            "SELECT count(*) FROM read_annotations WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         1,
         "rejected CSRF annotation delete must keep the annotation"
     );
     let deleted = bob.delete(&annotation_path).await;
-    assert_eq!(deleted.status, StatusCode::OK, "valid annotation delete: {} {}", deleted.status, deleted.text());
     assert_eq!(
-        count2(&app, "SELECT count(*) FROM read_annotations WHERE account_id = ?1 AND work_id = ?2", fx.bob_id, work).await,
+        deleted.status,
+        StatusCode::OK,
+        "valid annotation delete: {} {}",
+        deleted.status,
+        deleted.text()
+    );
+    assert_eq!(
+        count2(
+            &app,
+            "SELECT count(*) FROM read_annotations WHERE account_id = ?1 AND work_id = ?2",
+            fx.bob_id,
+            work
+        )
+        .await,
         0
     );
 
@@ -396,7 +569,28 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         .await;
     let endpoint_accepted = endpoint_put.status == StatusCode::OK;
 
-    let job_body = json!({"work_id": work, "chapter_idx": 0, "target_language": "fr", "provider": "openai"});
+    // The fixture manga work is fixed-page; a translation job targets cached
+    // reflowable chapters, so seed one chapter for the job-creation CSRF check.
+    let now = vundabar_server::db::now_ms();
+    sqlx::query(
+        "INSERT OR IGNORE INTO read_chapters (work_id, chapter_idx, title, word_count) VALUES (?1, 0, 'Chapter One', 2)",
+    )
+    .bind(work)
+    .execute(app.state.db.library())
+    .await
+    .expect("seed read_chapters row");
+    sqlx::query(
+        "INSERT OR IGNORE INTO chapter_cache (work_id, chapter_idx, title, content_html, content_hash, word_count, created_at, updated_at)
+         VALUES (?1, 0, 'Chapter One', '<p>Hello world.</p>', 'hash-csrf', 2, ?2, ?2)",
+    )
+    .bind(work)
+    .bind(now)
+    .execute(app.state.db.media())
+    .await
+    .expect("seed chapter_cache row");
+
+    let job_body =
+        json!({"work_id": work, "chapter_idx": 0, "target_language": "fr", "provider": "openai"});
     assert_csrf_rejected(
         &app,
         bob,
@@ -407,11 +601,18 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count1(&app, "SELECT count(*) FROM translation_jobs WHERE account_id = ?1", fx.bob_id).await,
+        count1(
+            &app,
+            "SELECT count(*) FROM translation_jobs WHERE account_id = ?1",
+            fx.bob_id
+        )
+        .await,
         0,
         "rejected CSRF translation job create must not insert a job"
     );
-    let job = bob.post("/api/v1/read/translations/jobs", Some(job_body)).await;
+    let job = bob
+        .post("/api/v1/read/translations/jobs", Some(job_body))
+        .await;
     assert_ne!(
         job.status,
         StatusCode::UNAUTHORIZED,
@@ -425,7 +626,12 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     );
     if job.status.is_success() {
         assert_eq!(
-            count1(&app, "SELECT count(*) FROM translation_jobs WHERE account_id = ?1", fx.bob_id).await,
+            count1(
+                &app,
+                "SELECT count(*) FROM translation_jobs WHERE account_id = ?1",
+                fx.bob_id
+            )
+            .await,
             1,
             "valid CSRF translation job create must persist a job"
         );
@@ -460,7 +666,12 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count1(&app, "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1", fx.bob_id).await,
+        count1(
+            &app,
+            "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1",
+            fx.bob_id
+        )
+        .await,
         0,
         "rejected CSRF AO3 handoff must not store a session"
     );
@@ -475,7 +686,12 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         handoff.text()
     );
     assert_eq!(
-        count1(&app, "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1", fx.bob_id).await,
+        count1(
+            &app,
+            "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1",
+            fx.bob_id
+        )
+        .await,
         1,
         "valid AO3 handoff must store an encrypted session row"
     );
@@ -489,7 +705,12 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
     )
     .await;
     assert_eq!(
-        count1(&app, "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1", fx.bob_id).await,
+        count1(
+            &app,
+            "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1",
+            fx.bob_id
+        )
+        .await,
         1,
         "rejected CSRF AO3 logout must keep the session row"
     );
@@ -502,7 +723,12 @@ async fn csrf_rejects_watch_read_ao3_and_translation_mutations() {
         ao3_logout.text()
     );
     assert_eq!(
-        count1(&app, "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1", fx.bob_id).await,
+        count1(
+            &app,
+            "SELECT count(*) FROM ao3_sessions WHERE account_id = ?1",
+            fx.bob_id
+        )
+        .await,
         0,
         "valid AO3 logout must clear the stored session"
     );

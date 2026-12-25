@@ -194,7 +194,10 @@ export function pairThemeChecks(runs, { screenshots = true } = {}) {
         `dark body=${d.bodyBg}/${d.bodyColor} tokens=${JSON.stringify(d.tokens || {})}; light body=${l.bodyBg}/${l.bodyColor} tokens=${JSON.stringify(l.tokens || {})}`,
       ),
     );
-    if (screenshots && pair.dark.screenshot && pair.light.screenshot) {
+    // The video player screenshot is the decoded video frame (identical in both
+    // themes); theme differentiation is asserted through computed tokens/colors
+    // above. Readers and all standard routes must also differ pixel-wise.
+    if (screenshots && route !== 'watch-play' && pair.dark.screenshot && pair.light.screenshot) {
       checks.push(
         check(
           'theme-screenshot-differs',

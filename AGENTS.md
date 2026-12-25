@@ -39,7 +39,7 @@ Vundabar is a self-hosted, multi-user media library unifying **Watch** (Films, S
 ### 1.5 Material Design 3 & WCAG 2.2 AA
 - Semantic M3 color roles (`--md-sys-color-*`), cover-derived dynamic HCT palettes (`vundabar-theme`) scoped to item/detail/reader boundaries, tonal surface hierarchy over decorative shadows, zero glassmorphism/blur/glow on standard surfaces.
 - Semantic HTML first (`<button>`, `<a>`, `<dialog>`, `<nav>`, `<main>`), visible `:focus-visible`, `<dialog>` focus trap/restore, global `/` search shortcut (never hijacking editable inputs), 200% text zoom, 320px reflow, `prefers-reduced-motion`.
-- Strict CSP: `default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'`. No inline scripts, no inline `style=""` attributes, no external fetches, no `@import` waterfalls.
+- Strict CSP: `default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`. No inline scripts, no inline `style=""` attributes, no external fetches, no `@import` waterfalls.
 
 ### 1.6 Reuse (`/inherit`)
 Search Vundabar's own codebase before writing. Define shared primitives once and call/generalize them:

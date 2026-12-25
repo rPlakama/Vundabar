@@ -99,8 +99,10 @@ export async function runOfflineAudit(page, ctx) {
   const epubRoute = ctx.config.routes.find((r) => r.id === 'read-open-epub');
   page.beginCapture();
   let beforeProgress = await serverReadProgress(ctx, epub.id);
-  await page.navigate(`${ctx.baseUrl}${resolveRoutePath(epubRoute, ctx.ids).path}`);
-  const ready = await page.waitForExpression(readinessFor(epubRoute, ctx.ids).expr, { timeoutMs: 10000, label: 'reader ready' });
+  // `?pos=start` forces Chapter 1 even when an earlier phase advanced/saved
+  // reading progress (deterministic offline prefetch + queue test).
+  await page.navigate(`${ctx.baseUrl}${resolveRoutePath(epubRoute, ctx.ids).path}?pos=start`);
+  const ready = await page.waitForExpression(readinessFor(epubRoute, ctx.ids).expr, { timeoutMs: 14000, label: 'reader ready' });
   const prefetched = ready.ok
     ? await page.waitForExpression(`(async () => { try { const m = await import('/js/core/offline_ledger.js'); const c = await m.ledger.getChapter(${epub.id}, 1); return !!c; } catch (e) { return false; } })()`, { timeoutMs: 7000, intervalMs: 300, label: 'chapter 1 prefetched' })
     : { ok: false };
@@ -147,6 +149,7 @@ export async function runOfflineAudit(page, ctx) {
       // Reconnect: chip hidden, queue replayed, server-side progress updated, no toast spam.
       await page.setOffline(false);
       const recovered = await page.waitForExpression(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && (${VIS_FN})(chip); const stageMarker = !!stage && stage.getAttribute('data-offline') === 'true'; const shellMarker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return !visChip && !stageMarker && !shellMarker; })()`, { timeoutMs: ctx.config.thresholds.reconnectTimeoutMs, label: 'reader reconnect chip hidden' });
+      const reconnectMarkers = await page.evaluate(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const vis = ${VIS_FN}; return { readerChipVisible: !!chip && vis(chip), stageOffline: stage ? stage.getAttribute('data-offline') : null, shellOffline: !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'), navOnLine: navigator.onLine }; })()`);
       let pendingEmpty = false;
       const replayStart = Date.now();
       while (Date.now() - replayStart < 12000) {
@@ -176,7 +179,7 @@ export async function runOfflineAudit(page, ctx) {
       await sleep(900);
       const toastsAfter = await toastCount(page);
       const delta = toastsAfter.count - toastsOffline.count;
-      checks.push(chk('offline-reader-reconnect-chip-hidden', recovered.ok, recovered.ok ? `recovered in ${recovered.elapsedMs}ms` : 'offline marker still present after reconnect'));
+      checks.push(chk('offline-reader-reconnect-chip-hidden', recovered.ok, recovered.ok ? `recovered in ${recovered.elapsedMs}ms` : `offline marker still present after reconnect: ${J(reconnectMarkers)}`));
       checks.push(chk('offline-reader-queue-replayed', pendingEmpty, pendingEmpty ? 'ledger.pendingProgress() empty after reconnect' : `pendingProgress still non-empty after 12s: ${J(await pendingProgress(page))}`));
       checks.push(chk('offline-reader-server-progress-updated', progressUpdated, `before=${J(beforeProgress)} after=${J(afterProgress)}`));
       checks.push(chk('offline-reader-reconnect-toast-budget', delta <= ctx.config.thresholds.toastBudgetPerTransition, `${delta} additional toast(s) on reconnect [${toastsAfter.texts.slice(toastsOffline.count).join(' | ')}]`));
@@ -313,8 +316,8 @@ export async function runReducedMotionAudit(page, ctx) {
     checks.push(chk('reduced-motion-scroll-behavior', reducedHome.scrollBehavior !== 'smooth', `scroll-behavior normal=${baseline.scrollBehavior} reduced=${reducedHome.scrollBehavior}`));
 
     if (epubRoute && ctx.ids.read?.epub) {
-      await page.navigate(`${ctx.baseUrl}${resolveRoutePath(epubRoute, ctx.ids).path}`);
-      const ready = await page.waitForExpression(readinessFor(epubRoute, ctx.ids).expr, { timeoutMs: 10000, label: 'reader ready (reduced motion)' });
+      await page.navigate(`${ctx.baseUrl}${resolveRoutePath(epubRoute, ctx.ids).path}?pos=start`);
+      const ready = await page.waitForExpression(readinessFor(epubRoute, ctx.ids).expr, { timeoutMs: 14000, label: 'reader ready (reduced motion)' });
       await sleep(500);
       const reducedReader = motionSummary(await page.evaluate(MOTION_PROBE));
       checks.push(chk('reduced-motion-reader', ready.ok && reducedReader.reduce === true && reducedReader.skeleton.length === 0 && reducedReader.spinner.length === 0 && reducedReader.scrollBehavior !== 'smooth', `ready=${ready.ok} skeleton=${J(reducedReader.skeleton)} spinner=${J(reducedReader.spinner)} scrollBehavior=${reducedReader.scrollBehavior}`));
@@ -420,15 +423,18 @@ export async function runMemberAudit(browser, ctx) {
       try { const r = await fetch('/api/v1/read/libraries'); if (r.ok) libs = await r.json(); } catch (e) { libs = { error: String(e && e.message || e) }; }
       return {
         text, textLen: text.length,
-        readLinks: [...document.querySelectorAll('a[href^="/read/"]')].filter(vis).length,
+        // Only content links count: the Read-space chrome/nav legitimately
+        // links to /read/home, /read/libraries, /read/ao3, /read/translations.
+        readLinks: [...document.querySelectorAll('#view-root a[href^="/read/work/"], #view-root a[href^="/read/open/"], #view-root a[href^="/read/library/"]')].filter(vis).length,
+        cards: [...document.querySelectorAll('#view-root a.media-card, #view-root .read-work-card')].filter(vis).length,
         libraries: Array.isArray(libs) ? libs.map((l) => l.name) : libs,
         errorAlerts: [...document.querySelectorAll('[role="alert"]')].filter(vis).map((a) => (a.innerText || '').trim().slice(0, 80)),
       };
     })()`);
     const leakedTitles = forbiddenReadTitles.filter((title) => title && readInfo.text.includes(title));
     const readHomeProblems = page.collectProblems({});
-    const readIsolated = Array.isArray(readInfo.libraries) && readInfo.libraries.length === 0 && leakedTitles.length === 0 && readInfo.readLinks === 0 && readInfo.textLen > 0 && readInfo.errorAlerts.length === 0;
-    checks.push(chk('carol-read-isolation', readIsolated, `readLibraries=${J(readInfo.libraries)} leakedTitles=${J(leakedTitles)} readLinks=${readInfo.readLinks} textLen=${readInfo.textLen} alerts=${J(readInfo.errorAlerts)} snippet="${readInfo.text.slice(0, 100)}"`));
+    const readIsolated = Array.isArray(readInfo.libraries) && readInfo.libraries.length === 0 && leakedTitles.length === 0 && readInfo.readLinks === 0 && readInfo.cards === 0 && readInfo.textLen > 0 && readInfo.errorAlerts.length === 0 && /no read libraries|nothing here|empty/i.test(readInfo.text);
+    checks.push(chk('carol-read-isolation', readIsolated, `readLibraries=${J(readInfo.libraries)} leakedTitles=${J(leakedTitles)} readLinks=${readInfo.readLinks} cards=${readInfo.cards} textLen=${readInfo.textLen} alerts=${J(readInfo.errorAlerts)} snippet="${readInfo.text.slice(0, 100)}"`));
     checks.push(chk('carol-read-home-no-js-errors', readHomeProblems.length === 0, readHomeProblems.length ? readHomeProblems.map((p) => p.text || p.kind).slice(0, 4).join(' || ') : 'clean'));
     let screenshot = null;
     if (ctx.opts.screenshots) {

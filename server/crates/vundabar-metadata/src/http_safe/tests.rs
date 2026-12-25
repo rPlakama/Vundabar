@@ -294,11 +294,7 @@ async fn post_json_sends_content_type_header() {
         let _ = stream.shutdown().await;
         received
     });
-    let policy = HttpPolicy::operator(
-        "Vundabar/test",
-        vec![format!("127.0.0.1:{port}")],
-        4096,
-    );
+    let policy = HttpPolicy::operator("Vundabar/test", vec![format!("127.0.0.1:{port}")], 4096);
     let client = SafeHttpClient::new(policy);
     let result = client
         .post_json(

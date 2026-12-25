@@ -5,6 +5,9 @@
 //! read-only: it only reads container metadata and never touches the source
 //! file. Callers are responsible for running [`probe_path`] off the async
 //! runtime (`spawn_blocking` / bounded worker pool).
+//!
+//! Default ffprobe analysis caps are kept on purpose: tighter caps measured only
+//! ~6% faster on sshfs while dropping AAC profile/PGS dims/start_time/bit_rate.
 
 use std::path::Path;
 use std::process::Command;

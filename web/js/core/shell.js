@@ -5,8 +5,8 @@
 // Admin routes keep the global chrome (last media space nav, nothing active).
 
 import { api } from './api.js';
-import { SPACES, SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
-import { el, icon, clearChildren, openMenu, closeOpenMenu, showSnackbar } from './components.js';
+import { SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
+import { el, icon, clearChildren, openMenu, closeOpenMenu } from './components.js';
 import { initScanHud } from './scan_hud.js';
 
 const LAST_SPACE_KEY = 'vundabar.lastSpace';

@@ -66,13 +66,6 @@ fn ok_response(content_type: &str, body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn redirect_response(location: &str) -> Vec<u8> {
-    format!(
-        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    )
-    .into_bytes()
-}
-
 /// Bind an ephemeral loopback listener that records every connection and request
 /// and replies with `responder(full_request)`.
 async fn spawn_recorder(responder: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Recorder {
@@ -170,10 +163,6 @@ fn allow_private_block() -> &'static str {
     "security:\n  allow_private_provider_endpoints: true\n"
 }
 
-fn ao3_block(port: u16) -> String {
-    format!("ao3:\n  base_url: http://127.0.0.1:{port}\n  rate_limit_rpm: 120\n")
-}
-
 // ===========================================================================
 // 1. Identify / cover approval — untrusted cover URLs are always strict
 // ===========================================================================
@@ -215,14 +204,16 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
         !bad_scheme.text().contains("root:"),
         "cover URL validation error must not leak file content"
     );
-    let queued_after_bad: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM metadata_review_queue WHERE work_id = ?1",
-    )
-    .bind(work)
-    .fetch_one(app.state.db.library())
-    .await
-    .expect("count queue rows");
-    assert_eq!(queued_after_bad, 0, "invalid apply must not enqueue a review item");
+    let queued_after_bad: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM metadata_review_queue WHERE work_id = ?1")
+            .bind(work)
+            .fetch_one(app.state.db.library())
+            .await
+            .expect("count queue rows");
+    assert_eq!(
+        queued_after_bad, 0,
+        "invalid apply must not enqueue a review item"
+    );
 
     // Queue a candidate whose cover URL targets the loopback listener.
     let apply = admin
@@ -270,7 +261,10 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
 
     // Approve: metadata applies, cover fetch is blocked by the strict client.
     let approve = admin
-        .post(&format!("/api/v1/admin/metadata/queue/{queue_id}/approve"), None)
+        .post(
+            &format!("/api/v1/admin/metadata/queue/{queue_id}/approve"),
+            None,
+        )
         .await;
     assert_eq!(
         approve.status,
@@ -303,7 +297,10 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
     .fetch_one(app.state.db.media())
     .await
     .expect("count artwork_cache rows");
-    assert_eq!(artwork_rows, 0, "blocked cover must never be cached as artwork");
+    assert_eq!(
+        artwork_rows, 0,
+        "blocked cover must never be cached as artwork"
+    );
     let cover_endpoint = admin
         .get(&format!("/api/v1/read/artwork/work/{work}/cover"))
         .await;
@@ -331,7 +328,12 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
     let private_app = app_from_yaml(&yaml).await;
     let admin2 = private_app.setup_admin("admin", "password123").await;
     let read_lib2 = private_app
-        .insert_library("Identify Read Private", "read", "novels", &read_novels_root())
+        .insert_library(
+            "Identify Read Private",
+            "read",
+            "novels",
+            &read_novels_root(),
+        )
         .await;
     let work2 = insert_read_work(&private_app, read_lib2, "Identify Work Private").await;
     let apply2 = admin2
@@ -345,7 +347,12 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
             })),
         )
         .await;
-    assert_eq!(apply2.status, StatusCode::OK, "apply with private providers on: {}", apply2.text());
+    assert_eq!(
+        apply2.status,
+        StatusCode::OK,
+        "apply with private providers on: {}",
+        apply2.text()
+    );
     let queue2: Value = admin2.get("/api/v1/admin/metadata/queue").await.json();
     let queue_id2 = queue2["items"]
         .as_array()
@@ -355,10 +362,21 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
         .and_then(|item| item["id"].as_i64())
         .expect("queue item id (private app)");
     let approve2 = admin2
-        .post(&format!("/api/v1/admin/metadata/queue/{queue_id2}/approve"), None)
+        .post(
+            &format!("/api/v1/admin/metadata/queue/{queue_id2}/approve"),
+            None,
+        )
         .await;
-    assert_eq!(approve2.status, StatusCode::OK, "approve (private app): {}", approve2.text());
-    assert_eq!(approve2.json_value()["work"]["title"], "SSRF Private-Provider Config");
+    assert_eq!(
+        approve2.status,
+        StatusCode::OK,
+        "approve (private app): {}",
+        approve2.text()
+    );
+    assert_eq!(
+        approve2.json_value()["work"]["title"],
+        "SSRF Private-Provider Config"
+    );
     settle().await;
     assert_eq!(
         cover_target.count(),
@@ -372,10 +390,12 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
     .fetch_one(private_app.state.db.media())
     .await
     .expect("count artwork rows (private app)");
-    assert_eq!(artwork_rows2, 0, "blocked cover must not be cached even with the private-provider flag");
+    assert_eq!(
+        artwork_rows2, 0,
+        "blocked cover must not be cached even with the private-provider flag"
+    );
 
     cover_target.abort();
     app.shutdown().await;
     private_app.shutdown().await;
 }
-

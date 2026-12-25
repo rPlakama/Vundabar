@@ -382,6 +382,8 @@ def main():
         "build_ms": wasm["server_build_ms"],
         "binary_path": probe.rel(fact("BIN", "")),
         "binary_bytes": bin_bytes,
+        "binary_mtime_utc": fact("BIN_MTIME_UTC", "unknown"),
+        "binary_sha256": fact("BIN_SHA256", "unknown"),
         "server_version": startup["health"].get("version")
         if isinstance(startup["health"], dict)
         else None,

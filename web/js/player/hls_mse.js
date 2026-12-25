@@ -107,7 +107,9 @@ export class MseLoader {
    */
   constructor({ video, playlistUrl, codecs, segmentFormat = 'fmp4', baseMs = 0, getPositionMs, isPlaying, onBuffer, onError } = {}) {
     this.video = video;
-    this.playlistUrl = playlistUrl;
+    // Resolve relative playlist URLs against the document up front so relative
+    // init/segment URIs inside the playlist resolve against the stream URL.
+    this.playlistUrl = typeof location !== 'undefined' && location && location.href ? resolveUrl(playlistUrl, location.href) : playlistUrl;
     this.codecs = codecs;
     this.segmentFormat = segmentFormat;
     this.baseMs = Number(baseMs) || 0;

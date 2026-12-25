@@ -605,6 +605,7 @@ export async function launchBrowser({ config, artifactDir = '', log, runDir = ''
     `--user-data-dir=${profileDir}`,
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-features=BackForwardCache',
     '--disable-background-networking',
     '--disable-component-update',
     '--disable-sync',

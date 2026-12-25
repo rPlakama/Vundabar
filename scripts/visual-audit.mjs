@@ -63,6 +63,7 @@ function cleanArtifacts(artifactDir) {
 
 function runsOf(group, route, result) {
   if (!result) return [];
+  if (!Array.isArray(result) && Array.isArray(result.runs)) result = result.runs;
   if (Array.isArray(result)) {
     return result.map((run) => ({
       group,
@@ -248,7 +249,8 @@ async function main() {
       server = await startFixtureServer({ binary, runDir, log, config });
       cleanups.push(() => server.stop());
       ctx.baseUrl = server.baseUrl;
-      ctx.serverInfo = { mode: 'fixture', binary: binary.replace(`${ROOT}/`, ''), baseUrl: server.baseUrl };
+      const health = await fetch(`${server.baseUrl}/api/v1/health`, { signal: AbortSignal.timeout(4000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      ctx.serverInfo = { mode: 'fixture', binary: binary.replace(`${ROOT}/`, ''), baseUrl: server.baseUrl, version: health?.version || '', git_rev: health?.git_rev || '' };
       log.step(`server ready at ${server.baseUrl} (${formatMs(Date.now() - started)})`);
     }
     timings.setupMs = Date.now() - started;

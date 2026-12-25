@@ -26,27 +26,55 @@ Artifacts: `.nix-state/benchmarks/report-<UTC>.json` + stable `report.json` +
 | Fixed-page reader bitmap ring | `< 150 MiB` (157,286,400 bytes) | code default **128 MiB** (134,217,728 bytes); `worker_ring` unit tests 10/10 pass | **PASS** |
 | Virtual grid column bounds | `2–6` columns | `MIN_COLUMNS=2`, `MAX_COLUMNS=6` (vundabar-wasm) and `columnsForWidth` clamps to `2..=6` in `web/js/core/wasm.js` | **PASS** |
 | Read-only library guard | 0 files newer than pre-scan marker | **0** across watch + manga + novels roots, after scans and after shutdown | **PASS** |
-| `moontier` Watch scan | `< 2 minutes` (120,000 ms) | **TBD_MOONTIER_RESULT** | **TBD_MOONTIER_STATUS** |
-| Read fixture scans | completed, `read_works ≥ 1` | manga **TBD_MANGA_MS ms** (4 works), novels **TBD_NOVELS_MS ms** (7 works), 0 errors | **PASS** |
-| Cold startup (`VUNDABAR_STARTUP_TRACE=1`) | record only (no hard budget) | **TBD_STARTUP_WALL ms** wall (spawn → `/health` 200); trace `listening` **TBD_STARTUP_TRACE ms** | recorded |
-| Browser visual/WCAG audit | QA gate (`scripts/check-all.sh`), informational here | `.nix-state/visual-audit/summary.json` **TBD_AUDIT_STATUS** | informational |
+| `moontier` Watch scan | `< 2 minutes` (120,000 ms) | **353,331 ms** (353.3 s; 2,032/2,032 files, 2,032 created, 0 errors) | **FAIL** (over budget; see caveat below) |
+| Read fixture scans | completed, `read_works ≥ 1` | manga **629.0 ms** (4 works), novels **421.9 ms** (7 works), 0 errors | **PASS** |
+| Cold startup (`VUNDABAR_STARTUP_TRACE=1`) | record only (no hard budget) | **58.2 ms** wall (spawn → `/health` 200); trace `listening` **46 ms** | recorded |
+| Browser visual/WCAG audit | QA gate (`scripts/check-all.sh`), informational here | `.nix-state/visual-audit/summary.json` at `2026-12-25T00:13:27Z`: **39 runs / 1,307 checks / 1,307 passed / 0 failed** | informational (QA gate) |
 
-**Honest caveat on the `moontier` budget:** `moontier` is an sshfs/FUSE mount
-(1.5 TiB over SSH) with 2,032 MKV files; per-file `ffprobe` latency dominates.
-A raw `ffprobe` sweep of a random 64-file sample measured **~7.8 s at 4-way
-concurrency (≈246 s extrapolated for 2,032 files), ~4.75 s at 8-way (≈150 s)
-and ~4.66 s at 16-way (≈147 s)** on this host while other agents' builds/tests
-kept the load average around 12–15 on 16 threads. The pre-optimization scanner
-(4-way chunked probe pool, persistence only after all probes) measured
-**379.4 s** for the complete scan (2,032/2,032 files, 2,032 items created,
-0 errors). The final scanner uses a continuous `min(16, cores)`-way probe pool
-with persistence overlapped as each file lands (`VUNDABAR_PROBE_CONCURRENCY`
-override) — see §3.3 for the final measured time. If the result is still above
-120 s, that is the real measured number on this host/network mount and the
-budget row is reported as **FAIL** (the harness never fudges or skips the
-budget; `--skip-moontier` is an explicit fixtures-only mode and records
-`SKIPPED`). The target is expected to be met on local NVMe media or when the
-host/sshfs link is less contended.
+**Honest caveat on the `moontier` budget (FAIL on this workstation):** `moontier`
+is an sshfs/FUSE mount (1.5 TiB over SSH) with 2,032 MKV files; per-file
+`ffprobe` latency and network round-trips dominate. Raw `ffprobe` sweeps of
+random 64-file samples measured:
+
+- sample 1 (load ~13): **P4 7.76 s** (≈246 s extrapolated for 2,032 files),
+  **P8 4.75 s** (≈150 s), **P16 4.66 s** (≈147 s);
+- sample 2 (load ~19): **P16 9.17 s** (≈291 s), **P24 5.69 s** (≈180 s),
+  **P32 6.17 s** (≈195 s).
+
+Three complete scans were measured end-to-end (all 2,032/2,032 files, 2,032
+items created, 0 errors unless noted):
+
+| # | Scanner | Load avg | Wall (ms) | Notes |
+| :---: | :--- | :---: | ---: | :--- |
+| 1 | 4-way chunked probe pool; persistence only after all probes (pre-optimization; debug `7e12560`) | 12–15 | **379,382.6** | 23:52–23:59 UTC; harness edit interrupted post-scan stages; counters/sizes from stderr + kept temp dir |
+| 2 | continuous 16-way `JoinSet` pool, no chunk barrier, persistence overlapped (default; debug `5b15693` binary built 20:58 with the streaming scanner) | 17–19 | **390,810.9** | 23:59–00:06 UTC; 0 skipped, 0 errors |
+| 3 | continuous **24-way** pool via `VUNDABAR_PROBE_CONCURRENCY=24` (fresh build `a38ddca` at 00:09 UTC; final source) | 17–30 | **353,330.8** | 00:09–00:15 UTC; 0 skipped, 0 errors; monitor showed ~329 s probing+overlapped persist, then ~24 s artwork/palette pass (cache grew 5→28 MB) + prune |
+
+So the 2-minute budget is **not met on this host under concurrent load**:
+the best measured complete scan is **353.3 s** (~2.9× the budget). The 16-way
+pool alone did not beat the 4-way chunked run because the scan is not
+probe-concurrency-bound alone: the raw probe sweep in the same load window
+extrapolates to ~180–290 s at P16–P24, persistence (56k stream rows) overlaps
+with probing but still competes for the same sshfs link and debug CPU, and the
+per-item artwork/palette refresh reads posters/backdrops over sshfs (~24 s).
+During the P24 run the load average spiked to ~27–30 from the other agents'
+final builds/tests and the P24 probe pool stalled for ~60 s on a handful of
+slow files (24 ffprobes busy, `files_done` flat at ~1,184→1,244 between
+monitor t=164–244 s) before resuming — a quiet host would remove that stall.
+`VUNDABAR_PROBE_CONCURRENCY=32` was measured only in the raw sweep (no gain
+over P24: 6.17 s vs 5.69 s per 64 files); no full P32 run was attempted.
+Lighter `ffprobe` flags were evaluated by the lead head-to-head on 16 moontier
+files (order-balanced): `-probesize 65536 -analyzeduration 100000` averaged
+0.179 s vs 0.191 s baseline (~6% only — sshfs per-file overhead dominates) and
+dropped AAC profile / PGS dimensions on some files, so they are **not**
+shipped; scan time is not expected to improve materially from probe flags.
+
+The harness reports the true number as **FAIL** (it never fudges, skips or
+relaxes the budget; `--fixtures-only`/`--skip-moontier` is an explicit fixtures-only mode that
+records `SKIPPED`). Meeting `< 2 min` is expected to require local NVMe media,
+a quieter host/link, or further scanner work (probe-flag reduction, artwork
+pass batching/parallelism); treat the numbers here as the measured baseline on
+this workstation, not a claim that the budget passed.
 
 ---
 
@@ -56,12 +84,12 @@ host/sshfs link is less contended.
 | :--- | :--- |
 | Host | `Arthoplerau` (`x86_64-linux`, NixOS, kernel `7.3.9`) |
 | CPU | AMD Ryzen AI 7 350 w/ Radeon 860M, 16 threads |
-| Load during runs | ~12–15 (other agents' `cargo` builds/tests + headless audit on the same workstation) |
+| Load during runs | ~12–30 (other agents' `cargo` builds/tests + headless audit on the same workstation; 12–15 for the P4 baseline, 17–19 for the P16 streaming run, 17–30 for the final P24 run) |
 | Toolchain | `rustc 1.98.1`, `cargo 1.98.0`; nixpkgs pinned `151fa4e8ddfdd8dd25d945ad94ed54a13de9f6e4`; `ffmpeg` 9.0.1 (`ffmpeg-headless`), `ffprobe` from the same package |
-| Server build | **debug** (`cargo build -p vundabar-server`), 270,735,440-byte binary; `--release` is supported by the harness (`scripts/bench.sh --release`) for fair production numbers but was not the default run (noted in §5) |
+| Server build | **debug** (`cargo build -p vundabar-server` in the harness): final run binary **270,319,096 bytes**, built `2026-12-25T00:09:29Z`, `sha256 84840beebc2a…`, server/worktree rev **`a38ddca`** (37 dirty files at run start); earlier runs used 20:58 build (`5b15693` embedded, worktree `808db38`, 270,735,440 bytes) and 21:03 build. `--release` is supported (`scripts/bench.sh --release`) for production numbers but was **not** run here (noted in §5) |
 | `moontier` | `/home/rplakama/Projects/moontier` — sshfs (`rplakama@moontier:/media/series`), 1.5 TiB, 6,551 files, 2,032 MKVs, 1,648 NFOs, posters/backdrops, `.trickplay` dirs; **strictly read-only** |
 | Read fixtures | `tests/fixtures/read-library/manga` (4 works), `tests/fixtures/read-library/novels` (7 works) |
-| Date | 2026-12-24 (UTC runs 23:59–00:0x; local evening) |
+| Date | 2026-12-24/25 UTC (runs 23:26–00:15 UTC; local evening 20:26–21:15) |
 
 ---
 
@@ -73,7 +101,7 @@ host/sshfs link is less contended.
 # inside the dev shell:
 bash scripts/bench.sh                # full run: WASM, startup, moontier + read scans, guards, report
 bash scripts/bench.sh --release      # build/use the release server
-bash scripts/bench.sh --skip-moontier  # fixtures-only quick validation (or VUNDABAR_BENCH_SKIP_MOONTIER=1)
+bash scripts/bench.sh --fixtures-only   # explicit fixtures-only validation (alias --skip-moontier; or VUNDABAR_BENCH_SKIP_MOONTIER=1)
 # outside the dev shell, the script re-execs itself through `nix develop .#`
 # (set VUNDABAR_BENCH_NO_NIX=1 to forbid that).
 
@@ -90,7 +118,8 @@ Useful options/env: `--no-build` (reuse the existing binary), `--keep` (keep
 `VUNDABAR_BENCH_REPORT_DIR=DIR` (default `.nix-state/benchmarks`),
 `VUNDABAR_BENCH_LOG=FILTER` (server tracing, default `warn`), and
 `VUNDABAR_PROBE_CONCURRENCY` (1–64, passed through to the Watch scanner;
-default `min(16, cores)`).
+default `min(16, cores)` — the final run used `VUNDABAR_PROBE_CONCURRENCY=24
+VUNDABAR_BENCH_SCAN_TIMEOUT=600 bash scripts/bench.sh`).
 
 Exit codes: **0** all measured budgets pass (explicitly skipped ones are not
 failures), **1** a budget failed, **2** tooling/build/setup/source could not be
@@ -187,12 +216,12 @@ databases:
 
 | Phase (`vundabar-startup:`) | Elapsed (ms) |
 | :--- | ---: |
-| `config_loaded` | TBD_STARTUP_TRACE_CONFIG |
-| `db_open` | TBD_STARTUP_TRACE_DB |
-| `settings_libraries` | TBD_STARTUP_TRACE_LIBS |
-| `services_built` | TBD_STARTUP_TRACE_SERVICES |
-| `listening` | TBD_STARTUP_TRACE_LISTEN |
-| `/api/v1/health` 200 (wall clock from spawn) | TBD_STARTUP_WALL |
+| `config_loaded` | 1 |
+| `db_open` | 33 |
+| `settings_libraries` | 39 |
+| `services_built` | 40 |
+| `listening` | 45 |
+| `/api/v1/health` 200 (wall clock from spawn) | **54.9** |
 
 Fixtures-only validation run (2 Read libraries, fresh DBs; debug binary
 `5b15693`): wall **53.7 ms**; trace `config_loaded 0`, `db_open 34`,
@@ -218,23 +247,30 @@ artwork/palette extraction are lazy.
 
 | Run | Scanner | Wall (ms) | Files done/total | Created | Updated | Skipped | Errors | Result |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| Pre-optimization baseline (23:52–23:59 UTC, load ~12–15) | 4-way chunked probes; persist after probes | 379,382.6 | 2032/2032 | 2,032 | 0 | 0 | 0 | over budget (379 s > 120 s) |
-| Final run (TBD_RUN_TIME) | continuous `min(16, cores)`-way probe pool, persistence overlapped (`VUNDABAR_PROBE_CONCURRENCY` unset → 16 on this 16-thread host) | TBD_MOONTIER_WALL | TBD_MOONTIER_FILES | TBD_MOONTIER_CREATED | TBD_MOONTIER_UPDATED | TBD_MOONTIER_SKIPPED | TBD_MOONTIER_ERRORS | TBD_MOONTIER_STATUS |
+| Pre-optimization (23:52–23:59 UTC, load ~12–15; debug `7e12560`) | 4-way chunked probes; persist after probes | 379,382.6 | 2032/2032 | 2,032 | 0 | 0 | 0 | over budget (379 s > 120 s) |
+| Streaming P16 (23:59–00:06 UTC, load ~17–19; debug `5b15693` built 20:58, streaming scanner on disk since 20:54) | continuous 16-way `JoinSet` pool, persistence overlapped (`VUNDABAR_PROBE_CONCURRENCY` unset → 16) | 390,810.9 | 2032/2032 | 2,032 | 0 | 0 | 0 | **FAIL** (390.8 s > 120 s; scan itself completed cleanly) |
+| **Final run** (00:09–00:15 UTC, load ~17–30; fresh debug build `a38ddca` at 00:09) | continuous **24-way** pool + overlapped persist (`VUNDABAR_PROBE_CONCURRENCY=24`) | **353,330.8** | 2032/2032 | 2,032 | 0 | 0 | 0 | **FAIL** (353.3 s > 120 s; scan itself completed cleanly) |
 
-Full scan outcome: **TBD_MOONTIER_SENTENCE** (catalog: TBD_WATCH_ITEMS watch
-items, TBD_WATCH_SERIES series, TBD_WATCH_FILES media files, TBD_WATCH_STREAMS
-streams; 56 series and 2,032 items in the baseline scan).
+Full scan outcome (all three complete scans): **2,032/2,032 files probed,
+2,032 items created, 0 updated, 0 skipped, 0 errors**; phases seen
+`discovering → probing → persisting → completed`. Catalog after the run: `watch_items`
+**2,032** (Watch library `entry_count` 2,032; `GET /watch/libraries/1/items?limit=1`
+total 2,032), **56** series, **2,032** media files, **56,491** stream rows;
+`read_works` **11** (4 manga + 7 novels; Read library `entry_count` 4 and 7).
+The budget is a hard **FAIL** solely because the wall time exceeds 120 s; the
+catalog itself is complete and error-free.
 
 Read fixtures (same run):
 
 | Library | Files done/total | Created | Updated | Skipped | Errors | Wall (ms) | Result |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| Bench Read Manga (`tests/fixtures/read-library/manga`) | TBD_MANGA_FILES | TBD_MANGA_CREATED | 0 | 0 | 0 | TBD_MANGA_MS | PASS |
-| Bench Read Novels (`tests/fixtures/read-library/novels`) | TBD_NOVELS_FILES | TBD_NOVELS_CREATED | 0 | 0 | 0 | TBD_NOVELS_MS | PASS |
+| Bench Read Manga (`tests/fixtures/read-library/manga`) | 4/4 | 4 | 0 | 0 | 0 | 629.0 | PASS |
+| Bench Read Novels (`tests/fixtures/read-library/novels`) | 7/7 | 7 | 0 | 0 | 0 | 421.9 | PASS |
 
 Fixtures-only validation (debug `5b15693`, fresh DB, 2 Read libraries):
 manga 4/4 files → 4 works in **632.5 ms**; novels 7/7 files → 7 works in
-**439.9 ms**; 0 errors. (An earlier build in the same day hung on
+**439.9 ms**; 0 errors. Earlier streaming run (debug `5b15693`, 23:59): manga
+428.8 ms, novels 425.5 ms. (An earlier build in the same day hung on
 `Sample Document.docx`; fixed before these runs.)
 
 ### 4.4 Database & storage
@@ -243,18 +279,23 @@ Bytes, `moontier` + Read fixture scans in one fresh instance:
 
 | Artifact | During/after scans, before checkpoint (bytes) | After `SIGTERM` TRUNCATE checkpoint (bytes) |
 | :--- | ---: | ---: |
-| `library.db` | TBD_DB_DURING_LIB | TBD_DB_AFTER_LIB |
-| `library.db-wal` | TBD_DB_DURING_LIBWAL | TBD_DB_AFTER_LIBWAL |
-| `media.db` | TBD_DB_DURING_MEDIA | TBD_DB_AFTER_MEDIA |
-| `media.db-wal` | TBD_DB_DURING_MEDIAWAL | TBD_DB_AFTER_MEDIAWAL |
-| `data/` total | TBD_DB_DURING_DATA | TBD_DB_AFTER_DATA |
-| `cache/` total | TBD_DB_DURING_CACHE | TBD_DB_AFTER_CACHE |
-| `transcode/` total | TBD_DB_DURING_TRANSCODE | TBD_DB_AFTER_TRANSCODE |
+| `library.db` | 17,154,048 | 17,154,048 |
+| `library.db-wal` | 4,371,352 | 0 |
+| `media.db` | 6,074,368 | 6,266,880 |
+| `media.db-wal` | 4,128,272 | 0 |
+| `data/` total | 31,793,576 | 23,420,928 |
+| `cache/` total | 28,289,883 | 28,289,883 |
+| `transcode/` total | 0 | 0 |
 
 - The pre-optimization baseline (watch scan only, no Read works) left:
   `library.db` **17,154,048** bytes, `media.db` **6,221,824** bytes,
   `data/` 23,375,872 bytes, `cache/` **28,223,499** bytes (posters/backdrops
   and palettes extracted during the scan), `transcode/` 0 bytes.
+- Earlier streaming P16 run (same library) was within ~0.5% of the above:
+  during `library.db-wal` 4,231,272 + `media.db-wal` 4,140,632 bytes; after
+  shutdown `media.db` 6,266,880; `library.db` 17,154,048; `data/` 23,420,928.
+- `cache/` is ~28.3 MB after a full `moontier` scan (posters/backdrops copied
+  and HCT palettes computed; the watch artwork pass grew it 5→28 MB in ~24 s).
 - Fixtures-only run (2 Read libraries, 11 works): during scans
   `library.db-wal` 1,903,472 + `media.db-wal` 510,912 bytes; after shutdown
   `library.db` **598,016**, `media.db` **139,264**, WALs **0**, `data/`
@@ -310,31 +351,36 @@ dark/light themes, focus/dialog/offline/zoom interactions, screenshots). The
 benchmark report embeds `.nix-state/visual-audit/summary.json` when present;
 the QA gate owns its pass/fail result.
 
-At the time of writing, the audit summary (generated `2026-12-24T23:46:36Z`,
-partial in-flight run during the benchmark window) reported: 3 matrix runs /
-107 checks (104 passed, 3 failed — `watch-play` direct-source checks on the
-fixture player, still being addressed by the QA/web agents), Chrome
-`154.0.8037.97`, `ringMeasured: false`, `gridColumnsMeasured: false`
-(`browser_info.note`: the OffscreenCanvas ring MiB and grid column counts are
-not measured over CDP; the ring is covered by `worker_ring.test.mjs`, grid
-bounds by the wasm/web constants, and per-route first-content timings live in
-`perf.routeLoadMs`). The final benchmark run embeds the latest summary
-verbatim under `results.visual_audit` in the JSON report; consult
-`scripts/check-all.sh` for the authoritative visual/WCAG gate.
+The audit summary embedded in the final benchmark report was generated
+`2026-12-25T00:13:27Z`: **39 runs / 1,307 checks / 1,307 passed / 0 failed**
+(`matrixRuns: 39`, `interactionRuns: 0`), Chrome `154.0.8037.97`,
+`ringMeasured: false`, `gridColumnsMeasured: false` (`browser_info.note`: the
+OffscreenCanvas ring MiB and grid column counts are not measured over CDP; the
+ring is covered by `worker_ring.test.mjs`, grid bounds by the wasm/web
+constants, and per-route first-content timings live in `perf.routeLoadMs`).
+Earlier in the benchmark window the audit summary was still in flight
+(`23:46Z`: 3 runs / 107 checks / 3 failed; `00:03Z`: 14 runs / 355 checks /
+2 failed); the final state at `00:13Z` is fully green for the matrix pass. QA
+owns the authoritative visual/WCAG gate via `scripts/check-all.sh`; the
+benchmark report embeds `totals`, `browser`, `browser_info`, `perf.timings`,
+`perf.routeLoadMs` summary and failure preview under `results.visual_audit`
+(JSON) and in `report.md`.
 
 ---
 
 ## 5. Known limitations & interpretation
 
 - **`moontier` is an sshfs mount.** Per-file `ffprobe` is network-latency
-  bound; the raw 64-file sweep plateaued at ~150 s extrapolated for 2,032
-  files even at 8–16-way concurrency while the workstation was under load
-  average ~12–15 from concurrent agent builds/tests/audit. The 2-minute budget
-  is measured honestly: the pre-optimization scanner took 379.4 s; the final
-  scanner's time is reported above (and as PASS/FAIL accordingly). On local
-  NVMe storage, or an idle host/network, the same probe count is expected to
-  be much faster; the harness and report record the load/host context so the
-  number can be reproduced.
+  bound; raw 64-file sweeps extrapolated to ~147–150 s at 8–16-way under load
+  ~13, and ~180 s at 24-way under load ~19. Complete scans measured 379.4 s
+  (4-way chunked), 390.8 s (16-way streaming) and **353.3 s** (24-way
+  streaming, fresh final build) while the workstation sat at load 12–30 from
+  concurrent agent builds/tests/audit; the P24 run also stalled ~60 s on a
+  handful of slow files when load spiked to ~27–30. The 2-minute budget is
+  measured honestly as **FAIL** on this host. On local NVMe storage, or an
+  idle host/network (load < ~5), the same probe count is expected to be much
+  faster; the harness records load/host context so the number can be
+  reproduced and compared.
 - **Debug vs. release.** The default runs above use the **debug** binary
   (`cargo build -p vundabar-server`), as the harness defaults to debug.
   `ffprobe` dominates the `moontier` scan and runs as an external process, so
@@ -361,16 +407,18 @@ verbatim under `results.visual_audit` in the JSON report; consult
 - **Baseline scan data:** the pre-optimization run (379.4 s) was interrupted
   after the Watch scan completed because the harness was edited while it ran
   (bash byte-offset hazard); its scan counters and on-disk DB/cache sizes are
-  recorded from the kept temp instance and stderr. The final numbers come from
-  an unmodified harness run.
+  recorded from the kept temp instance and stderr. The two streaming runs
+  (390.8 s P16 and 353.3 s P24) come from unmodified harness runs with full
+  JSON reports; the P24 run is the final report (`report.json`).
 - **Single sample / contended host:** benchmark runs are not statistically
   replicated; they were taken while other agents were building/testing on the
-  same 16-thread workstation. Treat startup/scan numbers as upper bounds for
-  this environment and re-run on the target host for capacity planning.
+  same 16-thread workstation (load 12–30). Treat startup/scan numbers as upper
+  bounds for this environment and re-run on the target host for capacity
+  planning; a quiet-host scan was not measured.
 - **Visual audit** is informational in this report; it does not measure the
-  worker ring MiB over CDP (see §4.7). The 3 failing `watch-play` checks in the
-  embedded 23:46 UTC summary are QA/web work-in-progress, not a benchmark
-  budget.
+  worker ring MiB over CDP (see §4.7). The embedded final summary (00:13 UTC)
+  is green (39 runs / 1,307 checks / 0 failed); QA still owns the authoritative
+  gate.
 
 ---
 
@@ -380,9 +428,11 @@ verbatim under `results.visual_audit` in the JSON report; consult
 | :--- | :--- | :--- | :--- |
 | 23:26–23:27 | debug `b154d7a` | pre-scanner stubs | fixtures-only validation: startup 69.7 ms; Read scans failed (scanner placeholders); report at `.nix-state/benchmarks/` replaced by later runs |
 | 23:39–23:46 | debug `b154d7a` | 4-way chunked Watch probe; persist after probes | `moontier` timed out at 180 s (1,220/2,032 files, 0 items); `Sample Document.docx` hung the novels scan (fixed later); read-only guard 0; report kept as history |
-| 23:52–23:59 | debug `7e12560` | 4-way chunked (pre-optimization) | full Watch scan: **379.4 s**, 2,032/2,032 files, 2,032 items created, 0 errors (harness edit interrupted the later stages; data recorded from stderr + kept temp dir) |
+| 23:52–23:59 | debug `7e12560` (4-way chunked, pre-optimization) | 4-way chunked; persist after probes | full Watch scan: **379.4 s**, 2,032/2,032 files, 2,032 items created, 0 errors (harness edit interrupted the later stages; data recorded from stderr + kept temp dir) |
 | 23:59 | debug `5b15693` | optimized scanner | fixtures-only validation: PASS (startup 53.7 ms; manga 4 works 632.5 ms; novels 7 works 439.9 ms) |
-| TBD_RUN_TIME | debug `TBD_GIT_REV` | continuous 16-way pool + overlapped persist | TBD_FINAL_OUTCOME — `report-<UTC>.json` + `report.json` + `report.md` in `.nix-state/benchmarks/` |
+| 00:09 | debug `a38ddca` (final build) | optimized scanner, P24 | full run above — **final report** |
+| 23:59–00:06 | debug (`5b15693` binary built 20:58 with streaming scanner; worktree `808db38`), 270,735,440 bytes | continuous 16-way probe pool + overlapped persist (default) | full: Watch **390.8 s** (2032/2032, 2032 created, 0 errors), read scans 428.8/425.5 ms, guard 0/0; **FAIL** (only the 120 s `moontier` budget); report `report-20261225T000551Z.json` |
+| 00:09–00:15 | debug (`a38ddca`, fresh build by harness 00:09:29 UTC), 270,319,096 bytes | continuous **24-way** probe pool + overlapped persist (`VUNDABAR_PROBE_CONCURRENCY=24`, timeout 600 s) | full: Watch **353.3 s** (2032/2032, 2032 created, 0 errors, phases `discovering→probing→persisting→completed`), read scans 629.0/421.9 ms, `watch_items` 2,032 / `read_works` 11, guard 0/0, DB/cache sizes in §4.4, audit 39/1307/0; **FAIL** (only the 120 s `moontier` budget); **final report** `report-20261225T001528Z.json` + `report.json` + `report.md` |
 
 Reports are git-ignored (`.nix-state/`); the numbers above are the durable
 record. Run `bash scripts/bench.sh` (or with `--release`) on the target host to

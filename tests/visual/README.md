@@ -88,9 +88,12 @@ another audit holds the artifact lock). `check-all.sh` maps exit `2` from the
    Each step records a seed issue instead of aborting, so the browser audit can
    still report everything else; seed issues count as failures.
 4. **Chromium** — `$CHROME_BIN` / `chromium` on PATH; headless new, CDP over
-   WebSocket. nixpkgs Chromium is not setuid-root, so `--no-sandbox` is used
-   automatically for `/nix/store` binaries / root / `VUNDABAR_AUDIT_NO_SANDBOX=1`
-   (the other mode is retried if the first launch fails). Every matrix run is
+   WebSocket, `--disable-features=BackForwardCache` (deterministic single-tab
+   full navigations: frozen bfcached documents would keep their SSE streams
+   open and starve Chromium's six-connections-per-origin pool). nixpkgs
+   Chromium is not setuid-root, so `--no-sandbox` is used automatically for
+   `/nix/store` binaries / root / `VUNDABAR_AUDIT_NO_SANDBOX=1` (the other mode
+   is retried if the first launch fails). Every matrix run is
    a real `Page.navigate` to the route URL with `Emulation.setDeviceMetricsOverride`
    and a `Page.addScriptToEvaluateOnNewDocument` bootstrap that pins
    `localStorage['vundabar.theme']` before app code runs (`initTheme()`).
@@ -206,7 +209,9 @@ Every matrix run records each check with a pass/fail detail in `summary.json`.
   error alert + Retry + h1, not-found message + home link.
 - **Theme pairs** — after the matrix, every route+viewport with both themes
   asserts dark vs light computed body/bg/color differ and (with screenshots)
-  PNG hashes differ.
+  PNG hashes differ. `/watch/play/*` is exempt from the PNG-hash comparison
+  because the player screenshot is the decoded video frame (identical in both
+  themes); its theme differentiation is asserted through computed tokens/colors.
 
 ## Interactive flows (checks in `interactions` in summary.json)
 
@@ -237,7 +242,9 @@ Every matrix run records each check with a pass/fail detail in `summary.json`.
   `cache_cleanup` run → new row in `#admin-task-runs`; toggle round-trip.
 - `offline`: `/watch/home` CDP offline → `#offline-chip` visible + shell
   `.is-offline`/`data-offline`/`data-connection` marker, content retained, ≤1
-  toast; reconnect → marker hidden, ≤1 additional toast. Novel reader offline →
+  toast; reconnect → marker hidden, ≤1 additional toast. Novel reader offline
+  (opened with `?pos=start` so an earlier phase's saved Chapter 2 progress does
+  not make the check order-dependent) →
   `#reader-offline-chip` (or stage/shell marker), `#reader-next` turns from the
   cached chapter, `ledger.pendingProgress()` has ≥1 entry, no JS errors; online
   → marker hidden, queue empties, server-side progress changes, ≤1 toast.

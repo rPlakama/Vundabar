@@ -148,8 +148,13 @@ configurations.all {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.collections.immutable)
-    implementation(libs.google.material)
     implementation(libs.androidx.activity.compose)
+    // Hilt 2.59.2 declares fragment 1.5.1; bump to the verified cached 1.5.4.
+    implementation(libs.androidx.fragment)
+    // fragment 1.5.4 requests viewpager 1.0.0; bump to the verified cached 1.1.0.
+    implementation(libs.androidx.viewpager)
+    // Coil 3.2.0 requests appcompat-resources 1.7.0; bump to the verified cached 1.7.1.
+    implementation(libs.androidx.appcompat.resources)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

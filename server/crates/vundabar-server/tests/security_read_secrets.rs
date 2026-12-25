@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
         && haystack.len() >= needle.len()
-        && haystack.windows(needle.len()).any(|window| window == needle)
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -57,7 +59,10 @@ fn assert_key_file_locked_down(app: &TestApp) {
 }
 
 fn assert_ciphertext_hides(ciphertext: &[u8], secret: &str, label: &str) {
-    assert!(!ciphertext.is_empty(), "{label}: ciphertext must not be empty");
+    assert!(
+        !ciphertext.is_empty(),
+        "{label}: ciphertext must not be empty"
+    );
     assert!(
         !contains_bytes(ciphertext, secret.as_bytes()),
         "{label}: plaintext secret appears verbatim in ciphertext bytes"
@@ -75,11 +80,22 @@ fn assert_ciphertext_hides(ciphertext: &[u8], secret: &str, label: &str) {
 }
 
 /// Wait for a translation job to reach a terminal status.
-async fn wait_for_translation_job(client: &security_support::common::TestClient, job_id: &str) -> Value {
+async fn wait_for_translation_job(
+    client: &security_support::common::TestClient,
+    job_id: &str,
+) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        let response = client.get(&format!("/api/v1/read/translations/jobs/{job_id}")).await;
-        assert_eq!(response.status, StatusCode::OK, "job poll: {} {}", response.status, response.text());
+        let response = client
+            .get(&format!("/api/v1/read/translations/jobs/{job_id}"))
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "job poll: {} {}",
+            response.status,
+            response.text()
+        );
         let job: Value = response.json();
         let status = job["status"].as_str().unwrap_or_default();
         if matches!(status, "completed" | "failed" | "cancelled") {
@@ -150,7 +166,7 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
     let bad_value = bob
         .post(
             "/api/v1/read/ao3/session/handoff",
-            Some(json!({"cookies": [{"name": "_otwarchive_session", "value": format!("{BAD_VALUE_SECRET}\n")}]})),
+            Some(json!({"cookies": [{"name": "_otwarchive_session", "value": format!("{BAD_VALUE_SECRET}\u{0007}tail")}]})),
         )
         .await;
     assert_error_envelope(
@@ -160,11 +176,12 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
         "AO3 handoff with control character in cookie value",
     );
     error_bodies.push(("bad cookie value".to_owned(), bad_value.text()));
-    let no_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ao3_sessions WHERE account_id = ?1")
-        .bind(bob_id)
-        .fetch_one(app.state.db.library())
-        .await
-        .expect("count ao3 rows");
+    let no_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ao3_sessions WHERE account_id = ?1")
+            .bind(bob_id)
+            .fetch_one(app.state.db.library())
+            .await
+            .expect("count ao3 rows");
     assert_eq!(no_rows, 0, "rejected handoffs must not store a session row");
 
     // --- Valid handoff: encrypted at rest, status only exposes booleans. ---
@@ -198,14 +215,17 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
     error_bodies.push(("valid handoff".to_owned(), handoff.text()));
 
     // Ciphertext + nonce in the DB; plaintext never present.
-    let (ciphertext, nonce): (Vec<u8>, Vec<u8>) = sqlx::query_as(
-        "SELECT ciphertext, nonce FROM ao3_sessions WHERE account_id = ?1",
-    )
-    .bind(bob_id)
-    .fetch_one(app.state.db.library())
-    .await
-    .expect("ao3_sessions row");
-    assert!(nonce.len() >= 12, "AES-GCM nonce too short: {}", nonce.len());
+    let (ciphertext, nonce): (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT ciphertext, nonce FROM ao3_sessions WHERE account_id = ?1")
+            .bind(bob_id)
+            .fetch_one(app.state.db.library())
+            .await
+            .expect("ao3_sessions row");
+    assert!(
+        nonce.len() >= 12,
+        "AES-GCM nonce too short: {}",
+        nonce.len()
+    );
     assert_ciphertext_hides(&ciphertext, COOKIE_A, "AO3 session cookie");
     assert_ciphertext_hides(&ciphertext, COOKIE_B, "AO3 user_credentials cookie");
     assert_ciphertext_hides(&nonce, COOKIE_A, "AO3 nonce");
@@ -217,7 +237,10 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
     .fetch_one(app.state.db.library())
     .await
     .expect("SQL plaintext scan");
-    assert_eq!(sql_leak, 0, "plaintext cookie values must never be stored in ao3_sessions");
+    assert_eq!(
+        sql_leak, 0,
+        "plaintext cookie values must never be stored in ao3_sessions"
+    );
 
     // Key material: data_dir/ao3.key, mode 0600, 32 bytes, outside library roots.
     assert_key_file_locked_down(&app);
@@ -241,7 +264,10 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
     );
     error_bodies.push(("AO3 invalid work id".to_owned(), bad_id.text()));
     let bad_import = bob
-        .post("/api/v1/read/ao3/works/not-a-number/import", Some(json!({})))
+        .post(
+            "/api/v1/read/ao3/works/not-a-number/import",
+            Some(json!({})),
+        )
         .await;
     assert_error_envelope(
         &bad_import,
@@ -254,7 +280,10 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
         &app,
         "POST",
         "/api/v1/read/ao3/session/handoff",
-        &[("cookie", &bob.cookies), ("content-type", "application/json")],
+        &[
+            ("cookie", &bob.cookies),
+            ("content-type", "application/json"),
+        ],
         Some(r#"{"cookies":[{"name":"_otwarchive_session","value":"csrf-only-SECRET-cookie"}]}"#),
     )
     .await;
@@ -269,7 +298,12 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
     // --- Activity log + admin activity feed never contain the cookie values. ---
     let activity_log = activity_text(&app).await;
     let admin_activity = admin.get("/api/v1/admin/activity?limit=100").await;
-    assert_eq!(admin_activity.status, StatusCode::OK, "admin activity: {}", admin_activity.text());
+    assert_eq!(
+        admin_activity.status,
+        StatusCode::OK,
+        "admin activity: {}",
+        admin_activity.text()
+    );
     let admin_activity_text = admin_activity.text();
     let (bob_session, bob_csrf) = cookie_values(&bob.cookies);
     let (admin_session, _admin_csrf) = cookie_values(&admin.cookies);
@@ -292,7 +326,9 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
         !admin_activity_text.contains(&hex_encode(&ciphertext[..ciphertext.len().min(16)])),
         "activity feed must not contain session ciphertext"
     );
-    let key_hex = hex_encode(&std::fs::read(app.state.config.data_dir.join("ao3.key")).expect("read ao3.key"));
+    let key_hex = hex_encode(
+        &std::fs::read(app.state.config.data_dir.join("ao3.key")).expect("read ao3.key"),
+    );
     assert!(
         !admin_activity_text.contains(&key_hex[..16]),
         "activity feed must never contain key material"
@@ -300,16 +336,27 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
 
     // --- Logout clears the stored session and never echoes secrets. ---
     let logout = bob.delete("/api/v1/read/ao3/session").await;
-    assert_eq!(logout.status, StatusCode::OK, "AO3 logout: {} {}", logout.status, logout.text());
+    assert_eq!(
+        logout.status,
+        StatusCode::OK,
+        "AO3 logout: {} {}",
+        logout.status,
+        logout.text()
+    );
     let after_logout: Value = bob.get("/api/v1/read/ao3/session").await.json();
     assert_eq!(after_logout["authenticated"], false);
-    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM ao3_sessions WHERE account_id = ?1")
-        .bind(bob_id)
-        .fetch_one(app.state.db.library())
-        .await
-        .expect("count rows after logout");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ao3_sessions WHERE account_id = ?1")
+            .bind(bob_id)
+            .fetch_one(app.state.db.library())
+            .await
+            .expect("count rows after logout");
     assert_eq!(remaining, 0, "logout must delete the encrypted session row");
-    assert_no_secrets(&activity_text(&app).await, &secrets, "activity log after AO3 logout");
+    assert_no_secrets(
+        &activity_text(&app).await,
+        &secrets,
+        "activity log after AO3 logout",
+    );
     assert_no_secrets(&logout.text(), &secrets, "AO3 logout response");
 
     app.shutdown().await;
@@ -322,10 +369,7 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
 
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
-    let admin_id = admin
-        .get("/api/v1/auth/me")
-        .await
-        .json_value()["account"]["id"]
+    let admin_id = admin.get("/api/v1/auth/me").await.json_value()["account"]["id"]
         .as_i64()
         .expect("admin id");
     let work = seed_translatable_work(&app).await;
@@ -335,7 +379,7 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     let bad_key = admin
         .put(
             "/api/v1/read/translations/prefs",
-            Some(json!({"api_key": format!("{BAD_API_KEY}\n")})),
+            Some(json!({"api_key": format!("{BAD_API_KEY}\u{0007}tail")})),
         )
         .await;
     assert_error_envelope(
@@ -358,12 +402,16 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
         "invalid translation endpoint scheme",
     );
     error_bodies.push(("invalid endpoint".to_owned(), bad_endpoint.text()));
-    let rows_after_bad: i64 = sqlx::query_scalar("SELECT count(*) FROM translation_prefs WHERE account_id = ?1")
-        .bind(admin_id)
-        .fetch_one(app.state.db.library())
-        .await
-        .expect("count translation_prefs");
-    assert_eq!(rows_after_bad, 0, "rejected prefs updates must not store a row");
+    let rows_after_bad: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM translation_prefs WHERE account_id = ?1")
+            .bind(admin_id)
+            .fetch_one(app.state.db.library())
+            .await
+            .expect("count translation_prefs");
+    assert_eq!(
+        rows_after_bad, 0,
+        "rejected prefs updates must not store a row"
+    );
 
     // --- Valid prefs: api_key stored encrypted, never returned. ---
     let put = admin
@@ -399,7 +447,10 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     assert_eq!(got.status, StatusCode::OK);
     let got_json: Value = got.json();
     assert_eq!(got_json["api_key_configured"], true);
-    assert!(got_json.get("api_key").is_none(), "GET prefs must never return the key: {got_json}");
+    assert!(
+        got_json.get("api_key").is_none(),
+        "GET prefs must never return the key: {got_json}"
+    );
     error_bodies.push(("prefs get".to_owned(), got.text()));
 
     // DB: ciphertext + nonce, no plaintext; key file mode 0600.
@@ -412,7 +463,11 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     .expect("translation_prefs row");
     let ciphertext = ciphertext.expect("api_key_ciphertext must be stored");
     let nonce = nonce.expect("api_key_nonce must be stored");
-    assert!(nonce.len() >= 12, "AES-GCM nonce too short: {}", nonce.len());
+    assert!(
+        nonce.len() >= 12,
+        "AES-GCM nonce too short: {}",
+        nonce.len()
+    );
     assert_ciphertext_hides(&ciphertext, API_KEY, "translation API key");
     assert_ciphertext_hides(&nonce, API_KEY, "translation API key nonce");
     assert_key_file_locked_down(&app);
@@ -454,9 +509,15 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     error_bodies.push(("job create".to_owned(), job_resp.text()));
 
     let job = wait_for_translation_job(&admin, &job_id).await;
-    assert_eq!(job["status"], "failed", "loopback endpoint under strict config must fail: {job}");
+    assert_eq!(
+        job["status"], "failed",
+        "loopback endpoint under strict config must fail: {job}"
+    );
     let job_error = job["error"].as_str().unwrap_or_default().to_owned();
-    assert!(!job_error.is_empty(), "failed job must carry a safe error message: {job}");
+    assert!(
+        !job_error.is_empty(),
+        "failed job must carry a safe error message: {job}"
+    );
     assert!(
         job_error.contains("not allowed by server policy") || job_error.contains("unreachable"),
         "unexpected job error text: {job_error}"
@@ -478,11 +539,21 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
 
     // Jobs list/detail, audit trail and the activity feed are all secret-free.
     let jobs_list = admin.get("/api/v1/read/translations/jobs").await;
-    assert_eq!(jobs_list.status, StatusCode::OK, "jobs list: {}", jobs_list.text());
+    assert_eq!(
+        jobs_list.status,
+        StatusCode::OK,
+        "jobs list: {}",
+        jobs_list.text()
+    );
     assert!(!jobs_list.text().contains(API_KEY));
     error_bodies.push(("jobs list".to_owned(), jobs_list.text()));
     let audit = admin.get("/api/v1/read/translations/audit").await;
-    assert_eq!(audit.status, StatusCode::OK, "translation audit: {}", audit.text());
+    assert_eq!(
+        audit.status,
+        StatusCode::OK,
+        "translation audit: {}",
+        audit.text()
+    );
     assert!(!audit.text().contains(API_KEY));
     error_bodies.push(("translation audit".to_owned(), audit.text()));
     let admin_activity = admin.get("/api/v1/admin/activity?limit=100").await;
@@ -499,9 +570,15 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     for (label, body) in &error_bodies {
         assert_no_secrets(body, &secrets, &format!("translation response ({label})"));
     }
-    assert_no_secrets(&activity_text(&app).await, &secrets, "activity log (translation)");
+    assert_no_secrets(
+        &activity_text(&app).await,
+        &secrets,
+        "activity log (translation)",
+    );
     assert!(
-        !admin_activity.text().contains(&hex_encode(&ciphertext[..ciphertext.len().min(16)])),
+        !admin_activity
+            .text()
+            .contains(&hex_encode(&ciphertext[..ciphertext.len().min(16)])),
         "activity feed must not contain the API-key ciphertext"
     );
 
@@ -517,7 +594,13 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
             Some(json!({"clear_api_key": true})),
         )
         .await;
-    assert_eq!(cleared.status, StatusCode::OK, "clear api key: {} {}", cleared.status, cleared.text());
+    assert_eq!(
+        cleared.status,
+        StatusCode::OK,
+        "clear api key: {} {}",
+        cleared.status,
+        cleared.text()
+    );
     let cleared_json: Value = cleared.json();
     assert_eq!(cleared_json["api_key_configured"], false);
     assert!(!cleared.text().contains(API_KEY));
@@ -530,7 +613,11 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     .expect("translation_prefs row after clear");
     assert!(ct_after.is_none(), "clear_api_key must wipe the ciphertext");
     assert!(nonce_after.is_none(), "clear_api_key must wipe the nonce");
-    assert_no_secrets(&activity_text(&app).await, &secrets, "activity log after clearing key");
+    assert_no_secrets(
+        &activity_text(&app).await,
+        &secrets,
+        "activity log after clearing key",
+    );
 
     app.shutdown().await;
 }

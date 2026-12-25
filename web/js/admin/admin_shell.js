@@ -225,12 +225,28 @@ export async function mountAdmin(root, ctx = {}) {
     }
   }
 
+  function revealActiveTab() {
+    const tablist = tabsHost.querySelector('[role="tablist"]');
+    const activeTab = tablist && tablist.querySelector('[role="tab"][aria-selected="true"]');
+    if (!tablist || !activeTab) return;
+    try {
+      const tabRect = activeTab.getBoundingClientRect();
+      const listRect = tablist.getBoundingClientRect();
+      if (tabRect.left < listRect.left || tabRect.right > listRect.right) {
+        tablist.scrollLeft += (tabRect.left + tabRect.right) / 2 - (listRect.left + listRect.right) / 2;
+      }
+    } catch {
+      /* non-fatal: the tab strip simply keeps its scroll position */
+    }
+  }
+
   function applyHeader(id) {
     const spec = TAB_BY_ID.get(id) || ADMIN_TABS[0];
     titleEl.textContent = spec.label;
     subtitleEl.textContent = spec.description;
     if (typeof ctx.setTitle === 'function') ctx.setTitle(`Admin · ${spec.label}`);
     tabsHost.replaceChildren(buildTabs(spec.id));
+    revealActiveTab();
   }
 
   function makeChildCtx(id) {
@@ -388,6 +404,7 @@ export function scanPhaseTone(phase) {
 }
 
 export const JOB_STATUS_LABELS = Object.freeze({
+  idle: 'Idle',
   queued: 'Queued',
   running: 'Running',
   completed: 'Completed',

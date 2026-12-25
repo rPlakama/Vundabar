@@ -115,15 +115,25 @@ async fn security_headers_on_every_route_class() {
     // --- Conditional asset request (304) still carries the hard headers. ---
     let index = anon.get("/index.html").await;
     assert_eq!(index.status, StatusCode::OK);
-    let etag = index.header("etag").expect("/index.html must expose an ETag");
-    let not_modified = raw_request(&app, "GET", "/index.html", &[("if-none-match", &etag)], None).await;
+    let etag = index
+        .header("etag")
+        .expect("/index.html must expose an ETag");
+    let not_modified = raw_request(
+        &app,
+        "GET",
+        "/index.html",
+        &[("if-none-match", &etag)],
+        None,
+    )
+    .await;
     assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
     assert_security_headers(&not_modified, "304 /index.html");
     assert!(not_modified.body.is_empty(), "304 must have an empty body");
 
     // --- Static asset classes (asserted when the Web Shell is staged). ---
     let mut staged_assets = 0usize;
-    let checks: [(&str, fn(&str) -> bool, &str); 3] = [
+    type AssetCheck = (&'static str, fn(&str) -> bool, &'static str);
+    let checks: [AssetCheck; 3] = [
         (
             "/favicon.svg",
             |ct| ct.starts_with("image/svg+xml"),
@@ -141,7 +151,15 @@ async fn security_headers_on_every_route_class() {
         ),
     ];
     for (path, predicate, cache) in checks {
-        if check_optional_asset(&app, path, predicate, Some(cache), &format!("static {path}")).await {
+        if check_optional_asset(
+            &app,
+            path,
+            predicate,
+            Some(cache),
+            &format!("static {path}"),
+        )
+        .await
+        {
             staged_assets += 1;
         }
     }
@@ -182,11 +200,33 @@ async fn security_headers_on_every_route_class() {
             Some(CSP),
             "API {path}: CSP must be the exact contract string"
         );
-        let csp = response.header("content-security-policy").unwrap_or_default();
+        let csp = response
+            .header("content-security-policy")
+            .unwrap_or_default();
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("object-src 'none'"));
         assert!(!csp.contains("unsafe-inline"));
         assert!(!csp.contains("'unsafe-eval'"));
+        // `blob:` is approved for media playback only (MSE fallback for
+        // browsers without native HLS); no other directive may relax to blob:.
+        let directives: Vec<&str> = csp.split(';').map(str::trim).collect();
+        assert!(
+            directives.contains(&"media-src 'self' blob:"),
+            "CSP must allow blob: for media only: {csp}"
+        );
+        for directive in &directives {
+            if !directive.starts_with("media-src") {
+                assert!(
+                    !directive.contains("blob:"),
+                    "blob: is only allowed in media-src, found in `{directive}`"
+                );
+            }
+        }
+        assert!(
+            csp.contains("script-src 'self' 'wasm-unsafe-eval'")
+                && csp.contains("connect-src 'self'"),
+            "script/connect directives must stay strict: {csp}"
+        );
     }
     let health = anon.get("/api/v1/health").await;
     let health_body: Value = health.json();
@@ -230,7 +270,10 @@ async fn security_headers_on_every_route_class() {
     );
 
     let malformed = bob
-        .post("/api/v1/auth/login", Some(json!({"username": 42, "password": true})))
+        .post(
+            "/api/v1/auth/login",
+            Some(json!({"username": 42, "password": true})),
+        )
         .await;
     assert_error_envelope(
         &malformed,
@@ -299,7 +342,6 @@ async fn security_headers_on_every_route_class() {
     app.shutdown().await;
 }
 
-
 // ===========================================================================
 // 3. Auth hardening: setup lock, password policy, disabled accounts, headers
 // ===========================================================================
@@ -311,9 +353,18 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
 
     // --- Setup lock + password/username policy before any account exists. ---
     for (label, body) in [
-        ("short password", json!({"username": "admin", "password": "short"})),
-        ("7-char password", json!({"username": "admin", "password": "1234567"})),
-        ("blank password", json!({"username": "admin", "password": "        "})),
+        (
+            "short password",
+            json!({"username": "admin", "password": "short"}),
+        ),
+        (
+            "7-char password",
+            json!({"username": "admin", "password": "1234567"}),
+        ),
+        (
+            "blank password",
+            json!({"username": "admin", "password": "        "}),
+        ),
         (
             "invalid username",
             json!({"username": "bad name!", "password": "password123"}),
@@ -352,7 +403,11 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
     );
 
     // --- Password change policy: short/blank new password rejected, state kept. ---
-    for (label, new_password) in [("short", "short"), ("7 chars", "1234567"), ("blank", "        ")] {
+    for (label, new_password) in [
+        ("short", "short"),
+        ("7 chars", "1234567"),
+        ("blank", "        "),
+    ] {
         let response = admin
             .post(
                 "/api/v1/auth/password",
@@ -367,7 +422,11 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
         );
     }
     let still_valid = admin.get("/api/v1/auth/me").await;
-    assert_eq!(still_valid.status, StatusCode::OK, "session must survive rejected password changes");
+    assert_eq!(
+        still_valid.status,
+        StatusCode::OK,
+        "session must survive rejected password changes"
+    );
     let old_login = anon
         .post(
             "/api/v1/auth/login",
@@ -386,7 +445,10 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
     let (_, bob_key) = create_api_key(&bob, "bob-key", &["read:watch"]).await;
     let bob_bearer = app.client().with_bearer(&bob_key);
     assert_eq!(
-        bob_bearer.get("/api/v1/search?space=watch&q=x").await.status,
+        bob_bearer
+            .get("/api/v1/search?space=watch&q=x")
+            .await
+            .status,
         StatusCode::OK,
         "member key must work before the account is disabled"
     );
@@ -419,7 +481,10 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
         "API keys of a disabled account must be rejected"
     );
     assert_eq!(
-        bob_bearer.get("/api/v1/search?space=watch&q=x").await.status,
+        bob_bearer
+            .get("/api/v1/search?space=watch&q=x")
+            .await
+            .status,
         StatusCode::UNAUTHORIZED,
         "disabled account keys must not read catalog data"
     );
@@ -454,10 +519,7 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
             &app,
             "GET",
             "/api/v1/auth/me",
-            &[
-                ("cookie", &admin.cookies),
-                ("authorization", authorization),
-            ],
+            &[("cookie", &admin.cookies), ("authorization", authorization)],
             None,
         )
         .await;
@@ -470,7 +532,10 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
         let body = response.text();
         assert_no_secrets(
             &body,
-            &[("session token", &session_token), ("CSRF token", &csrf_token)],
+            &[
+                ("session token", &session_token),
+                ("CSRF token", &csrf_token),
+            ],
             &format!("invalid Authorization error body ({label})"),
         );
     }
@@ -483,7 +548,11 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
         None,
     )
     .await;
-    assert_eq!(with_cookie.status, StatusCode::OK, "cookie-only auth must still work");
+    assert_eq!(
+        with_cookie.status,
+        StatusCode::OK,
+        "cookie-only auth must still work"
+    );
 
     // Valid Bearer takes precedence over a valid admin cookie (no cookie
     // elevation of a limited key: scopes stay those of the key).
@@ -502,7 +571,11 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
     assert_eq!(precedence.status, StatusCode::OK);
     let me: Value = precedence.json();
     let scopes = me["scopes"].as_array().expect("scopes array");
-    assert_eq!(scopes.len(), 1, "Bearer scopes must not be merged with cookie scopes: {me}");
+    assert_eq!(
+        scopes.len(),
+        1,
+        "Bearer scopes must not be merged with cookie scopes: {me}"
+    );
     assert_eq!(scopes[0], "read:watch");
     assert!(!scopes.iter().any(|s| s == "*" || s == "admin"));
 
@@ -613,4 +686,3 @@ async fn auth_hardening_passwords_disabled_accounts_and_authorization() {
 
     app.shutdown().await;
 }
-

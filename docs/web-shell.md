@@ -191,7 +191,7 @@ Both `/watch/play/:id` and `/read/open/:id` are **route-backed full-viewport sur
 
 ### 6.1 Zero-Bundler & Strict CSP Contract
 - **No Node build toolchain, no bundler, no runtime framework bloat.** Single ES-module entrypoint (`js/app.js`), embedded into `vundabar-server` at compile time (`VUNDABAR_WEB_DIR` + `VUNDABAR_WASM_PKG_DIR`).
-- **Strict CSP:** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'`. No inline `<script>`, no inline `style=""` attributes (dynamic theme overrides apply via adopted `CSSStyleSheet` or scoped token classes), no CSS `@import` waterfalls.
+- **Strict CSP:** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`. No inline `<script>`, no inline `style=""` attributes (dynamic theme overrides apply via adopted `CSSStyleSheet` or scoped token classes), no CSS `@import` waterfalls.
 - **Iconography:** Single inline SVG `<symbol>` sprite in `index.html` (zero external icon font fetches).
 
 ### 6.2 Token Architecture & Dynamic HCT Palettes

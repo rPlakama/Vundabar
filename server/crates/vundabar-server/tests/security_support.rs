@@ -41,45 +41,31 @@ pub fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures")
 }
 
-/// Absolute path to one fixture as a UTF-8 string.
-#[must_use]
-pub fn fixture_path(rel: &str) -> String {
-    fixtures_root()
-        .join(rel)
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// `tests/fixtures/watch-library` (one film + one two-season series).
 #[must_use]
 pub fn watch_library_root() -> String {
-    fixture_path("watch-library")
+    fixtures_root()
+        .join("watch-library")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `tests/fixtures/read-library/manga` (CBZ volumes + sibling cover).
 #[must_use]
 pub fn read_manga_root() -> String {
-    fixture_path("read-library/manga")
+    fixtures_root()
+        .join("read-library/manga")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `tests/fixtures/read-library/novels` (EPUB/FB2/HTML/TXT/DOCX/RTF/PDF).
 #[must_use]
 pub fn read_novels_root() -> String {
-    fixture_path("read-library/novels")
-}
-
-/// `tests/fixtures/security/malicious-svg.epub` (XSS regression fixture).
-#[must_use]
-pub fn malicious_epub_path() -> String {
-    fixture_path("security/malicious-svg.epub")
-}
-
-/// Copy a file or directory tree into a fresh directory under `dest_parent`.
-#[must_use]
-pub fn copy_tree_into(src: &std::path::Path, dest_parent: &std::path::Path, name: &str) -> PathBuf {
-    let dest = dest_parent.join(name);
-    copy_tree(src, &dest);
-    dest
+    fixtures_root()
+        .join("read-library/novels")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Recursively copy `src` to `dst` (small fixture trees only).
@@ -88,7 +74,9 @@ pub fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
         .unwrap_or_else(|err| panic!("stat {}: {err}", src.display()));
     if meta.is_dir() {
         std::fs::create_dir_all(dst).unwrap_or_else(|err| panic!("mkdir {}: {err}", dst.display()));
-        for entry in std::fs::read_dir(src).unwrap_or_else(|err| panic!("readdir {}: {err}", src.display())) {
+        for entry in
+            std::fs::read_dir(src).unwrap_or_else(|err| panic!("readdir {}: {err}", src.display()))
+        {
             let entry = entry.unwrap_or_else(|err| panic!("dir entry {}: {err}", src.display()));
             copy_tree(&entry.path(), &dst.join(entry.file_name()));
         }
@@ -108,9 +96,12 @@ pub fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
 
 /// Assert the shared strict security headers (W0-S4) on any response class.
 pub fn assert_security_headers(resp: &TestResponse, label: &str) {
-    let csp = resp
-        .header("content-security-policy")
-        .unwrap_or_else(|| panic!("{label}: missing Content-Security-Policy (status {})", resp.status));
+    let csp = resp.header("content-security-policy").unwrap_or_else(|| {
+        panic!(
+            "{label}: missing Content-Security-Policy (status {})",
+            resp.status
+        )
+    });
     assert_eq!(csp, CSP, "{label}: CSP must match the exact strict policy");
     for directive in [
         "default-src 'self'",
@@ -119,7 +110,7 @@ pub fn assert_security_headers(resp: &TestResponse, label: &str) {
         "worker-src 'self'",
         "style-src 'self'",
         "img-src 'self' data:",
-        "media-src 'self'",
+        "media-src 'self' blob:",
         "connect-src 'self'",
         "object-src 'none'",
     ] {
@@ -140,6 +131,22 @@ pub fn assert_security_headers(resp: &TestResponse, label: &str) {
         !csp.contains('*'),
         "{label}: CSP must not contain wildcard sources: {csp}"
     );
+    // `blob:` is allowed ONLY for media playback (MSE fallback for browsers
+    // without native HLS); script/style/connect/object/frame stay strict.
+    let directives: Vec<&str> = csp.split(';').map(str::trim).collect();
+    assert!(
+        directives.contains(&"media-src 'self' blob:"),
+        "{label}: CSP must allow `blob:` for media playback only (media-src 'self' blob:): {csp}"
+    );
+    for directive in &directives {
+        let name = directive.split_whitespace().next().unwrap_or("");
+        if name != "media-src" {
+            assert!(
+                !directive.contains("blob:"),
+                "{label}: `blob:` is only allowed in media-src, found in `{directive}`"
+            );
+        }
+    }
     assert_eq!(
         resp.header("x-content-type-options").as_deref(),
         Some("nosniff"),
@@ -302,8 +309,14 @@ pub async fn create_api_key(session: &TestClient, name: &str, scopes: &[&str]) -
     assert_api_json_headers(&response, "create api key");
     let value = response.json_value();
     let id = value["key"]["id"].as_i64().expect("created key id");
-    let token = value["token"].as_str().expect("created key token").to_owned();
-    assert!(token.starts_with("vnd_"), "API key token must start with vnd_");
+    let token = value["token"]
+        .as_str()
+        .expect("created key token")
+        .to_owned();
+    assert!(
+        token.starts_with("vnd_"),
+        "API key token must start with vnd_"
+    );
     assert!(token.len() > 20, "API key token must be high-entropy");
     (id, token)
 }
@@ -338,17 +351,6 @@ pub fn cookie_values(cookies: &str) -> (String, String) {
     (session, csrf)
 }
 
-/// Cookie header value containing only the session cookie (no CSRF companion).
-#[must_use]
-pub fn session_cookie_only(cookies: &str) -> String {
-    cookies
-        .split(';')
-        .map(str::trim)
-        .filter(|pair| !pair.is_empty() && !pair.starts_with("vundabar_csrf="))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
 /// Send a request with an arbitrary method string through a [`TestClient`].
 pub async fn send(
     client: &TestClient,
@@ -358,6 +360,16 @@ pub async fn send(
 ) -> TestResponse {
     let method = Method::from_bytes(method.as_bytes()).expect("valid HTTP method");
     client.request(method, path, body).await
+}
+
+/// Return only the session cookie from a cookie header (drop `vundabar_csrf`).
+pub fn session_cookie_only(cookies: &str) -> String {
+    cookies
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty() && !pair.starts_with("vundabar_csrf="))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Assert every cookie-session CSRF rejection variant for one mutation:
@@ -421,7 +433,13 @@ pub async fn assert_csrf_rejected(
         method,
         path,
         &[
-            ("cookie", &format!("{}; vundabar_csrf=forged-csrf-cookie", session_cookie_only(&client.cookies))),
+            (
+                "cookie",
+                &format!(
+                    "{}; vundabar_csrf=forged-csrf-cookie",
+                    session_cookie_only(&client.cookies)
+                ),
+            ),
             ("x-csrf-token", "forged-csrf-header"),
             ("content-type", "application/json"),
         ],
@@ -451,9 +469,7 @@ pub async fn create_collection(client: &TestClient, space: &str, name: &str) -> 
         response.status,
         response.text()
     );
-    response.json_value()["id"]
-        .as_i64()
-        .expect("collection id")
+    response.json_value()["id"].as_i64().expect("collection id")
 }
 
 /// Entry ids currently resolved in a collection detail (ACL-filtered).
@@ -545,7 +561,8 @@ pub async fn insert_read_work(app: &TestApp, library_id: i64, title: &str) -> i6
 /// identical fixture content.
 pub fn copy_fixture_dir(app: &TestApp, src_rel: &str, name: &str) -> String {
     let src = fixtures_root().join(src_rel);
-    let dest = copy_tree_into(&src, app.dir.path(), name);
+    let dest = app.dir.path().join(name);
+    copy_tree(&src, &dest);
     dest.to_string_lossy().into_owned()
 }
 
@@ -575,17 +592,6 @@ pub async fn watch_series_ids(app: &TestApp, library_id: i64) -> Vec<i64> {
         "SELECT id FROM watch_series WHERE library_id = ?1 ORDER BY id",
         library_id,
         "watch series",
-    )
-    .await
-}
-
-/// Watch media-file ids indexed in a library.
-pub async fn watch_media_file_ids(app: &TestApp, library_id: i64) -> Vec<i64> {
-    scalar_ids(
-        app,
-        "SELECT id FROM watch_media_files WHERE library_id = ?1 ORDER BY id",
-        library_id,
-        "watch media files",
     )
     .await
 }
@@ -685,8 +691,9 @@ pub async fn scan_library(app: &TestApp, library_id: i64) {
     let library = vundabar_server::auth::acl::get_library(&app.state.db, library_id)
         .await
         .unwrap_or_else(|err| panic!("load library {library_id}: {err}"));
-    let snapshot = vundabar_server::scanners::spawn_library_scan(&app.state, &library, "security-suite")
-        .unwrap_or_else(|err| panic!("spawn scan for library {library_id}: {err}"));
+    let snapshot =
+        vundabar_server::scanners::spawn_library_scan(&app.state, &library, "security-suite")
+            .unwrap_or_else(|err| panic!("spawn scan for library {library_id}: {err}"));
     let scan_id = snapshot.scan_id;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
@@ -744,12 +751,16 @@ pub async fn wait_for_scan_idle(
 // Secret-free log/error assertions
 // ---------------------------------------------------------------------------
 
-/// Assert one secret probe never appears in `haystack`.
+/// Assert a single secret value does not appear in `haystack`.
 pub fn assert_no_secret(haystack: &str, what: &str, secret: &str, label: &str) {
-    assert!(!secret.is_empty(), "{label}: empty secret probe for {what}");
+    assert!(
+        !secret.is_empty(),
+        "{label}: test setup requires a non-empty {what}"
+    );
     assert!(
         !haystack.contains(secret),
-        "{label}: {what} leaked into output/log (secret value must never be emitted)"
+        "{label}: {what} leaked into: {}",
+        haystack.chars().take(500).collect::<String>()
     );
 }
 
@@ -771,7 +782,8 @@ pub async fn activity_rows(app: &TestApp) -> Vec<(String, String, String)> {
             (
                 row.try_get::<String, _>("kind").expect("activity kind"),
                 row.try_get::<String, _>("level").expect("activity level"),
-                row.try_get::<String, _>("message").expect("activity message"),
+                row.try_get::<String, _>("message")
+                    .expect("activity message"),
             )
         })
         .collect()

@@ -130,7 +130,10 @@ async fn csrf_rejects_auth_mutations_and_preserves_state() {
     let signed_out = bob_new.post("/api/v1/auth/sign-out-all", None).await;
     assert_eq!(signed_out.status, StatusCode::OK);
     let revoked = signed_out.json_value()["revoked"].as_u64().unwrap_or(0);
-    assert!(revoked >= 2, "sign-out-all should revoke both bob sessions, got {revoked}");
+    assert!(
+        revoked >= 2,
+        "sign-out-all should revoke both bob sessions, got {revoked}"
+    );
     for client in [&bob_new, &bob_second] {
         assert_eq!(
             client.get("/api/v1/auth/me").await.status,
@@ -183,11 +186,20 @@ async fn csrf_rejects_auth_mutations_and_preserves_state() {
         .await;
     assert_eq!(deleted.status, StatusCode::OK);
     assert_eq!(
-        admin.get("/api/v1/auth/api-keys").await.json_value().as_array().map(Vec::len),
+        admin
+            .get("/api/v1/auth/api-keys")
+            .await
+            .json_value()
+            .as_array()
+            .map(Vec::len),
         Some(0)
     );
     assert_eq!(
-        app.client().with_bearer(&token).get("/api/v1/auth/me").await.status,
+        app.client()
+            .with_bearer(&token)
+            .get("/api/v1/auth/me")
+            .await
+            .status,
         StatusCode::UNAUTHORIZED,
         "valid key deletion must revoke the token"
     );
@@ -310,9 +322,16 @@ async fn csrf_rejects_collection_mutations_bearer_is_exempt() {
         "rejected collection remove must keep the entry"
     );
     let removed = bob
-        .delete(&format!("/api/v1/collections/{collection_id}/items/{item_id}"))
+        .delete(&format!(
+            "/api/v1/collections/{collection_id}/items/{item_id}"
+        ))
         .await;
-    assert_eq!(removed.status, StatusCode::OK, "valid remove: {}", removed.text());
+    assert_eq!(
+        removed.status,
+        StatusCode::OK,
+        "valid remove: {}",
+        removed.text()
+    );
     assert!(
         collection_entry_ids(&bob, collection_id).await.is_empty(),
         "valid remove must delete the entry"
@@ -333,14 +352,31 @@ async fn csrf_rejects_collection_mutations_bearer_is_exempt() {
         1,
         "rejected collection delete must keep the collection"
     );
-    let deleted = bob.delete(&format!("/api/v1/collections/{collection_id}")).await;
-    assert_eq!(deleted.status, StatusCode::OK, "valid delete: {}", deleted.text());
+    let deleted = bob
+        .delete(&format!("/api/v1/collections/{collection_id}"))
+        .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::OK,
+        "valid delete: {}",
+        deleted.text()
+    );
     assert_eq!(collection_count(&bob, "watch").await, 0);
 
     // Bearer API keys with `write:progress` are exempt from CSRF (no header sent).
-    let (_, write_token) = account_bearer(&app, "bob", "bobpassword1", "bob-write", &["write:progress"]).await;
+    let (_, write_token) = account_bearer(
+        &app,
+        "bob",
+        "bobpassword1",
+        "bob-write",
+        &["write:progress"],
+    )
+    .await;
     let bearer = app.client().with_bearer(&write_token);
-    assert!(bearer.csrf.is_empty(), "bearer client must carry no CSRF token");
+    assert!(
+        bearer.csrf.is_empty(),
+        "bearer client must carry no CSRF token"
+    );
     let created = bearer
         .post(
             "/api/v1/collections",
@@ -376,7 +412,13 @@ async fn csrf_rejects_collection_mutations_bearer_is_exempt() {
         &[
             ("authorization", &format!("Bearer {write_token}")),
             ("x-csrf-token", "stale-csrf-token"),
-            ("cookie", &format!("vundabar_session={}; vundabar_csrf=stale-csrf-token", "deadbeef")),
+            (
+                "cookie",
+                &format!(
+                    "vundabar_session={}; vundabar_csrf=stale-csrf-token",
+                    "deadbeef"
+                ),
+            ),
             ("content-type", "application/json"),
         ],
         Some(r#"{"space":"watch","name":"bearer-stale-csrf"}"#),
@@ -392,4 +434,3 @@ async fn csrf_rejects_collection_mutations_bearer_is_exempt() {
     let _ = admin;
     app.shutdown().await;
 }
-

@@ -62,6 +62,8 @@ def render(report, ctx, budgets, notes):
     if env["build_ms"] is not None:
         build_line += f", server build {env['build_ms']:,} ms"
     build_line += f", binary {env['binary_bytes']:,} bytes"
+    if env.get("binary_mtime_utc") not in (None, "", "unknown"):
+        build_line += f" (built {env['binary_mtime_utc']})"
     add(f"| Build | {build_line} |")
     add(f"| Git revision | `{env['git_rev']}` ({env['git_dirty_files']} dirty file(s) in working tree) |")
     server_line = f"`vundabar-server {env['server_version']}` (`{env['server_git_rev']}`)"
@@ -144,7 +146,16 @@ def render(report, ctx, budgets, notes):
         elif s.get("trigger_http") in (404, 405):
             result = "INCOMPLETE (route unavailable)"
         elif (snap.get("phase") or "") == "completed":
-            result = "PASS"
+            budget_ms = env.get("moontier_budget_ms")
+            if (
+                key == "watch"
+                and budget_ms is not None
+                and s.get("wall_ms") is not None
+                and s["wall_ms"] >= budget_ms
+            ):
+                result = f"FAIL (over {budget_ms:,} ms budget)"
+            else:
+                result = "PASS"
         else:
             result = "FAIL"
         label = s.get("label") or key

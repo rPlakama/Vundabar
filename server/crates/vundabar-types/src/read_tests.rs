@@ -2,8 +2,6 @@
 
 use super::*;
 
-use super::*;
-
 #[test]
 fn reader_kind_mapping() {
     assert_eq!(

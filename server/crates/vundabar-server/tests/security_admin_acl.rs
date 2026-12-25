@@ -115,7 +115,10 @@ async fn admin_creates_library_and_grants_member_access_then_revokes() {
         .get(&format!("/api/v1/read/libraries/{read_lib_id}/works"))
         .await;
     assert!(
-        matches!(guessed_read.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            guessed_read.status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "ungranted Read library must not be readable, got {}",
         guessed_read.status
     );
@@ -158,7 +161,10 @@ async fn admin_creates_library_and_grants_member_access_then_revokes() {
         .get(&format!("/api/v1/watch/libraries/{watch_lib_id}/items"))
         .await;
     assert!(
-        matches!(guessed_watch.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            guessed_watch.status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "revoked Watch library must not be readable, got {}",
         guessed_watch.status
     );
@@ -202,8 +208,15 @@ async fn admin_creates_library_and_grants_member_access_then_revokes() {
 
     // --- Delete the member: sessions, keys and access vanish. ---
     let fresh_dave = app.login("dave", "davepassword1").await;
-    let deleted = admin.delete(&format!("/api/v1/admin/users/{dave_id}")).await;
-    assert_eq!(deleted.status, StatusCode::OK, "delete dave: {}", deleted.text());
+    let deleted = admin
+        .delete(&format!("/api/v1/admin/users/{dave_id}"))
+        .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::OK,
+        "delete dave: {}",
+        deleted.text()
+    );
     assert_eq!(
         fresh_dave.get("/api/v1/auth/me").await.status,
         StatusCode::UNAUTHORIZED,

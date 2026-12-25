@@ -121,7 +121,12 @@ async fn secrets_never_leak_into_errors_activity_or_storage() {
             Some(json!({"current_password": OLD_PW, "new_password": NEW_PW})),
         )
         .await;
-    assert_eq!(changed.status, StatusCode::OK, "password change: {}", changed.text());
+    assert_eq!(
+        changed.status,
+        StatusCode::OK,
+        "password change: {}",
+        changed.text()
+    );
     error_bodies.push(("password change success".to_owned(), changed.text()));
 
     // --- API key creation: token returned once; metadata/list never contain it. ---
@@ -131,13 +136,25 @@ async fn secrets_never_leak_into_errors_activity_or_storage() {
             Some(json!({"name": "log-check-key", "scopes": ["read:watch"]})),
         )
         .await;
-    assert_eq!(created.status, StatusCode::OK, "create API key: {}", created.text());
+    assert_eq!(
+        created.status,
+        StatusCode::OK,
+        "create API key: {}",
+        created.text()
+    );
     let created_json = created.json_value();
     let api_token = created_json["token"].as_str().expect("token").to_owned();
     let api_key_id = created_json["key"]["id"].as_i64().expect("key id");
-    let api_prefix = created_json["key"]["prefix"].as_str().expect("prefix").to_owned();
+    let api_prefix = created_json["key"]["prefix"]
+        .as_str()
+        .expect("prefix")
+        .to_owned();
     assert!(api_token.starts_with("vnd_"));
-    assert_eq!(api_prefix, &api_token[..12], "prefix is the public first 12 chars");
+    assert_eq!(
+        api_prefix,
+        &api_token[..12],
+        "prefix is the public first 12 chars"
+    );
     assert!(created_json["key"].get("token").is_none());
     assert!(created_json["key"].get("token_hash").is_none());
     // The creation response is the one place the plaintext token is allowed
@@ -193,14 +210,13 @@ async fn secrets_never_leak_into_errors_activity_or_storage() {
     error_bodies.push(("forged bearer".to_owned(), forged_resp.text()));
 
     // Capture the stored key row before revocation removes it.
-    let key_row = sqlx::query(
-        "SELECT name, prefix, token_hash, scopes FROM api_keys WHERE id = ?1",
-    )
-    .bind(api_key_id)
-    .fetch_optional(app.state.db.library())
-    .await
-    .expect("query api key row")
-    .expect("api key row exists");
+    let key_row =
+        sqlx::query("SELECT name, prefix, token_hash, scopes FROM api_keys WHERE id = ?1")
+            .bind(api_key_id)
+            .fetch_optional(app.state.db.library())
+            .await
+            .expect("query api key row")
+            .expect("api key row exists");
     let stored_hash: String = sqlx::Row::try_get(&key_row, "token_hash").expect("token_hash");
     let stored_prefix: String = sqlx::Row::try_get(&key_row, "prefix").expect("prefix");
 
@@ -276,20 +292,27 @@ async fn secrets_never_leak_into_errors_activity_or_storage() {
         },
         "session hash sanity"
     );
-    let raw_session_rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE token_hash = ?1 OR csrf_token = ?1")
-            .bind(&admin_session)
-            .fetch_one(app.state.db.library())
-            .await
-            .expect("count raw session token rows");
-    assert_eq!(raw_session_rows, 0, "raw session token must never be stored");
+    let raw_session_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE token_hash = ?1 OR csrf_token = ?1",
+    )
+    .bind(&admin_session)
+    .fetch_one(app.state.db.library())
+    .await
+    .expect("count raw session token rows");
+    assert_eq!(
+        raw_session_rows, 0,
+        "raw session token must never be stored"
+    );
 
     assert_eq!(
         stored_hash,
         sha256_hex(&api_token),
         "API keys must be stored as sha256(token)"
     );
-    assert_ne!(stored_hash, api_token, "raw API key token must never be stored");
+    assert_ne!(
+        stored_hash, api_token,
+        "raw API key token must never be stored"
+    );
     assert_eq!(stored_prefix, api_prefix);
     let raw_key_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM api_keys WHERE token_hash = ?1 OR name = ?1 OR prefix = ?1",
@@ -305,7 +328,10 @@ async fn secrets_never_leak_into_errors_activity_or_storage() {
     assert_eq!(format!("{secret:?}"), "[redacted]");
     assert_eq!(format!("{secret}"), "[redacted]");
     let debug = format!("{secret:?}");
-    assert!(!debug.contains("super-secret"), "Debug must not expose the value");
+    assert!(
+        !debug.contains("super-secret"),
+        "Debug must not expose the value"
+    );
     assert_eq!(secret.expose(), "vnd_super-secret-token-value");
     assert_eq!(secret.len(), "vnd_super-secret-token-value".len());
     assert!(!secret.is_empty());
@@ -320,7 +346,10 @@ async fn secrets_never_leak_into_errors_activity_or_storage() {
         vec![SecretString::new("nested-secret-one")],
         Some(SecretString::from("nested-secret-two"))
     );
-    assert!(!nested.contains("nested-secret"), "nested Debug leaked: {nested}");
+    assert!(
+        !nested.contains("nested-secret"),
+        "nested Debug leaked: {nested}"
+    );
     assert!(nested.contains("[redacted]"));
 
     let _ = bob_id;
@@ -364,10 +393,17 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
     let created_user = admin
         .post(
             "/api/v1/admin/users",
-            Some(json!({"username": "eve", "password": EVE_PW, "role": "member", "library_ids": []})),
+            Some(
+                json!({"username": "eve", "password": EVE_PW, "role": "member", "library_ids": []}),
+            ),
         )
         .await;
-    assert_eq!(created_user.status, StatusCode::OK, "create eve: {}", created_user.text());
+    assert_eq!(
+        created_user.status,
+        StatusCode::OK,
+        "create eve: {}",
+        created_user.text()
+    );
     assert!(
         !created_user.text().contains(EVE_PW),
         "admin user-creation response must never echo the password"
@@ -382,7 +418,12 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
             Some(json!({"current_password": EVE_PW, "new_password": EVE_NEW_PW})),
         )
         .await;
-    assert_eq!(changed.status, StatusCode::OK, "eve password change: {}", changed.text());
+    assert_eq!(
+        changed.status,
+        StatusCode::OK,
+        "eve password change: {}",
+        changed.text()
+    );
     error_bodies.push(("eve password change".to_owned(), changed.text()));
     let eve_failed = anon
         .post(
@@ -405,7 +446,12 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
             Some(json!({"current_password": ADMIN_PW, "new_password": ADMIN_NEW_PW})),
         )
         .await;
-    assert_eq!(admin_changed.status, StatusCode::OK, "admin password change: {}", admin_changed.text());
+    assert_eq!(
+        admin_changed.status,
+        StatusCode::OK,
+        "admin password change: {}",
+        admin_changed.text()
+    );
     error_bodies.push(("admin password change".to_owned(), admin_changed.text()));
     let (_, api_token) = create_api_key(&admin, "activity-key", &["read:watch"]).await;
     let forged_resp = raw_request(
@@ -430,7 +476,8 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
         ("member", eve.get("/api/v1/admin/activity").await),
         (
             "member filter",
-            eve.get("/api/v1/admin/activity?kind=auth.login_failed").await,
+            eve.get("/api/v1/admin/activity?kind=auth.login_failed")
+                .await,
         ),
     ] {
         if label == "anonymous" {
@@ -452,7 +499,12 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
 
     // --- Full feed: required audit entries, zero secrets. ---
     let page = admin.get("/api/v1/admin/activity?limit=100").await;
-    assert_eq!(page.status, StatusCode::OK, "activity list: {}", page.text());
+    assert_eq!(
+        page.status,
+        StatusCode::OK,
+        "activity list: {}",
+        page.text()
+    );
     assert_api_json_headers(&page, "admin activity");
     let page_text = page.text();
     let page_json: Value = page.json();
@@ -478,8 +530,14 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
             entry["message"].as_str().is_some_and(|m| !m.is_empty()),
             "activity entry without message: {entry}"
         );
-        assert!(entry["level"].is_string(), "activity entry without level: {entry}");
-        assert!(entry["created_at"].as_i64().is_some(), "activity entry without timestamp: {entry}");
+        assert!(
+            entry["level"].is_string(),
+            "activity entry without level: {entry}"
+        );
+        assert!(
+            entry["created_at"].as_i64().is_some(),
+            "activity entry without timestamp: {entry}"
+        );
     }
     let secrets: Vec<(&str, &str)> = vec![
         ("admin password", ADMIN_PW),
@@ -503,7 +561,10 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
         page_text.to_ascii_lowercase().contains("login_failed"),
         "activity feed must include auth.login_failed entries"
     );
-    assert!(!page_text.contains("$argon2"), "activity must never expose password hashes");
+    assert!(
+        !page_text.contains("$argon2"),
+        "activity must never expose password hashes"
+    );
     assert!(
         !page_text.to_ascii_lowercase().contains("token_hash"),
         "activity must never expose API-key hashes"
@@ -514,27 +575,43 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
     );
 
     // --- Filtering + pagination. ---
-    let filtered = admin.get("/api/v1/admin/activity?kind=auth.login_failed&limit=50").await;
+    let filtered = admin
+        .get("/api/v1/admin/activity?kind=auth.login_failed&limit=50")
+        .await;
     assert_eq!(filtered.status, StatusCode::OK);
     let filtered_json: Value = filtered.json();
-    let filtered_entries = filtered_json["entries"].as_array().expect("filtered entries");
-    assert!(!filtered_entries.is_empty(), "expected auth.login_failed entries");
+    let filtered_entries = filtered_json["entries"]
+        .as_array()
+        .expect("filtered entries");
     assert!(
-        filtered_entries.iter().all(|entry| entry["kind"] == "auth.login_failed"),
+        !filtered_entries.is_empty(),
+        "expected auth.login_failed entries"
+    );
+    assert!(
+        filtered_entries
+            .iter()
+            .all(|entry| entry["kind"] == "auth.login_failed"),
         "kind filter must be exact: {filtered_entries:?}"
     );
-    let warned = admin.get("/api/v1/admin/activity?level=warn&limit=50").await;
+    let warned = admin
+        .get("/api/v1/admin/activity?level=warn&limit=50")
+        .await;
     assert_eq!(warned.status, StatusCode::OK);
     let warned_json: Value = warned.json();
     assert!(
-        warned_json["entries"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty() && entries.iter().all(|e| e["level"] == "warn")),
+        warned_json["entries"].as_array().is_some_and(
+            |entries| !entries.is_empty() && entries.iter().all(|e| e["level"] == "warn")
+        ),
         "level filter must be exact: {warned_json}"
     );
 
-    let first_page = admin.get("/api/v1/admin/activity?limit=2").await.json_value();
-    let first_entries = first_page["entries"].as_array().expect("first page entries");
+    let first_page = admin
+        .get("/api/v1/admin/activity?limit=2")
+        .await
+        .json_value();
+    let first_entries = first_page["entries"]
+        .as_array()
+        .expect("first page entries");
     assert_eq!(first_entries.len(), 2, "limit=2 must return two entries");
     let cursor = first_page["next_cursor"]
         .as_str()
@@ -544,8 +621,13 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
         .get(&format!("/api/v1/admin/activity?limit=2&cursor={cursor}"))
         .await
         .json_value();
-    let second_entries = second_page["entries"].as_array().expect("second page entries");
-    assert!(!second_entries.is_empty(), "cursor page must return older entries");
+    let second_entries = second_page["entries"]
+        .as_array()
+        .expect("second page entries");
+    assert!(
+        !second_entries.is_empty(),
+        "cursor page must return older entries"
+    );
     let first_min = first_entries
         .iter()
         .filter_map(|e| e["id"].as_i64())
@@ -553,16 +635,23 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
         .expect("first page id");
     for entry in second_entries {
         let id = entry["id"].as_i64().expect("second page id");
-        assert!(id < first_min, "cursor page must only return older entries: {id} >= {first_min}");
+        assert!(
+            id < first_min,
+            "cursor page must only return older entries: {id} >= {first_min}"
+        );
     }
     // Oversized limits clamp rather than fail; bad cursors are typed 400s.
     let clamped = admin.get("/api/v1/admin/activity?limit=100000").await;
     assert_eq!(clamped.status, StatusCode::OK, "oversized limit must clamp");
     assert!(
-        clamped.json_value()["entries"].as_array().is_some_and(|e| e.len() <= 100),
+        clamped.json_value()["entries"]
+            .as_array()
+            .is_some_and(|e| e.len() <= 100),
         "limit must clamp to the server maximum"
     );
-    let bad_cursor = admin.get("/api/v1/admin/activity?cursor=not-a-number").await;
+    let bad_cursor = admin
+        .get("/api/v1/admin/activity?cursor=not-a-number")
+        .await;
     assert_error_envelope(
         &bad_cursor,
         StatusCode::BAD_REQUEST,
@@ -572,11 +661,13 @@ async fn admin_activity_endpoint_is_admin_only_filterable_and_secret_free() {
 
     // Valid prune with a huge retention keeps recent entries; response is safe.
     let prune = admin
-        .post("/api/v1/admin/activity/prune", Some(json!({"retention_days": 3650})))
+        .post(
+            "/api/v1/admin/activity/prune",
+            Some(json!({"retention_days": 3650})),
+        )
         .await;
     assert_eq!(prune.status, StatusCode::OK, "prune: {}", prune.text());
     assert_no_secrets(&prune.text(), &secrets, "activity prune response");
 
     app.shutdown().await;
 }
-

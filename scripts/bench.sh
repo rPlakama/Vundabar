@@ -31,7 +31,7 @@
 #    missing; set VUNDABAR_BENCH_NO_NIX=1 to forbid that.)
 #
 # Environment:
-#   VUNDABAR_BENCH_SKIP_MOONTIER=1     skip the moontier Watch scan (fixtures only)
+#   VUNDABAR_BENCH_SKIP_MOONTIER=1     skip the moontier Watch scan (fixtures only; same as --fixtures-only)
 #   VUNDABAR_BENCH_WATCH_ROOT=PATH     Watch root to scan (default moontier)
 #   VUNDABAR_BENCH_PORT=N              bind port (default: free ephemeral port)
 #   VUNDABAR_BENCH_SCAN_TIMEOUT=SECS   per-scan timeout (default 180)
@@ -66,7 +66,8 @@ Usage: bash scripts/bench.sh [options]
 
   --release         build/use the release server (default: debug)
   --no-build        reuse the existing target/<profile>/vundabar-server binary
-  --skip-moontier   scan only the Read fixtures (same as VUNDABAR_BENCH_SKIP_MOONTIER=1)
+  --skip-moontier   scan only the Read fixtures (same as --fixtures-only / VUNDABAR_BENCH_SKIP_MOONTIER=1)
+  --fixtures-only   alias for --skip-moontier (explicit fixtures-only validation)
   --keep            keep /tmp/vundabar-bench-<pid> (server logs, cookies, reports)
   -h, --help        show this help
 
@@ -78,7 +79,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --release) RELEASE=1; shift ;;
     --no-build) BUILD=0; shift ;;
-    --skip-moontier) SKIP_MOONTIER=1; shift ;;
+    --skip-moontier | --fixtures-only) SKIP_MOONTIER=1; shift ;;
     --keep) KEEP_TMP=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) printf '%s: unknown argument: %s (try --help)\n' "$SCRIPT_NAME" "$1" >&2; exit 2 ;;
@@ -268,6 +269,8 @@ if [ ! -x "$BIN" ]; then
   fatal "server binary not found/executable at $BIN (run without --no-build)"
 fi
 fact BIN_BYTES "$(wc -c <"$BIN" | tr -d ' ')"
+fact BIN_MTIME_UTC "$(date -u -r "$BIN" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+fact BIN_SHA256 "$(sha256sum "$BIN" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 
 # --- WASM size gate --------------------------------------------------------
 WASM_CHECK_OUT="$TMP_DIR/logs/wasm-size.log"

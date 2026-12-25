@@ -1,8 +1,199 @@
 # Vundabar Mobile Client
 
-Native Android (Jetpack Compose / Material Design 3) client maintaining near 1:1 parity with the Web Shell (`/web`) over the shared `/api/v1/*` HTTP/JSON + SSE API.
+Native Android client (Kotlin 2.4, Jetpack Compose, Material 3 Expressive) for Vundabar, maintaining near 1:1 feature parity with the Web Shell (`/web`) over the shared `/api/v1/*` HTTP/JSON + SSE API and `vundabar-types` wire DTOs.
 
-## Planned Structure
+This is a clean-room implementation: only build configuration (`deps.json`, Gradle build files, `package.nix`, wrapper, `compose-stability.conf`) follows the verified offline Nix/Gradle pipeline; all Kotlin, resources, Compose UI and tests are Vundabar's own.
 
-- `app/` — Android Gradle module (Hilt DI, Compose M3 UI, Watch & Read Spaces, offline sync, Android Keystore credentials)
-- `rust-core/` — Optional native Rust JNI helper library (cache, HTTP, format/parser helpers)
+## Verified build & test commands
+
+From the repository root on `x86_64-linux`:
+
+```sh
+# Reproducible offline debug APK (Hilt/KSP + Compose + Media3; Nix sandbox, no network)
+nix build .#mobile
+
+# R8-minified unsigned release APK (signing material never enters the Nix store)
+nix build .#mobile-release
+
+# Publish artifacts into ./releases with .sha256 (+ --push commits/pushes to moontier master)
+nix run .#publish-mobile
+nix run .#publish-mobile-release          # signs with VUNDABAR_RELEASE_* env vars
+
+# JVM unit tests + local debug APK in the pinned dev shell
+nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest :app:assembleDebug'
+```
+
+Release signing (never committed, never in `/nix/store`): `VUNDABAR_RELEASE_STORE_FILE`, `VUNDABAR_RELEASE_STORE_PASSWORD`, `VUNDABAR_RELEASE_KEY_ALIAS`, optional `VUNDABAR_RELEASE_KEY_PASSWORD`. Without them `assembleRelease` emits `app-release-unsigned.apk`; `publish-mobile-release` signs with SDK `apksigner` and refuses to publish an unsigned "release". Debug builds keep the debug signing config only.
+
+`mobile/deps.json` is the pinned Gradle dependency lockfile consumed by `pkgs.gradle_9.fetchDeps` through the nixpkgs mitm-cache. It carries the reference build's verified artifact set plus Media3 1.8.0 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-ui` + transitives), JUnit 4.13.2/hamcrest, and `androidx.fragment:fragment:1.5.4` (pinned explicitly because Hilt 2.59.2 declares fragment 1.5.1, which is not in the cache). The FOD keeps the derivation name `luthesca-mobile-deps` on purpose so its content-addressed output path stays stable; the app packages are `vundabar-mobile-0.1.0` / `vundabar-mobile-release-0.1.0`. Because the Gradle dependency set is fixed offline, Room, WorkManager and Paging 3 are intentionally not used (see Divergences).
+
+### Status on this workstation (2026-12-24)
+
+| Check | Command | Result |
+| :--- | :--- | :--- |
+| JVM unit tests | `gradle :app:testDebugUnitTest` (jdk17, Gradle 9.8.0) | **95 tests, 0 failures** |
+| Debug APK (local Gradle) | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` |
+| Offline Nix debug APK | `nix build .#mobile` (validated via `path:` clean-source flake run) | **SUCCESS** — 24,359,929-byte `vundabar-mobile.apk` in `/nix/store/…-vundabar-mobile-0.1.0/`, Gradle phase 2m30s |
+| Offline Nix release APK | `nix build .#mobile-release` | not attempted (debug path only; R8/lintVital not verified) |
+| Modularity gate | `bash scripts/check-modularity.sh --quiet` | **PASS** (0 failures, 0 warnings; every `.kt` < 800 LOC) |
+
+Nix build status: **passing** — validated with `nix build path:/tmp/vb-mobile-flake#mobile --no-link --print-build-logs` (exit 0) against a clean source-only copy (flake.nix + flake.lock + `mobile/**`, no `.git`/build dirs, so untracked working-tree files were included); `nix build .#mobile` from the repo flake is equivalent once the working tree is committed. The offline `luthesca-mobile-deps` FOD built/fetched the added Media3, JUnit, fragment, viewpager and appcompat-resources artifacts; Gradle then resolved and compiled the whole app inside the Nix sandbox with no network (48 tasks, `BUILD SUCCESSFUL`, APK installed to `$out/vundabar-mobile.apk`).
+
+## Module layout
+
+```text
+mobile/
+├── app/
+│   ├── build.gradle.kts            # AGP 9.5.3, Kotlin 2.4.21, Hilt 2.59.2, KSP 2.3.4, Media3 1.8.0
+│   ├── proguard-rules.pro          # R8 keeps for DTOs/API/serialization/JobService
+│   └── src/
+│       ├── main/AndroidManifest.xml
+│       ├── main/res/               # Material theme (platform NoActionBar parent), strings,
+│       │                           # network_security_config (LAN HTTP allowed; AO3 HTTPS-only), launcher icon
+│       ├── main/java/dev/vundabar/mobile/
+│       │   ├── VundabarApp.kt      # @HiltAndroidApp + Coil 3 ImageLoader install
+│       │   ├── MainActivity.kt     # single-activity edge-to-edge entry
+│       │   ├── core/
+│       │   │   ├── auth/           # ServerCredentials, CredentialCodec, ServerOrigin,
+│       │   │   │                   # AndroidKeystoreCipher (AES-256-GCM), ServerCredentialsStore
+│       │   │   ├── di/             # NetworkModule (OkHttp/Retrofit/API), AppModule
+│       │   │   ├── image/          # ImagePipeline (Coil 3 + shared OkHttp + artwork URL resolution)
+│       │   │   ├── network/        # VundabarApi (Retrofit), ApiError/ApiResult, AuthHeaders,
+│       │   │   │                   # BaseUrlInterceptor, AuthInterceptor, CookieCapture, SseFrameParser,
+│       │   │   │                   # EventStreamClient, ConnectivityMonitor, PagedUiState
+│       │   │   │   └── dto/        # CoreDtos, WatchDtos, ReadDtos, SearchDtos, EventDtos, PaletteDtos
+│       │   │   └── sync/           # SyncModels/ProgressReconciler/QueuedProgressCodec, OfflineDatabase
+│       │   │                       # (SQLite WAL), OfflineStore (downloads + cache), ProgressSyncManager,
+│       │   │                       # ProgressSyncJobService (JobScheduler)
+│       │   ├── feature/
+│       │   │   ├── connect/        # Connect / first-run setup / login / API-key flow
+│       │   │   ├── settings/       # Appearance, sync, downloads, API keys, sessions, password, sign-out
+│       │   │   ├── watch/          # Home, library index/grid, item detail, series, lists, view models
+│       │   │   │   └── player/     # PlayerViewModel, PlayerMediaFactory, PlayerScreen (ExoPlayer)
+│       │   │   ├── read/           # Home, library, work detail, series, lists, view models
+│       │   │   ├── reader/         # ReaderViewModel, ReaderHostScreen
+│       │   │   │   ├── shared/     # ChapterEdgePullState (pure), ChapterEdgePullController,
+│       │   │   │   │               # ChapterEdgeNestedScroll, StretchyChapterEdgeOverlay, ReducedMotion
+│       │   │   │   ├── manga/      # MangaReaderScreen (pager/RTL/Webtoon/zoom/offline pages)
+│       │   │   │   └── novel/      # NovelBlocks, ChapterHtmlParser, NovelPaginator, NovelReaderScreen
+│       │   │   ├── search/         # Shared Watch/Read hybrid search with @tag/!@tag chips
+│       │   │   ├── ao3/            # AO3 hub (cookie handoff, status, search), work detail/import
+│       │   │   └── translations/   # Provider prefs (write-only key), job queue, cancel/retry, audit
+│       │   └── ui/
+│       │       ├── theme/          # VundabarTheme, AppearanceStore, server Palette→ColorScheme,
+│       │       │                   # material-kolor cover scopes, resting dark/light + AMOLED
+│       │       ├── components/     # Artwork, cards, shelves, states, page heading, collection picker, format
+│       │       ├── navigation/     # Routes, destinations, space mapping, server-route mapping
+│       │       └── shell/          # AppViewModel, AppShell (adaptive chrome), AppChrome, AppNavigation
+│       └── test/java/dev/vundabar/mobile/   # pure-JVM unit tests (see Tests)
+├── rust-core/                      # optional JNI helper crate placeholder (not built)
+├── deps.json                       # pinned Gradle dependency lockfile for offline Nix builds
+├── package.nix                     # mobile / mobile-release / depsCache / devShellInputs / mkPublishApp
+├── compose-stability.conf          # DTO/auth/sync/reader/theme packages marked stable for Compose
+├── gradle/libs.versions.toml       # shared dependency catalog
+├── build.gradle.kts, settings.gradle.kts, gradle.properties, gradlew, gradle/wrapper/
+└── README.md
+```
+
+## Architecture
+
+- **DI / state:** Hilt (`@HiltAndroidApp`, `@AndroidEntryPoint`, `@HiltViewModel`, `@Singleton` modules). ViewModels expose `StateFlow` UI state collected with `collectAsStateWithLifecycle`; screen state is immutable and Compose-stable.
+- **API client:** Retrofit + OkHttp + `kotlinx.serialization`; snake_case DTOs mirror `server/crates/vundabar-types/src/*.rs` (all auth, libraries/collections, watch, read including AO3/translation/identify, search, SSE event and palette shapes). `BaseUrlInterceptor` rewrites the placeholder origin to the user-configured server (preserving any path prefix), so changing servers never rebuilds Retrofit. `AuthInterceptor` attaches `Cookie: vundabar_session=…` + `X-CSRF-Token` on mutations (cookie mode) or `Authorization: Bearer vnd_…` (API-key mode) **only to the configured origin**, captures rotated `Set-Cookie` tokens, and never logs headers/bodies (HTTP logging is `BASIC`, disabled in release).
+- **SSE / offline state:** `EventStreamClient` keeps a long-lived `GET /api/v1/events` stream with a cancellable call and 1s→30s exponential reconnect; `SseFrameParser` handles multi-line data, comments, CRLF and ignores unknown event types. `ConnectivityMonitor` drives the calm offline chip, the scan HUD (`scan_progress`), and a 5s `GET /api/v1/health` probe while disconnected; the offline→online edge flushes queued progress.
+- **Credentials:** `ServerCredentials` (base URL, mode, session token, CSRF token, API key, account summary) is serialized by `CredentialCodec` and encrypted with an Android Keystore AES-256-GCM key (random IV per write) before SharedPreferences persistence. Secrets never appear in `toString()`, `redactedSummary()`, logs or crash text; unreadable/invalidated blobs are discarded so the user simply reconnects. API keys are write-only: the create response token is shown once in a copy dialog and never persisted.
+- **Theming:** `VundabarTheme` wraps `MaterialExpressiveTheme(motionScheme = MotionScheme.expressive())` with Vundabar dark/light resting palettes and optional AMOLED black. Detail/hero/reader/player surfaces are wrapped in `CoverThemeScope`, which maps the server's full HCT `PaletteSchemeDto` (dark + light role sets, exact Web parity) or expands `palette_seed` locally via `material-kolor` (`PaletteStyle.Expressive`) and falls back to the brand accent from `/meta` (`branding.accent`).
+- **Images:** Coil 3 with the shared authenticated OkHttp client, memory/disk cache and size-aware downsampling (`AsyncImage` in bounded grid cells). Artwork URLs are resolved against the configured origin; foreign absolute URLs never receive credentials. Artwork-less items render a tonal monogram fallback (no 404 image requests).
+- **Offline store:** platform SQLite (`SQLiteOpenHelper`, WAL enabled) tables for the pending-progress queue (latest per space+entry), cached work/manifest/chapter payloads, downloaded work metadata, and page-file index; fixed-page images live under `filesDir/offline/pages/<workId>/<page>.page`. All DB/file work runs on `Dispatchers.IO`.
+
+## Feature parity checklist (W6-M1 … W6-M5 vs `/web`)
+
+### W6-M1 — Gradle scaffold, offline Nix APK packaging, core architecture
+- [x] Gradle scaffold (`app/build.gradle.kts`, root build, settings, `gradle.properties`, wrapper, `libs.versions.toml`, `compose-stability.conf`, `proguard-rules.pro`) pinned to the verified toolchain (AGP 9.5.3, Kotlin 2.4.21, KSP 2.3.4, Hilt 2.59.2, Compose BOM 2025.06.01, M3 Expressive 1.4.0-alpha16).
+- [x] `mobile/package.nix` exporting `mobile`, `mobile-release`, `devShellInputs`, `androidHome`, `mkPublishApp`, `depsCache`; offline mitm-cache dependency FOD from `deps.json`.
+- [x] Hilt DI (`core/di/*`, `@HiltViewModel` screens), app scope, JobService injection.
+- [x] Retrofit/OkHttp API client for all `/api/v1/*` routes in `docs/impl-contract.md`: auth (status/setup/login/logout/me/password/sign-out-all/sessions/API keys), collections, search, watch (home/libraries/items/facets/item/series/progress/played/favorite/likes/history/continue/playback-info/trickplay/session cleanup), read (home/libraries/works/facets/work/series/neighbors/pages/chapter/progress/like/likes/history/continue/bookmarks/annotations/AO3/session/search/work/import/translation prefs/jobs/cancel/retry/audit/identify).
+- [x] SSE `/api/v1/events` with reconnect + health probe + offline state; unknown event types ignored.
+- [x] Encrypted `ServerCredentialsStore` (Android Keystore AES-256-GCM), cookie session + CSRF + Bearer API key, pinned origin, secret redaction; unit tests for codec/redaction/origin/interceptors.
+- [x] `compose-stability.conf` + `@Immutable` state models / immutable DTO usage; no mutable state in DTOs.
+- [x] `rust-core/` placeholder kept (optional JNI helper not implemented; no native build dependency).
+- [ ] Release R8 APK and `publish-mobile-release` signing flow: wired in `package.nix`/`app/build.gradle.kts`, not exercised in this pass.
+
+### W6-M2 — M3 adaptive shell, space switcher, dynamic cover theming, shared screens
+- [x] Adaptive chrome: `NavigationBar` (compact), `NavigationRail` (medium), `PermanentNavigationDrawer` (expanded); compact-height (<480dp) uses `ModalNavigationDrawer` for destinations. 5 global destinations in Web order: Home, Libraries, Collections, Likes, History.
+- [x] Read extended destinations: AO3 Hub and Translations (rail/drawer + overflow menu).
+- [x] Top-level Watch/Read Space Switcher pill row in the top bar; spaces stay isolated and restore each space's last route (or Home).
+- [x] Cover-derived dynamic HCT palettes via server `PaletteSchemeDto` mapping and `material-kolor` seed expansion; brand accent from `/meta`; dark/light/auto + AMOLED appearance prefs persisted.
+- [x] `>= 48dp` touch targets (icon buttons/default M3 sizing); tonal surfaces, zero glass/blur/glow; `prefers-reduced-motion` equivalent (system animator scale) honoured by the edge-pull overlay.
+- [x] Coil 3 downsampled thumbnail cache over the authenticated client (`core/image/*`).
+- [x] Shared Connect/Setup/Login/API-key screen, Settings (appearance, account, offline queue + sync now, downloads, API keys, active sessions, password change, sign-out, switch server), offline chip, scan HUD, loading/empty/error+Retry states.
+
+### W6-M3 — Watch Space & Media3/ExoPlayer player
+- [x] Isolated Watch Home: Library tiles, Continue Watching, Next Up, Recently Added shelves.
+- [x] Watch library index + library grid with sort chips/order, unwatched filter, genre/year facet chips, keyset pagination with automatic load-more and retry footer.
+- [x] Film/episode detail: dynamic HCT hero, progress bar, Play/Resume (resume from saved position), Like/Favorite, Mark watched, add to collection (pick existing or create), next episode, chapters list, cast & crew, series link, collections chips.
+- [x] Series detail: dynamic hero, Next Up, season chips, episode rows with progress, similar titles, add to collection.
+- [x] Watch Likes, History, Collections, Collection detail (route-aware entries, remove, create/delete collection).
+- [x] Media3/ExoPlayer playback: Direct HTTP Range (`direct_play`) and HLS (remux/transcode via `media3-exoplayer-hls`, MIME `application/x-mpegURL`), authenticated data source (cookie/Bearer), audio track picker renegotiates `/playback-info` preserving position, side-loaded WebVTT subtitles from `subtitle_tracks` with Off, chapter label + next-chapter seek, Skip Intro pill from intro/recap segments, ±10s, timeline scrubber, play/pause, replay/next episode on completion, HLS session cleanup.
+- [x] Progress sync throttled (~5s while playing, forced on pause/exit/end) through `ProgressSyncManager`; offline playback progress queues and reconciles.
+- [x] Trickplay manifest parser (`TrickplayManifestDto.previewFor`, unit-tested); timeline hover thumbnails are Web-only (not rendered in player — outlined as divergence).
+- [ ] Playback speed / quality selector UI: not exposed (server planner chooses Direct vs HLS); Stats-for-Nerds is Web-only.
+
+### W6-M4 — Read Space, readers, shared stretchy edge-pull, AO3 & translations
+- [x] Isolated Read Home: Library tiles, Continue Reading, Recently Added.
+- [x] Read library index + works grid: tags/authors/kinds facet chips, unread filter, sort/order, `@tag` / `!@tag` search query forwarded as `q`, keyset pagination with auto load-more.
+- [x] Work detail: dynamic HCT hero, Read/Resume, Like, Translate (creates a translation job using account prefs, then opens Translations), Download for offline with progress, add to collection, series link, chapter list (reflowable) with translation-cache badges, neighbors prev/next, collections chips.
+- [x] Series detail: resume, ordered works.
+- [x] Read Likes, History, Collections, Collection detail.
+- [x] Shared Search screen for Watch/Read: `@tag` include / `!@tag` exclude chips kept in sync with input, hybrid results with matched tags/library/kind badges, route resolution to item/series/work.
+- [x] AO3 Hub: session status, cookie-header paste → cookie handoff, clear session, search (query/fandom/tag, pagination page 1), result rows with imported badge, work detail with chapter titles and Import for offline reading, open imported work in reader.
+- [x] Translations: prefs (provider among 6, source/target language, model, endpoint, write-only API key + clear), start job (work/chapter/target), job list with live SSE `job_progress` + 4s polling fallback, progress bar, cancel, retry, audit trail.
+- [x] Shared `ChapterEdgePullState` (pure Kotlin): IDLE/PULLING/ARMED/COMMITTING/CANCELLING, 0..0.12 deadzone, rubber-band, commit ≥1.0, hysteresis disarm <0.85, muted boundary cap 0.62 + 2.4× resistance, RTL inversion, reduced-motion offset suppression/reset, settle — **20 JVM tests**.
+- [x] `StretchyChapterEdgeOverlay` (M3 Expressive motion specs, tonal surface/primaryContainer/muted states, label reveal, armed/commit haptics, reduced motion fade, live-region semantics) + `ChapterEdgeNestedScroll` used by both manga (horizontal pager / vertical Webtoon) and novel (horizontal pager / vertical scroll).
+- [x] Fixed-page manga viewer: HorizontalPager LTR/RTL, Webtoon continuous LazyColumn, double-tap 2× zoom + pan/pinch when zoomed, offline page files, page indicator.
+- [x] Reflowable novel reader: pure `NovelPaginator` (line/char budget from `PageGeometry`, word-boundary slicing, headings/quotes/pre/lists/images/dividers) + Compose page rendering; continuous scroll mode; offline cached chapters; Original/Translated toggle when translated content is available; TOC sheet; bookmarks (add/delete/jump, content-anchored); progress anchored by chapter/block/char + page.
+- [x] Multi-chapter & multi-volume chaining via `neighbors`: prev edge opens previous chapter or previous work at its end (`atEnd=true`); next edge opens next chapter or next work at its start; muted boundary pill when neither exists; all restored through `ReaderViewModel` (pending offline progress overrides stale server progress).
+- [ ] Reader typography controls (font size/family/margins): fixed 18sp/1.6 line height; `PageGeometry` is parameterized and unit-tested but no preferences UI.
+- [ ] Manual identify UI (server `identify`/`identify-apply` endpoints are in the API client; no mobile screen), annotation-creation UI (annotations API client present; bookmarks UI implemented).
+
+### W6-M5 — Offline sync & background progress reconciliation
+- [x] SQLite offline store (WAL): pending progress queue deduped by (space, entry), cached work/manifest/chapter payloads, downloaded work metadata, fixed-page files.
+- [x] Offline reading: fixed-page works read downloaded page files; reflowable works read cached chapters; detail/manifest cached fallback; cached status shown in reader; offline chip + pending counter in shell/Settings.
+- [x] Offline progress queue for Watch and Read (latest per item) whenever the client is offline or a POST fails with a network error.
+- [x] Reconnect sync: `ConnectivityMonitor` offline→online edge flushes; app start/server validation flushes; `ProgressSyncJobService` (JobScheduler, network-any, 60s deadline) replays in the background.
+- [x] Reconciliation compares server `updated_at` with the queued timestamp: server newer beyond a 2s clock-skew tolerance → drop stale queue entry (never overwrite newer server/other-device progress); queued newer/equal → POST; 404 drops; auth/validation errors keep the entry (no data loss); network failure stops the pass and keeps the rest. **13 JVM tests** cover decisions, skew tolerance, ordering, dedupe, codecs, no-overwrite plan.
+- [x] Manual “Sync now” in Settings with result summary (replayed/dropped/remaining).
+- [ ] Bookmark creation/deletion requires connectivity (not queued offline); only progress is queued.
+- [ ] Cached home shelves / cached detail browse beyond downloaded works are not persisted (offline mode is download-centric, matching the Web Shell's offline-ledger scope).
+
+## Tests (pure JVM, no Robolectric/Android framework)
+
+`nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest'` (or the bare `gradle` command with jdk17 + Android SDK env). Result: **95 tests, 0 failures**.
+
+| Test class | Tests | Covers |
+| :--- | ---: | :--- |
+| `ChapterEdgePullStateTest` | 20 | arming at threshold, hysteresis disarm, muted boundary cap/resistance, RTL inversion (edge→target, mid-gesture change), reduced motion, deadzone/rubber band, cancel/settle/reset, vertical edges, nested-scroll delta mapping |
+| `CredentialStoreTest` | 15 | credential JSON round-trip/tolerance, secret redaction in `toString`/`redacted`/`redactRaw`, auth-mode credential checks, server URL normalization/rejection, `SameOriginPath`, API/artwork URL resolution with path prefixes |
+| `DtoJsonTest` | 13 | snake_case wire DTOs for watch card/detail/home, playback direct/HLS/codec-missing, trickplay preview math, read work/chapter/progress, auth/error envelope, search/AO3/translation, SSE discriminator union, base URL rewriting, cookie capture |
+| `SseAndQueryTest` | 13 | SSE frame parsing (blank-line framing, comments, control fields, multi-line data, CRLF, reset), unknown event ignore, `@tag`/`!@tag` parser (include wins, dedupe, round-trip), `ApiException` mapping/messages |
+| `ProgressReconcilerTest` | 13 | queued vs server timestamp decisions, 2s skew boundary, invalid timestamps, ordered plan, no-overwrite of newer server timestamps, dedupe newest-per-entry, watch/read payload codecs |
+| `NovelPaginatorTest` | 10 | exact slice partition of every character, word-boundary splits, viewport shrink monotonicity, image/divider budget, empty/divider-only chapters, anchor↔page round-trip, progress mapping |
+| `ChapterHtmlParserTest` | 11 | headings/paragraphs/quotes/lists/pre/tables, script/style/iframe stripping, image resource resolution + data-URL drop, bare divs/loose text, heading levels, whitespace collapse |
+
+## Platform-justified divergences & current limitations
+
+1. **SQLite instead of Room; JobScheduler instead of WorkManager; keyset pagination instead of Paging 3.** Room, WorkManager and Paging are not part of the verified offline `deps.json` artifact cache, and the Nix build must resolve only cached artifacts. Android's built-in `SQLiteOpenHelper` (WAL), `JobScheduler` network-constrained job, and a deterministic keyset pagination state (`PagedUiState`, auto load-more near grid end) deliver the same behaviour without introducing unverified dependencies.
+2. **No server-side auto-refresh on `library_updated`.** The SSE event is received; the scan HUD and offline state react live, but catalog screens refresh on entry / pull refresh controls rather than hot-patching open grids (Web re-renders shelves in place). Scan completion is reflected when the user re-enters Home/Library.
+3. **Player:** ExoPlayer decodes HLS natively, so the Web MSE codec-string guard (`missingMseCodecs`) does not block playback; it is still computed and tested for contract parity. Trickplay manifest parsing/unit tests exist, but timeline hover thumbnails and Stats-for-Nerds are Web-only. Playback speed/quality controls are not exposed.
+4. **AO3 handoff:** Android cannot read browser cookies; the Hub accepts a pasted `Cookie` header (`name=value; …`), parsed into the server's `Ao3Cookie` handoff payload. Search UI currently sends query/fandom/tag (rating/sort are supported by the API client and DTO).
+5. **Deep links:** routes are native Navigation Compose destinations (`watch/item/{id}`, `read/open/{workId}?atEnd=&chapter=`, …), not browser URLs; server-provided `route` strings are mapped through `appRouteFromServerRoute`/`hitRoute` for search and collection entries.
+6. **Admin dashboard** (`/admin/*`) is out of Wave 6 scope and not part of the mobile shell; account/session/API-key management lives in Settings.
+7. **Manual identify and annotation creation** are wired in `VundabarApi`/DTOs but have no dedicated UI yet; bookmarks and reading progress are fully interactive.
+8. **Release APK:** `mobile-release` (R8 full mode, resource shrinking, `proguard-rules.pro`) and `publish-mobile-release` signing were not built in this pass; only the debug APK was built and validated. Release signing stays outside the Nix store by design.
+9. **`rust-core/`** is an optional JNI helper placeholder; no native crate is built or loaded (all logic is Kotlin/JVM; pure algorithms are covered by JVM tests).
+
+## Security & privacy notes
+
+- Credentials are encrypted at rest with a non-exportable Android Keystore AES-256-GCM key (random IV per encryption); unreadable blobs are dropped, never downgraded to plaintext. Secrets redact to `[redacted]` in every diagnostic rendering; unit tests assert no leak in `toString`, summaries, redacted copies or raw-blob diagnostics.
+- Auth headers are attached only when the request origin matches the configured server origin (`ServerOrigin.isSameOriginPath`); foreign absolute artwork URLs never receive credentials. API-key mode never sends CSRF; cookie mode sends `X-CSRF-Token` on mutations.
+- Network security config permits cleartext only because self-hosted LAN HTTP is a first-class deployment; AO3 hosts are denied cleartext; release builds do not trust user CAs; the Connect screen shows an inline caution for `http://` origins.
+- OkHttp logging is `BASIC` in debug and `NONE` in release — headers/bodies (cookies, CSRF, API keys, encrypted AO3 sessions) are never logged.

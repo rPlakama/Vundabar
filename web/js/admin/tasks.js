@@ -21,6 +21,17 @@ const INTERVAL_PRESETS = [
   { label: '24h', secs: 86400 },
 ];
 
+// Compact date/time for the schedule table: omit the current year (the full
+// timestamp stays available as the title attribute).
+function shortWhen(ms) {
+  const d = new Date(Number(ms));
+  if (Number.isNaN(d.getTime())) return '—';
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return `${date}, ${time}`;
+}
+
 function checkRow({ id, input, title, hint = '' }) {
   return el('div', { class: 'admin-check-row-wrap' },
     el('label', { class: 'admin-check-row', htmlFor: id },
@@ -443,11 +454,11 @@ export async function mount(container, ctx = {}) {
     const lastStatus = task.last_status || '';
     const lastRun = task.last_run_at
       ? el('div', { class: 'admin-run-cell' },
-        el('span', { class: 'admin-run-when' }, fmtDateTime(task.last_run_at)),
+        el('span', { class: 'admin-run-when', title: fmtDateTime(task.last_run_at) }, shortWhen(task.last_run_at)),
         lastStatus ? badge(jobStatusLabel(lastStatus), jobStatusTone(lastStatus)) : null)
       : el('span', { class: 'muted' }, 'Never');
     let nextRun;
-    if (task.next_run_at) nextRun = el('span', {}, fmtDateTime(task.next_run_at));
+    if (task.next_run_at) nextRun = el('span', { class: 'admin-run-when', title: fmtDateTime(task.next_run_at) }, shortWhen(task.next_run_at));
     else if (task.enabled) nextRun = el('span', { class: 'muted' }, 'Pending');
     else nextRun = el('span', { class: 'muted' }, 'Paused');
 
@@ -469,14 +480,15 @@ export async function mount(container, ctx = {}) {
         el('div', { class: 'admin-name-wrap' },
           el('strong', { class: 'admin-strong' }, task.name || `Task ${key}`),
           running ? badge('Running', 'primary') : null),
+        el('code', { class: 'admin-code admin-kind-code admin-task-kind', title: `Task kind: ${task.kind || 'unknown'}` }, task.kind || 'unknown'),
         progressNode),
-      el('td', { class: 'admin-cell-kind' }, el('code', { class: 'admin-code' }, task.kind || '—')),
       el('td', { class: 'admin-cell-interval' }, el('span', { title: `${task.interval_secs ?? '—'} seconds` }, fmtInterval(task.interval_secs))),
       el('td', { class: 'admin-cell-toggle' },
         adminButton({
           id: `task-toggle-${key}`, action: 'toggle', label: task.enabled ? 'Enabled' : 'Disabled',
           iconName: task.enabled ? 'check' : 'close',
           variant: task.enabled ? 'tonal' : 'outlined',
+          className: 'admin-toggle-btn',
           pressed: Boolean(task.enabled), disabled: busy,
           dataset: { taskId: key },
           ariaLabel: `${task.name || 'Task'}: ${task.enabled ? 'Enabled' : 'Disabled'}`,
@@ -515,7 +527,7 @@ export async function mount(container, ctx = {}) {
         el('table', { class: 'data-table admin-table admin-tasks-table', id: 'admin-tasks-table' },
           el('caption', { class: 'visually-hidden' }, 'Scheduled tasks'),
           el('thead', {}, el('tr', {},
-            el('th', { scope: 'col' }, 'Name'), el('th', { scope: 'col' }, 'Kind'),
+            el('th', { scope: 'col' }, 'Name'),
             el('th', { scope: 'col' }, 'Interval'), el('th', { scope: 'col' }, 'Enabled'),
             el('th', { scope: 'col' }, 'Last run'), el('th', { scope: 'col' }, 'Next run'),
             el('th', { scope: 'col' }, 'Actions'))),

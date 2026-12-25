@@ -233,7 +233,7 @@ Two pagination styles are used:
   returns headers without a body, unsatisfiable/multi-range/malformed Range →
   `416` with `Content-Range: bytes */total` (empty body).
 - **Security headers on every response:**
-  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'`,
+  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`,
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: same-origin`,
   `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`,
@@ -362,8 +362,16 @@ space-scoped search.
   `SearchHit` = `{ space, entry_id, kind, title, subtitle?, year?, overview?,
   poster_url?, palette_seed?, library_id, library_name, route, score,
   matched_tags }`; `kind` is `film|episode|series|manga|comic|novel|book|ao3`;
-  `poster_url` is set only when artwork exists in `artwork_cache`; `score` is
-  the fuzzy score (FTS fallback uses a fixed score).
+  `poster_url` is set only when artwork exists in `artwork_cache`, using
+  collision-safe explicit routes: Watch series →
+  `/api/v1/watch/artwork/series/{series_id}/poster`; Watch items/episodes →
+  `/api/v1/watch/artwork/{item_id}/poster` (an episode without its own poster
+  is advertised when its series has one, and the item route falls back to the
+  series artwork); Read series → `/api/v1/read/artwork/series/{series_id}/cover`;
+  Read works → `/api/v1/read/artwork/{work_id}/cover`. Series always use the
+  explicit `/artwork/series/...` route because the bare artwork route resolves
+  items/works first and series/work ids can collide. `score` is the fuzzy score
+  (FTS fallback uses a fixed score).
 
 ```sh
 curl -sS -b jar -G 'http://127.0.0.1:8097/api/v1/search' \
@@ -388,7 +396,7 @@ checks apply to every endpoint. Watch and Read are strictly isolated.
 | `GET /api/v1/watch/libraries/{id}/facets` | `read:watch` | — | `WatchFacetsDto { genres, years, studios, people, tags }` for the library's items (sorted; years descending numeric). |
 | `GET /api/v1/watch/items/{id}` | `read:watch` | — | `WatchItemDetail { item: WatchItemCard, overview?, rating?, genres, tags, studios, people: [PersonCredit], series?, season?, media_file?, streams: [WatchStreamDto], chapters: [WatchChapterDto], segments: [WatchSegmentDto], palette?, collections: [CollectionRef], playable, next_episode? }`. `poster_url`/`backdrop_url` are `Some` only when artwork rows exist (`artwork_cache`), checked in batch; `palette` is present when computed; `playable` is true when a media file/stream exists. |
 | `GET /api/v1/watch/series/{id}` | `read:watch` | — | `WatchSeriesDetail { series: WatchSeriesSummary, seasons: [WatchSeasonGroup], palette?, favorite, next_up?, similar: [WatchItemCard], collections: [CollectionRef] }`. `seasons` ordered by season number; episodes within a season by episode number; `similar` from the same library/genres (bounded). |
-| `GET /api/v1/watch/artwork/{id}/{kind}` | any authenticated credential (ACL-checked; scope not re-checked) | `kind` ∈ `poster\|backdrop\|logo\|thumb` (unknown → `404`) | Image bytes. `id` resolves a Watch item first, then a series; an item without its own artwork falls back to its series artwork; `404` when absent/unreadable; ACL via the resolved library (`403` when ungranted); sniffed raster MIME only (never SVG), strong `ETag` (sha256) + `If-None-Match` → `304`, `Cache-Control: private, max-age=3600`, `nosniff`. |
+| `GET /api/v1/watch/artwork/{id}/{kind}` | any authenticated credential (ACL-checked; scope not re-checked) | `kind` ∈ `poster\|backdrop\|logo\|thumb` (unknown → `404`) | Image bytes. `id` resolves a Watch item first, then a series; an item without its own artwork falls back to its series artwork; `404` when absent/unreadable; ACL via the resolved library (`403` when ungranted); sniffed raster MIME only (never SVG), strong `ETag` (sha256) + `If-None-Match` → `304`, `Cache-Control: private, max-age=3600`, `nosniff`. Series cards/hits use the explicit `/watch/artwork/series/{id}/{kind}` route to stay collision-safe; item cards use `/watch/artwork/{item_id}/{kind}` (with series fallback). |
 | `GET /api/v1/watch/artwork/series/{id}/{kind}` | `read:watch` (ACL via the series' library) | `kind` ∈ `poster\|backdrop\|logo\|thumb` | Same response rules, resolving the id explicitly as a Watch series (no item fallback attempt). |
 | `GET /api/v1/watch/likes` | `read:watch` | `limit` (default 50, clamped 1–200), `cursor` | `WatchListDto { items: [WatchItemCard], page }` — favorited **items** (positive like entries; the internal series-favorite keys are not listed), ACL-filtered, newest like first. |
 | `GET /api/v1/watch/history` | `read:watch` | `limit` (default 50, clamped 1–200), `cursor` | `WatchListDto` — items with watch progress, most recently updated first, ACL-filtered. |
@@ -521,7 +529,7 @@ fixed-page (`cbz`, `cbr`, `cb7`, `pdf`, `djvu`) vs reflowable (`epub`, `fb2`,
 | `GET /api/v1/read/works/{id}` | `read:read` | — | `ReadWorkDetail { work: ReadWorkCard, palette?, chapters: [ReadChapterSummary], neighbors: NeighborsDto, bookmarks: [BookmarkDto], annotations: [AnnotationDto], collections: [CollectionRef], series?, language?, source_path?, metadata_source? }` — caller's bookmarks/annotations only; `cover_url` only if artwork exists; AO3 works have `library_id: 0` in the card (the DB row is `NULL`). |
 | `GET /api/v1/read/series/{id}` | `read:read` | — | `ReadSeriesDetail { series: ReadSeriesSummary, works: [ReadWorkCard], palette?, collections: [CollectionRef], resume_work? }` — works in natural volume/chapter order. |
 | `GET /api/v1/read/works/{id}/neighbors` | `read:read` | — | `NeighborsDto { prev_work?, next_work?, index, total }` — previous/next work in the library sequence (series grouped, natural ordering); used for seamless multi-volume chaining. |
-| `GET /api/v1/read/artwork/{id}/{kind}` | `read:read` | `kind` ∈ `cover\|backdrop` (other kind → `404`) | Image bytes; `id` resolves a work first, then a series; `404` when absent; ACL; sniffed raster MIME (never SVG), `ETag`/`304`, `nosniff`, private cache. |
+| `GET /api/v1/read/artwork/{id}/{kind}` | `read:read` | `kind` ∈ `cover\|backdrop` (other kind → `404`) | Image bytes; `id` resolves a **work first, then a series** (ids collide — clients/cards/series hits use the explicit `work`/`series` routes below); `404` when absent; ACL; sniffed raster MIME (never SVG), `ETag`/`304`, `nosniff`, private cache. |
 | `GET /api/v1/read/artwork/work/{id}/{kind}` | `read:read` | `kind` ∈ `cover\|backdrop` | Same, explicitly resolving a work id. |
 | `GET /api/v1/read/artwork/series/{id}/{kind}` | `read:read` | `kind` ∈ `cover\|backdrop` | Same, explicitly resolving a series id. |
 

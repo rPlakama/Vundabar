@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <!-- Meta CSP mirrors the server header except frame-ancestors, which browsers ignore (and warn about) in <meta>; the header still enforces frame-ancestors 'none'. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'">
   <meta name="description" content="Vundabar — self-hosted Watch &amp; Read media library">
   <title>Vundabar</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">

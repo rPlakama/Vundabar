@@ -4,8 +4,6 @@
 
 use super::*;
 
-use super::*;
-
 #[test]
 fn frame_and_tile_math() {
     assert_eq!(frame_count(1500, 10), 1);

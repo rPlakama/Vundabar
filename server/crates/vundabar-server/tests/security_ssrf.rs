@@ -25,15 +25,10 @@
     reason = "integration tests use unwrap/expect for readable assertions"
 )]
 
-#[path = "security_support.rs"]
-mod security_support;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use security_support::common::TestApp;
-use security_support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use vundabar_metadata::{HttpError, HttpPolicy, MAX_TEXT_BYTES, SafeHttpClient};
@@ -83,9 +78,7 @@ fn redirect_response(location: &str) -> Vec<u8> {
 
 /// Bind an ephemeral loopback listener and serve `responder` for every
 /// connection while counting them.
-async fn spawn_recorder(
-    responder: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
-) -> Recorder {
+async fn spawn_recorder(responder: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Recorder {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback recorder");
@@ -168,7 +161,10 @@ async fn strict_client_never_contacts_loopback_private_or_metadata_targets() {
         .await
         .expect_err("strict client must reject localhost");
     assert!(
-        matches!(err, HttpError::BlockedAddress { .. } | HttpError::Unresolvable(_)),
+        matches!(
+            err,
+            HttpError::BlockedAddress { .. } | HttpError::Unresolvable(_)
+        ),
         "expected BlockedAddress/Unresolvable for localhost, got {err:?}"
     );
 
@@ -188,10 +184,7 @@ async fn strict_client_never_contacts_loopback_private_or_metadata_targets() {
             .get(&url, &[])
             .await
             .expect_err("strict client must reject private target");
-        assert!(
-            err.is_ssrf(),
-            "expected SSRF block for {url}, got {err:?}"
-        );
+        assert!(err.is_ssrf(), "expected SSRF block for {url}, got {err:?}");
     }
 
     // Non-HTTP(S) schemes are rejected outright (no file/ftp/gopher/data egress).
@@ -278,7 +271,10 @@ async fn operator_allowlist_allows_only_configured_authority_and_blocks_redirect
         .await
         .expect_err("localhost must not inherit the 127.0.0.1 allowlist entry");
     assert!(
-        matches!(err, HttpError::BlockedAddress { .. } | HttpError::Unresolvable(_)),
+        matches!(
+            err,
+            HttpError::BlockedAddress { .. } | HttpError::Unresolvable(_)
+        ),
         "expected BlockedAddress/Unresolvable for localhost, got {err:?}"
     );
 
@@ -307,7 +303,9 @@ async fn operator_allowlist_allows_only_configured_authority_and_blocks_redirect
     // A only saw the explicit requests; the redirect was not retried elsewhere.
     let operator_requests = operator.request_lines();
     assert!(
-        operator_requests.iter().any(|line| line.starts_with("GET /ok")),
+        operator_requests
+            .iter()
+            .any(|line| line.starts_with("GET /ok")),
         "operator endpoint should have seen /ok: {operator_requests:?}"
     );
     assert!(

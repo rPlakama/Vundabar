@@ -1,8 +1,6 @@
 //! W5-C1 security & privacy regression suite — Watch media routes.
 //!
 //! Same two-library fixture as `security_watch.rs` (granted + ungranted copies):
-//! * artwork (poster/backdrop, item + series resolution): 200 for granted, typed
-//!   403/404 without image bytes for ungranted, admin 200, ETag/304, never SVG;
 //! * playback-info: ACL + scope, ungranted 403/404, admin 200;
 //! * direct stream: full GET, `Range` → 206 with exact `Content-Range`, invalid
 //!   Range → 416 typed envelope, ACL; `Accept-Ranges: bytes`, `nosniff`, video
@@ -12,7 +10,8 @@
 //! * trickplay manifest + sprite tiles: manifest ACL, denied tile 403/404,
 //!   allowed tile image bytes with `nosniff`, admin tile 200.
 //!
-//! Catalog ACL/search/collections tests are in `security_watch.rs`.
+//! Artwork ACL/ETag/never-SVG tests are in `security_watch_artwork.rs`; catalog
+//! ACL/search/collections tests are in `security_watch.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -33,8 +32,6 @@ struct WatchFixture {
     bob: TestClient,
     granted_lib: i64,
     denied_lib: i64,
-    allowed_series: Vec<i64>,
-    denied_series: Vec<i64>,
 }
 
 /// Seed two Watch libraries with identical fixture content, grant bob only the
@@ -52,11 +49,13 @@ async fn seed_watch(app: &TestApp) -> WatchFixture {
         .insert_library("Watch Denied", "watch", "films", &denied_root)
         .await;
     for lib in [granted_lib, denied_lib] {
-        sqlx::query("UPDATE libraries SET options_json = '{\"trickplay_enabled\":true}' WHERE id = ?1")
-            .bind(lib)
-            .execute(app.state.db.library())
-            .await
-            .expect("enable trickplay option");
+        sqlx::query(
+            "UPDATE libraries SET options_json = '{\"trickplay_enabled\":true}' WHERE id = ?1",
+        )
+        .bind(lib)
+        .execute(app.state.db.library())
+        .await
+        .expect("enable trickplay option");
     }
     app.grant_access(bob_id, granted_lib).await;
     scan_library(app, granted_lib).await;
@@ -67,8 +66,6 @@ async fn seed_watch(app: &TestApp) -> WatchFixture {
         bob,
         granted_lib,
         denied_lib,
-        allowed_series: watch_series_ids(app, granted_lib).await,
-        denied_series: watch_series_ids(app, denied_lib).await,
     }
 }
 
@@ -76,7 +73,10 @@ async fn seed_watch(app: &TestApp) -> WatchFixture {
 /// never HTML, never media bytes.
 fn assert_denied(response: &TestResponse, label: &str) {
     assert!(
-        matches!(response.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            response.status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "{label}: ungranted direct URL must be 403/404, got {} (body: {})",
         response.status,
         response.text().chars().take(160).collect::<String>()
@@ -119,108 +119,6 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     let denied_e01_media = watch_media_for(&app, fx.denied_lib, "S01E01")
         .await
         .expect("denied E01 media");
-    let allowed_series = fx.allowed_series[0];
-    let denied_series = fx.denied_series[0];
-
-    // =====================================================================
-    // Artwork (W2-S4): ACL, etag/304, never SVG, never HTML.
-    // =====================================================================
-    let artwork_cases = [
-        ("film poster", format!("/api/v1/watch/artwork/{allowed_film}/poster")),
-        ("series poster", format!("/api/v1/watch/artwork/{allowed_series}/poster")),
-        ("film backdrop", format!("/api/v1/watch/artwork/{allowed_film}/backdrop")),
-    ];
-    for (label, path) in &artwork_cases {
-        let response = fx.bob.get(path).await;
-        assert_eq!(
-            response.status,
-            StatusCode::OK,
-            "artwork {label}: {} {}",
-            response.status,
-            response.text().chars().take(160).collect::<String>()
-        );
-        assert_security_headers(&response, &format!("artwork {label}"));
-        let content_type = response.header("content-type").unwrap_or_default();
-        assert!(
-            content_type.starts_with("image/"),
-            "artwork {label}: expected image content-type, got `{content_type}`"
-        );
-        assert!(
-            !content_type.contains("svg"),
-            "artwork {label}: must never serve SVG, got `{content_type}`"
-        );
-        assert!(!response.body.is_empty(), "artwork {label}: empty body");
-        let cache = response.header("cache-control").unwrap_or_default();
-        assert!(
-            cache.contains("max-age") || cache.contains("immutable"),
-            "artwork {label}: expected cache validator, got `{cache}`"
-        );
-        if let Some(etag) = response.header("etag") {
-            let conditional = raw_request(
-                &app,
-                "GET",
-                path,
-                &[("cookie", &fx.bob.cookies), ("if-none-match", &etag)],
-                None,
-            )
-            .await;
-            assert_eq!(
-                conditional.status,
-                StatusCode::NOT_MODIFIED,
-                "artwork {label}: ETag conditional request must return 304"
-            );
-            assert_security_headers(&conditional, &format!("artwork 304 {label}"));
-            assert!(conditional.body.is_empty());
-        }
-    }
-    // Denied artwork: no image bytes, typed 403/404; admin gets 200.
-    let denied_artwork = [
-        ("denied film poster", format!("/api/v1/watch/artwork/{denied_film}/poster")),
-        ("denied series poster", format!("/api/v1/watch/artwork/{denied_series}/poster")),
-        ("denied film backdrop", format!("/api/v1/watch/artwork/{denied_film}/backdrop")),
-    ];
-    for (label, path) in &denied_artwork {
-        let denied = fx.bob.get(path).await;
-        assert_denied(&denied, label);
-        let content_type = denied.header("content-type").unwrap_or_default();
-        assert!(
-            !content_type.starts_with("image/"),
-            "{label}: denied artwork must not return image bytes (content-type `{content_type}`)"
-        );
-        let admin = fx.admin.get(path).await;
-        assert_eq!(
-            admin.status,
-            StatusCode::OK,
-            "admin {label}: {} {}",
-            admin.status,
-            admin.text().chars().take(160).collect::<String>()
-        );
-        assert_security_headers(&admin, &format!("admin {label}"));
-    }
-    // Unknown kind → 4xx envelope (never bytes); missing artwork → 404.
-    let bad_kind = fx.bob.get(&format!("/api/v1/watch/artwork/{allowed_film}/bogus")).await;
-    assert!(
-        bad_kind.status.is_client_error(),
-        "unknown artwork kind must be a 4xx, got {}",
-        bad_kind.status
-    );
-    assert_not_html(&bad_kind, "unknown artwork kind");
-    let missing_logo = fx.bob.get(&format!("/api/v1/watch/artwork/{allowed_film}/logo")).await;
-    assert!(
-        missing_logo.status.is_client_error(),
-        "absent logo artwork must be a 4xx, got {}",
-        missing_logo.status
-    );
-    assert_not_html(&missing_logo, "absent artwork kind");
-    assert_error_envelope(
-        &anon
-            .get(&format!("/api/v1/watch/artwork/{allowed_film}/poster"))
-            .await,
-        StatusCode::UNAUTHORIZED,
-        "unauthorized",
-        "anonymous artwork",
-    );
-
     // =====================================================================
     // Playback info + direct Range stream.
     // =====================================================================
@@ -242,7 +140,10 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     let film_plan: Value = film_playback.json();
     assert_eq!(film_plan["item_id"], allowed_film);
     assert_eq!(film_plan["media_file_id"], allowed_film_media);
-    assert_eq!(film_plan["tier"], "direct_play", "mp4 film should direct-play: {film_plan}");
+    assert_eq!(
+        film_plan["tier"], "direct_play",
+        "mp4 film should direct-play: {film_plan}"
+    );
     assert_eq!(
         film_plan["direct_url"],
         format!("/api/v1/watch/stream/direct/{allowed_film_media}")
@@ -267,7 +168,9 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     assert_eq!(e01_plan["item_id"], allowed_e01);
     assert_eq!(e01_plan["media_file_id"], allowed_e01_media);
     assert!(
-        e01_plan["subtitle_tracks"].as_array().is_some_and(|tracks| !tracks.is_empty()),
+        e01_plan["subtitle_tracks"]
+            .as_array()
+            .is_some_and(|tracks| !tracks.is_empty()),
         "E01 must expose at least its embedded subtitle track: {e01_plan}"
     );
     assert!(
@@ -277,11 +180,15 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         "E01 must expose the embedded subrip track: {e01_plan}"
     );
     assert!(
-        e01_plan["fonts"].as_array().is_some_and(|fonts| !fonts.is_empty()),
+        e01_plan["fonts"]
+            .as_array()
+            .is_some_and(|fonts| !fonts.is_empty()),
         "E01 must expose its font attachment: {e01_plan}"
     );
     assert!(
-        e01_plan["chapters"].as_array().is_some_and(|chapters| chapters.len() >= 2),
+        e01_plan["chapters"]
+            .as_array()
+            .is_some_and(|chapters| chapters.len() >= 2),
         "E01 must expose its 2 chapters: {e01_plan}"
     );
 
@@ -321,7 +228,14 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
 
     // --- Direct stream: full GET, Range 206, invalid Range 416, ACL. ---
     let direct_path = format!("/api/v1/watch/stream/direct/{allowed_film_media}");
-    let direct = raw_request(&app, "GET", &direct_path, &[("cookie", &fx.bob.cookies)], None).await;
+    let direct = raw_request(
+        &app,
+        "GET",
+        &direct_path,
+        &[("cookie", &fx.bob.cookies)],
+        None,
+    )
+    .await;
     assert_eq!(
         direct.status,
         StatusCode::OK,
@@ -341,7 +255,10 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         "direct stream content-type: `{direct_ct}`"
     );
     assert!(!direct_ct.contains("html"));
-    assert_eq!(direct.header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert_eq!(
+        direct.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
     let total = direct.body.len();
     assert!(total > 1000, "direct stream body too small: {total} bytes");
 
@@ -360,7 +277,11 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         ranged.status,
         ranged.text().chars().take(120).collect::<String>()
     );
-    assert_eq!(ranged.body.len(), 100, "206 body must contain exactly the requested 100 bytes");
+    assert_eq!(
+        ranged.body.len(),
+        100,
+        "206 body must contain exactly the requested 100 bytes"
+    );
     assert_eq!(
         ranged.header("content-range").as_deref(),
         Some(format!("bytes 0-99/{total}").as_str()),
@@ -368,7 +289,10 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     );
     assert_eq!(ranged.header("accept-ranges").as_deref(), Some("bytes"));
     assert_security_headers(&ranged, "range stream");
-    assert_eq!(ranged.header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert_eq!(
+        ranged.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
 
     let bad_range = raw_request(
         &app,
@@ -401,7 +325,12 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         bad_range.body.len()
     );
     // Malformed Range values are rejected the same way (never parsed as paths).
-    for bad in ["bytes=abc", "bytes=100-50", "bytes=0-1,5-6", "bytes=/etc/passwd"] {
+    for bad in [
+        "bytes=abc",
+        "bytes=100-50",
+        "bytes=0-1,5-6",
+        "bytes=/etc/passwd",
+    ] {
         let response = raw_request(
             &app,
             "GET",
@@ -434,7 +363,10 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     .await;
     assert_denied(&denied_direct, "denied direct stream");
     assert!(
-        !denied_direct.header("content-type").unwrap_or_default().starts_with("video/"),
+        !denied_direct
+            .header("content-type")
+            .unwrap_or_default()
+            .starts_with("video/"),
         "denied stream must not return video bytes"
     );
     let admin_direct = raw_request(
@@ -481,9 +413,16 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         "subtitle content-type must be text/vtt, got `{sub_ct}`"
     );
     assert!(!sub_ct.contains("html"));
-    assert_eq!(subtitle.header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert_eq!(
+        subtitle.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
     let sub_text = subtitle.text();
-    assert!(sub_text.starts_with("WEBVTT"), "subtitle must be WebVTT: {}", sub_text.chars().take(80).collect::<String>());
+    assert!(
+        sub_text.starts_with("WEBVTT"),
+        "subtitle must be WebVTT: {}",
+        sub_text.chars().take(80).collect::<String>()
+    );
     assert!(
         sub_text.contains("Embedded subtitle cue") || sub_text.contains("-->"),
         "subtitle must contain cues: {sub_text}"
@@ -491,7 +430,9 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
 
     let denied_subtitle = fx
         .bob
-        .get(&format!("/api/v1/watch/subtitles/{denied_e01_media}/{sub_index}"))
+        .get(&format!(
+            "/api/v1/watch/subtitles/{denied_e01_media}/{sub_index}"
+        ))
         .await;
     assert_denied(&denied_subtitle, "denied subtitle");
     assert!(
@@ -500,7 +441,9 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     );
     let admin_subtitle = fx
         .admin
-        .get(&format!("/api/v1/watch/subtitles/{denied_e01_media}/{sub_index}"))
+        .get(&format!(
+            "/api/v1/watch/subtitles/{denied_e01_media}/{sub_index}"
+        ))
         .await;
     assert_eq!(
         admin_subtitle.status,
@@ -546,21 +489,33 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         "font content-type: `{font_ct}`"
     );
     assert!(!font_ct.contains("html") && !font_ct.contains("svg"));
-    assert_eq!(font.header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert_eq!(
+        font.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
     assert!(
-        font.body.starts_with(&[0x00, 0x01, 0x00, 0x00]) || font.body.starts_with(b"true") || font.body.starts_with(b"OTTO"),
+        font.body.starts_with(&[0x00, 0x01, 0x00, 0x00])
+            || font.body.starts_with(b"true")
+            || font.body.starts_with(b"OTTO"),
         "font endpoint must return real font bytes (TTF/OTF magic), got {:?}",
         &font.body[..font.body.len().min(8)]
     );
     let denied_font = fx
         .bob
-        .get(&format!("/api/v1/watch/fonts/{denied_e01_media}/{font_index}"))
+        .get(&format!(
+            "/api/v1/watch/fonts/{denied_e01_media}/{font_index}"
+        ))
         .await;
     assert_denied(&denied_font, "denied font");
-    assert!(denied_font.body.len() < 512, "denied font must not leak font bytes");
+    assert!(
+        denied_font.body.len() < 512,
+        "denied font must not leak font bytes"
+    );
     assert_eq!(
         fx.admin
-            .get(&format!("/api/v1/watch/fonts/{denied_e01_media}/{font_index}"))
+            .get(&format!(
+                "/api/v1/watch/fonts/{denied_e01_media}/{font_index}"
+            ))
             .await
             .status,
         StatusCode::OK,
@@ -596,7 +551,10 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     );
     // Member cannot fetch the playlist of an ungranted library's session.
     let denied_master = format!("/api/v1/watch/stream/hls/{denied_session}/master.m3u8");
-    assert_denied(&fx.bob.get(&denied_master).await, "denied HLS session master");
+    assert_denied(
+        &fx.bob.get(&denied_master).await,
+        "denied HLS session master",
+    );
     assert_error_envelope(
         &anon.get(&denied_master).await,
         StatusCode::UNAUTHORIZED,
@@ -653,7 +611,9 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
     }
     let remaining: Vec<Value> = fx.admin.get("/api/v1/watch/playback/sessions").await.json();
     assert!(
-        remaining.iter().all(|session| session["id"] != denied_session.as_str()),
+        remaining
+            .iter()
+            .all(|session| session["id"] != denied_session.as_str()),
         "stopped session must disappear: {remaining:?}"
     );
 
@@ -717,8 +677,7 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         .first()
         .and_then(|tile| tile["url"].as_str())
         .map(str::to_owned);
-    if tp_json["available"] == true && first_tile_url.is_some() {
-        let tile_url = first_tile_url.expect("tile url");
+    if let (true, Some(tile_url)) = (tp_json["available"] == true, first_tile_url) {
         let tile = fx.bob.get(&tile_url).await;
         assert_eq!(
             tile.status,
@@ -734,16 +693,26 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
             "trickplay tile content-type: `{tile_ct}`"
         );
         assert!(!tile_ct.contains("svg") && !tile_ct.contains("html"));
-        assert!(!tile.body.is_empty(), "trickplay tile must contain image bytes");
+        assert!(
+            !tile.body.is_empty(),
+            "trickplay tile must contain image bytes"
+        );
         let suffix = tile_url.rsplit('/').next().unwrap_or("0");
         let denied_same_tile = fx
             .bob
-            .get(&format!("/api/v1/watch/trickplay/{denied_e01_media}/{suffix}"))
+            .get(&format!(
+                "/api/v1/watch/trickplay/{denied_e01_media}/{suffix}"
+            ))
             .await;
-        assert_denied(&denied_same_tile, "denied trickplay tile (generated suffix)");
+        assert_denied(
+            &denied_same_tile,
+            "denied trickplay tile (generated suffix)",
+        );
         let admin_same_tile = fx
             .admin
-            .get(&format!("/api/v1/watch/trickplay/{denied_e01_media}/{suffix}"))
+            .get(&format!(
+                "/api/v1/watch/trickplay/{denied_e01_media}/{suffix}"
+            ))
             .await;
         assert_eq!(
             admin_same_tile.status,

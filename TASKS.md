@@ -115,7 +115,7 @@ flowchart TD
 - [ ] **W0-S4 `[SERVER]` Unified Security Headers, SSRF-Safe HTTP Client & MIME Sniffer**
   - **Create:** `server/crates/vundabar-server/src/http/headers.rs`, `server/crates/vundabar-metadata/src/http_safe.rs`
   - **Scope:**
-    - Single shared response header helper setting `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
+    - Single shared response header helper setting `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
     - Shared SSRF-safe HTTP client with `Policy::none()` manual redirect loop (re-validating DNS/IP on every hop against private/loopback/link-local/metadata ranges), IP pinning, streaming `response.chunk()` byte cap (`MAX_IMAGE_BYTES`) before buffering, and magic-byte `sniff_image_mime()`.
   - **`/inherit` Rule:** Used by `vundabar-metadata`, `vundabar-ao3`, and all media/asset handlers — never create ad-hoc `reqwest::Client` instances for external fetches.
   - **Acceptance:** Unit tests prove redirect to `127.0.0.1` fails closed and oversized chunked streams without `Content-Length` abort immediately.

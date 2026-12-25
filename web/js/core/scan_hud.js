@@ -5,7 +5,7 @@
 // Safe when #scan-hud elements are absent (no-ops). No layout-shifting toast.
 
 import { api } from './api.js';
-import { el, icon, clearChildren, formatPct } from './components.js';
+import { el, clearChildren, formatPct } from './components.js';
 
 const FINISHED_PHASES = new Set(['completed', 'failed', 'cancelled']);
 const PHASE_LABEL = {

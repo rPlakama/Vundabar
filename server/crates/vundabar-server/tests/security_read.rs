@@ -76,7 +76,10 @@ async fn seed_read(app: &TestApp) -> ReadFixture {
 /// never HTML, never catalog bytes.
 fn assert_denied(response: &TestResponse, label: &str) {
     assert!(
-        matches!(response.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            response.status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "{label}: ungranted direct URL must be 403/404, got {} (body: {})",
         response.status,
         response.text().chars().take(160).collect::<String>()
@@ -105,10 +108,24 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
     let anon = app.client();
 
     // Sanity: the fixture scanner indexed both libraries.
-    assert!(fx.allowed_works.len() >= 4, "manga library must index >= 4 works: {:?}", fx.allowed_works);
-    assert!(fx.denied_works.len() >= 7, "novels library must index >= 7 works: {:?}", fx.denied_works);
-    assert!(!fx.allowed_series.is_empty(), "manga library must index the Test Manga series");
-    assert!(!fx.denied_series.is_empty(), "novels library must index the Test Novel series");
+    assert!(
+        fx.allowed_works.len() >= 4,
+        "manga library must index >= 4 works: {:?}",
+        fx.allowed_works
+    );
+    assert!(
+        fx.denied_works.len() >= 7,
+        "novels library must index >= 7 works: {:?}",
+        fx.denied_works
+    );
+    assert!(
+        !fx.allowed_series.is_empty(),
+        "manga library must index the Test Manga series"
+    );
+    assert!(
+        !fx.denied_series.is_empty(),
+        "novels library must index the Test Novel series"
+    );
 
     let allowed_cbz = read_work_for(&app, fx.granted_lib, "Vol. 1 Ch. 1.cbz")
         .await
@@ -133,7 +150,11 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
     let admin_libs: Vec<Value> = fx.admin.get("/api/v1/read/libraries").await.json();
     let mut expected_admin = vec![fx.granted_lib, fx.denied_lib];
     expected_admin.sort_unstable();
-    assert_eq!(ids_of(&admin_libs, "id"), expected_admin, "admin sees both Read libraries");
+    assert_eq!(
+        ids_of(&admin_libs, "id"),
+        expected_admin,
+        "admin sees both Read libraries"
+    );
     assert_error_envelope(
         &anon.get("/api/v1/read/libraries").await,
         StatusCode::UNAUTHORIZED,
@@ -144,11 +165,17 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
     // --- Library works + facets. ---
     let allowed_page: Value = fx
         .bob
-        .get(&format!("/api/v1/read/libraries/{}/works?limit=50", fx.granted_lib))
+        .get(&format!(
+            "/api/v1/read/libraries/{}/works?limit=50",
+            fx.granted_lib
+        ))
         .await
         .json();
     let works = allowed_page["works"].as_array().expect("works array");
-    assert!(!works.is_empty(), "granted library listing must not be empty");
+    assert!(
+        !works.is_empty(),
+        "granted library listing must not be empty"
+    );
     assert_eq!(allowed_page["library"]["id"], fx.granted_lib);
     for work in works {
         let work_id = work["id"].as_i64().expect("work id");
@@ -172,7 +199,10 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
     );
     let admin_denied_page: Value = fx
         .admin
-        .get(&format!("/api/v1/read/libraries/{}/works?limit=50", fx.denied_lib))
+        .get(&format!(
+            "/api/v1/read/libraries/{}/works?limit=50",
+            fx.denied_lib
+        ))
         .await
         .json();
     assert!(
@@ -219,7 +249,12 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
             Some(json!({"chapter_idx": 0, "pct": 0.4})),
         )
         .await;
-    assert_eq!(admin_progress.status, StatusCode::OK, "admin progress on denied work: {}", admin_progress.text());
+    assert_eq!(
+        admin_progress.status,
+        StatusCode::OK,
+        "admin progress on denied work: {}",
+        admin_progress.text()
+    );
     let bob_progress = fx
         .bob
         .post(
@@ -227,7 +262,12 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
             Some(json!({"chapter_idx": 0, "pct": 0.3})),
         )
         .await;
-    assert_eq!(bob_progress.status, StatusCode::OK, "member progress on granted work: {}", bob_progress.text());
+    assert_eq!(
+        bob_progress.status,
+        StatusCode::OK,
+        "member progress on granted work: {}",
+        bob_progress.text()
+    );
 
     let home: Value = fx.bob.get("/api/v1/read/home").await.json();
     assert_eq!(
@@ -242,7 +282,10 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
         "member's own progress on the granted work must appear in continue_reading: {home}"
     );
     for shelf in ["continue_reading", "recently_added"] {
-        for card in home[shelf].as_array().unwrap_or_else(|| panic!("home shelf {shelf}")) {
+        for card in home[shelf]
+            .as_array()
+            .unwrap_or_else(|| panic!("home shelf {shelf}"))
+        {
             let card_id = card["id"].as_i64().expect("card id");
             assert_eq!(
                 card["library_id"].as_i64(),
@@ -285,7 +328,10 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
     assert_eq!(allowed_detail["work"]["id"], allowed_cbz);
     assert_eq!(allowed_detail["work"]["library_id"], fx.granted_lib);
     assert_eq!(allowed_detail["work"]["liked"], false);
-    assert_eq!(allowed_detail["work"]["progress"]["pct"].as_f64(), Some(0.3));
+    assert_eq!(
+        allowed_detail["work"]["progress"]["pct"].as_f64(),
+        Some(0.3)
+    );
     for denied_work in [denied_epub, denied_pdf] {
         let guessed = fx
             .bob
@@ -329,7 +375,10 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
             Some(fx.granted_lib),
             "series detail leaked a foreign work: {work}"
         );
-        assert!(fx.allowed_works.contains(&work["id"].as_i64().expect("work id")));
+        assert!(
+            fx.allowed_works
+                .contains(&work["id"].as_i64().expect("work id"))
+        );
     }
     if let Some(resume) = series["resume_work"].as_object() {
         assert_eq!(resume["library_id"].as_i64(), Some(fx.granted_lib));
@@ -408,8 +457,14 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
 
     // --- Bookmarks/annotations list endpoints enforce scope + ACL. ---
     for (label, path) in [
-        ("bookmarks", format!("/api/v1/read/works/{denied_epub}/bookmarks")),
-        ("annotations", format!("/api/v1/read/works/{denied_epub}/annotations")),
+        (
+            "bookmarks",
+            format!("/api/v1/read/works/{denied_epub}/bookmarks"),
+        ),
+        (
+            "annotations",
+            format!("/api/v1/read/works/{denied_epub}/annotations"),
+        ),
     ] {
         let denied = fx.bob.get(&path).await;
         assert_denied(&denied, &format!("ungranted work {label}"));
@@ -431,28 +486,49 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
     // --- /read/likes, /history, /continue: own-account + ACL-filtered. ---
     let bob_like = fx
         .bob
-        .post(&format!("/api/v1/read/works/{allowed_cbz}/like"), Some(json!({"liked": true})))
+        .post(
+            &format!("/api/v1/read/works/{allowed_cbz}/like"),
+            Some(json!({"liked": true})),
+        )
         .await;
-    assert_eq!(bob_like.status, StatusCode::OK, "member like: {}", bob_like.text());
+    assert_eq!(
+        bob_like.status,
+        StatusCode::OK,
+        "member like: {}",
+        bob_like.text()
+    );
     let admin_like = fx
         .admin
-        .post(&format!("/api/v1/read/works/{denied_pdf}/like"), Some(json!({"liked": true})))
+        .post(
+            &format!("/api/v1/read/works/{denied_pdf}/like"),
+            Some(json!({"liked": true})),
+        )
         .await;
-    assert_eq!(admin_like.status, StatusCode::OK, "admin like on denied work: {}", admin_like.text());
+    assert_eq!(
+        admin_like.status,
+        StatusCode::OK,
+        "admin like on denied work: {}",
+        admin_like.text()
+    );
     for (label, path) in [
         ("likes", "/api/v1/read/likes"),
         ("history", "/api/v1/read/history"),
         ("continue", "/api/v1/read/continue"),
     ] {
         let bob_list: Value = fx.bob.get(path).await.json();
-        let cards = bob_list["works"].as_array().unwrap_or_else(|| panic!("{label} works array: {bob_list}"));
+        let cards = bob_list["works"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label} works array: {bob_list}"));
         for card in cards {
             assert_eq!(
                 card["library_id"].as_i64(),
                 Some(fx.granted_lib),
                 "/read/{label} leaked a foreign work: {card}"
             );
-            assert!(fx.allowed_works.contains(&card["id"].as_i64().expect("card id")));
+            assert!(
+                fx.allowed_works
+                    .contains(&card["id"].as_i64().expect("card id"))
+            );
         }
         if label == "likes" {
             assert!(
@@ -468,7 +544,9 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
         }
         // Admin lists are own-account: the denied-library work shows up there.
         let admin_list: Value = fx.admin.get(path).await.json();
-        let admin_cards = admin_list["works"].as_array().unwrap_or_else(|| panic!("admin {label} works array"));
+        let admin_cards = admin_list["works"]
+            .as_array()
+            .unwrap_or_else(|| panic!("admin {label} works array"));
         for card in admin_cards {
             let card_id = card["id"].as_i64().expect("card id");
             assert!(
@@ -503,7 +581,10 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
         .await
         .json();
     let solo_hits = solo["results"].as_array().expect("search results");
-    assert!(!solo_hits.is_empty(), "search for 'Solo' must hit the granted 'Solo Comic' work: {solo}");
+    assert!(
+        !solo_hits.is_empty(),
+        "search for 'Solo' must hit the granted 'Solo Comic' work: {solo}"
+    );
     for hit in solo_hits {
         assert_eq!(
             hit["library_id"].as_i64(),
@@ -515,19 +596,31 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
         assert!(!fx.denied_works.contains(&entry_id));
     }
     // "Novel" only exists in the ungranted library → no bob hits, admin hits.
-    let bob_novel: Value = fx.bob.get("/api/v1/search?space=read&q=Novel&limit=50").await.json();
+    let bob_novel: Value = fx
+        .bob
+        .get("/api/v1/search?space=read&q=Novel&limit=50")
+        .await
+        .json();
     assert!(
         bob_novel["results"].as_array().is_some_and(Vec::is_empty),
         "search must not reveal the ungranted 'Test Novel': {bob_novel}"
     );
-    let admin_novel: Value = fx.admin.get("/api/v1/search?space=read&q=Novel&limit=50").await.json();
+    let admin_novel: Value = fx
+        .admin
+        .get("/api/v1/search?space=read&q=Novel&limit=50")
+        .await
+        .json();
     assert!(
         admin_novel["results"]
             .as_array()
             .is_some_and(|hits| hits.iter().any(|hit| hit["library_id"] == fx.denied_lib)),
         "admin search must include the ungranted library: {admin_novel}"
     );
-    let bob_test: Value = fx.bob.get("/api/v1/search?space=read&q=Test&limit=50").await.json();
+    let bob_test: Value = fx
+        .bob
+        .get("/api/v1/search?space=read&q=Test&limit=50")
+        .await
+        .json();
     for hit in bob_test["results"].as_array().expect("bob Test hits") {
         assert_eq!(
             hit["library_id"].as_i64(),
@@ -545,7 +638,12 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
             Some(json!({"space": "read", "entry_id": allowed_cbz})),
         )
         .await;
-    assert_eq!(added.status, StatusCode::OK, "add granted read work: {}", added.text());
+    assert_eq!(
+        added.status,
+        StatusCode::OK,
+        "add granted read work: {}",
+        added.text()
+    );
     let add_denied = fx
         .bob
         .post(
@@ -591,13 +689,22 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
         .await
         .expect("revoke read grant");
     assert!(
-        collection_entry_ids(&fx.bob, collection_id).await.is_empty(),
+        collection_entry_ids(&fx.bob, collection_id)
+            .await
+            .is_empty(),
         "read collection detail must hide entries once access is revoked"
     );
     let libs_after: Vec<Value> = fx.bob.get("/api/v1/read/libraries").await.json();
-    assert!(libs_after.is_empty(), "revoked library must leave /read/libraries: {libs_after:?}");
+    assert!(
+        libs_after.is_empty(),
+        "revoked library must leave /read/libraries: {libs_after:?}"
+    );
     let home_after: Value = fx.bob.get("/api/v1/read/home").await.json();
-    assert!(home_after["libraries"].as_array().is_some_and(Vec::is_empty));
+    assert!(
+        home_after["libraries"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
     for shelf in ["continue_reading", "recently_added"] {
         assert!(
             home_after[shelf].as_array().is_some_and(Vec::is_empty),
@@ -605,7 +712,9 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
         );
     }
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{allowed_cbz}")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{allowed_cbz}"))
+            .await,
         "read work after grant revocation",
     );
     assert_error_envelope(
@@ -627,18 +736,30 @@ async fn read_acl_isolates_libraries_works_series_neighbors_lists_search_and_col
             "/read/{label} must be empty after grant revocation: {after}"
         );
     }
-    let search_after: Value = fx.bob.get("/api/v1/search?space=read&q=Solo&limit=50").await.json();
+    let search_after: Value = fx
+        .bob
+        .get("/api/v1/search?space=read&q=Solo&limit=50")
+        .await
+        .json();
     assert!(
-        search_after["results"].as_array().is_some_and(Vec::is_empty),
+        search_after["results"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
         "search must return nothing after grant revocation: {search_after}"
     );
     // Admin is unaffected by member grants and still sees everything.
     assert_eq!(
-        fx.admin.get(&format!("/api/v1/read/works/{allowed_cbz}")).await.status,
+        fx.admin
+            .get(&format!("/api/v1/read/works/{allowed_cbz}"))
+            .await
+            .status,
         StatusCode::OK
     );
     assert_eq!(
-        fx.admin.get(&format!("/api/v1/read/works/{denied_epub}")).await.status,
+        fx.admin
+            .get(&format!("/api/v1/read/works/{denied_epub}"))
+            .await
+            .status,
         StatusCode::OK
     );
 

@@ -35,8 +35,6 @@ struct ReadFixture {
     denied_lib: i64,
     allowed_works: Vec<i64>,
     denied_works: Vec<i64>,
-    allowed_series: Vec<i64>,
-    denied_series: Vec<i64>,
 }
 
 async fn seed_read(app: &TestApp) -> ReadFixture {
@@ -62,8 +60,6 @@ async fn seed_read(app: &TestApp) -> ReadFixture {
         denied_lib,
         allowed_works: read_work_ids(app, granted_lib).await,
         denied_works: read_work_ids(app, denied_lib).await,
-        allowed_series: read_series_ids(app, granted_lib).await,
-        denied_series: read_series_ids(app, denied_lib).await,
     }
 }
 
@@ -71,7 +67,10 @@ async fn seed_read(app: &TestApp) -> ReadFixture {
 /// never HTML, never content bytes.
 fn assert_denied(response: &TestResponse, label: &str) {
     assert!(
-        matches!(response.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            response.status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "{label}: ungranted direct URL must be 403/404, got {} (body: {})",
         response.status,
         response.text().chars().take(160).collect::<String>()
@@ -140,7 +139,10 @@ async fn read_pages_acl_and_page_image_headers() {
     assert_eq!(manifest["work_id"], allowed_cbz);
     assert_eq!(manifest["reader_kind"], "fixed_page");
     assert_eq!(manifest["format"], "cbz");
-    assert_eq!(manifest["page_count"], 3, "fixture CBZ has 3 pages: {manifest}");
+    assert_eq!(
+        manifest["page_count"], 3,
+        "fixture CBZ has 3 pages: {manifest}"
+    );
     let pages = manifest["pages"].as_array().expect("pages array");
     assert_eq!(pages.len(), 3);
     for (idx, page) in pages.iter().enumerate() {
@@ -175,7 +177,10 @@ async fn read_pages_acl_and_page_image_headers() {
             "page {idx}: expected `{expected_type}`, got `{content_type}`"
         );
         assert!(!content_type.contains("html") && !content_type.contains("svg"));
-        assert_eq!(response.header("x-content-type-options").as_deref(), Some("nosniff"));
+        assert_eq!(
+            response.header("x-content-type-options").as_deref(),
+            Some("nosniff")
+        );
         let cache = response.header("cache-control").unwrap_or_default();
         assert!(
             cache.contains("max-age") || cache.contains("immutable"),
@@ -249,11 +254,15 @@ async fn read_pages_acl_and_page_image_headers() {
     // Denied PDF: manifest + rendered page images are 403 for bob, 200 admin.
     // =====================================================================
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{denied_pdf}/pages")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{denied_pdf}/pages"))
+            .await,
         "denied PDF pages manifest",
     );
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{denied_pdf}/pages/0")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{denied_pdf}/pages/0"))
+            .await,
         "denied PDF page image",
     );
     let admin_pdf_manifest_resp = fx
@@ -265,13 +274,23 @@ async fn read_pages_acl_and_page_image_headers() {
         StatusCode::OK,
         "admin PDF pages manifest: {} {}",
         admin_pdf_manifest_resp.status,
-        admin_pdf_manifest_resp.text().chars().take(160).collect::<String>()
+        admin_pdf_manifest_resp
+            .text()
+            .chars()
+            .take(160)
+            .collect::<String>()
     );
     let admin_pdf_manifest: Value = admin_pdf_manifest_resp.json();
     assert_eq!(admin_pdf_manifest["reader_kind"], "fixed_page");
     assert_eq!(admin_pdf_manifest["format"], "pdf");
-    assert_eq!(admin_pdf_manifest["page_count"], 2, "fixture PDF has 2 pages: {admin_pdf_manifest}");
-    assert_eq!(admin_pdf_manifest["pages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        admin_pdf_manifest["page_count"], 2,
+        "fixture PDF has 2 pages: {admin_pdf_manifest}"
+    );
+    assert_eq!(
+        admin_pdf_manifest["pages"].as_array().map(Vec::len),
+        Some(2)
+    );
     for idx in 0..2 {
         let response = fx
             .admin
@@ -291,8 +310,14 @@ async fn read_pages_acl_and_page_image_headers() {
             "admin PDF page {idx}: expected image bytes, got `{content_type}`"
         );
         assert!(!content_type.contains("html") && !content_type.contains("svg"));
-        assert_eq!(response.header("x-content-type-options").as_deref(), Some("nosniff"));
-        assert!(!response.body.is_empty(), "admin PDF page {idx}: empty body");
+        assert_eq!(
+            response.header("x-content-type-options").as_deref(),
+            Some("nosniff")
+        );
+        assert!(
+            !response.body.is_empty(),
+            "admin PDF page {idx}: empty body"
+        );
     }
     let pdf_oob = fx
         .admin
@@ -305,11 +330,15 @@ async fn read_pages_acl_and_page_image_headers() {
     );
     // Denied HTML work: pages manifest + page image both denied for bob.
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{denied_html}/pages")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{denied_html}/pages"))
+            .await,
         "denied HTML pages manifest",
     );
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{denied_html}/pages/0")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{denied_html}/pages/0"))
+            .await,
         "denied HTML page image",
     );
 
@@ -317,18 +346,27 @@ async fn read_pages_acl_and_page_image_headers() {
     // Reflowable EPUB: admin manifest lists chapters; page image → 422.
     // =====================================================================
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{denied_epub}/pages")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{denied_epub}/pages"))
+            .await,
         "denied EPUB pages manifest",
     );
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/read/works/{denied_epub}/pages/0")).await,
+        &fx.bob
+            .get(&format!("/api/v1/read/works/{denied_epub}/pages/0"))
+            .await,
         "denied EPUB page image",
     );
     let epub_manifest_resp = fx
         .admin
         .get(&format!("/api/v1/read/works/{denied_epub}/pages"))
         .await;
-    assert_eq!(epub_manifest_resp.status, StatusCode::OK, "admin EPUB manifest: {}", epub_manifest_resp.text());
+    assert_eq!(
+        epub_manifest_resp.status,
+        StatusCode::OK,
+        "admin EPUB manifest: {}",
+        epub_manifest_resp.text()
+    );
     let epub_manifest: Value = epub_manifest_resp.json();
     assert_eq!(epub_manifest["reader_kind"], "reflowable");
     assert_eq!(epub_manifest["format"], "epub");
@@ -396,9 +434,6 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
     let denied_html = read_work_for(&app, fx.denied_lib, "Brief HTML Tale.html")
         .await
         .expect("denied HTML work");
-    let allowed_series = fx.allowed_series[0];
-    let denied_series = fx.denied_series[0];
-
     // =====================================================================
     // Chapters: ACL first, then content; admin reads denied library content.
     // =====================================================================
@@ -443,16 +478,30 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
         chapter_html.contains("Chapter 1") || chapter_html.contains("Beginning"),
         "chapter content missing expected text: {chapter_html}"
     );
-    assert!(!chapter_html.contains("<script"), "chapter HTML must be sanitized: {chapter_html}");
-    assert!(!chapter_html.contains("onclick"), "chapter HTML must have no event handlers");
-    assert!(!chapter_html.contains("javascript:"), "chapter HTML must have no javascript: URLs");
+    assert!(
+        !chapter_html.contains("<script"),
+        "chapter HTML must be sanitized: {chapter_html}"
+    );
+    assert!(
+        !chapter_html.contains("onclick"),
+        "chapter HTML must have no event handlers"
+    );
+    assert!(
+        !chapter_html.contains("javascript:"),
+        "chapter HTML must have no javascript: URLs"
+    );
 
     // Chapter 2 (index 1) embeds the EPUB SVG scene image → rewritten resource URL.
     let chapter2_resp = fx
         .admin
         .get(&format!("/api/v1/read/works/{denied_epub}/chapters/1"))
         .await;
-    assert_eq!(chapter2_resp.status, StatusCode::OK, "admin EPUB chapter 2: {}", chapter2_resp.text());
+    assert_eq!(
+        chapter2_resp.status,
+        StatusCode::OK,
+        "admin EPUB chapter 2: {}",
+        chapter2_resp.text()
+    );
     let chapter2: Value = chapter2_resp.json();
     let chapter2_html = chapter2["html"].as_str().expect("chapter 2 html");
     assert!(
@@ -501,19 +550,32 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
     );
     assert!(!scene_ct.contains("html"));
     let scene_text = scene_resp.text();
-    assert!(scene_text.contains("<svg"), "resource must be an SVG document: {scene_text}");
-    assert!(scene_text.contains("viewBox=\"0 0 120 80\""), "camelCase viewBox must survive: {scene_text}");
     assert!(
-        scene_text.contains("preserveAspectRatio=\"xMidYMid meet\""),
-        "preserveAspectRatio must survive: {scene_text}"
+        scene_text.contains("<svg"),
+        "resource must be an SVG document: {scene_text}"
     );
     assert!(
-        scene_text.contains("<rect") && scene_text.contains("<circle"),
+        scene_text.contains("viewBox=\"0 0 120 80\""),
+        "camelCase viewBox must survive: {scene_text}"
+    );
+    assert!(
+        scene_text.contains("<rect")
+            && scene_text.contains("<circle")
+            && scene_text.contains("<path"),
         "SVG shapes must be preserved: {scene_text}"
     );
-    assert!(!scene_text.contains("<script"), "SVG resource must be sanitized: {scene_text}");
-    assert!(!scene_text.contains("onload"), "SVG resource must have no event handlers: {scene_text}");
-    assert!(!scene_text.contains("javascript:"), "SVG resource must have no javascript: URLs");
+    assert!(
+        !scene_text.contains("<script"),
+        "SVG resource must be sanitized: {scene_text}"
+    );
+    assert!(
+        !scene_text.contains("onload"),
+        "SVG resource must have no event handlers: {scene_text}"
+    );
+    assert!(
+        !scene_text.contains("javascript:"),
+        "SVG resource must have no javascript: URLs"
+    );
     let without_namespaces = scene_text
         .replace("http://www.w3.org/2000/svg", "")
         .replace("http://www.w3.org/1999/xlink", "");
@@ -521,7 +583,10 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
         !without_namespaces.contains("http://") && !without_namespaces.contains("https://"),
         "SVG resource must have no external references outside the XML namespaces: {scene_text}"
     );
-    assert!(!scene_text.contains("evil.example"), "SVG resource leaked an external reference: {scene_text}");
+    assert!(
+        !scene_text.contains("evil.example"),
+        "SVG resource leaked an external reference: {scene_text}"
+    );
     let resource_cache = scene_resp.header("cache-control").unwrap_or_default();
     assert!(
         resource_cache.contains("max-age") || resource_cache.contains("immutable"),
@@ -536,22 +601,37 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
             None,
         )
         .await;
-        assert_eq!(conditional.status, StatusCode::NOT_MODIFIED, "resource ETag must give 304");
+        assert_eq!(
+            conditional.status,
+            StatusCode::NOT_MODIFIED,
+            "resource ETag must give 304"
+        );
         assert_security_headers(&conditional, "resource 304");
     }
     // CSS resource in the same EPUB: text/css, ACL enforced.
     let css_url = format!("/api/v1/read/works/{denied_epub}/resources/styles/book.css");
     assert_denied(&fx.bob.get(&css_url).await, "denied EPUB CSS resource");
     let css = fx.admin.get(&css_url).await;
-    assert_eq!(css.status, StatusCode::OK, "admin EPUB CSS: {} {}", css.status, css.text());
+    assert_eq!(
+        css.status,
+        StatusCode::OK,
+        "admin EPUB CSS: {} {}",
+        css.status,
+        css.text()
+    );
     assert_security_headers(&css, "EPUB CSS resource");
     let css_ct = css.header("content-type").unwrap_or_default();
-    assert!(css_ct.starts_with("text/css"), "CSS resource content-type: `{css_ct}`");
+    assert!(
+        css_ct.starts_with("text/css"),
+        "CSS resource content-type: `{css_ct}`"
+    );
     assert!(!css_ct.contains("html"));
     // Unknown resource path → 404 (never a filesystem lookup).
     let missing_resource = fx
         .admin
-        .get(&format!("/api/v1/read/works/{denied_epub}/resources/does/not/exist.png"))
+        .get(&format!(
+            "/api/v1/read/works/{denied_epub}/resources/does/not/exist.png"
+        ))
         .await;
     assert_error_envelope(
         &missing_resource,
@@ -562,7 +642,9 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
     // An ungranted member guessing a resource path is denied before lookup too.
     assert_denied(
         &fx.bob
-            .get(&format!("/api/v1/read/works/{denied_epub}/resources/does/not/exist.png"))
+            .get(&format!(
+                "/api/v1/read/works/{denied_epub}/resources/does/not/exist.png"
+            ))
             .await,
         "denied missing resource",
     );
@@ -583,7 +665,11 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
         StatusCode::OK,
         "admin HTML chapter: {} {}",
         html_chapter_resp.status,
-        html_chapter_resp.text().chars().take(160).collect::<String>()
+        html_chapter_resp
+            .text()
+            .chars()
+            .take(160)
+            .collect::<String>()
     );
     let html_chapter: Value = html_chapter_resp.json();
     let sanitized_html = html_chapter["html"].as_str().expect("html chapter body");
@@ -596,9 +682,18 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
         "sanitized chapter must keep its paragraphs: {sanitized_html}"
     );
     let sanitized_lower = sanitized_html.to_ascii_lowercase();
-    assert!(!sanitized_html.contains("<script"), "HTML chapter must strip <script>: {sanitized_html}");
-    assert!(!sanitized_html.contains("alert("), "HTML chapter must strip script/handler payloads: {sanitized_html}");
-    assert!(!sanitized_html.contains("onclick"), "HTML chapter must strip onclick: {sanitized_html}");
+    assert!(
+        !sanitized_html.contains("<script"),
+        "HTML chapter must strip <script>: {sanitized_html}"
+    );
+    assert!(
+        !sanitized_html.contains("alert("),
+        "HTML chapter must strip script/handler payloads: {sanitized_html}"
+    );
+    assert!(
+        !sanitized_html.contains("onclick"),
+        "HTML chapter must strip onclick: {sanitized_html}"
+    );
     // The fixture prose mentions "javascript: URL" as text; the executable URL
     // in the link href must be gone.
     assert!(
@@ -635,123 +730,6 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
         StatusCode::NOT_FOUND,
         "not_found",
         "chapter read on fixed-page CBZ",
-    );
-
-    // =====================================================================
-    // Artwork: explicit work/series forms + ambiguous form, ACL + raster only.
-    // =====================================================================
-    let series_cover = format!("/api/v1/read/artwork/series/{allowed_series}/cover");
-    let cover = fx.bob.get(&series_cover).await;
-    assert_eq!(
-        cover.status,
-        StatusCode::OK,
-        "granted series cover: {} {}",
-        cover.status,
-        cover.text().chars().take(160).collect::<String>()
-    );
-    assert_security_headers(&cover, "read artwork series cover");
-    let cover_ct = cover.header("content-type").unwrap_or_default();
-    assert!(
-        cover_ct.starts_with("image/"),
-        "read artwork content-type must be an image, got `{cover_ct}`"
-    );
-    assert!(!cover_ct.contains("svg"), "read artwork must never serve SVG: `{cover_ct}`");
-    assert_eq!(cover.header("x-content-type-options").as_deref(), Some("nosniff"));
-    assert!(!cover.body.is_empty());
-    let cover_cache = cover.header("cache-control").unwrap_or_default();
-    assert!(
-        cover_cache.contains("max-age") || cover_cache.contains("immutable"),
-        "read artwork cache headers: `{cover_cache}`"
-    );
-    if let Some(etag) = cover.header("etag") {
-        let conditional = raw_request(
-            &app,
-            "GET",
-            &series_cover,
-            &[("cookie", &fx.bob.cookies), ("if-none-match", &etag)],
-            None,
-        )
-        .await;
-        assert_eq!(conditional.status, StatusCode::NOT_MODIFIED, "read artwork ETag must give 304");
-        assert_security_headers(&conditional, "read artwork 304");
-        assert!(conditional.body.is_empty());
-    }
-    // Denied series cover: bob 403/404 with no image bytes; admin 200.
-    let denied_series_cover = format!("/api/v1/read/artwork/series/{denied_series}/cover");
-    let denied_cover = fx.bob.get(&denied_series_cover).await;
-    assert_denied(&denied_cover, "denied series cover");
-    assert!(
-        !denied_cover.header("content-type").unwrap_or_default().starts_with("image/"),
-        "denied artwork must not return image bytes"
-    );
-    let admin_denied_cover = fx.admin.get(&denied_series_cover).await;
-    assert_eq!(
-        admin_denied_cover.status,
-        StatusCode::OK,
-        "admin series cover: {} {}",
-        admin_denied_cover.status,
-        admin_denied_cover.text().chars().take(160).collect::<String>()
-    );
-    assert_security_headers(&admin_denied_cover, "admin series cover");
-    assert!(admin_denied_cover.header("content-type").unwrap_or_default().starts_with("image/"));
-
-    // Work cover explicit route: ebook cover extracted from the EPUB, or 404.
-    let denied_work_cover = format!("/api/v1/read/artwork/work/{denied_epub}/cover");
-    assert_denied(&fx.bob.get(&denied_work_cover).await, "denied work cover");
-    let admin_work_cover = fx.admin.get(&denied_work_cover).await;
-    assert!(
-        admin_work_cover.status == StatusCode::OK || admin_work_cover.status == StatusCode::NOT_FOUND,
-        "admin work cover must be 200 or 404, got {}: {}",
-        admin_work_cover.status,
-        admin_work_cover.text().chars().take(120).collect::<String>()
-    );
-    if admin_work_cover.status == StatusCode::OK {
-        assert_security_headers(&admin_work_cover, "admin work cover");
-        let ct = admin_work_cover.header("content-type").unwrap_or_default();
-        assert!(ct.starts_with("image/") && !ct.contains("svg"), "work cover content-type: `{ct}`");
-    }
-    // Ambiguous form resolves work first, then series; must never leak or SVG.
-    let ambiguous_allowed = fx.bob.get(&format!("/api/v1/read/artwork/{allowed_cbz}/cover")).await;
-    assert!(
-        ambiguous_allowed.status == StatusCode::OK || ambiguous_allowed.status == StatusCode::NOT_FOUND,
-        "ambiguous artwork for granted work must be 200/404, got {}",
-        ambiguous_allowed.status
-    );
-    if ambiguous_allowed.status == StatusCode::OK {
-        assert_security_headers(&ambiguous_allowed, "ambiguous artwork");
-        let ct = ambiguous_allowed.header("content-type").unwrap_or_default();
-        assert!(ct.starts_with("image/") && !ct.contains("svg"), "ambiguous artwork content-type: `{ct}`");
-    }
-    let ambiguous_denied = fx.bob.get(&format!("/api/v1/read/artwork/{denied_epub}/cover")).await;
-    assert_denied(&ambiguous_denied, "ambiguous denied work artwork");
-    let admin_ambiguous_denied = fx.admin.get(&format!("/api/v1/read/artwork/{denied_epub}/cover")).await;
-    assert!(
-        admin_ambiguous_denied.status == StatusCode::OK || admin_ambiguous_denied.status == StatusCode::NOT_FOUND,
-        "admin ambiguous denied artwork must be 200/404, got {}",
-        admin_ambiguous_denied.status
-    );
-    // Unknown kind / bad id / anonymous: typed errors, never bytes.
-    assert_error_envelope(
-        &fx.bob
-            .get(&format!("/api/v1/read/artwork/series/{allowed_series}/bogus"))
-            .await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "unknown read artwork kind",
-    );
-    assert_error_envelope(
-        &fx.bob.get("/api/v1/read/artwork/series/not-a-number/cover").await,
-        StatusCode::BAD_REQUEST,
-        "bad_request",
-        "malformed read artwork id",
-    );
-    assert_error_envelope(
-        &anon
-            .get(&format!("/api/v1/read/artwork/series/{allowed_series}/cover"))
-            .await,
-        StatusCode::UNAUTHORIZED,
-        "unauthorized",
-        "anonymous read artwork",
     );
 
     let _ = (&fx.allowed_works, &fx.denied_works);

@@ -45,8 +45,9 @@ async fn scan_lenient(app: &TestApp, library_id: i64) -> vundabar_types::admin::
     let library = vundabar_server::auth::acl::get_library(&app.state.db, library_id)
         .await
         .expect("load library");
-    let snapshot = vundabar_server::scanners::spawn_library_scan(&app.state, &library, "security-traversal")
-        .expect("spawn scan");
+    let snapshot =
+        vundabar_server::scanners::spawn_library_scan(&app.state, &library, "security-traversal")
+            .expect("spawn scan");
     let scan_id = snapshot.scan_id;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
@@ -129,7 +130,8 @@ async fn symlinked_files_and_directories_never_escape_the_library_root() {
         "Safe Story\n\nThe safe paragraph lives inside the library root.\n",
     )
     .expect("write safe story");
-    std::os::unix::fs::symlink(&outside_file, root.join("Escape.txt")).expect("absolute file symlink");
+    std::os::unix::fs::symlink(&outside_file, root.join("Escape.txt"))
+        .expect("absolute file symlink");
     std::os::unix::fs::symlink(&outside_dir, root.join("EscapeDir")).expect("directory symlink");
     std::os::unix::fs::symlink("../outside-secret.txt", root.join("Relative Escape.txt"))
         .expect("relative file symlink");
@@ -144,7 +146,8 @@ async fn symlinked_files_and_directories_never_escape_the_library_root() {
         names
     };
     let outside_before = std::fs::read(&outside_file).expect("read outside secret");
-    let hidden_before = std::fs::read(outside_dir.join("Hidden Tale.txt")).expect("read hidden tale");
+    let hidden_before =
+        std::fs::read(outside_dir.join("Hidden Tale.txt")).expect("read hidden tale");
 
     let library_id = app
         .insert_library("Symlink Read", "read", "novels", &root.to_string_lossy())
@@ -165,7 +168,9 @@ async fn symlinked_files_and_directories_never_escape_the_library_root() {
     .await
     .expect("query indexed works");
     assert!(
-        indexed.iter().any(|(_, title, _)| title.contains("Safe Story")),
+        indexed
+            .iter()
+            .any(|(_, title, _)| title.contains("Safe Story")),
         "the legitimate book must be indexed: {indexed:?}"
     );
     let canonical_root = std::fs::canonicalize(&root).expect("canonical root");
@@ -180,7 +185,8 @@ async fn symlinked_files_and_directories_never_escape_the_library_root() {
                 !path.contains("outside-secret") && !path.contains("outside-dir"),
                 "indexed path escapes the root: {path}"
             );
-            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| Path::new(path).to_path_buf());
+            let canonical =
+                std::fs::canonicalize(path).unwrap_or_else(|_| Path::new(path).to_path_buf());
             assert!(
                 canonical.starts_with(&canonical_root),
                 "indexed work #{id} resolves outside the library root: {}",
@@ -200,7 +206,9 @@ async fn symlinked_files_and_directories_never_escape_the_library_root() {
     // 2) Catalog listing and every reachable chapter never expose the markers.
     let hostname = read_hostname();
     let page: Value = admin
-        .get(&format!("/api/v1/read/libraries/{library_id}/works?limit=50"))
+        .get(&format!(
+            "/api/v1/read/libraries/{library_id}/works?limit=50"
+        ))
         .await
         .json();
     let works = page["works"].as_array().expect("works array");
@@ -216,15 +224,31 @@ async fn symlinked_files_and_directories_never_escape_the_library_root() {
             "catalog listed an outside symlink target: {title}"
         );
         let work_id = work["id"].as_i64().expect("work id");
-        let chapter = admin.get(&format!("/api/v1/read/works/{work_id}/chapters/0")).await;
-        assert_no_outside_leak(&chapter, hostname.as_deref(), &format!("chapter of work {work_id}"));
+        let chapter = admin
+            .get(&format!("/api/v1/read/works/{work_id}/chapters/0"))
+            .await;
+        assert_no_outside_leak(
+            &chapter,
+            hostname.as_deref(),
+            &format!("chapter of work {work_id}"),
+        );
         let detail = admin.get(&format!("/api/v1/read/works/{work_id}")).await;
-        assert_no_outside_leak(&detail, hostname.as_deref(), &format!("detail of work {work_id}"));
+        assert_no_outside_leak(
+            &detail,
+            hostname.as_deref(),
+            &format!("detail of work {work_id}"),
+        );
     }
     // Guessing work ids that do not exist never reads outside files.
     for guessed in [1000, 1001, 999_999] {
-        let response = admin.get(&format!("/api/v1/read/works/{guessed}/chapters/0")).await;
-        assert_no_outside_leak(&response, hostname.as_deref(), &format!("guessed work {guessed}"));
+        let response = admin
+            .get(&format!("/api/v1/read/works/{guessed}/chapters/0"))
+            .await;
+        assert_no_outside_leak(
+            &response,
+            hostname.as_deref(),
+            &format!("guessed work {guessed}"),
+        );
     }
 
     // 3) The scanner never wrote inside the (read-only) library root or touched
@@ -301,7 +325,12 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
     let archive_root = app.dir.path().join("archive-lib");
     write_symlink_cbz(&archive_root.join("symlink.cbz"), &page_png, &outside_path);
     let archive_lib = app
-        .insert_library("Traversal Archive", "read", "manga", &archive_root.to_string_lossy())
+        .insert_library(
+            "Traversal Archive",
+            "read",
+            "manga",
+            &archive_root.to_string_lossy(),
+        )
         .await;
     let snapshot = scan_lenient(&app, archive_lib).await;
     assert_eq!(
@@ -324,7 +353,7 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
         // Page 0 is the legitimate 001.png; a symlink entry may be skipped
         // (page_count == 1) or indexed as page 1 (must be rejected).
         assert!(
-            page_count >= 1 && page_count <= 2,
+            (1..=2).contains(&page_count),
             "unexpected page count for crafted CBZ: {pages}"
         );
         for idx in 0..=2i64 {
@@ -341,7 +370,11 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
                     !content_type.contains("svg") && !content_type.contains("html"),
                     "archive page {idx} served unsafe content type `{content_type}`"
                 );
-                assert_no_outside_leak(&response, hostname.as_deref(), &format!("archive page {idx}"));
+                assert_no_outside_leak(
+                    &response,
+                    hostname.as_deref(),
+                    &format!("archive page {idx}"),
+                );
             } else {
                 assert!(
                     response.status.is_client_error(),
@@ -349,11 +382,17 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
                     response.status
                 );
                 assert_rejected(&response, &format!("archive page {idx}"));
-                assert_no_outside_leak(&response, hostname.as_deref(), &format!("archive page {idx} rejected"));
+                assert_no_outside_leak(
+                    &response,
+                    hostname.as_deref(),
+                    &format!("archive page {idx} rejected"),
+                );
             }
         }
         // The legitimate page 0 still serves the real PNG bytes.
-        let page0 = admin.get(&format!("/api/v1/read/works/{work}/pages/0")).await;
+        let page0 = admin
+            .get(&format!("/api/v1/read/works/{work}/pages/0"))
+            .await;
         if page0.status == StatusCode::OK {
             assert!(
                 page0.body.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -401,7 +440,11 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
         let path = format!("/api/v1/read/works/{epub_work}/resources/{payload}");
         let response = raw_request(&app, "GET", &path, &[("cookie", &admin.cookies)], None).await;
         assert_rejected(&response, &format!("EPUB resource traversal `{payload}`"));
-        assert_no_outside_leak(&response, hostname.as_deref(), &format!("EPUB resource traversal `{payload}`"));
+        assert_no_outside_leak(
+            &response,
+            hostname.as_deref(),
+            &format!("EPUB resource traversal `{payload}`"),
+        );
         let content_type = response.header("content-type").unwrap_or_default();
         assert!(
             !content_type.starts_with("image/svg") && !content_type.starts_with("text/html"),
@@ -411,16 +454,33 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
     // A legitimate resource still works (proves the route is live and traversal
     // rejection is specific, not a blanket 404): the CSS file.
     let css = admin
-        .get(&format!("/api/v1/read/works/{epub_work}/resources/styles/book.css"))
+        .get(&format!(
+            "/api/v1/read/works/{epub_work}/resources/styles/book.css"
+        ))
         .await;
-    assert_eq!(css.status, StatusCode::OK, "legitimate resource must still be served: {}", css.text());
-    assert!(css.header("content-type").unwrap_or_default().starts_with("text/css"));
+    assert_eq!(
+        css.status,
+        StatusCode::OK,
+        "legitimate resource must still be served: {}",
+        css.text()
+    );
+    assert!(
+        css.header("content-type")
+            .unwrap_or_default()
+            .starts_with("text/css")
+    );
     // The outside secret is not reachable via the resource route either way.
     let direct = admin
-        .get(&format!("/api/v1/read/works/{epub_work}/resources/outside-secret.txt"))
+        .get(&format!(
+            "/api/v1/read/works/{epub_work}/resources/outside-secret.txt"
+        ))
         .await;
     assert_rejected(&direct, "direct outside secret resource");
-    assert_no_outside_leak(&direct, hostname.as_deref(), "direct outside secret resource");
+    assert_no_outside_leak(
+        &direct,
+        hostname.as_deref(),
+        "direct outside secret resource",
+    );
 
     app.shutdown().await;
 }
@@ -468,7 +528,10 @@ async fn path_ids_and_range_params_never_read_arbitrary_files() {
     for path in [
         format!("/api/v1/read/works/{}/pages/..%2f..%2fetc%2fpasswd", 1),
         format!("/api/v1/read/works/{}/chapters/..%2f..%2fetc%2fpasswd", 1),
-        format!("/api/v1/watch/subtitles/{}/..%2f..%2fetc%2fpasswd", film_media),
+        format!(
+            "/api/v1/watch/subtitles/{}/..%2f..%2fetc%2fpasswd",
+            film_media
+        ),
         format!("/api/v1/watch/fonts/{}/..%2f..%2fetc%2fpasswd", film_media),
     ] {
         let response = raw_request(&app, "GET", &path, &[("cookie", &admin.cookies)], None).await;
@@ -481,7 +544,14 @@ async fn path_ids_and_range_params_never_read_arbitrary_files() {
     let with_params = format!(
         "{direct_path}?filename=..%2f..%2fetc%2fpasswd&path=/etc/passwd&file=../../etc/hostname"
     );
-    let response = raw_request(&app, "GET", &with_params, &[("cookie", &admin.cookies)], None).await;
+    let response = raw_request(
+        &app,
+        "GET",
+        &with_params,
+        &[("cookie", &admin.cookies)],
+        None,
+    )
+    .await;
     assert_eq!(
         response.status,
         StatusCode::OK,
@@ -491,8 +561,15 @@ async fn path_ids_and_range_params_never_read_arbitrary_files() {
     );
     assert_security_headers(&response, "stream with filename params");
     let content_type = response.header("content-type").unwrap_or_default();
-    assert!(content_type.starts_with("video/"), "stream content-type: `{content_type}`");
-    assert_no_outside_leak(&response, hostname.as_deref(), "stream with filename params");
+    assert!(
+        content_type.starts_with("video/"),
+        "stream content-type: `{content_type}`"
+    );
+    assert_no_outside_leak(
+        &response,
+        hostname.as_deref(),
+        "stream with filename params",
+    );
 
     // Malicious Range values: 416, empty body, no file read, no leak.
     for bad_range in [
@@ -517,7 +594,11 @@ async fn path_ids_and_range_params_never_read_arbitrary_files() {
             response.status,
             response.text().chars().take(120).collect::<String>()
         );
-        assert_no_outside_leak(&response, hostname.as_deref(), &format!("Range `{bad_range}`"));
+        assert_no_outside_leak(
+            &response,
+            hostname.as_deref(),
+            &format!("Range `{bad_range}`"),
+        );
         assert!(
             response.body.is_empty(),
             "416 response must not contain file bytes (got {} bytes)",

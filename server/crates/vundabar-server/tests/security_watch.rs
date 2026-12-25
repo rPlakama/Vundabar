@@ -60,11 +60,13 @@ async fn seed_watch(app: &TestApp) -> WatchFixture {
     // Enable lazy trickplay generation for both libraries (used by the media
     // route test; harmless for catalog tests).
     for lib in [granted_lib, denied_lib] {
-        sqlx::query("UPDATE libraries SET options_json = '{\"trickplay_enabled\":true}' WHERE id = ?1")
-            .bind(lib)
-            .execute(app.state.db.library())
-            .await
-            .expect("enable trickplay option");
+        sqlx::query(
+            "UPDATE libraries SET options_json = '{\"trickplay_enabled\":true}' WHERE id = ?1",
+        )
+        .bind(lib)
+        .execute(app.state.db.library())
+        .await
+        .expect("enable trickplay option");
     }
     app.grant_access(bob_id, granted_lib).await;
     scan_library(app, granted_lib).await;
@@ -87,7 +89,10 @@ async fn seed_watch(app: &TestApp) -> WatchFixture {
 /// never HTML, never media bytes.
 fn assert_denied(response: &TestResponse, label: &str) {
     assert!(
-        matches!(response.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            response.status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "{label}: ungranted direct URL must be 403/404, got {} (body: {})",
         response.status,
         response.text().chars().take(160).collect::<String>()
@@ -116,13 +121,19 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
     let anon = app.client();
 
     // Sanity: both fixture copies indexed the same number of entries.
-    assert!(!fx.allowed_items.is_empty(), "granted library must index items");
+    assert!(
+        !fx.allowed_items.is_empty(),
+        "granted library must index items"
+    );
     assert_eq!(
         fx.allowed_items.len(),
         fx.denied_items.len(),
         "both copies of the fixture must index the same item count"
     );
-    assert!(!fx.allowed_series.is_empty(), "granted library must index the series");
+    assert!(
+        !fx.allowed_series.is_empty(),
+        "granted library must index the series"
+    );
     assert_eq!(fx.allowed_series.len(), fx.denied_series.len());
 
     // --- /watch/libraries is ACL-filtered. ---
@@ -135,7 +146,11 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
     let admin_libs: Vec<Value> = fx.admin.get("/api/v1/watch/libraries").await.json();
     let mut expected_admin = vec![fx.granted_lib, fx.denied_lib];
     expected_admin.sort_unstable();
-    assert_eq!(ids_of(&admin_libs, "id"), expected_admin, "admin sees both libraries");
+    assert_eq!(
+        ids_of(&admin_libs, "id"),
+        expected_admin,
+        "admin sees both libraries"
+    );
     assert_error_envelope(
         &anon.get("/api/v1/watch/libraries").await,
         StatusCode::UNAUTHORIZED,
@@ -153,7 +168,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
         .await
         .json();
     let items = allowed_page["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "granted library listing must not be empty");
+    assert!(
+        !items.is_empty(),
+        "granted library listing must not be empty"
+    );
     assert_eq!(allowed_page["library"]["id"], fx.granted_lib);
     for item in items {
         let item_id = item["id"].as_i64().expect("item id");
@@ -196,7 +214,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
     );
     assert_eq!(
         fx.bob
-            .get(&format!("/api/v1/watch/libraries/{}/facets", fx.granted_lib))
+            .get(&format!(
+                "/api/v1/watch/libraries/{}/facets",
+                fx.granted_lib
+            ))
             .await
             .status,
         StatusCode::OK
@@ -225,7 +246,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
     );
     let mut home_cards = 0usize;
     for shelf in ["continue_watching", "next_up", "recently_added"] {
-        for card in home[shelf].as_array().unwrap_or_else(|| panic!("home shelf {shelf}")) {
+        for card in home[shelf]
+            .as_array()
+            .unwrap_or_else(|| panic!("home shelf {shelf}"))
+        {
             home_cards += 1;
             let card_id = card["id"].as_i64().expect("card id");
             assert_eq!(
@@ -237,7 +261,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             assert!(!fx.denied_items.contains(&card_id));
         }
     }
-    assert!(home_cards > 0, "home should surface recently added fixture items");
+    assert!(
+        home_cards > 0,
+        "home should surface recently added fixture items"
+    );
     let admin_home: Value = fx.admin.get("/api/v1/watch/home").await.json();
     assert!(
         admin_home["recently_added"]
@@ -253,9 +280,6 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
     let denied_film = watch_item_for_media(&app, fx.denied_lib, "Test Film")
         .await
         .expect("denied film item");
-    let allowed_e01 = watch_item_for_media(&app, fx.granted_lib, "S01E01")
-        .await
-        .expect("allowed E01 item");
     let denied_e01 = watch_item_for_media(&app, fx.denied_lib, "S01E01")
         .await
         .expect("denied E01 item");
@@ -269,7 +293,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
     assert_eq!(allowed_detail["item"]["library_id"], fx.granted_lib);
     assert!(allowed_detail["media_file"]["id"].as_i64().is_some());
     for denied_item in [denied_film, denied_e01] {
-        let guessed = fx.bob.get(&format!("/api/v1/watch/items/{denied_item}")).await;
+        let guessed = fx
+            .bob
+            .get(&format!("/api/v1/watch/items/{denied_item}"))
+            .await;
         assert_denied(&guessed, &format!("ungranted item {denied_item}"));
         assert_eq!(
             fx.admin
@@ -287,7 +314,9 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
         "nonexistent watch item",
     );
     assert_error_envelope(
-        &anon.get(&format!("/api/v1/watch/items/{allowed_film}")).await,
+        &anon
+            .get(&format!("/api/v1/watch/items/{allowed_film}"))
+            .await,
         StatusCode::UNAUTHORIZED,
         "unauthorized",
         "anonymous item detail",
@@ -309,7 +338,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
                 Some(fx.granted_lib),
                 "series detail leaked a foreign episode: {episode}"
             );
-            assert!(fx.allowed_items.contains(&episode["id"].as_i64().expect("episode id")));
+            assert!(
+                fx.allowed_items
+                    .contains(&episode["id"].as_i64().expect("episode id"))
+            );
         }
     }
     for similar in series["similar"].as_array().expect("similar array") {
@@ -349,7 +381,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
         .await
         .json();
     let bob_hits = bob_search["results"].as_array().expect("search results");
-    assert!(!bob_hits.is_empty(), "watch search should match the fixture titles: {bob_search}");
+    assert!(
+        !bob_hits.is_empty(),
+        "watch search should match the fixture titles: {bob_search}"
+    );
     for hit in bob_hits {
         assert_eq!(
             hit["library_id"].as_i64(),
@@ -357,25 +392,46 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             "search leaked an ungranted library hit: {hit}"
         );
         let entry_id = hit["entry_id"].as_i64().expect("hit entry id");
-        assert!(!fx.denied_items.contains(&entry_id));
-        assert!(!fx.denied_series.contains(&entry_id));
+        // Item ids and series ids share a numeric space but are distinct
+        // entities: check the denied id set matching the hit kind.
+        if hit["kind"] == "series" {
+            assert!(
+                !fx.denied_series.contains(&entry_id),
+                "search leaked an ungranted series id: {hit}"
+            );
+        } else {
+            assert!(
+                !fx.denied_items.contains(&entry_id),
+                "search leaked an ungranted item id: {hit}"
+            );
+        }
     }
     let admin_search: Value = fx
         .admin
         .get("/api/v1/search?space=watch&q=Test&limit=50")
         .await
         .json();
-    let admin_hits = admin_search["results"].as_array().expect("admin search results");
+    let admin_hits = admin_search["results"]
+        .as_array()
+        .expect("admin search results");
     assert!(
-        admin_hits.iter().any(|hit| hit["library_id"] == fx.denied_lib),
+        admin_hits
+            .iter()
+            .any(|hit| hit["library_id"] == fx.denied_lib),
         "admin search must include the ungranted library: {admin_search}"
     );
     assert!(
-        admin_hits.iter().any(|hit| hit["library_id"] == fx.granted_lib),
+        admin_hits
+            .iter()
+            .any(|hit| hit["library_id"] == fx.granted_lib),
         "admin search must include the granted library"
     );
     // A query for nothing matching returns no leak either.
-    let miss: Value = fx.bob.get("/api/v1/search?space=watch&q=zzzz-nothing").await.json();
+    let miss: Value = fx
+        .bob
+        .get("/api/v1/search?space=watch&q=zzzz-nothing")
+        .await
+        .json();
     assert!(miss["results"].as_array().is_some_and(Vec::is_empty));
 
     // --- /watch/likes, /history, /continue: own-account + ACL-filtered. ---
@@ -386,7 +442,12 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             Some(json!({"position_ms": 30_000, "duration_ms": 90_000})),
         )
         .await;
-    assert_eq!(bob_progress.status, StatusCode::OK, "member progress: {}", bob_progress.text());
+    assert_eq!(
+        bob_progress.status,
+        StatusCode::OK,
+        "member progress: {}",
+        bob_progress.text()
+    );
     let bob_favorite = fx
         .bob
         .post(
@@ -394,7 +455,12 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             Some(json!({"favorite": true})),
         )
         .await;
-    assert_eq!(bob_favorite.status, StatusCode::OK, "member favorite: {}", bob_favorite.text());
+    assert_eq!(
+        bob_favorite.status,
+        StatusCode::OK,
+        "member favorite: {}",
+        bob_favorite.text()
+    );
     let admin_denied_progress = fx
         .admin
         .post(
@@ -402,7 +468,12 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             Some(json!({"position_ms": 10_000, "duration_ms": 90_000})),
         )
         .await;
-    assert_eq!(admin_denied_progress.status, StatusCode::OK, "admin progress on denied film: {}", admin_denied_progress.text());
+    assert_eq!(
+        admin_denied_progress.status,
+        StatusCode::OK,
+        "admin progress on denied film: {}",
+        admin_denied_progress.text()
+    );
     let admin_denied_favorite = fx
         .admin
         .post(
@@ -410,7 +481,12 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             Some(json!({"favorite": true})),
         )
         .await;
-    assert_eq!(admin_denied_favorite.status, StatusCode::OK, "admin favorite on denied film: {}", admin_denied_favorite.text());
+    assert_eq!(
+        admin_denied_favorite.status,
+        StatusCode::OK,
+        "admin favorite on denied film: {}",
+        admin_denied_favorite.text()
+    );
     for (label, path) in [
         ("likes", "/api/v1/watch/likes"),
         ("history", "/api/v1/watch/history"),
@@ -426,7 +502,10 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
                 Some(fx.granted_lib),
                 "/watch/{label} leaked a foreign card: {card}"
             );
-            assert!(fx.allowed_items.contains(&card["id"].as_i64().expect("card id")));
+            assert!(
+                fx.allowed_items
+                    .contains(&card["id"].as_i64().expect("card id"))
+            );
         }
         if label == "likes" {
             assert!(
@@ -481,7 +560,12 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
             Some(json!({"space": "watch", "entry_id": allowed_film})),
         )
         .await;
-    assert_eq!(added.status, StatusCode::OK, "add granted item: {}", added.text());
+    assert_eq!(
+        added.status,
+        StatusCode::OK,
+        "add granted item: {}",
+        added.text()
+    );
     let add_denied = fx
         .bob
         .post(
@@ -530,13 +614,22 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
         .await
         .expect("revoke grant");
     assert!(
-        collection_entry_ids(&fx.bob, collection_id).await.is_empty(),
+        collection_entry_ids(&fx.bob, collection_id)
+            .await
+            .is_empty(),
         "collection detail must hide entries once access is revoked"
     );
     let libs_after: Vec<Value> = fx.bob.get("/api/v1/watch/libraries").await.json();
-    assert!(libs_after.is_empty(), "revoked library must leave /watch/libraries: {libs_after:?}");
+    assert!(
+        libs_after.is_empty(),
+        "revoked library must leave /watch/libraries: {libs_after:?}"
+    );
     let home_after: Value = fx.bob.get("/api/v1/watch/home").await.json();
-    assert!(home_after["libraries"].as_array().is_some_and(Vec::is_empty));
+    assert!(
+        home_after["libraries"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
     for shelf in ["continue_watching", "next_up", "recently_added"] {
         assert!(
             home_after[shelf].as_array().is_some_and(Vec::is_empty),
@@ -544,7 +637,9 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
         );
     }
     assert_denied(
-        &fx.bob.get(&format!("/api/v1/watch/items/{allowed_film}")).await,
+        &fx.bob
+            .get(&format!("/api/v1/watch/items/{allowed_film}"))
+            .await,
         "item after grant revocation",
     );
     assert_error_envelope(
@@ -555,9 +650,15 @@ async fn watch_acl_isolates_libraries_items_series_search_and_collections() {
         "forbidden",
         "items after grant revocation",
     );
-    let search_after: Value = fx.bob.get("/api/v1/search?space=watch&q=Test&limit=50").await.json();
+    let search_after: Value = fx
+        .bob
+        .get("/api/v1/search?space=watch&q=Test&limit=50")
+        .await
+        .json();
     assert!(
-        search_after["results"].as_array().is_some_and(Vec::is_empty),
+        search_after["results"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
         "search must return nothing after grant revocation: {search_after}"
     );
     for (label, path) in [

@@ -206,7 +206,13 @@ async fn wait_for_job(client: &TestClient, job_id: &str) -> Value {
         let response = client
             .get(&format!("/api/v1/read/translations/jobs/{job_id}"))
             .await;
-        assert_eq!(response.status, StatusCode::OK, "job poll: {} {}", response.status, response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "job poll: {} {}",
+            response.status,
+            response.text()
+        );
         let job: Value = response.json();
         let status = job["status"].as_str().unwrap_or_default();
         if matches!(status, "completed" | "failed" | "cancelled") {
@@ -245,7 +251,6 @@ async fn seed_translatable_work(app: &TestApp) -> i64 {
     .expect("insert chapter_cache row");
     work
 }
-
 
 // ===========================================================================
 // 2. AO3 base_url policy + redirect fail-closed + decrypted cookie use
@@ -290,7 +295,8 @@ async fn ao3_loopback_base_url_requires_private_provider_flag_and_redirects_fail
     let ao3 = spawn_recorder(ao3_responder).await;
     let ao3_port = ao3.port;
     // Redirect target: a second loopback port that must never be contacted.
-    let redirect_target = spawn_recorder(|_| ok_response("text/html", "SECRET_REDIRECT_TARGET")).await;
+    let redirect_target =
+        spawn_recorder(|_| ok_response("text/html", "SECRET_REDIRECT_TARGET")).await;
     let redirect_target_port = redirect_target.port;
 
     // ---- (a) Strict default config: loopback base_url is never contacted. ----
@@ -357,12 +363,22 @@ async fn ao3_loopback_base_url_requires_private_provider_flag_and_redirects_fail
     );
     assert_api_json_headers(&search, "private-flag AO3 search");
     let search_json: Value = search.json();
-    assert_eq!(search_json["source"], "remote", "configured AO3 mock must be reachable: {search_json}");
+    assert_eq!(
+        search_json["source"], "remote",
+        "configured AO3 mock must be reachable: {search_json}"
+    );
     let results = search_json["results"].as_array().expect("search results");
-    assert_eq!(results.len(), 1, "mock search page has one work: {search_json}");
+    assert_eq!(
+        results.len(),
+        1,
+        "mock search page has one work: {search_json}"
+    );
     assert_eq!(results[0]["ao3_id"], "100");
     assert_eq!(results[0]["title"], "The Long Way Home");
-    assert!(ao3.count() >= 1, "configured AO3 authority must be contacted");
+    assert!(
+        ao3.count() >= 1,
+        "configured AO3 authority must be contacted"
+    );
     assert!(
         ao3.full_requests()
             .iter()
@@ -371,7 +387,13 @@ async fn ao3_loopback_base_url_requires_private_provider_flag_and_redirects_fail
         ao3.full_requests()
     );
     let work = private_admin.get("/api/v1/read/ao3/works/555").await;
-    assert_eq!(work.status, StatusCode::OK, "private-flag AO3 work: {} {}", work.status, work.text());
+    assert_eq!(
+        work.status,
+        StatusCode::OK,
+        "private-flag AO3 work: {} {}",
+        work.status,
+        work.text()
+    );
     let work_json: Value = work.json();
     assert_eq!(work_json["work"]["title"], "The Long Way Home");
 
@@ -382,9 +404,16 @@ async fn ao3_loopback_base_url_requires_private_provider_flag_and_redirects_fail
             Some(json!({"cookies": [{"name": "_otwarchive_session", "value": AO3_COOKIE_SECRET}]})),
         )
         .await;
-    assert_eq!(handoff.status, StatusCode::OK, "AO3 handoff on private app: {}", handoff.text());
+    assert_eq!(
+        handoff.status,
+        StatusCode::OK,
+        "AO3 handoff on private app: {}",
+        handoff.text()
+    );
     let before_cookie_search = ao3.full_requests().len();
-    let search_with_cookie = private_admin.get("/api/v1/read/ao3/search?q=cookie-check").await;
+    let search_with_cookie = private_admin
+        .get("/api/v1/read/ao3/search?q=cookie-check")
+        .await;
     assert_eq!(
         search_with_cookie.status,
         StatusCode::OK,
@@ -396,17 +425,26 @@ async fn ao3_loopback_base_url_requires_private_provider_flag_and_redirects_fail
         !search_with_cookie.text().contains(AO3_COOKIE_SECRET),
         "AO3 search response must never echo the stored cookie"
     );
-    let new_requests: Vec<String> = ao3.full_requests().into_iter().skip(before_cookie_search).collect();
+    let new_requests: Vec<String> = ao3
+        .full_requests()
+        .into_iter()
+        .skip(before_cookie_search)
+        .collect();
     assert!(
         new_requests.iter().any(|request| {
             let lower = request.to_ascii_lowercase();
-            lower.contains("cookie:") && lower.contains(&format!("_otwarchive_session={AO3_COOKIE_SECRET}").to_ascii_lowercase())
+            lower.contains("cookie:")
+                && lower.contains(
+                    &format!("_otwarchive_session={AO3_COOKIE_SECRET}").to_ascii_lowercase(),
+                )
         }),
         "decrypted AO3 cookie must be sent to the configured authority; got requests: {}",
         new_requests.len()
     );
     assert!(
-        !activity_text(&private_app).await.contains(AO3_COOKIE_SECRET),
+        !activity_text(&private_app)
+            .await
+            .contains(AO3_COOKIE_SECRET),
         "activity log must never contain the AO3 cookie value"
     );
     // The redirect target was not touched by any of the above.
@@ -497,23 +535,44 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
             })),
         )
         .await;
-    assert_eq!(prefs.status, StatusCode::OK, "strict prefs: {} {}", prefs.status, prefs.text());
+    assert_eq!(
+        prefs.status,
+        StatusCode::OK,
+        "strict prefs: {} {}",
+        prefs.status,
+        prefs.text()
+    );
     let job_resp = strict_admin
         .post(
             "/api/v1/read/translations/jobs",
             Some(json!({"work_id": strict_work, "chapter_idx": 0, "target_language": "fr", "provider": "openai"})),
         )
         .await;
-    assert_eq!(job_resp.status, StatusCode::OK, "strict job create: {} {}", job_resp.status, job_resp.text());
-    let job_id = job_resp.json_value()["id"].as_str().expect("job id").to_owned();
+    assert_eq!(
+        job_resp.status,
+        StatusCode::OK,
+        "strict job create: {} {}",
+        job_resp.status,
+        job_resp.text()
+    );
+    let job_id = job_resp.json_value()["id"]
+        .as_str()
+        .expect("job id")
+        .to_owned();
     let job = wait_for_job(&strict_admin, &job_id).await;
-    assert_eq!(job["status"], "failed", "loopback endpoint must fail under strict default: {job}");
+    assert_eq!(
+        job["status"], "failed",
+        "loopback endpoint must fail under strict default: {job}"
+    );
     let error = job["error"].as_str().unwrap_or_default();
     assert!(
         error.contains("not allowed by server policy"),
         "job error must state the endpoint policy block: {error}"
     );
-    assert!(!error.contains(API_KEY), "job error must not contain the API key");
+    assert!(
+        !error.contains(API_KEY),
+        "job error must not contain the API key"
+    );
     settle().await;
     assert_eq!(
         strict_provider.count(),
@@ -541,17 +600,35 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
             })),
         )
         .await;
-    assert_eq!(prefs.status, StatusCode::OK, "private prefs: {} {}", prefs.status, prefs.text());
+    assert_eq!(
+        prefs.status,
+        StatusCode::OK,
+        "private prefs: {} {}",
+        prefs.status,
+        prefs.text()
+    );
     let job_resp = private_admin
         .post(
             "/api/v1/read/translations/jobs",
             Some(json!({"work_id": work, "chapter_idx": 0, "target_language": "fr", "provider": "openai"})),
         )
         .await;
-    assert_eq!(job_resp.status, StatusCode::OK, "private job create: {} {}", job_resp.status, job_resp.text());
-    let job_id = job_resp.json_value()["id"].as_str().expect("job id").to_owned();
+    assert_eq!(
+        job_resp.status,
+        StatusCode::OK,
+        "private job create: {} {}",
+        job_resp.status,
+        job_resp.text()
+    );
+    let job_id = job_resp.json_value()["id"]
+        .as_str()
+        .expect("job id")
+        .to_owned();
     let job = wait_for_job(&private_admin, &job_id).await;
-    assert_eq!(job["status"], "completed", "configured translation endpoint must succeed: {job}");
+    assert_eq!(
+        job["status"], "completed",
+        "configured translation endpoint must succeed: {job}"
+    );
     assert_eq!(job["progress"], 1);
     assert!(
         provider.count() >= 1,
@@ -568,7 +645,8 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
     assert!(
         provider_requests.iter().any(|request| {
             let lower = request.to_ascii_lowercase();
-            lower.contains("authorization: bearer ") && lower.contains(&API_KEY.to_ascii_lowercase())
+            lower.contains("authorization: bearer ")
+                && lower.contains(&API_KEY.to_ascii_lowercase())
         }),
         "translation request must carry the decrypted API key as a Bearer header"
     );
@@ -576,21 +654,39 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
     let chapter = private_admin
         .get(&format!("/api/v1/read/works/{work}/chapters/0?lang=fr"))
         .await;
-    assert_eq!(chapter.status, StatusCode::OK, "translated chapter: {} {}", chapter.status, chapter.text());
+    assert_eq!(
+        chapter.status,
+        StatusCode::OK,
+        "translated chapter: {} {}",
+        chapter.status,
+        chapter.text()
+    );
     let chapter_json: Value = chapter.json();
-    assert_eq!(chapter_json["translated"], true, "translated cache must be served: {chapter_json}");
+    assert_eq!(
+        chapter_json["translated"], true,
+        "translated cache must be served: {chapter_json}"
+    );
     assert_eq!(chapter_json["translated_lang"], "fr");
     let html = chapter_json["html"].as_str().unwrap_or_default();
     assert!(
         html.contains("[fr]"),
         "translated chapter must contain the provider output: {html}"
     );
-    assert!(!chapter.text().contains(API_KEY), "chapter response must never contain the API key");
+    assert!(
+        !chapter.text().contains(API_KEY),
+        "chapter response must never contain the API key"
+    );
     let jobs = private_admin.get("/api/v1/read/translations/jobs").await;
-    assert!(!jobs.text().contains(API_KEY), "jobs listing must never contain the API key");
+    assert!(
+        !jobs.text().contains(API_KEY),
+        "jobs listing must never contain the API key"
+    );
     let audit = private_admin.get("/api/v1/read/translations/audit").await;
     assert_eq!(audit.status, StatusCode::OK);
-    assert!(!audit.text().contains(API_KEY), "audit trail must never contain the API key");
+    assert!(
+        !audit.text().contains(API_KEY),
+        "audit trail must never contain the API key"
+    );
     assert!(
         !activity_text(&private_app).await.contains(API_KEY),
         "activity log must never contain the translation API key"
@@ -598,12 +694,20 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
 
     // ---- (c) Redirect from the configured endpoint to another loopback port
     //          fails closed: zero connections to the target; safe job error. ----
-    let redirect_target = spawn_recorder(|_| ok_response("application/json", "{\"choices\":[{\"message\":{\"content\":\"SECRET_REDIRECT_TRANSLATION\"}}]}")).await;
+    let redirect_target = spawn_recorder(|_| {
+        ok_response(
+            "application/json",
+            "{\"choices\":[{\"message\":{\"content\":\"SECRET_REDIRECT_TRANSLATION\"}}]}",
+        )
+    })
+    .await;
     let redirect_target_port = redirect_target.port;
     let redirector = {
         let target = redirect_target_port;
-        spawn_recorder(move |_| redirect_response(&format!("http://127.0.0.1:{target}/v1/chat/completions")))
-            .await
+        spawn_recorder(move |_| {
+            redirect_response(&format!("http://127.0.0.1:{target}/v1/chat/completions"))
+        })
+        .await
     };
     let root_redirect = tempfile::tempdir().expect("redirect translation root");
     let yaml = yaml_config(root_redirect.path(), allow_private_block());
@@ -621,23 +725,42 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
             })),
         )
         .await;
-    assert_eq!(prefs.status, StatusCode::OK, "redirect prefs: {}", prefs.text());
+    assert_eq!(
+        prefs.status,
+        StatusCode::OK,
+        "redirect prefs: {}",
+        prefs.text()
+    );
     let job_resp = redirect_admin
         .post(
             "/api/v1/read/translations/jobs",
             Some(json!({"work_id": redirect_work, "chapter_idx": 0, "target_language": "de", "provider": "openai"})),
         )
         .await;
-    assert_eq!(job_resp.status, StatusCode::OK, "redirect job create: {}", job_resp.text());
-    let job_id = job_resp.json_value()["id"].as_str().expect("job id").to_owned();
+    assert_eq!(
+        job_resp.status,
+        StatusCode::OK,
+        "redirect job create: {}",
+        job_resp.text()
+    );
+    let job_id = job_resp.json_value()["id"]
+        .as_str()
+        .expect("job id")
+        .to_owned();
     let job = wait_for_job(&redirect_admin, &job_id).await;
-    assert_eq!(job["status"], "failed", "redirected translation must fail closed: {job}");
+    assert_eq!(
+        job["status"], "failed",
+        "redirected translation must fail closed: {job}"
+    );
     let error = job["error"].as_str().unwrap_or_default();
     assert!(
         error.contains("not allowed by server policy"),
         "redirected translation must report the endpoint policy block: {error}"
     );
-    assert!(!error.contains(API_KEY), "job error must not contain the API key");
+    assert!(
+        !error.contains(API_KEY),
+        "job error must not contain the API key"
+    );
     assert!(
         !error.contains("127.0.0.1"),
         "job error must not leak endpoint addresses: {error}"
@@ -654,11 +777,16 @@ async fn translation_loopback_endpoint_requires_private_provider_flag_and_redire
     );
     assert!(redirect_target.full_requests().is_empty());
     let chapter = redirect_admin
-        .get(&format!("/api/v1/read/works/{redirect_work}/chapters/0?lang=de"))
+        .get(&format!(
+            "/api/v1/read/works/{redirect_work}/chapters/0?lang=de"
+        ))
         .await;
     assert_eq!(chapter.status, StatusCode::OK);
     let chapter_json: Value = chapter.json();
-    assert_eq!(chapter_json["translated"], false, "no translation may be cached from a blocked redirect: {chapter_json}");
+    assert_eq!(
+        chapter_json["translated"], false,
+        "no translation may be cached from a blocked redirect: {chapter_json}"
+    );
     assert!(!chapter.text().contains("SECRET_REDIRECT_TRANSLATION"));
     assert!(!activity_text(&redirect_app).await.contains(API_KEY));
 

@@ -61,7 +61,8 @@ async fn api_key_scope_matrix_is_enforced_on_search_collections_and_auth() {
     // --- Mint scoped keys (session + CSRF) for both accounts. ---
     let (_, admin_rw) = create_api_key(&admin, "admin-read-watch", &["read:watch"]).await;
     let (_, admin_rr) = create_api_key(&admin, "admin-read-read", &["read:read"]).await;
-    let (_, admin_both) = create_api_key(&admin, "admin-both-read", &["read:watch", "read:read"]).await;
+    let (_, admin_both) =
+        create_api_key(&admin, "admin-both-read", &["read:watch", "read:read"]).await;
     let (_, admin_wp) = create_api_key(&admin, "admin-write-progress", &["write:progress"]).await;
     let (_, admin_only) = create_api_key(&admin, "admin-scope-only", &["admin"]).await;
     let (_, bob_rw) = create_api_key(&bob, "bob-read-watch", &["read:watch"]).await;
@@ -148,8 +149,14 @@ async fn api_key_scope_matrix_is_enforced_on_search_collections_and_auth() {
     // ------------------------------------------------------------------
     // read:watch + read:read — both spaces, still no mutations.
     // ------------------------------------------------------------------
-    assert_eq!(search_as(&app, &admin_both, "watch").await.status, StatusCode::OK);
-    assert_eq!(search_as(&app, &admin_both, "read").await.status, StatusCode::OK);
+    assert_eq!(
+        search_as(&app, &admin_both, "watch").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        search_as(&app, &admin_both, "read").await.status,
+        StatusCode::OK
+    );
     assert_scope_denied(
         &create_collection_as(&app, &admin_both, "both-mutation").await,
         "write:progress",
@@ -177,9 +184,7 @@ async fn api_key_scope_matrix_is_enforced_on_search_collections_and_auth() {
         created.status,
         created.text()
     );
-    let collection_id = created.json_value()["id"]
-        .as_i64()
-        .expect("collection id");
+    let collection_id = created.json_value()["id"].as_i64().expect("collection id");
     let deleted = app
         .client()
         .with_bearer(&admin_wp)
@@ -195,12 +200,20 @@ async fn api_key_scope_matrix_is_enforced_on_search_collections_and_auth() {
     // ------------------------------------------------------------------
     // admin (scope only) — does NOT imply catalog/write scopes or role.
     // ------------------------------------------------------------------
-    let me = app.client().with_bearer(&admin_only).get("/api/v1/auth/me").await;
+    let me = app
+        .client()
+        .with_bearer(&admin_only)
+        .get("/api/v1/auth/me")
+        .await;
     assert_eq!(me.status, StatusCode::OK);
     let me_json: Value = me.json();
     assert_eq!(me_json["account"]["role"], "admin");
     let scopes = me_json["scopes"].as_array().expect("scopes array");
-    assert_eq!(scopes.len(), 1, "admin key must expose exactly its scopes: {me_json}");
+    assert_eq!(
+        scopes.len(),
+        1,
+        "admin key must expose exactly its scopes: {me_json}"
+    );
     assert_eq!(scopes[0], "admin");
     assert_scope_denied(
         &search_as(&app, &admin_only, "watch").await,
@@ -288,9 +301,7 @@ async fn revoked_and_forged_keys_are_rejected_and_keys_are_owner_scoped() {
         StatusCode::OK,
         "key works before revocation"
     );
-    let revoke = bob
-        .delete(&format!("/api/v1/auth/api-keys/{key_id}"))
-        .await;
+    let revoke = bob.delete(&format!("/api/v1/auth/api-keys/{key_id}")).await;
     assert_eq!(revoke.status, StatusCode::OK, "revoke: {}", revoke.text());
     for (label, response) in [
         ("search read", search_as(&app, &token, "read").await),

@@ -115,6 +115,7 @@ export async function mount(root, ctx) {
   const activeFiltersEl = el('div', { class: 'read-active-filters', id: 'read-active-filters', hidden: true });
   const activeFiltersText = el('span', { class: 'read-active-filters-text' });
   const clearBtn = button({ label: 'Clear filters', icon: 'close', variant: 'text', id: 'read-library-clear', onClick: () => clearFilters() });
+  activeFiltersEl.append(activeFiltersText, clearBtn);
   const sortBtn = button({
     label: 'Sort: Title A–Z',
     icon: 'chevron-down',

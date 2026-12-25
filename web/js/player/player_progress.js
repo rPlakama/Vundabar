@@ -114,7 +114,12 @@ export class ProgressSync {
     if (this._exited) return;
     this._exited = true;
     this.cancelScheduled();
-    if (!this.isCompleted() && this.hasData()) {
+    // Exiting without ever advancing playback (e.g. autoplay blocked by the
+    // browser, or the viewer closed the player immediately) must not overwrite
+    // a saved resume position with 0. Real playback, pauses and seeks all have
+    // position > 0 and still flush; finishing the item flushes via `ended`.
+    const position = Math.round(Number(this.getPositionMs()) || 0);
+    if (position > 0 && !this.isCompleted() && this.hasData()) {
       void this.flush({ beacon: true });
     }
   }

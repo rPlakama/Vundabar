@@ -77,7 +77,10 @@ fn assert_sanitized_svg(response: &TestResponse, label: &str) -> String {
         content_type.starts_with("image/svg+xml"),
         "{label}: expected image/svg+xml, got `{content_type}`"
     );
-    assert!(!content_type.contains("html"), "{label}: SVG must not be served as HTML");
+    assert!(
+        !content_type.contains("html"),
+        "{label}: SVG must not be served as HTML"
+    );
     let body = response.text();
     let lower = body.to_ascii_lowercase();
     for forbidden in [
@@ -125,8 +128,14 @@ fn assert_svg_geometry_preserved(body: &str, view_box: &str, aspect: &str, label
         body.contains(&format!("preserveAspectRatio=\"{aspect}\"")),
         "{label}: preserveAspectRatio must be preserved: {body}"
     );
-    assert!(body.contains("<rect"), "{label}: <rect> must be preserved: {body}");
-    assert!(body.contains("<circle"), "{label}: <circle> must be preserved: {body}");
+    assert!(
+        body.contains("<rect"),
+        "{label}: <rect> must be preserved: {body}"
+    );
+    assert!(
+        body.contains("<circle"),
+        "{label}: <circle> must be preserved: {body}"
+    );
 }
 
 /// Write a minimal EPUB3 zip with one XHTML chapter embedding `../images/evil.svg`.
@@ -136,13 +145,17 @@ fn write_crafted_epub(path: &Path, svg_mime: &str, svg: &str) {
     }
     let file = std::fs::File::create(path).expect("create crafted epub");
     let mut writer = zip::ZipWriter::new(file);
-    let stored = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let deflated = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
-    writer.start_file("mimetype", stored).expect("mimetype entry");
-    writer.write_all(b"application/epub+zip").expect("mimetype bytes");
+    writer
+        .start_file("mimetype", stored)
+        .expect("mimetype entry");
+    writer
+        .write_all(b"application/epub+zip")
+        .expect("mimetype bytes");
 
     let container = r#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -259,7 +272,14 @@ async fn malicious_epub_svg_and_html_chapters_are_sanitized_end_to_end() {
     let chapter: Value = chapter_resp.json();
     let chapter_html = chapter["html"].as_str().expect("chapter html");
     let lower = chapter_html.to_ascii_lowercase();
-    for forbidden in ["<script", "onload", "onclick", "javascript:", "evil.example", "alert("] {
+    for forbidden in [
+        "<script",
+        "onload",
+        "onclick",
+        "javascript:",
+        "evil.example",
+        "alert(",
+    ] {
         assert!(
             !lower.contains(forbidden),
             "chapter HTML still contains `{forbidden}`: {chapter_html}"
@@ -296,7 +316,9 @@ async fn malicious_epub_svg_and_html_chapters_are_sanitized_end_to_end() {
     let svg_body = assert_sanitized_svg(&svg_resp, "fixture evil.svg resource");
     assert_svg_geometry_preserved(&svg_body, "0 0 120 80", "xMidYMid meet", "fixture evil.svg");
     assert!(
-        svg_body.contains("<rect x=\"4\" y=\"4\" width=\"112\" height=\"72\" rx=\"8\" fill=\"#0f766e\"/>"),
+        svg_body.contains(
+            "<rect x=\"4\" y=\"4\" width=\"112\" height=\"72\" rx=\"8\" fill=\"#0f766e\"/>"
+        ),
         "SVG rect geometry must survive unchanged: {svg_body}"
     );
     assert!(
@@ -339,7 +361,10 @@ async fn malicious_epub_svg_and_html_chapters_are_sanitized_end_to_end() {
             );
         }
     }
-    assert!(served_sanitized >= 1, "at least the rewritten resource URL must be served");
+    assert!(
+        served_sanitized >= 1,
+        "at least the rewritten resource URL must be served"
+    );
     // `Accept: application/octet-stream` must not opt out of sanitization.
     let raw_accept = raw_request(
         &app,
@@ -453,7 +478,12 @@ async fn crafted_epub_with_uppercase_parameterised_svg_mime_is_sanitized() {
         crafted_svg,
     );
     let lib = app
-        .insert_library("EPUB Crafted", "read", "novels", &lib_root.to_string_lossy())
+        .insert_library(
+            "EPUB Crafted",
+            "read",
+            "novels",
+            &lib_root.to_string_lossy(),
+        )
         .await;
     app.grant_access(bob_id, lib).await;
     scan_library(&app, lib).await;
@@ -525,8 +555,15 @@ async fn crafted_epub_with_uppercase_parameterised_svg_mime_is_sanitized() {
         "IMAGE/SVG+XML; Charset=UTF-8",
         " image/svg+xml ; charset=utf-8 ",
     ] {
-        assert!(is_svg_mime(mime), "{mime} must dispatch to the SVG sanitizer");
-        assert_eq!(base_mime(mime), "image/svg+xml", "{mime} must normalize to the base MIME");
+        assert!(
+            is_svg_mime(mime),
+            "{mime} must dispatch to the SVG sanitizer"
+        );
+        assert_eq!(
+            base_mime(mime),
+            "image/svg+xml",
+            "{mime} must normalize to the base MIME"
+        );
     }
     assert_eq!(
         normalized_mime_or_guess("image/svg+xml; charset=utf-8", "images/evil.svg").as_deref(),
@@ -540,20 +577,34 @@ async fn crafted_epub_with_uppercase_parameterised_svg_mime_is_sanitized() {
     // `sanitize_svg` alone (string boundary) strips every payload class.
     let unit = sanitize_svg(crafted_svg).expect("crafted SVG must sanitize at the unit boundary");
     let unit_lower = unit.to_ascii_lowercase();
-    for forbidden in ["<script", "onload", "onbegin", "javascript:", "evil.example", "foreignobject", "@import", "alert("] {
+    for forbidden in [
+        "<script",
+        "onload",
+        "onbegin",
+        "javascript:",
+        "evil.example",
+        "foreignobject",
+        "@import",
+        "alert(",
+    ] {
         assert!(
             !unit_lower.contains(forbidden),
             "unit sanitizer left `{forbidden}`: {unit}"
         );
     }
     assert!(unit.contains("viewBox=\"0 0 200 100\""), "{unit}");
-    assert!(unit.contains("preserveAspectRatio=\"xMinYMin slice\""), "{unit}");
+    assert!(
+        unit.contains("preserveAspectRatio=\"xMinYMin slice\""),
+        "{unit}"
+    );
     // The committed fixture at the unit boundary too.
     let fixture_svg = {
         let file = std::fs::File::open(fixtures_root().join("security/malicious-svg.epub"))
             .expect("open malicious fixture");
         let mut archive = zip::ZipArchive::new(file).expect("open epub zip");
-        let mut entry = archive.by_name("OEBPS/images/evil.svg").expect("evil.svg entry");
+        let mut entry = archive
+            .by_name("OEBPS/images/evil.svg")
+            .expect("evil.svg entry");
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut bytes).expect("read evil.svg");
         bytes

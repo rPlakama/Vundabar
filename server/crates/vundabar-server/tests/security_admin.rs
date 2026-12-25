@@ -50,7 +50,9 @@ fn admin_get_routes() -> Vec<(&'static str, String)> {
 
 /// Every admin mutation family, with a harmless body/target: non-admin callers
 /// must be rejected before any handler side effect. `(label, method, path, body)`.
-fn admin_mutation_routes(admin_id: i64) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+fn admin_mutation_routes(
+    admin_id: i64,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     let upsert = json!({
         "name": "RBAC Probe Library",
         "space": "watch",
@@ -187,7 +189,12 @@ fn admin_mutation_routes(admin_id: i64) -> Vec<(&'static str, &'static str, Stri
     ]
 }
 
-async fn send_route(client: &TestClient, method: &str, path: &str, body: Option<&Value>) -> TestResponse {
+async fn send_route(
+    client: &TestClient,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> TestResponse {
     send(client, method, path, body.cloned()).await
 }
 
@@ -229,10 +236,7 @@ async fn assert_still_admin(admin: &TestClient) {
 async fn admin_routes_reject_anonymous_and_non_admins_and_require_admin_scope() {
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
-    let admin_id = admin
-        .get("/api/v1/auth/me")
-        .await
-        .json_value()["account"]["id"]
+    let admin_id = admin.get("/api/v1/auth/me").await.json_value()["account"]["id"]
         .as_i64()
         .expect("admin id");
     let anon = app.client();
@@ -252,7 +256,7 @@ async fn admin_routes_reject_anonymous_and_non_admins_and_require_admin_scope() 
     // ------------------------------------------------------------------
     // GET routes.
     // ------------------------------------------------------------------
-    for (label, path) in admin_get_routes() {
+    for (_label, path) in admin_get_routes() {
         // Route presence probe: an absent optional route (e.g. metadata queue
         // owned by another agent) answers 404 via the API fallback.
         let anon_resp = anon.get(&path).await;
@@ -387,7 +391,10 @@ async fn admin_routes_reject_anonymous_and_non_admins_and_require_admin_scope() 
         "non-admin user creation must not create accounts"
     );
     let libs: Vec<Value> = admin.get("/api/v1/admin/libraries").await.json();
-    assert!(libs.is_empty(), "non-admin library creation must not create libraries");
+    assert!(
+        libs.is_empty(),
+        "non-admin library creation must not create libraries"
+    );
     let tasks: Vec<Value> = admin.get("/api/v1/admin/tasks").await.json();
     let task_enabled = tasks
         .iter()
@@ -402,7 +409,10 @@ async fn admin_routes_reject_anonymous_and_non_admins_and_require_admin_scope() 
     // Admin account key with `admin` scope can mutate via Bearer without CSRF
     // (activity prune is safe: nothing old enough to delete).
     let prune = admin_key
-        .post("/api/v1/admin/activity/prune", Some(json!({"retention_days": 1})))
+        .post(
+            "/api/v1/admin/activity/prune",
+            Some(json!({"retention_days": 1})),
+        )
         .await;
     assert_eq!(
         prune.status,
@@ -433,10 +443,7 @@ async fn admin_routes_reject_anonymous_and_non_admins_and_require_admin_scope() 
 async fn last_admin_and_self_protection_hold() {
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
-    let admin_id = admin
-        .get("/api/v1/auth/me")
-        .await
-        .json_value()["account"]["id"]
+    let admin_id = admin.get("/api/v1/auth/me").await.json_value()["account"]["id"]
         .as_i64()
         .expect("admin id");
 
@@ -455,7 +462,10 @@ async fn last_admin_and_self_protection_hold() {
     assert_eq!(self_disable.status, StatusCode::FORBIDDEN);
     assert_eq!(self_disable.error_code().as_deref(), Some("forbidden"));
     assert_eq!(
-        self_disable.json_value().pointer("/error/details/reason").and_then(Value::as_str),
+        self_disable
+            .json_value()
+            .pointer("/error/details/reason")
+            .and_then(Value::as_str),
         Some("self_disable_forbidden"),
         "self-disable should identify the guard reason"
     );
@@ -468,15 +478,23 @@ async fn last_admin_and_self_protection_hold() {
         .await;
     assert_eq!(self_demote.status, StatusCode::FORBIDDEN);
     assert_eq!(
-        self_demote.json_value().pointer("/error/details/reason").and_then(Value::as_str),
+        self_demote
+            .json_value()
+            .pointer("/error/details/reason")
+            .and_then(Value::as_str),
         Some("self_demote_forbidden"),
         "self-demote should identify the guard reason"
     );
 
-    let self_delete = admin.delete(&format!("/api/v1/admin/users/{admin_id}")).await;
+    let self_delete = admin
+        .delete(&format!("/api/v1/admin/users/{admin_id}"))
+        .await;
     assert_eq!(self_delete.status, StatusCode::FORBIDDEN);
     assert_eq!(
-        self_delete.json_value().pointer("/error/details/reason").and_then(Value::as_str),
+        self_delete
+            .json_value()
+            .pointer("/error/details/reason")
+            .and_then(Value::as_str),
         Some("self_delete_forbidden"),
         "self-delete should identify the guard reason"
     );
@@ -517,7 +535,10 @@ async fn last_admin_and_self_protection_hold() {
     );
     let admin2_id = created.json_value()["id"].as_i64().expect("admin2 id");
     let admin2 = app.login("admin2", "admin2password").await;
-    assert_eq!(admin2.get("/api/v1/admin/overview").await.status, StatusCode::OK);
+    assert_eq!(
+        admin2.get("/api/v1/admin/overview").await.status,
+        StatusCode::OK
+    );
 
     // Each admin can still not disable/demote/delete themselves while two
     // active admins exist.
@@ -592,7 +613,9 @@ async fn last_admin_and_self_protection_hold() {
         ),
         (
             "self-delete",
-            admin.delete(&format!("/api/v1/admin/users/{admin_id}")).await,
+            admin
+                .delete(&format!("/api/v1/admin/users/{admin_id}"))
+                .await,
         ),
     ] {
         assert_eq!(

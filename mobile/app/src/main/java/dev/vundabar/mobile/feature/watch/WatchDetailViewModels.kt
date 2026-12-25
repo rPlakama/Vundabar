@@ -16,6 +16,9 @@ import dev.vundabar.mobile.core.network.dto.PlayedRequest
 import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.network.dto.WatchSeriesDetail
+import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
+import dev.vundabar.mobile.core.sync.WatchDownloadManager
+import dev.vundabar.mobile.core.sync.WatchDownloadQuality
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,13 +36,16 @@ data class WatchDetailUiState(
     val message: String? = null,
     val actionError: String? = null,
     val loadingCollections: Boolean = false,
+    val download: RustWatchDownloadRecord? = null,
+    val downloading: Boolean = false,
 )
 
-/** Film/episode detail: play/resume, favorite, mark played, add to collections. */
+/** Film/episode detail: play/resume, offline download, favorite, mark played, collections. */
 @HiltViewModel
 class WatchDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val api: VundabarApi,
+    private val watchDownloads: WatchDownloadManager,
 ) : ViewModel() {
     val itemId: Long = savedStateHandle.get<Long>("itemId") ?: 0L
 
@@ -48,6 +54,13 @@ class WatchDetailViewModel @Inject constructor(
 
     init {
         load()
+        viewModelScope.launch {
+            watchDownloads.refresh()
+            watchDownloads.downloads.collect { list ->
+                val rec = list.firstOrNull { it.itemId == itemId }
+                update { it.copy(download = rec, downloading = rec?.status == "downloading") }
+            }
+        }
     }
 
     fun load() {
@@ -140,6 +153,36 @@ class WatchDetailViewModel @Inject constructor(
             } catch (e: ApiException) {
                 update { it.copy(actionError = e.userMessage()) }
             }
+        }
+    }
+
+    fun downloadOffline(quality: WatchDownloadQuality) {
+        val detail = _state.value.detail ?: return
+        val media = detail.mediaFile ?: run {
+            update { it.copy(actionError = "No downloadable media file for this item.") }
+            return
+        }
+        update { it.copy(downloading = true, actionError = null, message = "Downloading (${quality.label})…") }
+        viewModelScope.launch {
+            val res = watchDownloads.download(
+                itemId = itemId,
+                mediaFileId = media.id,
+                title = detail.item.title,
+                container = media.container,
+                quality = quality,
+            )
+            res.onSuccess { rec ->
+                update { it.copy(downloading = false, download = rec, message = "Downloaded for offline playback (${rec.qualityLabel}).") }
+            }.onFailure { err ->
+                update { it.copy(downloading = false, actionError = err.message ?: "Download failed.") }
+            }
+        }
+    }
+
+    fun deleteOfflineDownload() {
+        viewModelScope.launch {
+            watchDownloads.delete(itemId)
+            update { it.copy(download = null, downloading = false, message = "Removed offline download.") }
         }
     }
 

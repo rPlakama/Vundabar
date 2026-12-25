@@ -12,9 +12,11 @@ import dev.vundabar.mobile.core.network.dto.ApiKeyScope
 import dev.vundabar.mobile.core.network.dto.ChangePasswordRequest
 import dev.vundabar.mobile.core.network.dto.CreateApiKeyRequest
 import dev.vundabar.mobile.core.network.dto.SessionDto
+import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
 import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.core.sync.OfflineStore
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
+import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.ui.theme.AppThemeMode
 import dev.vundabar.mobile.ui.theme.AppearancePrefs
 import dev.vundabar.mobile.ui.theme.AppearanceStore
@@ -30,6 +32,7 @@ data class SettingsUiState(
     val sessions: List<SessionDto> = emptyList(),
     val apiKeys: List<ApiKeyDto> = emptyList(),
     val downloads: List<DownloadedWork> = emptyList(),
+    val watchDownloads: List<RustWatchDownloadRecord> = emptyList(),
     val pendingCount: Int = 0,
     val loading: Boolean = false,
     val busy: Boolean = false,
@@ -58,6 +61,7 @@ class SettingsViewModel @Inject constructor(
     private val appearance: AppearanceStore,
     private val sync: ProgressSyncManager,
     private val offlineStore: OfflineStore,
+    private val watchDownloads: WatchDownloadManager,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
@@ -73,6 +77,9 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             sync.pendingCount.collect { count -> update { it.copy(pendingCount = count) } }
         }
+        viewModelScope.launch {
+            watchDownloads.downloads.collect { list -> update { it.copy(watchDownloads = list) } }
+        }
         refresh()
     }
 
@@ -82,20 +89,22 @@ class SettingsViewModel @Inject constructor(
             val creds = credentials.current()
             val isCookieSession = creds?.authMode == dev.vundabar.mobile.core.auth.AuthMode.Cookie
             val downloads = runCatching { offlineStore.downloadedWorks() }.getOrDefault(emptyList())
+            val wDownloads = runCatching { watchDownloads.refresh() }.getOrDefault(emptyList())
             val pending = runCatching { sync.refreshPendingCount() }.getOrDefault(0)
             if (creds == null || !creds.hasCredential) {
-                update { it.copy(loading = false, downloads = downloads, pendingCount = pending) }
+                update { it.copy(loading = false, downloads = downloads, watchDownloads = wDownloads, pendingCount = pending) }
                 return@launch
             }
             try {
                 val sessions = api.sessions()
                 val keys = if (isCookieSession) runCatching { api.apiKeys() }.getOrDefault(emptyList()) else emptyList()
-                update { it.copy(loading = false, sessions = sessions, apiKeys = keys, downloads = downloads, pendingCount = pending) }
+                update { it.copy(loading = false, sessions = sessions, apiKeys = keys, downloads = downloads, watchDownloads = wDownloads, pendingCount = pending) }
             } catch (e: ApiException) {
                 update {
                     it.copy(
                         loading = false,
                         downloads = downloads,
+                        watchDownloads = wDownloads,
                         pendingCount = pending,
                         error = if (e.isNetwork) null else e.userMessage(),
                     )
@@ -109,6 +118,7 @@ class SettingsViewModel @Inject constructor(
     fun setThemeMode(mode: AppThemeMode) = appearance.setThemeMode(mode)
     fun setDynamicCoverPalette(enabled: Boolean) = appearance.setDynamicCoverPalette(enabled)
     fun setAmoledDark(enabled: Boolean) = appearance.setAmoledDark(enabled)
+    fun setUserAccentHex(hex: String?) = appearance.setUserAccentHex(hex)
 
     // ---- Fields ------------------------------------------------------------
 
@@ -238,6 +248,14 @@ class SettingsViewModel @Inject constructor(
             runCatching { offlineStore.deleteDownload(workId) }
             val downloads = runCatching { offlineStore.downloadedWorks() }.getOrDefault(emptyList())
             update { it.copy(downloads = downloads, message = "Offline download removed.") }
+        }
+    }
+
+    fun deleteWatchDownload(itemId: Long) {
+        viewModelScope.launch {
+            runCatching { watchDownloads.delete(itemId) }
+            val wDownloads = runCatching { watchDownloads.refresh() }.getOrDefault(emptyList())
+            update { it.copy(watchDownloads = wDownloads, message = "Offline video removed.") }
         }
     }
 

@@ -240,7 +240,7 @@
         # Kebab-case alias documented in AGENTS.md/TASKS (`nix build .#wasm-assets`).
         wasm-assets = wasmAssets;
         localLibTest = localLibTestRunner;
-        inherit (mobileNix) mobile mobile-release;
+        inherit (mobileNix) mobile mobile-release mobile-tests;
         # Waydroid runner derivations (binary names are `vundabar-waydroid*`
         # so they never collide with the `waydroid` CLI; the attribute names
         # mirror the flake apps below).

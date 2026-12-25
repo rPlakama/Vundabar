@@ -4,8 +4,11 @@ import dev.vundabar.mobile.core.network.dto.AnnotationDto
 import dev.vundabar.mobile.core.network.dto.Ao3HandoffRequest
 import dev.vundabar.mobile.core.network.dto.Ao3ImportRequest
 import dev.vundabar.mobile.core.network.dto.Ao3ImportResponse
+import dev.vundabar.mobile.core.network.dto.Ao3LoginRequest
+import dev.vundabar.mobile.core.network.dto.Ao3PingResponse
 import dev.vundabar.mobile.core.network.dto.Ao3SearchResponse
 import dev.vundabar.mobile.core.network.dto.Ao3SessionStatus
+import dev.vundabar.mobile.core.network.dto.Ao3TokenResponse
 import dev.vundabar.mobile.core.network.dto.Ao3WorkDetail
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
 import dev.vundabar.mobile.core.network.dto.ApplyIdentifyRequest
@@ -202,6 +205,9 @@ interface VundabarApi {
     @POST("api/v1/watch/items/{id}/trickplay")
     suspend fun triggerTrickplay(@Path("id") id: Long): JsonElement
 
+    @POST("api/v1/watch/playback/sessions/{sessionId}/heartbeat")
+    suspend fun heartbeatPlaybackSession(@Path("sessionId") sessionId: String): JsonElement
+
     @DELETE("api/v1/watch/playback/sessions/{sessionId}")
     suspend fun stopPlaybackSession(@Path("sessionId") sessionId: String): JsonElement
 
@@ -286,8 +292,20 @@ interface VundabarApi {
     @POST("api/v1/read/ao3/session/handoff")
     suspend fun ao3Handoff(@Body body: Ao3HandoffRequest): Ao3SessionStatus
 
+    @POST("api/v1/read/ao3/session/cookies")
+    suspend fun ao3ImportCookies(@Body body: Ao3HandoffRequest): Ao3SessionStatus
+
+    @POST("api/v1/read/ao3/session/login")
+    suspend fun ao3Login(@Body body: Ao3LoginRequest): Ao3SessionStatus
+
+    @POST("api/v1/read/ao3/session/ping")
+    suspend fun ao3Ping(): Ao3PingResponse
+
+    @POST("api/v1/read/ao3/session/token")
+    suspend fun ao3RefreshToken(): Ao3TokenResponse
+
     @DELETE("api/v1/read/ao3/session")
-    suspend fun ao3Logout(): JsonElement
+    suspend fun ao3Logout(): Ao3SessionStatus
 
     @GET("api/v1/read/ao3/search")
     suspend fun ao3Search(@QueryMap params: Map<String, String>): Ao3SearchResponse

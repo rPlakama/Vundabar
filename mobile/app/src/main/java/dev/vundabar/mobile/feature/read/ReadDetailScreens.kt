@@ -461,14 +461,25 @@ fun ReadSeriesScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
+                        val seriesCover = detail.series.coverUrl?.takeIf { it.isNotBlank() }
+                            ?: detail.works.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
                         Row(
                             modifier = Modifier.padding(start = 4.dp, end = 16.dp, top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             IconButton(onClick = onBack) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                             }
-                            Column {
+                            ArtworkImage(
+                                path = seriesCover,
+                                contentDescription = detail.series.title,
+                                seed = detail.series.paletteSeed ?: detail.works.firstOrNull()?.paletteSeed,
+                                modifier = Modifier.size(width = 56.dp, height = 84.dp),
+                                cornerRadius = 10.dp,
+                                monogram = detail.series.title,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(detail.series.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                                 Text(
                                     buildString {

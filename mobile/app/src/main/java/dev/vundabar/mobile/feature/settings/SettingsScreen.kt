@@ -1,6 +1,8 @@
 package dev.vundabar.mobile.feature.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -45,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +63,7 @@ import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
 import dev.vundabar.mobile.core.network.dto.ApiKeyScope
 import dev.vundabar.mobile.core.network.dto.SessionDto
+import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
 import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.ui.components.BusyBar
 import dev.vundabar.mobile.ui.components.EmptyState
@@ -65,6 +71,8 @@ import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.theme.AppThemeMode
+import dev.vundabar.mobile.ui.theme.VundabarAccentPresets
+import dev.vundabar.mobile.ui.theme.parseHexColor
 
 /**
  * Shared Settings / Account screen: appearance, offline sync + downloads,
@@ -187,6 +195,30 @@ fun SettingsScreen(
                         checked = state.appearance.amoledDark,
                         onCheckedChange = viewModel::setAmoledDark,
                     )
+                    Text("Accent color (HCT)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VundabarAccentPresets.forEach { preset ->
+                            val selected = state.appearance.userAccentHex.equals(preset.hex, ignoreCase = true) ||
+                                (preset.hex == null && state.appearance.userAccentHex.isNullOrBlank())
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.setUserAccentHex(preset.hex) },
+                                label = { Text(preset.label) },
+                                leadingIcon = {
+                                    if (preset.hex != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(preset.hex)),
+                                        )
+                                    } else if (selected) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -194,16 +226,19 @@ fun SettingsScreen(
             item { ServerAccountCard(state.credentials, state.pendingCount, viewModel, onSignOut, onSwitchServer) }
 
             item { SettingsSectionTitle("Offline downloads") }
-            if (state.downloads.isEmpty()) {
+            if (state.downloads.isEmpty() && state.watchDownloads.isEmpty()) {
                 item {
                     Text(
-                        "No offline downloads yet. Open a Read work and tap Download to keep it on this device.",
+                        "No offline downloads yet. Open any Watch item or Read work and tap Download to keep it on this device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
             } else {
+                items(state.watchDownloads, key = { "wdl-${it.itemId}" }) { dl ->
+                    WatchDownloadRow(dl, onDelete = { viewModel.deleteWatchDownload(dl.itemId) })
+                }
                 items(state.downloads, key = { "dl-${it.workId}" }) { download ->
                     DownloadRow(download, onDelete = { viewModel.deleteDownload(download.workId) })
                 }
@@ -355,6 +390,32 @@ private fun ServerAccountCard(
                     Text("Switch server")
                 }
                 Button(onClick = onSignOut, modifier = Modifier.weight(1f)) { Text("Sign out") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchDownloadRow(download: RustWatchDownloadRecord, onDelete: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(download.title.ifBlank { "Video #${download.itemId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                val mb = download.downloadedBytes / (1024 * 1024)
+                Text(
+                    "${download.qualityLabel} · ${download.status} · ${mb} MiB",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Remove offline video")
             }
         }
     }

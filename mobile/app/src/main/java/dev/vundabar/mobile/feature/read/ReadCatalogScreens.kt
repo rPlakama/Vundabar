@@ -123,6 +123,23 @@ fun ReadHomeScreen(
                         }
                     }
                 }
+                home.libraryShelves.forEach { shelf ->
+                    if (shelf.works.isNotEmpty()) {
+                        item(key = "read-shelf-${shelf.library.id}") {
+                            Shelf(
+                                title = shelf.library.name,
+                                itemCount = shelf.works.size,
+                                seeAllLabel = "Open",
+                                onSeeAll = { onOpenLibrary(shelf.library.id) },
+                                onTitleClick = { onOpenLibrary(shelf.library.id) },
+                            ) {
+                                items(shelf.works, key = { "rs-${shelf.library.id}-${it.id}" }) { work ->
+                                    ReadCard(work = work, onClick = { onOpenWork(work.id) })
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Shelf(
                         title = "Recently Added",

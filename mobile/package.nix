@@ -153,6 +153,45 @@ in
     description = "Vundabar native Android client (debug universal APK)";
   };
 
+  # Reproducible offline JVM unit test suite (`nix build .#mobile-tests`).
+  mobile-tests = pkgs.stdenv.mkDerivation {
+    pname = "vundabar-mobile-tests";
+    version = mobileVersion;
+    src = mobileSrc;
+    nativeBuildInputs = [
+      pkgs.gradle_9
+      pkgs.jdk17
+      pkgs.kotlin
+      androidPackages.platform-tools
+    ];
+    mitmCache = mobileMitmCache;
+    preConfigure = ''
+      export HOME="$TMPDIR/home"
+      export ANDROID_HOME="${androidHome}"
+      export ANDROID_SDK_ROOT="$ANDROID_HOME"
+      export ANDROID_USER_HOME="$TMPDIR/.android"
+      export GRADLE_USER_HOME="$TMPDIR/gradle"
+      mkdir -p "$HOME" "$ANDROID_USER_HOME" "$GRADLE_USER_HOME"
+      printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      sed -i 's/-Xmx4096m/-Xmx2g/' gradle.properties
+    '';
+    gradleFlags = [
+      "-Dorg.gradle.java.home=${pkgs.jdk17}"
+      "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/37.0.0/aapt2"
+    ];
+    gradleBuildTask = ":app:testDebugUnitTest";
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      cp -r app/build/test-results/testDebugUnitTest "$out/test-results"
+      runHook postInstall
+    '';
+    meta = {
+      description = "Vundabar Android client JVM unit tests";
+      platforms = [ "x86_64-linux" ];
+    };
+  };
+
   # R8-minified, resource-shrunk release universal APK (`nix build .#mobile-release`).
   # The Nix build is unsigned: release signing material never enters the Nix
   # store, so the artifact is `vundabar-mobile-release-unsigned.apk`. Sign it

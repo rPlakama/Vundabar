@@ -4,26 +4,76 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
 import dev.vundabar.mobile.core.auth.AuthMode
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.network.AuthHeaders
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
+import dev.vundabar.mobile.core.network.dto.WatchChapterDto
+import dev.vundabar.mobile.core.network.dto.WatchSegmentDto
+import dev.vundabar.mobile.core.rust.RustOpenMediaRequest
+import java.io.File
+
+/** Deterministic playback fallback ladder (native Direct Play first). */
+enum class PlaybackFallbackRung(val label: String) {
+    DirectPlayHw("Direct Play (HW)"),
+    DirectPlaySw("Direct Play (SW)"),
+    HlsRemux("HLS Remux"),
+    HlsHwTranscode("HLS HW Transcode"),
+    HlsSwTranscode("HLS SW Transcode"),
+}
+
+/** Manual quality cap for Watch playback. */
+enum class PlayerQualityCap(val label: String, val maxHeight: Int?) {
+    Original("Original", null),
+    P1080("1080p", 1080),
+    P720("720p", 720),
+    P480("480p", 480),
+}
+
+/** Video scaling mode for the player viewport. */
+enum class PlayerAspectMode(val label: String) {
+    Fit("Fit"),
+    Zoom("Zoom"),
+    Fill("Fill"),
+    ;
+
+    fun next(): PlayerAspectMode = when (this) {
+        Fit -> Zoom
+        Zoom -> Fill
+        Fill -> Fit
+    }
+}
 
 /**
- * Pure helpers that turn a `PlaybackInfo` plan into Media3 `MediaItem`s and
- * authenticated HTTP data-source headers for ExoPlayer.
- *
- * - `direct_play` → the direct HTTP Range URL.
- * - `remux` / `*_transcode` → the HLS playlist URL (Media3 picks HlsMediaSource
- *   from the `.m3u8` MIME type; no Web MSE codec string needed natively).
- * - Selected subtitle track → a side-loaded WebVTT `SubtitleConfiguration`
- *   served by the server's `/api/v1/watch/subtitles/...` endpoint.
- * - Credential headers are attached exactly like the JSON client (session
- *   cookie or Bearer API key) and only ever target the configured origin.
+ * Pure helpers turning a `PlaybackInfo` plan (or offline downloaded file) into
+ * Media3 `MediaItem`s, tuned `LoadControl`, native Rust player open requests,
+ * HLS timeline math, and deterministic fallback transitions.
  */
 object PlayerMediaFactory {
+    val PLAYBACK_SPEEDS: List<Float> = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+
+    /**
+     * Tuned `DefaultLoadControl` for smooth Direct Play & HLS streaming:
+     * 20s min buffer, 60s max buffer, 2.5s initial playback runway, 5s rebuffer
+     * threshold, time-prioritized over byte thresholds.
+     */
+    fun buildLoadControl(): LoadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ 20_000,
+            /* maxBufferMs = */ 60_000,
+            /* bufferForPlaybackMs = */ 2_500,
+            /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+        )
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+
+    fun buildLocalMediaItem(file: File): MediaItem =
+        MediaItem.Builder().setUri(Uri.fromFile(file)).build()
+
     fun buildMediaItem(
         playback: PlaybackInfo,
         subtitle: SubtitleTrackDto?,
@@ -50,15 +100,104 @@ object PlayerMediaFactory {
         return builder.build()
     }
 
-    /** HTTP headers for ExoPlayer's data source: user agent + auth pinned to the origin. */
-    fun authHeaders(credentials: ServerCredentials?): Map<String, String> {
-        if (credentials == null || !credentials.isConfigured) return emptyMap()
-        val headers = mutableMapOf<String, String>()
-        when (credentials.authMode) {
-            AuthMode.ApiKey -> credentials.apiKey?.takeIf { it.isNotBlank() }?.let { headers["Authorization"] = "Bearer $it" }
-            AuthMode.Cookie -> credentials.sessionToken?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = "${AuthHeaders.COOKIE_SESSION}=$it" }
+    /** Build an open request for the in-house native Rust player ([RustPlayerBridge]). */
+    fun buildRustOpenRequest(
+        itemId: Long,
+        playback: PlaybackInfo?,
+        localFilePath: String?,
+        credentials: ServerCredentials?,
+        startPositionMs: Long,
+        preferSoftwareDecode: Boolean,
+    ): RustOpenMediaRequest? {
+        if (!localFilePath.isNullOrBlank()) {
+            return RustOpenMediaRequest(
+                itemId = itemId,
+                url = localFilePath,
+                isHls = false,
+                isLocalFile = true,
+                tier = "offline_direct_play",
+                startPositionMs = startPositionMs,
+                hlsStartMs = 0L,
+                durationMs = playback?.durationMs ?: 0L,
+                preferSoftwareDecode = preferSoftwareDecode,
+            )
         }
-        return headers
+        val plan = playback ?: return null
+        val rawUrl = plan.streamUrl ?: return null
+        val baseUrl = credentials?.baseUrl.orEmpty()
+        val absolute = ServerOrigin.resolve(baseUrl, rawUrl)
+        val (authName, authVal) = authHeaderPair(credentials)
+        return RustOpenMediaRequest(
+            itemId = itemId,
+            url = absolute,
+            isHls = plan.isHls,
+            isLocalFile = false,
+            tier = plan.tier.wire,
+            codecs = plan.hls?.codecs,
+            sessionId = plan.sessionId ?: plan.hls?.sessionId,
+            baseUrl = baseUrl.takeIf { it.isNotBlank() },
+            authHeaderName = authName,
+            authHeaderValue = authVal,
+            startPositionMs = startPositionMs,
+            hlsStartMs = plan.hlsStartMs ?: 0L,
+            durationMs = plan.durationMs,
+            preferSoftwareDecode = preferSoftwareDecode,
+        )
+    }
+
+    /** Next rung on the deterministic recovery ladder, or null when exhausted. */
+    fun nextFallbackRung(current: PlaybackFallbackRung, isLocalFile: Boolean): PlaybackFallbackRung? {
+        if (isLocalFile) {
+            return if (current == PlaybackFallbackRung.DirectPlayHw) PlaybackFallbackRung.DirectPlaySw else null
+        }
+        return when (current) {
+            PlaybackFallbackRung.DirectPlayHw -> PlaybackFallbackRung.DirectPlaySw
+            PlaybackFallbackRung.DirectPlaySw -> PlaybackFallbackRung.HlsRemux
+            PlaybackFallbackRung.HlsRemux -> PlaybackFallbackRung.HlsHwTranscode
+            PlaybackFallbackRung.HlsHwTranscode -> PlaybackFallbackRung.HlsSwTranscode
+            PlaybackFallbackRung.HlsSwTranscode -> null
+        }
+    }
+
+    /**
+     * Compute true media timeline position: Direct Play uses `playerPositionMs`,
+     * whereas mid-file HLS sessions start their playlist at 0s relative to
+     * `hlsStartMs`.
+     */
+    fun computeAbsolutePositionMs(
+        isHls: Boolean,
+        hlsStartMs: Long,
+        playerPositionMs: Long,
+        durationMs: Long,
+    ): Long {
+        val raw = if (isHls && hlsStartMs > 0L) hlsStartMs + playerPositionMs.coerceAtLeast(0L) else playerPositionMs.coerceAtLeast(0L)
+        return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw
+    }
+
+    /** Guard against overwriting real resume progress with 0ms after a decoder error. */
+    fun shouldReportProgress(
+        positionMs: Long,
+        durationMs: Long,
+        hadPlaybackError: Boolean,
+        lastKnownGoodPositionMs: Long,
+    ): Boolean {
+        if (positionMs < 0L || durationMs <= 0L) return false
+        if (hadPlaybackError && positionMs < 3_000L && lastKnownGoodPositionMs >= 5_000L) return false
+        return true
+    }
+
+    /** HTTP headers for ExoPlayer's data source: auth pinned to the origin. */
+    fun authHeaders(credentials: ServerCredentials?): Map<String, String> {
+        val (name, value) = authHeaderPair(credentials)
+        return if (name != null && value != null) mapOf(name to value) else emptyMap()
+    }
+
+    fun authHeaderPair(credentials: ServerCredentials?): Pair<String?, String?> {
+        if (credentials == null || !credentials.isConfigured) return null to null
+        return when (credentials.authMode) {
+            AuthMode.ApiKey -> credentials.apiKey?.takeIf { it.isNotBlank() }?.let { "Authorization" to "Bearer $it" } ?: (null to null)
+            AuthMode.Cookie -> credentials.sessionToken?.takeIf { it.isNotBlank() }?.let { "Cookie" to "${AuthHeaders.COOKIE_SESSION}=$it" } ?: (null to null)
+        }
     }
 
     /** The default subtitle chosen when playback starts (first default/forced track, else none). */
@@ -68,14 +207,14 @@ object PlayerMediaFactory {
     }
 
     /** Find the current intro/recap segment for the Skip Intro pill, if the playhead is inside it. */
-    fun activeIntroSegment(playback: PlaybackInfo, positionMs: Long): dev.vundabar.mobile.core.network.dto.WatchSegmentDto? {
+    fun activeIntroSegment(playback: PlaybackInfo, positionMs: Long): WatchSegmentDto? {
         val segment = playback.introSegment ?: return null
         val end = segment.endMs
         return if (positionMs >= segment.startMs && positionMs < end - 1_000L) segment else null
     }
 
     /** Current chapter for the player HUD (last chapter whose start <= position). */
-    fun currentChapter(playback: PlaybackInfo, positionMs: Long): dev.vundabar.mobile.core.network.dto.WatchChapterDto? {
+    fun currentChapter(playback: PlaybackInfo, positionMs: Long): WatchChapterDto? {
         return playback.chapters.lastOrNull { it.startMs <= positionMs } ?: playback.chapters.firstOrNull()
     }
 

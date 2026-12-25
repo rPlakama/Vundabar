@@ -114,6 +114,23 @@ fun WatchHomeScreen(
                         }
                     }
                 }
+                home.libraryShelves.forEach { shelf ->
+                    if (shelf.items.isNotEmpty()) {
+                        item(key = "lib-shelf-${shelf.library.id}") {
+                            Shelf(
+                                title = shelf.library.name,
+                                itemCount = shelf.items.size,
+                                seeAllLabel = "Open",
+                                onSeeAll = { onOpenLibrary(shelf.library.id) },
+                                onTitleClick = { onOpenLibrary(shelf.library.id) },
+                            ) {
+                                items(shelf.items, key = { "ls-${shelf.library.id}-${it.id}" }) { item ->
+                                    WatchCard(item = item, onClick = { onOpenItem(item.id) })
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Shelf(
                         title = "Recently Added",

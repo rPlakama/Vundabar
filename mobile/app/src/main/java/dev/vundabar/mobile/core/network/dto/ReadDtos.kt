@@ -339,6 +339,13 @@ data class ReadWorkDetail(
     val metadataSource: String? = null,
 )
 
+/** One library's horizontal row on Read home (Jellyfin-style). */
+@Serializable
+data class ReadLibraryShelf(
+    val library: LibraryDto,
+    val works: List<ReadWorkCard> = emptyList(),
+)
+
 /** Isolated Read Home shelves (`GET /api/v1/read/home`). */
 @Serializable
 data class ReadHomeDto(
@@ -347,6 +354,8 @@ data class ReadHomeDto(
     val continueReading: List<ReadWorkCard> = emptyList(),
     @SerialName("recently_added")
     val recentlyAdded: List<ReadWorkCard> = emptyList(),
+    @SerialName("library_shelves")
+    val libraryShelves: List<ReadLibraryShelf> = emptyList(),
 )
 
 @Serializable
@@ -423,6 +432,15 @@ data class Ao3SessionStatus(
     val username: String? = null,
     @SerialName("updated_at")
     val updatedAt: Long? = null,
+    @SerialName("has_session")
+    val hasSession: Boolean = false,
+    val state: String = "logged_out",
+    val pseuds: List<String> = emptyList(),
+    @SerialName("verified_at")
+    val verifiedAt: Long? = null,
+    val source: String? = null,
+    @SerialName("has_user_agent")
+    val hasUserAgent: Boolean = false,
 )
 
 @Serializable
@@ -434,7 +452,33 @@ data class Ao3Cookie(
 
 @Serializable
 data class Ao3HandoffRequest(
-    val cookies: List<Ao3Cookie>,
+    val cookies: List<Ao3Cookie> = emptyList(),
+    val payload: String? = null,
+    @SerialName("user_agent")
+    val userAgent: String? = null,
+    @SerialName("username_hint")
+    val usernameHint: String? = null,
+    val mode: String? = null,
+)
+
+@Serializable
+data class Ao3LoginRequest(
+    val login: String,
+    val password: String,
+)
+
+@Serializable
+data class Ao3PingResponse(
+    val status: Ao3SessionStatus,
+    @SerialName("latency_ms")
+    val latencyMs: Long = 0,
+    val message: String? = null,
+)
+
+@Serializable
+data class Ao3TokenResponse(
+    val status: Ao3SessionStatus,
+    val refreshed: Boolean = false,
 )
 
 /** Query parameters for `GET /api/v1/read/ao3/search`. */

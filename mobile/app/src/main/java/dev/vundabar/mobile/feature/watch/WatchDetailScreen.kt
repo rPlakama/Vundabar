@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,6 +27,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -39,8 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +62,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.network.dto.WatchSeriesDetail
+import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
+import dev.vundabar.mobile.core.sync.WatchDownloadQuality
 import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CollectionPickerDialog
 import dev.vundabar.mobile.ui.components.ErrorBanner
@@ -92,6 +98,7 @@ fun WatchDetailScreen(
     BackHandler(onBack = onBack)
     val state by viewModel.state.collectAsStateWithLifecycle()
     var pickerOpen by remember { mutableStateOf(false) }
+    var downloadPickerOpen by remember { mutableStateOf(false) }
     val dynamicPalette = LocalDynamicCoverPalette.current
 
     when {
@@ -116,6 +123,8 @@ fun WatchDetailScreen(
                     favorite = state.favorite,
                     played = state.played,
                     busy = state.busy,
+                    download = state.download,
+                    downloading = state.downloading,
                     message = state.message,
                     actionError = state.actionError,
                     onBack = onBack,
@@ -128,7 +137,18 @@ fun WatchDetailScreen(
                         viewModel.loadCollections()
                         pickerOpen = true
                     },
+                    onRequestDownload = { downloadPickerOpen = true },
+                    onDeleteDownload = viewModel::deleteOfflineDownload,
                     onDismissMessages = viewModel::clearMessage,
+                )
+            }
+            if (downloadPickerOpen) {
+                WatchDownloadQualitySheet(
+                    onPick = { quality ->
+                        downloadPickerOpen = false
+                        viewModel.downloadOffline(quality)
+                    },
+                    onDismiss = { downloadPickerOpen = false },
                 )
             }
             if (pickerOpen) {
@@ -158,6 +178,8 @@ private fun WatchDetailContent(
     favorite: Boolean,
     played: Boolean,
     busy: Boolean,
+    download: RustWatchDownloadRecord?,
+    downloading: Boolean,
     message: String?,
     actionError: String?,
     onBack: () -> Unit,
@@ -167,6 +189,8 @@ private fun WatchDetailContent(
     onOpenSeries: (Long) -> Unit,
     onOpenItem: (Long) -> Unit,
     onOpenPicker: () -> Unit,
+    onRequestDownload: () -> Unit,
+    onDeleteDownload: () -> Unit,
     onDismissMessages: () -> Unit,
 ) {
     val item = detail.item
@@ -282,6 +306,30 @@ private fun WatchDetailContent(
                     }
                     IconButton(onClick = onOpenPicker, enabled = !busy) {
                         Icon(Icons.Rounded.Collections, contentDescription = "Add to collection")
+                    }
+                    if (detail.playable && detail.mediaFile != null) {
+                        if (download?.status == "completed") {
+                            FilledTonalButton(onClick = onDeleteDownload, enabled = !busy) {
+                                Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Offline (${download.qualityLabel})")
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download", modifier = Modifier.size(16.dp))
+                            }
+                        } else {
+                            FilledTonalButton(onClick = onRequestDownload, enabled = !busy && !downloading) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (downloading) {
+                                        val pct = ((download?.progressPct ?: 0f) * 100).toInt()
+                                        if (pct > 0) "Downloading $pct%" else "Downloading…"
+                                    } else {
+                                        "Download"
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
                 if (!detail.playable) {
@@ -422,6 +470,7 @@ fun WatchSeriesScreen(
     BackHandler(onBack = onBack)
     val state by viewModel.state.collectAsStateWithLifecycle()
     var pickerOpen by remember { mutableStateOf(false) }
+    var downloadPickerOpen by remember { mutableStateOf(false) }
     val dynamicPalette = LocalDynamicCoverPalette.current
 
     LaunchedEffect(Unit) { viewModel.loadCollections() }
@@ -633,4 +682,45 @@ private fun EpisodeRow(episode: WatchItemCard, onClick: () -> Unit) {
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
         leadingBadge = episode.episodeLabel,
     )
+}
+
+@Composable
+private fun WatchDownloadQualitySheet(
+    onPick: (WatchDownloadQuality) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Download for offline playback", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Original keeps the source file directly; transcode presets save a compact MP4.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            WatchDownloadQuality.entries.forEach { preset ->
+                FocusableSurface(
+                    onClick = { onPick(preset) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(preset.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
 }

@@ -224,11 +224,12 @@ fun Shelf(
     modifier: Modifier = Modifier,
     seeAllLabel: String? = null,
     onSeeAll: (() -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     if (itemCount <= 0) return
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        SectionHeader(title = title, actionLabel = seeAllLabel, onAction = onSeeAll)
+        SectionHeader(title = title, actionLabel = seeAllLabel, onAction = onSeeAll, onTitleClick = onTitleClick)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

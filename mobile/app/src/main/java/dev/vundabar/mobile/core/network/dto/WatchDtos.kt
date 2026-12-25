@@ -35,6 +35,10 @@ data class WatchProgressUpdate(
     @SerialName("duration_ms")
     val durationMs: Long? = null,
     val watched: Boolean? = null,
+    @SerialName("client_updated_at")
+    val clientUpdatedAt: Long? = null,
+    @SerialName("force_reset")
+    val forceReset: Boolean? = null,
 )
 
 /** Compact item card used by shelves, grids, search and lists. */
@@ -243,6 +247,13 @@ data class WatchSeriesDetail(
     val collections: List<CollectionRef> = emptyList(),
 )
 
+/** One library's horizontal row on Watch home (Jellyfin-style). */
+@Serializable
+data class WatchLibraryShelf(
+    val library: LibraryDto,
+    val items: List<WatchItemCard> = emptyList(),
+)
+
 /** Isolated Watch Home shelves (`GET /api/v1/watch/home`). */
 @Serializable
 data class WatchHomeDto(
@@ -253,6 +264,8 @@ data class WatchHomeDto(
     val nextUp: List<WatchItemCard> = emptyList(),
     @SerialName("recently_added")
     val recentlyAdded: List<WatchItemCard> = emptyList(),
+    @SerialName("library_shelves")
+    val libraryShelves: List<WatchLibraryShelf> = emptyList(),
 )
 
 @Serializable
@@ -341,6 +354,22 @@ data class PlaybackInfoRequest(
     val startPositionMs: Long? = null,
     @SerialName("max_height")
     val maxHeight: Int? = null,
+    @SerialName("supported_video_codecs")
+    val supportedVideoCodecs: List<String>? = null,
+    @SerialName("supported_audio_codecs")
+    val supportedAudioCodecs: List<String>? = null,
+    @SerialName("supported_containers")
+    val supportedContainers: List<String>? = null,
+    @SerialName("supports_multi_audio_direct")
+    val supportsMultiAudioDirect: Boolean? = null,
+    @SerialName("supported_hdr_formats")
+    val supportedHdrFormats: List<String>? = null,
+    @SerialName("max_bitrate_bps")
+    val maxBitrateBps: Long? = null,
+    @SerialName("force_transcode")
+    val forceTranscode: Boolean? = null,
+    @SerialName("force_software_transcode")
+    val forceSoftwareTranscode: Boolean? = null,
 )
 
 @Serializable
@@ -422,6 +451,8 @@ data class PlaybackInfo(
     val segments: List<WatchSegmentDto> = emptyList(),
     @SerialName("session_id")
     val sessionId: String? = null,
+    @SerialName("hls_start_ms")
+    val hlsStartMs: Long? = null,
 ) {
     /** Resolvable media URL for the player: direct HTTP range URL or HLS playback URL. */
     val streamUrl: String?

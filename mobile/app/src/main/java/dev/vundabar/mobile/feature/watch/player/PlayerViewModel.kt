@@ -1,21 +1,30 @@
 package dev.vundabar.mobile.feature.watch.player
 
+import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
 import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.PlaybackInfoRequest
+import dev.vundabar.mobile.core.network.dto.PlaybackTier
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
+import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
+import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class PlayerUiState(
@@ -23,117 +32,254 @@ data class PlayerUiState(
     val error: String? = null,
     val detail: WatchItemDetail? = null,
     val playback: PlaybackInfo? = null,
+    val localFilePath: String? = null,
+    val trickplay: TrickplayManifestDto? = null,
     val selectedAudioIndex: Int? = null,
     val selectedSubtitle: SubtitleTrackDto? = null,
-    /** Initial/resume position for the current playback plan. */
+    /** Initial/resume absolute position for the current playback plan. */
     val startPositionMs: Long = 0L,
+    /** Non-zero when the current HLS playlist started mid-file on the server. */
+    val hlsStartMs: Long = 0L,
     val authHeaders: Map<String, String> = emptyMap(),
+    val credentials: ServerCredentials? = null,
     val baseUrl: String = "",
     val tierLabel: String = "",
+    val fallbackRung: PlaybackFallbackRung = PlaybackFallbackRung.DirectPlayHw,
+    val qualityCap: PlayerQualityCap = PlayerQualityCap.Original,
+    val playbackSpeed: Float = 1.0f,
+    val aspectMode: PlayerAspectMode = PlayerAspectMode.Fit,
+    val showStats: Boolean = false,
     val message: String? = null,
     val ended: Boolean = false,
-)
+    /** Increments whenever the player must reload its media source cleanly. */
+    val loadGeneration: Int = 0,
+) {
+    val isOfflinePlayback: Boolean get() = !localFilePath.isNullOrBlank()
+    val preferSoftwareDecode: Boolean
+        get() = fallbackRung == PlaybackFallbackRung.DirectPlaySw || fallbackRung == PlaybackFallbackRung.HlsSwTranscode
+}
 
 /**
- * Playback planner client: negotiates `POST /watch/items/{id}/playback-info`
- * (Direct Play vs HLS remux/transcode), manages audio-track renegotiation and
- * subtitle selection, and reports throttled progress through
- * [ProgressSyncManager] so offline watch progress queues and reconciles.
+ * NativeMaxxing Watch playback coordinator:
+ * - Probes hardware/OS codecs, containers, multi-audio & HDR via [DeviceMediaCapabilities]
+ * - Checks [WatchDownloadManager] for a completed local offline file before hitting the network
+ * - Drives HLS `/heartbeat` every 15s and cleans up superseded sessions
+ * - Walks the deterministic fallback ladder on decoder/network errors
+ * - Fetches Trickplay sprite manifests and protects resume progress against 0ms error wipes
  */
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
+    @ApplicationContext private val context: Context,
     private val api: VundabarApi,
-    private val credentials: ServerCredentialsStore,
+    private val credentialsStore: ServerCredentialsStore,
     private val sync: ProgressSyncManager,
+    private val watchDownloads: WatchDownloadManager,
 ) : ViewModel() {
     val itemId: Long = savedStateHandle.get<Long>("itemId") ?: 0L
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val capabilities: DeviceCapabilities by lazy { DeviceMediaCapabilities.probe(context) }
+
     private var lastReportedPositionMs: Long = -1L
     private var lastReportedAtMs: Long = 0L
+    private var lastKnownGoodPositionMs: Long = 0L
+    private var hadPlaybackError: Boolean = false
+    private var heartbeatJob: Job? = null
+    private var activeSessionId: String? = null
 
     init {
         load()
     }
 
     fun load() {
-        _state.value = _state.value.copy(loading = true, error = null)
+        _state.value = _state.value.copy(loading = true, error = null, message = null)
+        hadPlaybackError = false
         viewModelScope.launch {
-            val creds = credentials.current()
-            try {
-                val detail = runCatching { api.watchItem(itemId) }.getOrNull()
-                val progress = detail?.item?.progress
-                val resumeAt = if (progress != null && !progress.watched && progress.positionMs > 5_000L && (detail.item.progressPct < 95.0)) {
-                    progress.positionMs
-                } else {
-                    0L
-                }
-                val plan = api.playbackInfo(
-                    itemId,
-                    PlaybackInfoRequest(startPositionMs = resumeAt.takeIf { it > 0L }),
+            val creds = credentialsStore.current()
+            val localFile = runCatching { watchDownloads.localPlayableFile(itemId) }.getOrNull()
+            val detail = runCatching { api.watchItem(itemId) }.getOrNull()
+            val progress = detail?.item?.progress
+            val resumeAt = if (progress != null && !progress.watched && progress.positionMs > 5_000L && (detail.item.progressPct < 95.0)) {
+                progress.positionMs
+            } else {
+                0L
+            }
+            lastKnownGoodPositionMs = resumeAt
+
+            if (localFile != null) {
+                stopActiveSession()
+                val offlinePlan = PlaybackInfo(
+                    itemId = itemId,
+                    mediaFileId = detail?.mediaFile?.id ?: 0L,
+                    tier = PlaybackTier.DirectPlay,
+                    reason = "Playing downloaded offline file",
+                    durationMs = detail?.item?.durationMs ?: 0L,
+                    chapters = detail?.chapters.orEmpty(),
+                    segments = detail?.segments.orEmpty(),
                 )
-                _state.value = PlayerUiState(
+                _state.value = _state.value.copy(
                     loading = false,
                     error = null,
                     detail = detail,
-                    playback = plan,
-                    selectedAudioIndex = plan.selectedAudioIndex,
-                    selectedSubtitle = PlayerMediaFactory.defaultSubtitle(plan),
+                    playback = offlinePlan,
+                    localFilePath = localFile.absolutePath,
                     startPositionMs = resumeAt,
+                    hlsStartMs = 0L,
                     authHeaders = PlayerMediaFactory.authHeaders(creds),
+                    credentials = creds,
                     baseUrl = creds?.baseUrl.orEmpty(),
-                    tierLabel = plan.tier.label,
+                    tierLabel = "Offline · Direct Play",
+                    fallbackRung = PlaybackFallbackRung.DirectPlayHw,
+                    ended = false,
+                    loadGeneration = _state.value.loadGeneration + 1,
                 )
+                fetchTrickplayAsync()
+                return@launch
+            }
+
+            try {
+                val plan = requestPlan(
+                    startPositionMs = resumeAt,
+                    audioIndex = null,
+                    subtitleIndex = null,
+                    rung = PlaybackFallbackRung.DirectPlayHw,
+                    qualityCap = _state.value.qualityCap,
+                )
+                applyNewPlan(plan, detail, creds, resumeAt, PlaybackFallbackRung.DirectPlayHw, null)
+                fetchTrickplayAsync()
             } catch (e: ApiException) {
                 _state.value = _state.value.copy(
                     loading = false,
                     error = e.userMessage(),
                     authHeaders = PlayerMediaFactory.authHeaders(creds),
+                    credentials = creds,
                     baseUrl = creds?.baseUrl.orEmpty(),
                 )
             }
         }
     }
 
-    /** Renegotiate playback with a different audio stream while preserving position. */
+    /** Switch audio stream; on Direct Play this switches natively without restarting the stream. */
     fun chooseAudio(streamIndex: Int?, atPositionMs: Long) {
         val current = _state.value
-        if (current.playback == null || current.selectedAudioIndex == streamIndex) return
+        val plan = current.playback ?: return
+        if (current.selectedAudioIndex == streamIndex) return
+        if (plan.tier == PlaybackTier.DirectPlay || current.isOfflinePlayback) {
+            _state.value = current.copy(selectedAudioIndex = streamIndex, message = null)
+            return
+        }
         viewModelScope.launch {
-            _state.value = current.copy(message = null)
+            _state.value = current.copy(message = "Switching audio…")
             try {
-                val plan = api.playbackInfo(
-                    itemId,
-                    PlaybackInfoRequest(
-                        audioStreamIndex = streamIndex,
-                        subtitleStreamIndex = current.selectedSubtitle?.index,
-                        startPositionMs = atPositionMs,
-                    ),
-                )
-                _state.value = _state.value.copy(
-                    playback = plan,
-                    selectedAudioIndex = plan.selectedAudioIndex,
-                    selectedSubtitle = current.selectedSubtitle?.let { sel -> plan.subtitleTracks.firstOrNull { it.index == sel.index } } ?: PlayerMediaFactory.defaultSubtitle(plan),
+                val next = requestPlan(
                     startPositionMs = atPositionMs,
-                    ended = false,
+                    audioIndex = streamIndex,
+                    subtitleIndex = current.selectedSubtitle?.index,
+                    rung = current.fallbackRung,
+                    qualityCap = current.qualityCap,
                 )
+                applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, current.selectedSubtitle)
             } catch (e: ApiException) {
                 _state.value = _state.value.copy(message = e.userMessage())
             }
         }
     }
 
-    /** Pick a side-loaded WebVTT subtitle track, or null for off. */
+    /** Pick a side-loaded WebVTT/ASS subtitle track, or null for off. */
     fun chooseSubtitle(subtitle: SubtitleTrackDto?) {
         _state.value = _state.value.copy(selectedSubtitle = subtitle)
     }
 
+    /** Change manual quality cap (`Original / 1080p / 720p / 480p`) at the current position. */
+    fun setQualityCap(cap: PlayerQualityCap, atPositionMs: Long) {
+        val current = _state.value
+        if (current.qualityCap == cap || current.isOfflinePlayback) return
+        _state.value = current.copy(qualityCap = cap, message = "Switching quality to ${cap.label}…")
+        viewModelScope.launch {
+            try {
+                val rung = if (cap == PlayerQualityCap.Original) PlaybackFallbackRung.DirectPlayHw else PlaybackFallbackRung.HlsHwTranscode
+                val next = requestPlan(
+                    startPositionMs = atPositionMs,
+                    audioIndex = current.selectedAudioIndex,
+                    subtitleIndex = current.selectedSubtitle?.index,
+                    rung = rung,
+                    qualityCap = cap,
+                )
+                applyNewPlan(next, current.detail, current.credentials, atPositionMs, rung, current.selectedSubtitle)
+            } catch (e: ApiException) {
+                _state.value = _state.value.copy(message = e.userMessage())
+            }
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _state.value = _state.value.copy(playbackSpeed = speed.coerceIn(0.5f, 2.0f))
+    }
+
+    fun cycleAspectMode() {
+        _state.value = _state.value.copy(aspectMode = _state.value.aspectMode.next())
+    }
+
+    fun toggleStats() {
+        _state.value = _state.value.copy(showStats = !_state.value.showStats)
+    }
+
+    /**
+     * Handle a decoder/network playback failure by stepping to the next rung on
+     * the deterministic fallback ladder. Returns `true` if a recovery attempt was
+     * started, or `false` if the ladder is exhausted.
+     */
+    fun onPlaybackFailure(atPositionMs: Long, errorMessage: String): Boolean {
+        hadPlaybackError = true
+        val current = _state.value
+        val nextRung = PlayerMediaFactory.nextFallbackRung(current.fallbackRung, current.isOfflinePlayback)
+            ?: return false
+        val resumeAt = atPositionMs.takeIf { it > 0L } ?: lastKnownGoodPositionMs
+        if (current.isOfflinePlayback || nextRung == PlaybackFallbackRung.DirectPlaySw) {
+            _state.value = current.copy(
+                fallbackRung = nextRung,
+                startPositionMs = resumeAt,
+                tierLabel = nextRung.label,
+                message = "Switched to ${nextRung.label}",
+                loadGeneration = current.loadGeneration + 1,
+            )
+            return true
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "Falling back to ${nextRung.label}…")
+            try {
+                val next = requestPlan(
+                    startPositionMs = resumeAt,
+                    audioIndex = current.selectedAudioIndex,
+                    subtitleIndex = current.selectedSubtitle?.index,
+                    rung = nextRung,
+                    qualityCap = current.qualityCap,
+                )
+                applyNewPlan(next, current.detail, current.credentials, resumeAt, nextRung, current.selectedSubtitle)
+                _state.value = _state.value.copy(message = "Recovered with ${nextRung.label}")
+            } catch (_: ApiException) {
+                _state.value = _state.value.copy(message = errorMessage)
+            }
+        }
+        return true
+    }
+
+    /** Called by the player whenever playhead advances normally without error. */
+    fun noteHealthyPosition(absolutePositionMs: Long) {
+        if (absolutePositionMs > 0L) {
+            lastKnownGoodPositionMs = absolutePositionMs
+            hadPlaybackError = false
+        }
+    }
+
     /** Throttled progress report (called every ~5s while playing and on pause/exit). */
     fun reportProgress(positionMs: Long, durationMs: Long, force: Boolean = false) {
-        if (positionMs < 0L || durationMs <= 0L) return
+        if (!PlayerMediaFactory.shouldReportProgress(positionMs, durationMs, hadPlaybackError, lastKnownGoodPositionMs)) {
+            return
+        }
         val now = System.currentTimeMillis()
         val moved = kotlin.math.abs(positionMs - lastReportedPositionMs)
         if (!force && moved < 3_000L && now - lastReportedAtMs < 15_000L) return
@@ -146,7 +292,7 @@ class PlayerViewModel @Inject constructor(
 
     /** Playback reached the end: mark watched and offer the next episode. */
     fun reportEnded(positionMs: Long, durationMs: Long) {
-        if (_state.value.ended) return
+        if (_state.value.ended || durationMs <= 0L) return
         _state.value = _state.value.copy(ended = true)
         lastReportedPositionMs = durationMs
         lastReportedAtMs = System.currentTimeMillis()
@@ -165,15 +311,115 @@ class PlayerViewModel @Inject constructor(
 
     /** Best-effort HLS session cleanup when leaving the player. */
     fun stopSession() {
-        val sessionId = _state.value.playback?.sessionId
-            ?: _state.value.playback?.hls?.sessionId
-        if (sessionId != null) {
-            viewModelScope.launch { runCatching { api.stopPlaybackSession(sessionId) } }
-        }
+        stopActiveSession()
     }
 
     override fun onCleared() {
-        stopSession()
+        stopActiveSession()
         super.onCleared()
+    }
+
+    private suspend fun requestPlan(
+        startPositionMs: Long,
+        audioIndex: Int?,
+        subtitleIndex: Int?,
+        rung: PlaybackFallbackRung,
+        qualityCap: PlayerQualityCap,
+    ): PlaybackInfo {
+        val forceTranscode = rung == PlaybackFallbackRung.HlsHwTranscode || rung == PlaybackFallbackRung.HlsSwTranscode
+        val forceSoftware = rung == PlaybackFallbackRung.HlsSwTranscode
+        val containers = if (rung == PlaybackFallbackRung.HlsRemux) {
+            listOf("mp4") // force server remux out of MKV
+        } else {
+            capabilities.containers
+        }
+        return api.playbackInfo(
+            itemId,
+            PlaybackInfoRequest(
+                audioStreamIndex = audioIndex,
+                subtitleStreamIndex = subtitleIndex,
+                startPositionMs = startPositionMs.takeIf { it > 0L },
+                maxHeight = qualityCap.maxHeight,
+                supportedVideoCodecs = capabilities.videoCodecs,
+                supportedAudioCodecs = capabilities.audioCodecs,
+                supportedContainers = containers,
+                supportsMultiAudioDirect = capabilities.supportsMultiAudioDirect,
+                supportedHdrFormats = capabilities.hdrFormats,
+                forceTranscode = forceTranscode.takeIf { it },
+                forceSoftwareTranscode = forceSoftware.takeIf { it },
+            ),
+        )
+    }
+
+    private fun applyNewPlan(
+        plan: PlaybackInfo,
+        detail: WatchItemDetail?,
+        creds: ServerCredentials?,
+        resumeAt: Long,
+        rung: PlaybackFallbackRung,
+        keepSubtitle: SubtitleTrackDto?,
+    ) {
+        val newSessionId = plan.sessionId ?: plan.hls?.sessionId
+        if (activeSessionId != null && activeSessionId != newSessionId) {
+            stopActiveSession()
+        }
+        activeSessionId = newSessionId
+        startHeartbeatIfNeeded(newSessionId)
+
+        val resolvedSub = keepSubtitle?.let { sel ->
+            plan.subtitleTracks.firstOrNull { it.index == sel.index }
+        } ?: PlayerMediaFactory.defaultSubtitle(plan)
+
+        _state.value = _state.value.copy(
+            loading = false,
+            error = null,
+            detail = detail,
+            playback = plan,
+            localFilePath = null,
+            selectedAudioIndex = plan.selectedAudioIndex,
+            selectedSubtitle = resolvedSub,
+            startPositionMs = resumeAt,
+            hlsStartMs = plan.hlsStartMs ?: 0L,
+            authHeaders = PlayerMediaFactory.authHeaders(creds),
+            credentials = creds,
+            baseUrl = creds?.baseUrl.orEmpty(),
+            tierLabel = plan.tier.label,
+            fallbackRung = rung,
+            ended = false,
+            message = null,
+            loadGeneration = _state.value.loadGeneration + 1,
+        )
+    }
+
+    private fun startHeartbeatIfNeeded(sessionId: String?) {
+        heartbeatJob?.cancel()
+        if (sessionId.isNullOrBlank()) return
+        heartbeatJob = viewModelScope.launch {
+            while (isActive) {
+                delay(15_000L)
+                runCatching { api.heartbeatPlaybackSession(sessionId) }
+            }
+        }
+    }
+
+    private fun stopActiveSession() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        val sid = activeSessionId
+        activeSessionId = null
+        if (!sid.isNullOrBlank()) {
+            viewModelScope.launch { runCatching { api.stopPlaybackSession(sid) } }
+        }
+    }
+
+    private fun fetchTrickplayAsync() {
+        viewModelScope.launch {
+            runCatching { api.trickplay(itemId) }
+                .onSuccess { manifest ->
+                    if (manifest.available && manifest.tiles.isNotEmpty()) {
+                        _state.value = _state.value.copy(trickplay = manifest)
+                    }
+                }
+        }
     }
 }

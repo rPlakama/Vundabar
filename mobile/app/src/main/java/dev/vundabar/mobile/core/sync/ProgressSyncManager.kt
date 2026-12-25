@@ -69,7 +69,12 @@ class ProgressSyncManager @Inject constructor(
         durationMs: Long?,
         watched: Boolean? = null,
     ): Boolean {
-        val update = WatchProgressUpdate(positionMs = positionMs, durationMs = durationMs, watched = watched)
+        val update = WatchProgressUpdate(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            watched = watched,
+            clientUpdatedAt = System.currentTimeMillis(),
+        )
         if (!connectivity.online.value) {
             queueWatch(itemId, update)
             return false

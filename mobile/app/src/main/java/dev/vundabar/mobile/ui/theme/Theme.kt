@@ -37,6 +37,20 @@ enum class AppThemeMode(val label: String) {
     DARK("Dark"),
 }
 
+/** Curated Material 3 Expressive HCT accent color presets for user settings. */
+data class AccentPreset(val label: String, val hex: String?)
+
+val VundabarAccentPresets: List<AccentPreset> = listOf(
+    AccentPreset("Default", null),
+    AccentPreset("Violet", "#6750A4"),
+    AccentPreset("Ocean", "#0061A4"),
+    AccentPreset("Teal", "#006A60"),
+    AccentPreset("Sage", "#386A20"),
+    AccentPreset("Amber", "#825500"),
+    AccentPreset("Rose", "#984061"),
+    AccentPreset("Crimson", "#B3261E"),
+)
+
 /** Persisted appearance preferences (plain SharedPreferences; never secrets). */
 @Immutable
 data class AppearancePrefs(
@@ -45,6 +59,8 @@ data class AppearancePrefs(
     val dynamicCoverPalette: Boolean = true,
     /** Use true black surfaces in dark mode. */
     val amoledDark: Boolean = false,
+    /** User-selected M3 HCT accent hex (e.g. `#0061A4`), overriding the resting scheme. */
+    val userAccentHex: String? = null,
 )
 
 @Singleton
@@ -61,6 +77,8 @@ class AppearanceStore @Inject constructor(
 
     fun setAmoledDark(enabled: Boolean) = update { it.copy(amoledDark = enabled) }
 
+    fun setUserAccentHex(hex: String?) = update { it.copy(userAccentHex = hex?.trim()?.takeIf { h -> h.isNotBlank() }) }
+
     private fun update(transform: (AppearancePrefs) -> AppearancePrefs) {
         val next = transform(_state.value)
         if (next == _state.value) return
@@ -68,6 +86,7 @@ class AppearanceStore @Inject constructor(
             .putString(KEY_THEME, next.themeMode.name)
             .putBoolean(KEY_DYNAMIC, next.dynamicCoverPalette)
             .putBoolean(KEY_AMOLED, next.amoledDark)
+            .putString(KEY_ACCENT, next.userAccentHex)
             .apply()
         _state.value = next
     }
@@ -79,6 +98,7 @@ class AppearanceStore @Inject constructor(
             themeMode = mode,
             dynamicCoverPalette = prefs.getBoolean(KEY_DYNAMIC, true),
             amoledDark = prefs.getBoolean(KEY_AMOLED, false),
+            userAccentHex = prefs.getString(KEY_ACCENT, null)?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -87,6 +107,7 @@ class AppearanceStore @Inject constructor(
         const val KEY_THEME = "theme_mode"
         const val KEY_DYNAMIC = "dynamic_cover_palette"
         const val KEY_AMOLED = "amoled_dark"
+        const val KEY_ACCENT = "user_accent_hex"
     }
 }
 
@@ -263,8 +284,10 @@ fun VundabarTheme(
     // Outside MaterialExpressiveTheme this reads the default Material typography.
     val baseTypography = MaterialTheme.typography
     val typography = remember(tv, baseTypography) { if (tv) tvTypography(baseTypography) else baseTypography }
-    val accentSeed = remember(brandAccentHex, appearance.dynamicCoverPalette) {
-        if (appearance.dynamicCoverPalette && !brandAccentHex.isNullOrBlank()) parseHexColor(brandAccentHex) else null
+    val effectiveHex = appearance.userAccentHex?.takeIf { it.isNotBlank() }
+        ?: if (appearance.dynamicCoverPalette) brandAccentHex?.takeIf { it.isNotBlank() } else null
+    val accentSeed = remember(effectiveHex) {
+        effectiveHex?.let { parseHexColor(it) }
     }
     val brandScheme: ColorScheme? = if (accentSeed != null) {
         rememberDynamicColorScheme(

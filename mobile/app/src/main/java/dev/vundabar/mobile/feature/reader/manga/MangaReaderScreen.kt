@@ -1,28 +1,25 @@
 package dev.vundabar.mobile.feature.reader.manga
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,12 +29,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,25 +48,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import dev.vundabar.mobile.feature.reader.ReaderUiState
 import dev.vundabar.mobile.feature.reader.shared.ChapterEdgeNestedScroll
 import dev.vundabar.mobile.feature.reader.shared.EdgePullLabels
@@ -79,22 +66,22 @@ import dev.vundabar.mobile.feature.reader.shared.StretchyChapterEdgeOverlay
 import dev.vundabar.mobile.feature.reader.shared.rememberChapterEdgePullController
 import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
 import dev.vundabar.mobile.ui.components.ErrorState
-import dev.vundabar.mobile.ui.components.LoadingState
-import dev.vundabar.mobile.ui.components.rememberArtworkUrl
+import dev.vundabar.mobile.ui.components.LocalServerBaseUrl
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
 import dev.vundabar.mobile.ui.tv.toRemoteKey
-import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
- * Fixed-page manga/comic viewer: horizontal pager (LTR or RTL) or continuous
- * Webtoon scroll, zoom/pan (double-tap toggles 2×, pinch/drag when zoomed),
- * offline page files when downloaded, and the shared stretchy chapter-edge
- * pull (axis flips to vertical in Webtoon mode).
+ * Fixed-page manga/comic reader:
+ * - Paged mode (`LTR` / `RTL`), Tablet 2-page spread (`>= 600dp`) with cover-page
+ *   offset toggle & landscape spread awareness, or zero-gap Webtoon strip.
+ * - Focal pinch/double-tap zoom (`1×–4×`), clamped pan, configurable tap zones,
+ *   toggleable HUD with quick page scrubber, offline page playback, and the
+ *   shared stretchy chapter-edge pull.
  */
 @Composable
 fun MangaReaderScreen(
@@ -118,13 +105,26 @@ fun MangaReaderScreen(
         return
     }
 
+    val config = LocalConfiguration.current
+    val wideScreen = config.screenWidthDp >= 600
     var webtoon by rememberSaveable { mutableStateOf(false) }
-    var rtl by rememberSaveable { mutableStateOf(false) }
+    var rtl by rememberSaveable { mutableStateOf(true) }
+    var spreadOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var coverSingle by rememberSaveable { mutableStateOf(true) }
+    var tapScheme by rememberSaveable { mutableStateOf(MangaTapZoneScheme.Standard) }
+    var chromeVisible by remember { mutableStateOf(true) }
+
+    val twoPageSpread = !webtoon && (spreadOverride ?: wideScreen)
+    val slots = remember(pages, twoPageSpread, coverSingle) {
+        MangaPageLayout.buildSlots(pages, twoPageSpread = twoPageSpread, coverSingle = coverSingle)
+    }
+
     val reducedMotion = rememberReducedMotion()
     val edgeController = rememberChapterEdgePullController(rtl = if (webtoon) false else rtl)
-    val pagerState = rememberPagerState(pageCount = { pages.size })
+    val pagerState = rememberPagerState(pageCount = { slots.size.coerceAtLeast(1) })
     val listState = rememberLazyListState()
     var currentPage by remember { mutableIntStateOf(0) }
+    val baseUrl = LocalServerBaseUrl.current
 
     val tv = LocalIsTelevision.current
     val rootFocus = remember { FocusRequester() }
@@ -137,6 +137,16 @@ fun MangaReaderScreen(
     val nextAction by rememberUpdatedState(onNextEdge)
     val reduced by rememberUpdatedState(reducedMotion)
 
+    fun goToPrevSlot() {
+        val cur = pagerState.currentPage
+        if (cur > 0) scope.launch { pagerState.animateScrollToPage(cur - 1) } else prevAction()
+    }
+
+    fun goToNextSlot() {
+        val cur = pagerState.currentPage
+        if (cur < slots.lastIndex) scope.launch { pagerState.animateScrollToPage(cur + 1) } else nextAction()
+    }
+
     LaunchedEffect(tv, pages.size) {
         if (tv) {
             delay(150)
@@ -144,45 +154,19 @@ fun MangaReaderScreen(
         }
     }
 
-    // Remote/keyboard paging: in paged mode LEFT/RIGHT turn pages (RTL inverts),
-    // at either end the pull chains to the previous/next chapter or work; in
-    // Webtoon mode UP/DOWN scroll a viewport. When a control has focus
-    // (`rootFocused == false`) keys pass through so D-pad can activate it.
     val onRemoteKey: (KeyEvent) -> Boolean = { event ->
         if (!tv || !rootFocused || event.type != KeyEventType.KeyDown) {
             false
         } else {
             when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = webtoon, rtl = rtl)) {
-                ReaderRemoteAction.PAGE_NEXT -> {
-                    if (currentPage < pages.lastIndex) {
-                        scope.launch { pagerState.animateScrollToPage(currentPage + 1) }
-                    } else {
-                        nextAction()
-                    }
-                    true
-                }
-                ReaderRemoteAction.PAGE_PREVIOUS -> {
-                    if (currentPage > 0) {
-                        scope.launch { pagerState.animateScrollToPage(currentPage - 1) }
-                    } else {
-                        prevAction()
-                    }
-                    true
-                }
+                ReaderRemoteAction.PAGE_NEXT -> { goToNextSlot(); true }
+                ReaderRemoteAction.PAGE_PREVIOUS -> { goToPrevSlot(); true }
                 ReaderRemoteAction.SCROLL_DOWN -> {
-                    if (listState.canScrollForward) {
-                        scope.launch { listState.animateScrollBy(560f) }
-                    } else {
-                        nextAction()
-                    }
+                    if (listState.canScrollForward) scope.launch { listState.animateScrollBy(560f) } else nextAction()
                     true
                 }
                 ReaderRemoteAction.SCROLL_UP -> {
-                    if (listState.canScrollBackward) {
-                        scope.launch { listState.animateScrollBy(-560f) }
-                    } else {
-                        prevAction()
-                    }
+                    if (listState.canScrollBackward) scope.launch { listState.animateScrollBy(-560f) } else prevAction()
                     true
                 }
                 null -> false
@@ -197,38 +181,44 @@ fun MangaReaderScreen(
             previousAvailable = { prevAvailable },
             nextAvailable = { nextAvailable },
             reducedMotion = { reduced },
-            onCommit = { target ->
-                if (target == PullTarget.PREVIOUS) prevAction() else nextAction()
-            },
+            onCommit = { target -> if (target == PullTarget.PREVIOUS) prevAction() else nextAction() },
         )
     }
 
-    // Jump when the view model asks (initial resume, chapter/volume change, end-of-work landing).
-    LaunchedEffect(state.navigationTick, webtoon) {
-        if (pages.isEmpty()) return@LaunchedEffect
-        val target = when {
+    // Jump when the view model requests initial resume or volume transition.
+    LaunchedEffect(state.navigationTick, webtoon, slots.size) {
+        val targetPage = when {
             state.jumpToEnd -> pages.lastIndex
-            state.jumpPage != null -> state.jumpPage!!.coerceIn(0, pages.lastIndex)
+            state.jumpPage != null -> state.jumpPage.coerceIn(0, pages.lastIndex)
             else -> 0
         }
-        if (webtoon) listState.scrollToItem(target) else pagerState.scrollToPage(target)
-        currentPage = target
+        if (webtoon) {
+            listState.scrollToItem(targetPage)
+        } else {
+            pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, targetPage))
+        }
+        currentPage = targetPage
     }
-    LaunchedEffect(webtoon) {
-        // Keep the current page when toggling between pager and webtoon.
-        if (webtoon) listState.scrollToItem(currentPage.coerceIn(0, pages.lastIndex))
-        else pagerState.scrollToPage(currentPage.coerceIn(0, pages.lastIndex))
+
+    // Preserve reading position across mode / spread toggles.
+    LaunchedEffect(webtoon, twoPageSpread, coverSingle) {
+        val clamped = currentPage.coerceIn(0, pages.lastIndex)
+        if (webtoon) listState.scrollToItem(clamped)
+        else pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, clamped))
     }
-    LaunchedEffect(webtoon) {
+
+    // Emit page progress changes.
+    LaunchedEffect(webtoon, slots) {
         if (webtoon) {
             snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { index ->
-                currentPage = index
-                onPageChanged(index)
+                currentPage = index.coerceIn(0, pages.lastIndex)
+                onPageChanged(currentPage)
             }
         } else {
-            snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { index ->
-                currentPage = index
-                onPageChanged(index)
+            snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { slotIdx ->
+                val pageIdx = slots.getOrNull(slotIdx)?.primaryPageIndex ?: 0
+                currentPage = pageIdx.coerceIn(0, pages.lastIndex)
+                onPageChanged(currentPage)
             }
         }
     }
@@ -250,41 +240,28 @@ fun MangaReaderScreen(
             .focusable(),
     ) {
         if (webtoon) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().nestedScroll(nestedScroll),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 64.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                items(pages.size) { index ->
-                    val page = pages[index]
-                    val filePath = state.pageFiles[page.index]
-                    val model: Any? = if (filePath != null) File(filePath) else rememberArtworkUrl(page.url)
-                    val ratio = if (page.width != null && page.height != null && page.width > 0 && page.height > 0) {
-                        page.width.toFloat() / page.height.toFloat()
-                    } else {
-                        0.7f
-                    }
-                    AsyncImage(
-                        model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(model).crossfade(false).build(),
-                        contentDescription = "Page ${index + 1}",
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.35f, 2.5f)),
-                    )
-                }
-            }
+            MangaWebtoonViewer(
+                pages = pages,
+                pageFiles = state.pageFiles,
+                baseUrl = baseUrl,
+                listState = listState,
+                nestedScroll = nestedScroll,
+                onToggleChrome = { chromeVisible = !chromeVisible },
+            )
         } else {
-            HorizontalPager(
-                state = pagerState,
-                reverseLayout = rtl,
-                modifier = Modifier.fillMaxSize().nestedScroll(nestedScroll),
-                verticalAlignment = Alignment.CenterVertically,
-            ) { index ->
-                val page = pages[index]
-                val filePath = state.pageFiles[page.index]
-                val model: Any? = if (filePath != null) File(filePath) else rememberArtworkUrl(page.url)
-                ZoomablePage(model = model, contentDescription = "Page ${index + 1}")
-            }
+            MangaPagerViewer(
+                pages = pages,
+                slots = slots,
+                pageFiles = state.pageFiles,
+                baseUrl = baseUrl,
+                pagerState = pagerState,
+                rtl = rtl,
+                tapZoneScheme = tapScheme,
+                nestedScroll = nestedScroll,
+                onTapPrev = ::goToPrevSlot,
+                onTapNext = ::goToNextSlot,
+                onToggleChrome = { chromeVisible = !chromeVisible },
+            )
         }
 
         StretchyChapterEdgeOverlay(
@@ -294,145 +271,120 @@ fun MangaReaderScreen(
         )
 
         // Top chrome
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        AnimatedVisibility(
+            visible = chromeVisible || tv,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = state.work?.title ?: "Reading",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "${currentPage + 1} / ${pages.size}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = state.work?.title ?: "Reading",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${currentPage + 1} / ${pages.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
 
-        // Bottom chrome: reader mode toggles + offline hint.
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        // Bottom chrome: scrubber + reading mode + 2-page spread + cover offset + tap zones.
+        AnimatedVisibility(
+            visible = chromeVisible || tv,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            if (state.offline) {
-                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Text(
-                        text = if (state.downloaded) "Offline — reading downloaded pages" else "Offline — showing cached pages where available",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (state.offline) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Text(
+                            text = if (state.downloaded) "Offline — reading downloaded pages" else "Offline — showing cached pages where available",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilterChip(
-                            selected = !webtoon,
-                            onClick = { webtoon = false },
-                            label = { Text("Paged") },
-                        )
-                        FilterChip(
-                            selected = webtoon,
-                            onClick = { webtoon = true },
-                            label = { Text("Webtoon") },
-                        )
-                        FilterChip(
-                            selected = rtl,
-                            onClick = { rtl = !rtl },
-                            enabled = !webtoon,
-                            label = { Text("RTL") },
-                        )
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        if (pages.size > 1) {
+                            Slider(
+                                value = currentPage.toFloat(),
+                                valueRange = 0f..pages.lastIndex.toFloat(),
+                                onValueChange = { raw ->
+                                    val target = raw.toInt().coerceIn(0, pages.lastIndex)
+                                    currentPage = target
+                                    scope.launch {
+                                        if (webtoon) listState.scrollToItem(target)
+                                        else pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, target))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            FilterChip(selected = !webtoon, onClick = { webtoon = false }, label = { Text("Paged") })
+                            FilterChip(selected = webtoon, onClick = { webtoon = true }, label = { Text("Webtoon") })
+                            if (!webtoon) {
+                                FilterChip(selected = rtl, onClick = { rtl = !rtl }, label = { Text(if (rtl) "RTL" else "LTR") })
+                                FilterChip(
+                                    selected = twoPageSpread,
+                                    onClick = { spreadOverride = !twoPageSpread },
+                                    label = { Text("2-Page") },
+                                )
+                                if (twoPageSpread) {
+                                    FilterChip(
+                                        selected = coverSingle,
+                                        onClick = { coverSingle = !coverSingle },
+                                        label = { Text("Cover 1p") },
+                                    )
+                                }
+                                FilterChip(
+                                    selected = tapScheme != MangaTapZoneScheme.Disabled,
+                                    onClick = { tapScheme = tapScheme.next() },
+                                    label = { Text("Taps: ${tapScheme.label}") },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
-}
-
-/**
- * Single fixed page with double-tap zoom toggle and pan/pinch once zoomed.
- * When at 1× the pager keeps horizontal swipes, so page turning never fights
- * the zoom gesture.
- */
-@Composable
-private fun ZoomablePage(model: Any?, contentDescription: String) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(0.dp))
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = {
-                        scale = if (scale > 1f) 1f else 2f
-                        offset = Offset.Zero
-                    },
-                )
-            }
-            .pointerInput(scale) {
-                if (scale > 1f) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 4f)
-                        offset = if (scale > 1f) offset + pan else Offset.Zero
-                        if (scale <= 1.01f) offset = Offset.Zero
-                    }
-                }
-            }
-            .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
-    ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context).data(model).crossfade(false).build(),
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
-        )
-    }
-}
-
-@Suppress("unused")
-@Composable
-private fun MangaHint(text: String) {
-    Text(text = text, style = MaterialTheme.typography.labelSmall)
-}
-
-@Suppress("unused")
-@Composable
-private fun MangaLoading() {
-    LoadingState("Loading pages…")
 }

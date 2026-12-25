@@ -1,9 +1,18 @@
 package dev.vundabar.mobile.feature.watch.player
 
+import android.content.Context
+import android.media.AudioManager
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.util.Rational
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,41 +20,39 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,26 +69,37 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import dev.vundabar.mobile.PipStateHolder
 import dev.vundabar.mobile.core.network.AuthHeaders
-import dev.vundabar.mobile.core.network.dto.PlaybackInfo
-import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
+import dev.vundabar.mobile.core.network.dto.PlaybackTier
+import dev.vundabar.mobile.core.rust.RustPlayerBridge
+import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
 import dev.vundabar.mobile.ui.components.ErrorState
-import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.formatDuration
@@ -89,20 +107,21 @@ import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
 import dev.vundabar.mobile.ui.tv.toRemoteKey
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /**
- * Immersive Media3/ExoPlayer surface (Direct HTTP Range + HLS remux/transcode).
- *
- * - M3 controls: play/pause, ±10s, Skip Intro pill, chapter label, timeline
- *   scrubber, track picker (audio renegotiates `playback-info`, subtitles
- *   switch side-loaded WebVTT), next-episode / replay on completion.
- * - Progress sync is throttled (~5s while playing) and forced on pause/exit
- *   through [PlayerViewModel.reportProgress] → offline queue on network loss.
- * - Playback end marks the item watched and offers the next episode.
- * - Trickplay hover previews and Stats-for-Nerds are Web-only affordances
- *   (noted as mobile divergences in README); chapters/skip-intro are kept.
+ * NativeMaxxing Watch player surface:
+ * - Drives the in-house native Rust player ([RustPlayerBridge]) when its NDK
+ *   shared library is bundled, with a tuned Media3 [ExoPlayer] fallback
+ *   (`DefaultLoadControl` 20s/60s, Direct Play MKV + embedded audio tracks,
+ *   offline `file://` playback, and deterministic fallback ladder).
+ * - Picture-in-Picture via [PipStateHolder] + platform [MediaSession].
+ * - Pauses cleanly on background/screen-lock when not in PiP (no background audio).
+ * - Touch gestures (brightness/volume drags, double-tap ±10s, HUD lock),
+ *   Trickplay scrub preview, Stats-for-Nerds, speed/quality/aspect controls,
+ *   and TV D-pad remote support.
  */
 @Composable
 fun PlayerScreen(
@@ -111,35 +130,358 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val inPipMode by PipStateHolder.inPipMode.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val activity = remember(context) { context as? ComponentActivity }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val useRustNative = remember { RustPlayerBridge.isNativeLoaded }
 
-    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var rustHandle by remember { mutableLongStateOf(0L) }
+    var rustSnapshot by remember { mutableStateOf<RustPlayerSnapshot?>(null) }
+
     var playerError by remember { mutableStateOf<String?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var bufferedAheadMs by remember { mutableLongStateOf(0L) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
     var endedReported by remember { mutableStateOf(false) }
-    var showTracks by remember { mutableStateOf(false) }
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var gestureOsd by remember { mutableStateOf<Pair<String, Float?>?>(null) }
+    var osdCounter by remember { mutableLongStateOf(0L) }
 
-    val currentPlayback by rememberUpdatedState(state.playback)
+    val currentState by rememberUpdatedState(state)
     val currentVm by rememberUpdatedState(viewModel)
-
-    // Television / D-pad / keyboard focus: the player surface itself is a focus
-    // target that handles seek ±10s and play/pause while it holds focus; moving
-    // focus down/up reaches the on-screen controls, which keep their native keys.
     val tv = LocalIsTelevision.current
     val rootFocus = remember { FocusRequester() }
     var rootFocused by remember { mutableStateOf(false) }
 
-    fun togglePlayback() {
-        val exo = player ?: return
-        if (exo.isPlaying) {
-            exo.pause()
-            viewModel.reportProgress(exo.currentPosition, durationMs, force = true)
+    fun showOsd(label: String, fraction: Float? = null) {
+        gestureOsd = label to fraction
+        osdCounter += 1
+    }
+
+    LaunchedEffect(osdCounter) {
+        if (osdCounter > 0L) {
+            delay(1_100)
+            gestureOsd = null
+        }
+    }
+
+    LaunchedEffect(controlsVisible, isPlaying, showSettingsSheet, scrubFraction, tv) {
+        if (controlsVisible && isPlaying && !showSettingsSheet && scrubFraction == null && !tv) {
+            delay(4_000)
+            controlsVisible = false
+        }
+    }
+
+    fun currentAbsolutePos(): Long {
+        if (useRustNative && rustHandle > 0L) {
+            return rustSnapshot?.positionMs ?: positionMs
+        }
+        val exo = exoPlayer ?: return positionMs
+        val plan = currentState.playback
+        return PlayerMediaFactory.computeAbsolutePositionMs(
+            isHls = plan?.isHls == true,
+            hlsStartMs = currentState.hlsStartMs,
+            playerPositionMs = exo.currentPosition,
+            durationMs = durationMs,
+        )
+    }
+
+    fun seekToAbsolute(targetMs: Long) {
+        val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(targetMs).coerceAtLeast(0L))
+        if (useRustNative && rustHandle > 0L) {
+            RustPlayerBridge.nativeSeek(rustHandle, clamped)
+            positionMs = clamped
+            return
+        }
+        val exo = exoPlayer ?: return
+        val localTarget = if (currentState.playback?.isHls == true && currentState.hlsStartMs > 0L) {
+            (clamped - currentState.hlsStartMs).coerceAtLeast(0L)
         } else {
+            clamped
+        }
+        exo.seekTo(localTarget)
+        positionMs = clamped
+    }
+
+    fun pausePlayback() {
+        if (useRustNative && rustHandle > 0L) {
+            RustPlayerBridge.nativePause(rustHandle)
+        } else {
+            exoPlayer?.pause()
+        }
+        val pos = currentAbsolutePos()
+        if (durationMs > 0L) currentVm.reportProgress(pos, durationMs, force = true)
+    }
+
+    fun resumePlayback() {
+        if (useRustNative && rustHandle > 0L) {
+            RustPlayerBridge.nativePlay(rustHandle)
+        } else {
+            val exo = exoPlayer ?: return
             if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
             exo.play()
+        }
+    }
+
+    fun togglePlayback() {
+        if (isPlaying) pausePlayback() else resumePlayback()
+    }
+
+    // Native Rust player lifecycle when shared library is bundled.
+    DisposableEffect(useRustNative) {
+        if (useRustNative) {
+            rustHandle = RustPlayerBridge.createSafe()
+        }
+        onDispose {
+            if (rustHandle > 0L) {
+                RustPlayerBridge.nativeDestroy(rustHandle)
+                rustHandle = 0L
+            }
+        }
+    }
+
+    // Tuned Media3 ExoPlayer fallback lifecycle.
+    DisposableEffect(useRustNative, state.authHeaders, state.baseUrl) {
+        if (useRustNative) {
+            onDispose { }
+        } else {
+            val headers = mapOf("User-Agent" to AuthHeaders.USER_AGENT) + state.authHeaders
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setDefaultRequestProperties(headers)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(30_000)
+                .setAllowCrossProtocolRedirects(true)
+            val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+            val exo = ExoPlayer.Builder(context)
+                .setLoadControl(PlayerMediaFactory.buildLoadControl())
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+            exo.addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    val msg = error.errorCodeName + (error.message?.let { ": $it" } ?: "")
+                    val recovered = currentVm.onPlaybackFailure(currentAbsolutePos(), msg)
+                    if (!recovered) {
+                        playerError = msg
+                    }
+                }
+            })
+            exoPlayer = exo
+            onDispose {
+                runCatching { exo.release() }
+                if (exoPlayer === exo) exoPlayer = null
+            }
+        }
+    }
+
+    // Platform MediaSession for Bluetooth / lock-screen controls.
+    val mediaSession = remember(context) {
+        MediaSession(context, "VundabarWatchPlayer").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = resumePlayback()
+                override fun onPause() = pausePlayback()
+                override fun onSeekTo(pos: Long) = seekToAbsolute(pos)
+                override fun onFastForward() = seekToAbsolute(currentAbsolutePos() + 10_000L)
+                override fun onRewind() = seekToAbsolute(currentAbsolutePos() - 10_000L)
+            })
+            isActive = true
+        }
+    }
+    DisposableEffect(mediaSession) {
+        onDispose {
+            mediaSession.isActive = false
+            mediaSession.release()
+        }
+    }
+
+    // Update PiP eligibility and MediaSession playback state.
+    LaunchedEffect(isPlaying, state.ended, positionMs, state.playbackSpeed, activity) {
+        val videoStream = state.playback?.videoStreams?.firstOrNull()
+        val ratio = if (videoStream?.width != null && videoStream.height != null && videoStream.width > 0 && videoStream.height > 0) {
+            Rational(videoStream.width, videoStream.height)
+        } else {
+            Rational(16, 9)
+        }
+        PipStateHolder.updateActivityPipParams(activity, enabled = isPlaying && !state.ended, ratio = ratio)
+        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or
+            PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND
+        val pbState = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        mediaSession.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(actions)
+                .setState(pbState, positionMs, state.playbackSpeed)
+                .build(),
+        )
+    }
+    DisposableEffect(activity) {
+        onDispose {
+            PipStateHolder.updateActivityPipParams(activity, enabled = false)
+        }
+    }
+
+    // Pause cleanly on screen-lock / app background when NOT in PiP (NO background audio).
+    DisposableEffect(lifecycleOwner, inPipMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) && !PipStateHolder.inPipMode.value) {
+                pausePlayback()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Load/reload media source whenever loadGeneration or subtitle changes.
+    var lastLoadGen by remember { mutableStateOf(-1) }
+    LaunchedEffect(state.loadGeneration, state.selectedSubtitle?.index, exoPlayer, rustHandle) {
+        val plan = state.playback ?: return@LaunchedEffect
+        val isNewPlan = lastLoadGen != state.loadGeneration
+        lastLoadGen = state.loadGeneration
+        playerError = null
+        if (isNewPlan) endedReported = false
+
+        if (useRustNative && rustHandle > 0L) {
+            val req = PlayerMediaFactory.buildRustOpenRequest(
+                itemId = viewModel.itemId,
+                playback = plan,
+                localFilePath = state.localFilePath,
+                credentials = state.credentials,
+                startPositionMs = if (isNewPlan) state.startPositionMs else positionMs,
+                preferSoftwareDecode = state.preferSoftwareDecode,
+            ) ?: return@LaunchedEffect
+            if (isNewPlan) {
+                RustPlayerBridge.openSafe(rustHandle, req)
+                RustPlayerBridge.nativeSetRate(rustHandle, state.playbackSpeed)
+                RustPlayerBridge.nativePlay(rustHandle)
+            }
+            return@LaunchedEffect
+        }
+
+        val exo = exoPlayer ?: return@LaunchedEffect
+        val item = if (state.isOfflinePlayback) {
+            PlayerMediaFactory.buildLocalMediaItem(File(state.localFilePath!!))
+        } else {
+            PlayerMediaFactory.buildMediaItem(plan, state.selectedSubtitle, state.baseUrl)
+        } ?: return@LaunchedEffect
+        val target = if (isNewPlan) {
+            if (plan.isHls && state.hlsStartMs > 0L) 0L else state.startPositionMs
+        } else {
+            exo.currentPosition
+        }
+        exo.setMediaItem(item, target.coerceAtLeast(0L))
+        exo.playbackParameters = PlaybackParameters(state.playbackSpeed)
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    // Apply playback speed dynamically.
+    LaunchedEffect(state.playbackSpeed, exoPlayer, rustHandle) {
+        if (useRustNative && rustHandle > 0L) {
+            RustPlayerBridge.nativeSetRate(rustHandle, state.playbackSpeed)
+        } else {
+            exoPlayer?.playbackParameters = PlaybackParameters(state.playbackSpeed)
+        }
+    }
+
+    // Apply native Direct Play audio stream selection without restarting the stream.
+    LaunchedEffect(state.selectedAudioIndex, state.playback?.tier, exoPlayer, rustHandle) {
+        val idx = state.selectedAudioIndex ?: return@LaunchedEffect
+        val plan = state.playback ?: return@LaunchedEffect
+        if (plan.tier != PlaybackTier.DirectPlay && !state.isOfflinePlayback) return@LaunchedEffect
+        if (useRustNative && rustHandle > 0L) {
+            RustPlayerBridge.nativeSelectAudioTrack(rustHandle, idx)
+            return@LaunchedEffect
+        }
+        val exo = exoPlayer ?: return@LaunchedEffect
+        val audioOrdinal = plan.audioStreams.indexOfFirst { it.index == idx }
+        if (audioOrdinal >= 0) {
+            val audioGroups = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            audioGroups.getOrNull(audioOrdinal)?.let { group ->
+                exo.trackSelectionParameters = exo.trackSelectionParameters
+                    .buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                    .build()
+            }
+        }
+    }
+
+    // Poll playhead, buffering, and end-of-media state.
+    LaunchedEffect(exoPlayer, rustHandle, useRustNative) {
+        while (isActive) {
+            if (useRustNative && rustHandle > 0L) {
+                val snap = RustPlayerBridge.snapshotSafe(rustHandle)
+                rustSnapshot = snap
+                if (snap != null) {
+                    positionMs = snap.positionMs.coerceAtLeast(0L)
+                    durationMs = snap.durationMs.takeIf { it > 0L } ?: currentState.playback?.durationMs ?: 0L
+                    bufferedAheadMs = snap.bufferedAheadMs.coerceAtLeast(0L)
+                    isPlaying = snap.state == "playing"
+                    isBuffering = snap.state == "buffering" || snap.state == "opening"
+                    if (isPlaying) currentVm.noteHealthyPosition(positionMs)
+                    if (snap.state == "ended" && !endedReported) {
+                        endedReported = true
+                        currentVm.reportEnded(positionMs, durationMs)
+                    }
+                    if (!snap.error.isNullOrBlank()) {
+                        val recovered = currentVm.onPlaybackFailure(positionMs, snap.error)
+                        if (!recovered) playerError = snap.error
+                    }
+                }
+            } else {
+                val exo = exoPlayer
+                if (exo != null) {
+                    val d = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                        ?: currentState.playback?.durationMs
+                        ?: 0L
+                    durationMs = d
+                    positionMs = PlayerMediaFactory.computeAbsolutePositionMs(
+                        isHls = currentState.playback?.isHls == true,
+                        hlsStartMs = currentState.hlsStartMs,
+                        playerPositionMs = exo.currentPosition,
+                        durationMs = d,
+                    )
+                    bufferedAheadMs = (exo.bufferedPosition - exo.currentPosition).coerceAtLeast(0L)
+                    isPlaying = exo.isPlaying
+                    isBuffering = exo.playbackState == Player.STATE_BUFFERING
+                    if (exo.isPlaying) currentVm.noteHealthyPosition(positionMs)
+                    if (exo.playbackState == Player.STATE_ENDED && !endedReported) {
+                        endedReported = true
+                        currentVm.reportEnded(positionMs, d)
+                    }
+                }
+            }
+            delay(250)
+        }
+    }
+
+    // Throttled progress sync while playing.
+    LaunchedEffect(exoPlayer, rustHandle) {
+        while (isActive) {
+            delay(5_000)
+            if (isPlaying && durationMs > 0L) {
+                currentVm.reportProgress(positionMs, durationMs)
+            }
+        }
+    }
+
+    LaunchedEffect(tv, exoPlayer, rustHandle) {
+        if (tv) {
+            delay(150)
+            runCatching { rootFocus.requestFocus() }
         }
     }
 
@@ -148,111 +490,17 @@ fun PlayerScreen(
             false
         } else {
             when (TvKeyMapper.playerAction(event.key.toRemoteKey())) {
-                PlayerRemoteAction.SEEK_BACK -> {
-                    val exo = player
-                    if (exo != null) {
-                        exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
-                        true
-                    } else {
-                        false
-                    }
-                }
-                PlayerRemoteAction.SEEK_FORWARD -> {
-                    val exo = player
-                    if (exo != null) {
-                        exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
-                        true
-                    } else {
-                        false
-                    }
-                }
-                PlayerRemoteAction.TOGGLE_PLAY -> {
-                    togglePlayback()
-                    true
-                }
+                PlayerRemoteAction.SEEK_BACK -> { seekToAbsolute(positionMs - 10_000L); true }
+                PlayerRemoteAction.SEEK_FORWARD -> { seekToAbsolute(positionMs + 10_000L); true }
+                PlayerRemoteAction.TOGGLE_PLAY -> { togglePlayback(); true }
                 null -> false
             }
         }
     }
 
-    // Build/release the ExoPlayer with authenticated data-source headers.
-    DisposableEffect(state.authHeaders, state.baseUrl) {
-        val headers = mapOf("User-Agent" to AuthHeaders.USER_AGENT) + state.authHeaders
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(headers)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(30_000)
-            .setAllowCrossProtocolRedirects(true)
-        val exo = ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
-        exo.addListener(object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                playerError = error.errorCodeName + (error.message?.let { ": $it" } ?: "")
-            }
-        })
-        player = exo
-        onDispose {
-            runCatching { exo.release() }
-            if (player === exo) player = null
-        }
-    }
-
-    // (Re)load the media item whenever the playback plan or subtitle changes.
-    var lastPlayback by remember { mutableStateOf<PlaybackInfo?>(null) }
-    LaunchedEffect(state.playback, state.selectedSubtitle?.index, player) {
-        val exo = player ?: return@LaunchedEffect
-        val plan = state.playback ?: return@LaunchedEffect
-        val item = PlayerMediaFactory.buildMediaItem(plan, state.selectedSubtitle, state.baseUrl) ?: return@LaunchedEffect
-        playerError = null
-        val isNewPlan = lastPlayback != plan
-        val target = if (isNewPlan) state.startPositionMs else exo.currentPosition
-        lastPlayback = plan
-        if (isNewPlan) endedReported = false
-        exo.setMediaItem(item, target.coerceAtLeast(0L))
-        exo.prepare()
-        exo.playWhenReady = true
-    }
-
-    // Position/duration/ended polling.
-    LaunchedEffect(player) {
-        val exo = player ?: return@LaunchedEffect
-        while (isActive) {
-            positionMs = exo.currentPosition.coerceAtLeast(0L)
-            val d = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: currentPlayback?.durationMs ?: 0L
-            durationMs = d
-            isPlaying = exo.isPlaying
-            if (exo.playbackState == Player.STATE_ENDED && !endedReported) {
-                endedReported = true
-                currentVm.reportEnded(positionMs, d)
-            }
-            delay(250)
-        }
-    }
-
-    // Throttled progress sync while playing.
-    LaunchedEffect(player) {
-        val exo = player ?: return@LaunchedEffect
-        while (isActive) {
-            delay(5_000)
-            if (exo.isPlaying) {
-                val d = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: currentPlayback?.durationMs ?: 0L
-                if (d > 0L) currentVm.reportProgress(exo.currentPosition, d)
-            }
-        }
-    }
-
-    LaunchedEffect(tv, player) {
-        if (tv && player != null) {
-            delay(150)
-            runCatching { rootFocus.requestFocus() }
-        }
-    }
-
     val leave: () -> Unit = {
-        val exo = player
-        if (exo != null && durationMs > 0L) {
-            viewModel.reportProgress(exo.currentPosition, durationMs, force = true)
+        if (durationMs > 0L) {
+            viewModel.reportProgress(currentAbsolutePos(), durationMs, force = true)
         }
         viewModel.stopSession()
         onBack()
@@ -261,332 +509,240 @@ fun PlayerScreen(
 
     val playback = state.playback
     when {
-        state.loading && playback == null -> Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                PageHeading(title = "Player", onBack = leave)
-                LoadingState("Preparing playback…")
-            }
+        state.loading && playback == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Player", onBack = leave)
+            LoadingState("Preparing playback…")
         }
         state.error != null && playback == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Player", onBack = leave)
-            ErrorState(
-                message = state.error.orEmpty(),
-                onRetry = viewModel::load,
-                title = "Couldn't start playback",
-            )
+            ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't start playback")
         }
         playback == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Player", onBack = leave)
             LoadingState("Preparing playback…")
         }
         else -> {
-            val plan = playback!!
+            val plan = playback
             val intro = PlayerMediaFactory.activeIntroSegment(plan, positionMs)
             val chapter = PlayerMediaFactory.currentChapter(plan, positionMs)
             val nextChapterStart = PlayerMediaFactory.nextChapterStart(plan, positionMs)
             val fraction = scrubFraction ?: if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            val previewPosMs = scrubFraction?.let { (it * durationMs).toLong() }
+
+            var brightnessFraction by remember { mutableFloatStateOf(0.5f) }
+            val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+            var dragStartX by remember { mutableFloatStateOf(0f) }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
+                    .onSizeChanged { viewportSize = it }
                     .onPreviewKeyEvent(onRemoteKey)
                     .onFocusChanged { rootFocused = it.isFocused }
                     .focusRequester(rootFocus)
-                    .focusable(),
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            setShutterBackgroundColor(android.graphics.Color.BLACK)
-                            player = player
-                        }
-                    },
-                    update = { view -> view.player = player },
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            IconButton(onClick = leave) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                Text(
-                                    text = state.detail?.item?.title ?: "Now playing",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(state.tierLabel.ifBlank { plan.tier.label })
-                                        chapter?.let { ch ->
-                                            append(" · ")
-                                            append(ch.label)
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (playerError != null) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "Playback problem: ${playerError}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(onClick = { playerError = null; viewModel.load() }) { Text("Retry") }
-                                }
-                            }
-                        }
-                        if (state.message != null) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = state.message.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
-                        if (state.ended) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val next = state.detail?.nextEpisode
-                                if (next != null) {
-                                    FilledTonalButton(onClick = {
-                                        val exo = player
-                                        if (exo != null && durationMs > 0L) viewModel.reportProgress(durationMs, durationMs, force = true)
-                                        onOpenNext(next.id)
-                                    }) {
-                                        Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Next episode")
+                    .focusable()
+                    .pointerInput(controlsLocked, tv, viewportSize) {
+                        if (tv) return@pointerInput
+                        detectTapGestures(
+                            onTap = { controlsVisible = !controlsVisible },
+                            onDoubleTap = { offset ->
+                                if (controlsLocked) return@detectTapGestures
+                                val w = viewportSize.width.coerceAtLeast(1)
+                                when {
+                                    offset.x < w * 0.35f -> {
+                                        seekToAbsolute(positionMs - 10_000L)
+                                        showOsd("−10s")
+                                    }
+                                    offset.x > w * 0.65f -> {
+                                        seekToAbsolute(positionMs + 10_000L)
+                                        showOsd("+10s")
+                                    }
+                                    else -> {
+                                        togglePlayback()
+                                        showOsd(if (isPlaying) "Paused" else "Playing")
                                     }
                                 }
-                                FilledTonalButton(onClick = {
-                                    viewModel.dismissEnded()
-                                    endedReported = false
-                                    player?.seekTo(0L)
-                                    player?.play()
-                                }) { Text("Replay") }
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (intro != null) {
-                                FilledTonalButton(onClick = {
-                                    player?.seekTo(intro.endMs)
-                                    viewModel.reportProgress(intro.endMs, durationMs, force = true)
-                                }) {
-                                    Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Skip intro")
-                                }
-                            }
-                            if (nextChapterStart != null && !state.ended) {
-                                FilledTonalButton(onClick = { player?.seekTo(nextChapterStart) }) {
-                                    Spacer(Modifier.width(2.dp))
-                                    Text("Next chapter")
-                                }
-                            }
-                        }
-                        Slider(
-                            value = fraction,
-                            onValueChange = { scrubFraction = it },
-                            onValueChangeFinished = {
-                                val exo = player
-                                val target = scrubFraction
-                                if (exo != null && target != null && durationMs > 0L) {
-                                    exo.seekTo((target * durationMs).toLong())
-                                }
-                                scrubFraction = null
                             },
-                            modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = formatDuration(if (scrubFraction != null) (scrubFraction!! * durationMs).toLong() else positionMs),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = formatDuration(durationMs),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = {
-                                val exo = player ?: return@IconButton
-                                exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
-                            }) {
-                                Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
-                            }
-                            FilledTonalIconButton(
-                                onClick = { togglePlayback() },
-                                modifier = Modifier.size(60.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play",
-                                    modifier = Modifier.size(32.dp),
-                                )
-                            }
-                            IconButton(onClick = {
-                                val exo = player ?: return@IconButton
-                                exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
-                            }) {
-                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
-                            }
-                            IconButton(onClick = { showTracks = true }) {
-                                Icon(Icons.Rounded.Subtitles, contentDescription = "Audio and subtitle tracks", tint = Color.White, modifier = Modifier.size(28.dp))
-                            }
-                        }
                     }
+                    .pointerInput(controlsLocked, tv, viewportSize) {
+                        if (tv || controlsLocked) return@pointerInput
+                        detectVerticalDragGestures(
+                            onDragStart = { start -> dragStartX = start.x },
+                            onVerticalDrag = { _, dragAmount ->
+                                val h = viewportSize.height.coerceAtLeast(1).toFloat()
+                                val delta = -dragAmount / (h * 0.7f)
+                                val w = viewportSize.width.coerceAtLeast(1)
+                                if (dragStartX < w * 0.5f) {
+                                    brightnessFraction = (brightnessFraction + delta).coerceIn(0.05f, 1f)
+                                    activity?.window?.let { win ->
+                                        val lp = win.attributes
+                                        lp.screenBrightness = brightnessFraction
+                                        win.attributes = lp
+                                    }
+                                    showOsd("Brightness ${(brightnessFraction * 100).toInt()}%", brightnessFraction)
+                                } else {
+                                    val am = audioManager ?: return@detectVerticalDragGestures
+                                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val nextVol = (curVol + (delta * maxVol * 1.4f)).toInt().coerceIn(0, maxVol)
+                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                    val volFrac = nextVol.toFloat() / maxVol.toFloat()
+                                    showOsd("Volume ${(volFrac * 100).toInt()}%", volFrac)
+                                }
+                            },
+                        )
+                    },
+            ) {
+                if (useRustNative) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, holder.surface)
+                                    }
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, null)
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    RustSubtitleCueOverlay(
+                        cues = rustSnapshot?.activeSubtitles?.map { it.text }.orEmpty(),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (controlsVisible) 128.dp else 28.dp),
+                    )
+                } else {
+                    val resizeMode = when (state.aspectMode) {
+                        PlayerAspectMode.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        PlayerAspectMode.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        PlayerAspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                this.resizeMode = resizeMode
+                                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                player = exoPlayer
+                            }
+                        },
+                        update = { view ->
+                            view.player = exoPlayer
+                            view.resizeMode = resizeMode
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                if (isBuffering && !inPipMode) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.Center).size(44.dp),
+                    )
+                }
+
+                gestureOsd?.let { (label, frac) ->
+                    if (!inPipMode) {
+                        PlayerGestureOsd(label = label, valueFraction = frac, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+
+                if (state.showStats && !inPipMode) {
+                    val video = plan.videoStreams.firstOrNull()
+                    val audio = plan.audioStreams.firstOrNull { it.index == state.selectedAudioIndex } ?: plan.audioStreams.firstOrNull()
+                    val snap = rustSnapshot
+                    PlayerStatsOverlay(
+                        stats = PlayerStatsInfo(
+                            engine = if (useRustNative) "Rust Native (AMediaCodec/AAudio)" else "Media3 ExoPlayer",
+                            tier = state.tierLabel.ifBlank { plan.tier.label },
+                            fallbackRung = state.fallbackRung.label,
+                            resolution = if (snap != null && snap.videoWidth > 0) "${snap.videoWidth}×${snap.videoHeight}"
+                            else if (video?.width != null && video.height != null) "${video.width}×${video.height}" else "—",
+                            videoCodec = snap?.videoCodec?.ifBlank { video?.codec.orEmpty() } ?: video?.codec.orEmpty(),
+                            audioCodec = snap?.audioCodec?.ifBlank { audio?.codec.orEmpty() } ?: audio?.codec.orEmpty(),
+                            bufferedAheadMs = bufferedAheadMs,
+                            droppedFrames = snap?.droppedFrames ?: 0L,
+                            speed = state.playbackSpeed,
+                            aspectMode = state.aspectMode.label,
+                            hlsSessionId = plan.sessionId ?: plan.hls?.sessionId,
+                        ),
+                        onClose = viewModel::toggleStats,
+                        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 12.dp),
+                    )
+                }
+
+                if (!inPipMode && controlsVisible) {
+                    PlayerHudOverlay(
+                        state = state,
+                        plan = plan,
+                        chapter = chapter,
+                        intro = intro,
+                        nextChapterStart = nextChapterStart,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        fraction = fraction,
+                        previewPosMs = previewPosMs,
+                        isPlaying = isPlaying,
+                        controlsLocked = controlsLocked,
+                        tv = tv,
+                        canEnterPip = activity != null,
+                        playerError = playerError,
+                        onBack = leave,
+                        onEnterPip = { PipStateHolder.requestEnterPip(activity) },
+                        onToggleLock = { controlsLocked = !controlsLocked },
+                        onRetry = { playerError = null; viewModel.load() },
+                        onOpenNext = { nextId ->
+                            if (durationMs > 0L) viewModel.reportProgress(durationMs, durationMs, force = true)
+                            onOpenNext(nextId)
+                        },
+                        onReplay = {
+                            viewModel.dismissEnded()
+                            endedReported = false
+                            seekToAbsolute(0L)
+                            resumePlayback()
+                        },
+                        onSkipIntro = { endMs ->
+                            seekToAbsolute(endMs)
+                            viewModel.reportProgress(endMs, durationMs, force = true)
+                        },
+                        onSeekTo = ::seekToAbsolute,
+                        onScrubChange = { scrubFraction = it },
+                        onScrubFinish = {
+                            val target = scrubFraction
+                            if (target != null && durationMs > 0L) {
+                                seekToAbsolute((target * durationMs).toLong())
+                            }
+                            scrubFraction = null
+                        },
+                        onTogglePlayback = ::togglePlayback,
+                        onOpenSettings = { showSettingsSheet = true },
+                    )
                 }
             }
 
-            if (showTracks) {
-                TrackPickerSheet(
+            if (showSettingsSheet) {
+                TrackAndSettingsSheet(
                     playback = plan,
+                    isOffline = state.isOfflinePlayback,
                     selectedAudio = state.selectedAudioIndex,
                     selectedSubtitleIndex = state.selectedSubtitle?.index,
-                    onSelectAudio = { index ->
-                        viewModel.chooseAudio(index, player?.currentPosition ?: positionMs)
-                        showTracks = false
-                    },
-                    onSelectSubtitle = { track ->
-                        viewModel.chooseSubtitle(track)
-                        showTracks = false
-                    },
-                    onDismiss = { showTracks = false },
+                    qualityCap = state.qualityCap,
+                    playbackSpeed = state.playbackSpeed,
+                    aspectMode = state.aspectMode,
+                    showStats = state.showStats,
+                    onSelectAudio = { idx -> viewModel.chooseAudio(idx, positionMs); showSettingsSheet = false },
+                    onSelectSubtitle = { track -> viewModel.chooseSubtitle(track); showSettingsSheet = false },
+                    onSelectQuality = { cap -> viewModel.setQualityCap(cap, positionMs); showSettingsSheet = false },
+                    onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
+                    onCycleAspect = viewModel::cycleAspectMode,
+                    onToggleStats = viewModel::toggleStats,
+                    onDismiss = { showSettingsSheet = false },
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrackPickerSheet(
-    playback: PlaybackInfo,
-    selectedAudio: Int?,
-    selectedSubtitleIndex: Int?,
-    onSelectAudio: (Int?) -> Unit,
-    onSelectSubtitle: (SubtitleTrackDto?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState()
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(250)
-        runCatching { firstFocus.requestFocus() }
-    }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Audio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (playback.audioStreams.isEmpty()) {
-                Text("No selectable audio streams.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            playback.audioStreams.forEachIndexed { index, stream ->
-                TrackRow(
-                    icon = Icons.Rounded.Audiotrack,
-                    label = stream.displayLabel,
-                    selected = stream.index == selectedAudio,
-                    onClick = { onSelectAudio(stream.index) },
-                    modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text("Subtitles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            TrackRow(
-                icon = Icons.Rounded.Subtitles,
-                label = "Off",
-                selected = selectedSubtitleIndex == null,
-                onClick = { onSelectSubtitle(null) },
-                modifier = if (playback.audioStreams.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
-            )
-            if (playback.subtitleTracks.isEmpty()) {
-                Text("No subtitle tracks for this item.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            playback.subtitleTracks.forEach { track ->
-                TrackRow(
-                    icon = Icons.Rounded.Subtitles,
-                    label = track.displayLabel,
-                    selected = track.index == selectedSubtitleIndex,
-                    onClick = { onSelectSubtitle(track) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrackRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    FocusableSurface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            if (selected) {
-                Icon(Icons.Rounded.Check, contentDescription = "Selected", modifier = Modifier.size(18.dp))
             }
         }
     }

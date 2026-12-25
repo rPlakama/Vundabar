@@ -161,7 +161,11 @@ export async function mount(root, ctx) {
   // --- offline chip ------------------------------------------------------------
   function syncOfflineChip() {
     if (!hud) return;
-    hud.setOfflineChip(isOfflineNow() || offlineForce);
+    const offline = isOfflineNow();
+    // `offlineForce` only matters while offline (cached reader fallback);
+    // once connectivity returns, drop it so the chip + stage marker clear.
+    if (offlineForce && !offline) offlineForce = false;
+    hud.setOfflineChip(offline || offlineForce);
   }
 
   function setOfflineCopy(force) {
@@ -170,7 +174,9 @@ export async function mount(root, ctx) {
   }
 
   function onConnectivity() {
-    if (!destroyed) syncOfflineChip();
+    if (destroyed) return;
+    if (!isOfflineNow()) offlineForce = false;
+    syncOfflineChip();
   }
 
   // --- keyboard ------------------------------------------------------------------

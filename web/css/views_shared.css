@@ -207,11 +207,11 @@
   }
 
   .hero-poster {
-    width: clamp(6.5rem, 34vw, 9rem);
+    width: clamp(5rem, 25vw, 7rem);
   }
 
   .hero-body {
-    flex-basis: 12rem;
+    flex-basis: 10rem;
   }
 }
 

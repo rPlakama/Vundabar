@@ -139,8 +139,12 @@ function makePage(title, subtitle, ...children) {
     el(
       'header',
       { class: 'page-header' },
-      el('h1', { class: 'page-title' }, title),
-      el('p', { class: 'page-subtitle' }, subtitle),
+      el(
+        'div',
+        { class: 'page-header-main' },
+        el('h1', { class: 'page-title' }, title),
+        el('p', { class: 'page-subtitle' }, subtitle),
+      ),
     ),
     el('div', { class: 'settings-stack' }, ...children),
   );

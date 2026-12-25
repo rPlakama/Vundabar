@@ -188,7 +188,7 @@
     align-items: stretch;
     justify-content: space-around;
     min-height: calc(var(--vnd-bottom-bar-height) + env(safe-area-inset-bottom));
-    padding: 0 0.25rem env(safe-area-inset-bottom);
+    padding: 0 0 env(safe-area-inset-bottom);
     background-color: var(--md-sys-color-surface-container);
     border-top: 1px solid var(--md-sys-color-outline-variant);
   }
@@ -233,7 +233,7 @@
 
   .app-bar-center {
     order: 2;
-    flex: 1 1 auto;
+    flex: 1 1 0;
   }
 
   .app-bar-end {
@@ -268,7 +268,7 @@
     width: var(--vnd-rail-width);
     height: 100vh;
     height: 100dvh;
-    padding: max(0.5rem, env(safe-area-inset-top)) 0.25rem max(0.75rem, env(safe-area-inset-bottom));
+    padding: max(0.5rem, env(safe-area-inset-top)) 0.125rem max(0.75rem, env(safe-area-inset-bottom));
     overflow-y: auto;
     overflow-x: hidden;
     scrollbar-width: none;

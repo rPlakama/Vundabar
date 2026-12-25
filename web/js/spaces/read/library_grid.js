@@ -96,7 +96,7 @@ export async function mountIndex(root, ctx) {
     el(
       'div',
       { class: 'page-header-main' },
-      el('h1', { class: 'page-title' }, 'Read Libraries'),
+      el('h1', { class: 'page-title' }, 'Libraries'),
       el('p', { class: 'page-subtitle' }, 'Every Manga, Novels and Books library shared with your account.'),
     ),
   );
@@ -104,7 +104,7 @@ export async function mountIndex(root, ctx) {
   const content = el('div', { class: 'read-library-results' });
   page.append(header, tabsHost, content);
   root.appendChild(page);
-  ctx.setTitle('Read Libraries');
+  ctx.setTitle('Libraries');
 
   let disposed = false;
   let seq = 0;

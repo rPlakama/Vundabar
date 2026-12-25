@@ -23,7 +23,6 @@ import {
   emptyState,
   errorState,
   formatDuration,
-  icon,
   mediaCard,
   renderSkeleton,
   shelf,
@@ -439,11 +438,6 @@ export async function mountLibrariesIndex(root, ctx = {}) {
         el('h1', { class: 'page-title' }, 'Libraries'),
         el('p', { class: 'page-subtitle' }, 'Every Watch library you can access — films, series and anime.'),
       ),
-      el(
-        'div',
-        { class: 'page-actions' },
-        el('a', { class: 'btn btn--tonal', href: '/watch/home' }, icon('home', { size: 18 }), el('span', {}, 'Watch home')),
-      ),
     ),
     content,
   );
@@ -512,12 +506,6 @@ function homeHeader() {
       { class: 'page-header-main' },
       el('h1', { class: 'page-title' }, 'Watch'),
       el('p', { class: 'page-subtitle' }, 'Films, series and anime from your libraries.'),
-    ),
-    el(
-      'div',
-      { class: 'page-actions watch-home-actions' },
-      el('a', { class: 'btn btn--tonal', href: '/watch/libraries' }, icon('library', { size: 18 }), el('span', {}, 'Libraries')),
-      el('a', { class: 'btn btn--outlined', href: '/watch/search' }, icon('search', { size: 18 }), el('span', {}, 'Search Watch')),
     ),
   );
 }

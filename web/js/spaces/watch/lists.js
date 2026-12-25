@@ -59,14 +59,19 @@ function listErrorMessage(error, subject) {
   return error && error.message ? String(error.message) : `We could not load this ${subject}. Check your connection and try again.`;
 }
 
-function pageHeader({ eyebrow, title, subtitle, actions = [], headingId = '' }) {
-  const main = el('div', { class: 'page-header-main' });
-  if (eyebrow) {
-    main.append(el('p', { class: 'watch-eyebrow' }, el('a', { class: 'watch-breadcrumb-link', href: eyebrow.href }, eyebrow.label)));
+function pageHeader({ title, subtitle, actions = [], back = null, headingId = '' }) {
+  const main = el(
+    'div',
+    { class: 'page-header-main' },
+    el('h1', { class: 'page-title', id: headingId || undefined }, title),
+    subtitle ? el('p', { class: 'page-subtitle' }, subtitle) : null,
+  );
+  const nodes = [];
+  if (back) {
+    nodes.push(el('a', { class: 'btn btn--text', href: back.href }, icon('back', { size: 18 }), el('span', {}, back.label)));
   }
-  main.append(el('h1', { class: 'page-title', id: headingId || undefined }, title));
-  if (subtitle) main.append(el('p', { class: 'page-subtitle' }, subtitle));
-  return el('header', { class: 'page-header watch-list-header' }, main, actions.length ? el('div', { class: 'page-actions' }, ...actions) : null);
+  for (const node of actions) if (node) nodes.push(node);
+  return el('header', { class: 'page-header watch-list-header' }, main, nodes.length ? el('div', { class: 'page-actions' }, ...nodes) : null);
 }
 
 function progressBar(pct, label) {
@@ -250,7 +255,6 @@ async function mountCollectionsIndex(root, ctx) {
     'div',
     { class: 'page watch-collections-page', id: 'watch-collections' },
     pageHeader({
-      eyebrow: { label: 'Watch', href: '/watch/home' },
       title: 'Collections',
       subtitle: 'Curated groups of films and series — private to your account.',
       actions: [newBtn],
@@ -418,8 +422,8 @@ async function mountCollectionDetail(root, ctx, collectionId) {
     ctx.setTitle?.(heading);
     page.append(
       pageHeader({
-        eyebrow: { label: 'Collections', href: '/watch/collections' },
         title: heading,
+        back: { href: '/watch/collections', label: 'Collections' },
       }),
       errorState({
         title: heading,
@@ -449,9 +453,9 @@ async function mountCollectionDetail(root, ctx, collectionId) {
     });
     page.append(
       pageHeader({
-        eyebrow: { label: 'Collections', href: '/watch/collections' },
         title: name,
         subtitle,
+        back: { href: '/watch/collections', label: 'Collections' },
         actions: [deleteBtn],
       }),
     );
@@ -560,7 +564,7 @@ const LIKES_EMPTY = {
 
 async function mountListCards(root, ctx, { title, subtitle, fetcher, empty, cardOptions }) {
   ctx.setTitle?.(title);
-  const page = el('div', { class: 'page watch-list-page', id: `watch-${title.toLowerCase()}` }, pageHeader({ eyebrow: { label: 'Watch', href: '/watch/home' }, title, subtitle }));
+  const page = el('div', { class: 'page watch-list-page', id: `watch-${title.toLowerCase()}` }, pageHeader({ title, subtitle }));
   const content = el('div', { class: 'watch-list-content', id: 'watch-list-content', 'aria-busy': 'true' });
   page.append(content);
   root.append(page);
@@ -726,7 +730,6 @@ export async function mountHistory(root, ctx = {}) {
     'div',
     { class: 'page watch-list-page', id: 'watch-history' },
     pageHeader({
-      eyebrow: { label: 'Watch', href: '/watch/home' },
       title: 'History',
       subtitle: 'Everything you have played or marked as watched, newest first.',
     }),

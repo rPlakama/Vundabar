@@ -174,15 +174,13 @@ export async function mount(root, ctx = {}) {
         el(
           'div',
           { class: 'page-header-main' },
-          el('p', { class: 'watch-eyebrow' }, el('a', { class: 'watch-breadcrumb-link', href: '/watch/libraries' }, 'Libraries')),
           el('h1', { class: 'page-title', id: 'watch-library-title' }, name),
           el('p', { class: 'page-subtitle' }, meta || 'Browse titles in this library.'),
         ),
         el(
           'div',
           { class: 'page-actions' },
-          el('a', { class: 'btn btn--tonal', href: '/watch/libraries' }, icon('library', { size: 18 }), el('span', {}, 'All libraries')),
-          el('a', { class: 'btn btn--outlined', href: '/watch/search' }, icon('search', { size: 18 }), el('span', {}, 'Search Watch')),
+          el('a', { class: 'btn btn--text', href: '/watch/libraries' }, icon('back', { size: 18 }), el('span', {}, 'All libraries')),
         ),
       ),
     );

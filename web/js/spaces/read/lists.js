@@ -74,7 +74,7 @@ function listErrorMessage(error, subject) {
 
 function pageHeader({ title, subtitle = '', actions = [], back = null }) {
   const nodes = [];
-  if (back) nodes.push(linkButton({ href: back.href, label: back.label, icon: 'chevron-left', variant: 'text' }));
+  if (back) nodes.push(linkButton({ href: back.href, label: back.label, icon: 'back', variant: 'text' }));
   for (const node of actions) if (node) nodes.push(node);
   return el(
     'header',

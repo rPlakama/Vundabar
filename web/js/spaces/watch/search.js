@@ -132,9 +132,9 @@ export async function mount(root, ctx = {}) {
   clearBtn.hidden = true;
   const submitBtn = el(
     'button',
-    { id: 'search-submit', type: 'submit', class: 'btn btn--filled watch-search-submit' },
+    { id: 'search-submit', type: 'submit', class: 'btn btn--filled watch-search-submit', 'aria-label': 'Search' },
     icon('search', { size: 18 }),
-    el('span', {}, 'Search'),
+    el('span', { class: 'btn-label' }, 'Search'),
   );
   const form = el(
     'form',

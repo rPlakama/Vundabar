@@ -42,8 +42,12 @@ export async function mountAccount(root, ctx = {}) {
     el(
       'header',
       { class: 'page-header' },
-      el('h1', { class: 'page-title' }, 'Account'),
-      el('p', { class: 'page-subtitle' }, 'Your profile, appearance, and sign-out controls.'),
+      el(
+        'div',
+        { class: 'page-header-main' },
+        el('h1', { class: 'page-title' }, 'Account'),
+        el('p', { class: 'page-subtitle' }, 'Your profile, appearance, and sign-out controls.'),
+      ),
     ),
   );
   if (!account) {

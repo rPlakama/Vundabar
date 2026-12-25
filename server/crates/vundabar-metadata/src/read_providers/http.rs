@@ -64,6 +64,12 @@ pub(super) async fn search_text(
         MetadataProviderId::Mangaupdates => mangaupdates_search(client, base, req, limit).await,
         MetadataProviderId::Ranobedb => ranobedb_search(client, base, req, limit).await,
         MetadataProviderId::Hardcover => hardcover_search(client, cfg, base, req, limit).await,
+        MetadataProviderId::Tmdb
+        | MetadataProviderId::Tvmaze
+        | MetadataProviderId::Omdb
+        | MetadataProviderId::Jikan => Err(ProviderError::Config {
+            provider: cfg.id.as_str(),
+        }),
     }
 }
 
@@ -81,6 +87,12 @@ pub(super) async fn by_id(
         MetadataProviderId::Mangaupdates => mangaupdates_by_id(client, base, id, limit).await,
         MetadataProviderId::Ranobedb => ranobedb_by_id(client, base, id, limit).await,
         MetadataProviderId::Hardcover => hardcover_by_id(client, cfg, base, id, limit).await,
+        MetadataProviderId::Tmdb
+        | MetadataProviderId::Tvmaze
+        | MetadataProviderId::Omdb
+        | MetadataProviderId::Jikan => Err(ProviderError::Config {
+            provider: cfg.id.as_str(),
+        }),
     }
 }
 

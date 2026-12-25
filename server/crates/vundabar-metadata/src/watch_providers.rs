@@ -54,6 +54,9 @@ const ANILIST_SEARCH_QUERY: &str = r#"query ($search: String, $page: Int, $perPa
 pub enum WatchProvider {
     AniList,
     Tmdb,
+    TvMaze,
+    Omdb,
+    Jikan,
 }
 
 impl WatchProvider {
@@ -63,15 +66,21 @@ impl WatchProvider {
         match self {
             Self::AniList => "anilist",
             Self::Tmdb => "tmdb",
+            Self::TvMaze => "tvmaze",
+            Self::Omdb => "omdb",
+            Self::Jikan => "jikan",
         }
     }
 
-    /// Parse a config provider name (`anilist` | `tmdb`).
+    /// Parse a config provider name (`anilist` | `tmdb` | `tvmaze` | `omdb` | `jikan`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "anilist" => Some(Self::AniList),
             "tmdb" => Some(Self::Tmdb),
+            "tvmaze" => Some(Self::TvMaze),
+            "omdb" => Some(Self::Omdb),
+            "jikan" => Some(Self::Jikan),
             _ => None,
         }
     }
@@ -169,7 +178,7 @@ pub enum ProviderError {
     UnsupportedImage,
 }
 
-fn sanitize_http_error(err: &HttpError) -> ProviderError {
+pub(crate) fn sanitize_http_error(err: &HttpError) -> ProviderError {
     if err.is_ssrf() {
         return ProviderError::Blocked;
     }
@@ -249,6 +258,16 @@ impl WatchProviderClient {
         query: &str,
         year: Option<i32>,
     ) -> Result<Vec<ProviderCandidate>, ProviderError> {
+        self.search_kind(query, year, false).await
+    }
+
+    /// Search the provider for a film (`is_series = false`) or series (`is_series = true`).
+    pub async fn search_kind(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        is_series: bool,
+    ) -> Result<Vec<ProviderCandidate>, ProviderError> {
         if !self.config.enabled {
             return Err(ProviderError::Disabled);
         }
@@ -258,7 +277,30 @@ impl WatchProviderClient {
         }
         match self.config.provider {
             WatchProvider::AniList => self.search_anilist(query).await,
-            WatchProvider::Tmdb => self.search_tmdb(query, year).await,
+            WatchProvider::Tmdb => self.search_tmdb(query, year, is_series).await,
+            WatchProvider::TvMaze => {
+                crate::watch_providers_extra::search_tvmaze(
+                    &self.http,
+                    &self.config.base_url,
+                    query,
+                )
+                .await
+            }
+            WatchProvider::Omdb => {
+                crate::watch_providers_extra::search_omdb(
+                    &self.http,
+                    &self.config.base_url,
+                    self.config.api_key.as_deref(),
+                    query,
+                    year,
+                    is_series,
+                )
+                .await
+            }
+            WatchProvider::Jikan => {
+                crate::watch_providers_extra::search_jikan(&self.http, &self.config.base_url, query)
+                    .await
+            }
         }
     }
 
@@ -286,8 +328,14 @@ impl WatchProviderClient {
         &self,
         query: &str,
         year: Option<i32>,
+        is_series: bool,
     ) -> Result<Vec<ProviderCandidate>, ProviderError> {
-        let mut url = Url::parse(&format!("{}/search/movie", self.config.base_url))
+        let endpoint = if is_series {
+            "search/tv"
+        } else {
+            "search/movie"
+        };
+        let mut url = Url::parse(&format!("{}/{endpoint}", self.config.base_url))
             .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
         {
             let mut pairs = url.query_pairs_mut();
@@ -298,7 +346,14 @@ impl WatchProviderClient {
             pairs.append_pair("page", "1");
             pairs.append_pair("include_adult", "false");
             if let Some(year) = year {
-                pairs.append_pair("year", &year.to_string());
+                pairs.append_pair(
+                    if is_series {
+                        "first_air_date_year"
+                    } else {
+                        "year"
+                    },
+                    &year.to_string(),
+                );
             }
         }
         let response = self

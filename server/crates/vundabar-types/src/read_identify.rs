@@ -12,7 +12,7 @@ use crate::read::ReadWorkCard;
 // External metadata & manual identify
 // ---------------------------------------------------------------------------
 
-/// Metadata provider identifiers (opt-in).
+/// Metadata provider identifiers (opt-in, shared across Watch and Read spaces).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetadataProviderId {
@@ -22,6 +22,10 @@ pub enum MetadataProviderId {
     Ranobedb,
     Openlibrary,
     Hardcover,
+    Tmdb,
+    Tvmaze,
+    Omdb,
+    Jikan,
 }
 
 impl MetadataProviderId {
@@ -34,6 +38,10 @@ impl MetadataProviderId {
             Self::Ranobedb => "ranobedb",
             Self::Openlibrary => "openlibrary",
             Self::Hardcover => "hardcover",
+            Self::Tmdb => "tmdb",
+            Self::Tvmaze => "tvmaze",
+            Self::Omdb => "omdb",
+            Self::Jikan => "jikan",
         }
     }
 
@@ -46,8 +54,18 @@ impl MetadataProviderId {
             "ranobedb" => Some(Self::Ranobedb),
             "openlibrary" => Some(Self::Openlibrary),
             "hardcover" => Some(Self::Hardcover),
+            "tmdb" => Some(Self::Tmdb),
+            "tvmaze" => Some(Self::Tvmaze),
+            "omdb" => Some(Self::Omdb),
+            "jikan" => Some(Self::Jikan),
             _ => None,
         }
+    }
+
+    /// True when the provider requires an API key to query upstream.
+    #[must_use]
+    pub fn requires_api_key(self) -> bool {
+        matches!(self, Self::Hardcover | Self::Tmdb | Self::Omdb)
     }
 }
 

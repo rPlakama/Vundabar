@@ -49,6 +49,13 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
             "/../../migrations_library/0004_ao3_session_scheme.sql"
         )),
     ),
+    (
+        "0005_provider_secrets",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0005_provider_secrets.sql"
+        )),
+    ),
 ];
 
 /// Embedded `media.db` migrations (in order).

@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod catalog_queries;
 pub mod detail;
 pub mod home;
+pub mod metadata_api;
 pub mod playback;
 pub mod progress;
 pub mod scanner;
@@ -35,6 +36,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(artwork_api::router())
         .merge(catalog::router())
         .merge(home::router())
+        .merge(metadata_api::router())
         .merge(playback::router())
         .merge(progress::router())
         .merge(trickplay::router())

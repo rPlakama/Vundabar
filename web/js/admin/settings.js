@@ -2,17 +2,9 @@
 // transcoding, metadata providers, translation defaults, AO3, backup retention)
 // plus backup export / download / validated restore.
 
-import {
-  el, icon, showSnackbar, confirmDialog, openDialog, emptyState, formatBytes,
-} from '../core/components.js';
-import {
-  getSettings, updateSettings, exportBackup, listBackups, backupDownloadUrl,
-  restoreBackup, getServerMeta, errorMessage,
-} from './api_admin.js';
-import {
-  adminButton, adminField, panel, setBtnBusy, fmtDateTime, adminLoading, adminError,
-  alertRegion, setAlert, captureFocus, restoreFocus,
-} from './admin_shell.js';
+import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, formatBytes } from '../core/components.js';
+import { getSettings, updateSettings, exportBackup, listBackups, backupDownloadUrl, restoreBackup, getServerMeta, errorMessage } from './api_admin.js';
+import { adminButton, adminField, panel, setBtnBusy, fmtDateTime, adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus } from './admin_shell.js';
 
 const PROVIDER_OPTIONS = [
   { value: 'libre_translate', label: 'LibreTranslate' },
@@ -49,11 +41,10 @@ function normalizeSettings(raw) {
       ? s.metadata_providers
         .filter((p) => p && typeof p === 'object' && p.id !== undefined && p.id !== null)
         .map((p) => ({
-          id: String(p.id),
-          name: typeof p.name === 'string' && p.name ? p.name : String(p.id),
-          enabled: Boolean(p.enabled),
-          base_url: typeof p.base_url === 'string' ? p.base_url : '',
+          id: String(p.id), name: typeof p.name === 'string' && p.name ? p.name : String(p.id),
+          enabled: Boolean(p.enabled), base_url: typeof p.base_url === 'string' ? p.base_url : '',
           supported_kinds: Array.isArray(p.supported_kinds) ? p.supported_kinds.map(String) : [],
+          requires_api_key: Boolean(p.requires_api_key), api_key_configured: Boolean(p.api_key_configured),
         }))
       : [],
     translation: {
@@ -155,17 +146,21 @@ export async function mount(container, ctx = {}) {
         dataset: { providerUrl: id }, 'aria-label': `Base URL for ${name}`, placeholder: 'https://…',
         autocomplete: 'off', spellcheck: 'false', value: provider.base_url || '',
       });
-      refs.providerInputs.set(id, { enabled, url, provider });
+      const apiKey = provider.requires_api_key
+        ? el('input', {
+          class: 'admin-input admin-input--mono', type: 'password', id: `settings-provider-${id}-key`,
+          dataset: { providerKey: id }, 'aria-label': `API key for ${name}`, autocomplete: 'new-password',
+          placeholder: provider.api_key_configured ? 'Configured (leave blank to keep)' : 'Enter API key',
+        })
+        : null;
+      refs.providerInputs.set(id, { enabled, url, apiKey, provider });
       return el('tr', { dataset: { providerRow: id } },
-        el('td', { class: 'admin-cell-name' },
-          el('div', { class: 'admin-name-wrap' },
-            el('strong', { class: 'admin-strong' }, name),
-            el('code', { class: 'admin-code muted' }, id))),
-        el('td', { class: 'admin-cell-toggle' },
-          el('label', { class: 'admin-check admin-check--bare', htmlFor: `settings-provider-${id}` },
-            enabled,
-            el('span', { class: 'visually-hidden' }, `Enable ${name}`))),
+        el('td', { class: 'admin-cell-name' }, el('div', { class: 'admin-name-wrap' },
+          el('strong', { class: 'admin-strong' }, name), el('code', { class: 'admin-code muted' }, id))),
+        el('td', { class: 'admin-cell-toggle' }, el('label', { class: 'admin-check admin-check--bare', htmlFor: `settings-provider-${id}` },
+          enabled, el('span', { class: 'visually-hidden' }, `Enable ${name}`))),
         el('td', { class: 'admin-cell-url' }, url),
+        el('td', { class: 'admin-cell-key' }, apiKey || el('span', { class: 'muted' }, 'Not required')),
         el('td', { class: 'admin-cell-kinds' }, provider.supported_kinds.length
           ? el('div', { class: 'admin-scope-chips' }, ...provider.supported_kinds.map((kind) => el('span', { class: 'admin-scope-chip' }, kind)))
           : el('span', { class: 'muted' }, '—')));
@@ -296,7 +291,7 @@ export async function mount(container, ctx = {}) {
           el('caption', { class: 'visually-hidden' }, 'Metadata providers'),
           el('thead', {}, el('tr', {},
             el('th', { scope: 'col' }, 'Provider'), el('th', { scope: 'col' }, 'Enabled'),
-            el('th', { scope: 'col' }, 'Base URL'), el('th', { scope: 'col' }, 'Supported kinds'))),
+            el('th', { scope: 'col' }, 'Base URL'), el('th', { scope: 'col' }, 'API Key'), el('th', { scope: 'col' }, 'Supported kinds'))),
           providersTbody))
       : el('p', { class: 'admin-inline-empty muted' }, 'No metadata providers are available on this server.');
 
@@ -439,11 +434,13 @@ export async function mount(container, ctx = {}) {
       if (!URL_RE.test(url)) {
         return fail(`Provider ${provider.name || provider.id}: base URL must start with http:// or https://.`, row ? row.url : null);
       }
-      providers.push({
-        id: provider.id, name: provider.name,
-        enabled: row ? row.enabled.checked : Boolean(provider.enabled),
+      const rawKey = row && row.apiKey ? row.apiKey.value.trim() : '';
+      const entry = {
+        id: provider.id, name: provider.name, enabled: row ? row.enabled.checked : Boolean(provider.enabled),
         base_url: url, supported_kinds: provider.supported_kinds || [],
-      });
+      };
+      if (rawKey) entry.api_key = rawKey;
+      providers.push(entry);
     }
     const translation = {
       default_provider: r.translationProvider.value || 'libre_translate',

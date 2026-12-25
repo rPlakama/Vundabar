@@ -348,6 +348,88 @@ fn prepare_artwork(
     }))
 }
 
+/// Store remote-fetched artwork bytes (from manual Watch Identify) into
+/// `cache_dir/artwork/watch/<entry_kind>/<entry_id>/<kind>.<ext>`, upsert
+/// `media.db:artwork_cache`, and (for posters) extract & upsert the HCT
+/// palette into `media.db:palette_cache`. Returns the extracted palette seed.
+pub async fn store_remote_artwork(
+    state: &AppState,
+    entry_kind: &str,
+    entry_id: i64,
+    kind: ArtworkKind,
+    bytes: Vec<u8>,
+) -> AppResult<Option<u32>> {
+    let cache_dir = state
+        .config
+        .cache_dir
+        .join("artwork")
+        .join(SPACE)
+        .join(entry_kind)
+        .join(entry_id.to_string());
+    let decoded = tokio::task::spawn_blocking(
+        move || -> Result<_, vundabar_metadata::artwork::ArtworkError> {
+            let decoded = decode_artwork(&bytes)?;
+            let extension = extension_for_mime(&decoded.mime_type);
+            let target = cache_dir.join(format!("{}.{extension}", kind.as_str()));
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&target, &bytes).map_err(|_| {
+                vundabar_metadata::artwork::ArtworkError::Decode("write failed".to_owned())
+            })?;
+            Ok((decoded, target.to_string_lossy().into_owned()))
+        },
+    )
+    .await
+    .map_err(|_| crate::error::AppError::internal("artwork task failed"))?;
+    let Ok((decoded, cache_path)) = decoded else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO artwork_cache
+            (space, entry_kind, entry_id, kind, source_path, cache_path, mime_type, width, height, content_hash, updated_at)
+         VALUES ('watch', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(space, entry_kind, entry_id, kind) DO UPDATE SET
+            source_path = excluded.source_path,
+            cache_path = excluded.cache_path,
+            mime_type = excluded.mime_type,
+            width = excluded.width,
+            height = excluded.height,
+            content_hash = excluded.content_hash,
+            updated_at = excluded.updated_at",
+    )
+    .bind(entry_kind)
+    .bind(entry_id)
+    .bind(kind.as_str())
+    .bind(&cache_path)
+    .bind(&cache_path)
+    .bind(&decoded.mime_type)
+    .bind(i64::from(decoded.width))
+    .bind(i64::from(decoded.height))
+    .bind(&decoded.content_hash)
+    .bind(now)
+    .execute(state.db.media())
+    .await?;
+
+    let mut seed_out = None;
+    if kind == ArtworkKind::Poster
+        && let Some(seed) = decoded.palette_seed
+        && let Ok(scheme_json) = serde_json::to_string(&decoded.palette)
+    {
+        let palette = EntryPalette {
+            seed,
+            source_hex: source_hex(seed),
+            source_hash: decoded.content_hash,
+            scheme_json,
+        };
+        upsert_palette(state, entry_kind, entry_id, &palette).await?;
+        seed_out = Some(seed);
+    }
+    state.db.bump_write_epoch();
+    Ok(seed_out)
+}
+
 /// Remove every cached artwork/palette row for one entry (used when an
 /// episode has no item-level artwork of its own).
 pub async fn clear_entry_artwork(

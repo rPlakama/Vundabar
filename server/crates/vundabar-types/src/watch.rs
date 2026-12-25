@@ -464,6 +464,64 @@ pub struct ScanAccepted {
     pub libraries: Vec<i64>,
 }
 
+/// Candidate returned by Watch manual Identify (`GET /api/v1/watch/{items|series}/:id/identify`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchIdentifyCandidate {
+    pub provider: crate::read::MetadataProviderId,
+    pub provider_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f32>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+}
+
+/// Response for Watch manual Identify search.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchIdentifySearchResponse {
+    pub query: String,
+    pub candidates: Vec<WatchIdentifyCandidate>,
+    pub providers: Vec<crate::read::IdentifyProviderStatus>,
+}
+
+/// Request to apply a Watch metadata candidate (poster, banner/backdrop, overview, rating, genres).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchApplyIdentifyRequest {
+    pub provider: crate::read::MetadataProviderId,
+    pub provider_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+    #[serde(default)]
+    pub backdrop_url: Option<String>,
+    #[serde(default)]
+    pub rating: Option<f32>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+}
+
+/// Result of applying Watch metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchApplyIdentifyResponse {
+    pub updated: bool,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

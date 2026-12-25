@@ -315,6 +315,18 @@ pub struct MetadataProviderConfigDto {
     pub enabled: bool,
     pub base_url: String,
     pub supported_kinds: Vec<String>,
+    /// True when the provider requires an API key (e.g. TMDB, OMDb, Hardcover).
+    #[serde(default)]
+    pub requires_api_key: bool,
+    /// True when an API key is configured (encrypted in DB or via env var).
+    #[serde(default)]
+    pub api_key_configured: bool,
+    /// Write-only API key submitted on `PUT /api/v1/admin/settings` (never returned on `GET`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Write-only flag to delete a stored API key on `PUT /api/v1/admin/settings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_api_key: Option<bool>,
 }
 
 /// Translation settings (admin-level defaults; account prefs override).

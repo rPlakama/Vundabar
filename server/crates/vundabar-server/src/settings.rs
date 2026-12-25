@@ -3,6 +3,7 @@
 //! providers, translation/AO3 defaults, search budget, backup retention).
 
 use serde_json::{Value, json};
+use sqlx::Row;
 use vundabar_types::{
     Ao3SettingsDto, BrandingDto, MetadataProviderConfigDto, MetadataProviderId, ServerSettingsDto,
     ServerSettingsUpdate, TranslationSettingsDto,
@@ -31,16 +32,41 @@ pub fn default_branding() -> BrandingDto {
     }
 }
 
-/// Default metadata provider configuration: every provider opt-in (disabled)
-/// with its public base URL.
+/// Default external-metadata provider catalogue: every provider starts disabled
+/// with its public base URL. Covers both Watch (films, series, anime) and Read
+/// (manga, comic, novel, book) spaces.
 #[must_use]
 pub fn default_metadata_providers() -> Vec<MetadataProviderConfigDto> {
     vec![
         provider(
+            MetadataProviderId::Tmdb,
+            "TMDB",
+            "https://api.themoviedb.org/3",
+            &["films", "series", "anime"],
+        ),
+        provider(
+            MetadataProviderId::Tvmaze,
+            "TVMaze",
+            "https://api.tvmaze.com",
+            &["series"],
+        ),
+        provider(
+            MetadataProviderId::Omdb,
+            "OMDb",
+            "https://www.omdbapi.com",
+            &["films", "series"],
+        ),
+        provider(
+            MetadataProviderId::Jikan,
+            "Jikan (MAL)",
+            "https://api.jikan.moe/v4",
+            &["anime"],
+        ),
+        provider(
             MetadataProviderId::Anilist,
             "AniList",
             "https://graphql.anilist.co",
-            &["manga", "comic", "novel", "book"],
+            &["anime", "manga", "comic", "novel", "book"],
         ),
         provider(
             MetadataProviderId::Mangadex,
@@ -87,7 +113,118 @@ fn provider(
         enabled: false,
         base_url: base_url.to_owned(),
         supported_kinds: kinds.iter().map(|s| (*s).to_owned()).collect(),
+        requires_api_key: id.requires_api_key(),
+        api_key_configured: false,
+        api_key: None,
+        clear_api_key: None,
     }
+}
+
+fn env_var_for_provider(id: MetadataProviderId) -> Option<&'static str> {
+    match id {
+        MetadataProviderId::Tmdb => Some("VUNDABAR_TMDB_API_KEY"),
+        MetadataProviderId::Omdb => Some("VUNDABAR_OMDB_API_KEY"),
+        MetadataProviderId::Hardcover => Some("VUNDABAR_HARDCOVER_API_KEY"),
+        _ => None,
+    }
+}
+
+fn env_api_key(id: MetadataProviderId) -> Option<String> {
+    let var = env_var_for_provider(id)?;
+    std::env::var(var)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn provider_secret_aad(id: MetadataProviderId) -> String {
+    format!("vundabar/provider-secret/{}", id.as_str())
+}
+
+/// Load a decrypted provider API key from `provider_secrets`, falling back to
+/// the provider's environment variable when no DB secret is stored.
+pub async fn load_provider_api_key(
+    db: &Db,
+    config: &Config,
+    id: MetadataProviderId,
+) -> AppResult<Option<String>> {
+    let row = sqlx::query("SELECT ciphertext, nonce FROM provider_secrets WHERE provider_id = ?1")
+        .bind(id.as_str())
+        .fetch_optional(db.library())
+        .await?;
+    if let Some(row) = row {
+        let ciphertext: Vec<u8> = row.try_get("ciphertext")?;
+        let nonce: Vec<u8> = row.try_get("nonce")?;
+        let data_dir = config.data_dir.clone();
+        let key = tokio::task::spawn_blocking(move || {
+            vundabar_ao3::SessionKey::load_or_create(&data_dir)
+        })
+        .await
+        .map_err(|_| AppError::internal("secret key loader failed"))?
+        .map_err(|_| AppError::internal("secret key unavailable"))?;
+        let aad = provider_secret_aad(id);
+        if let Ok(plain) = vundabar_ao3::decrypt_text_aad(&key, &ciphertext, &nonce, aad.as_bytes())
+        {
+            let trimmed = plain.expose().trim().to_owned();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed));
+            }
+        }
+    }
+    Ok(env_api_key(id))
+}
+
+async fn save_provider_api_key(
+    db: &Db,
+    config: &Config,
+    id: MetadataProviderId,
+    raw_key: &str,
+) -> AppResult<()> {
+    let trimmed = raw_key.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let data_dir = config.data_dir.clone();
+    let aad = provider_secret_aad(id);
+    let encrypted = tokio::task::spawn_blocking(move || {
+        let key = vundabar_ao3::SessionKey::load_or_create(&data_dir)?;
+        vundabar_ao3::encrypt_text_aad(&key, &trimmed, aad.as_bytes())
+    })
+    .await
+    .map_err(|_| AppError::internal("secret encryption task failed"))?
+    .map_err(|_| AppError::internal("secret encryption failed"))?;
+    sqlx::query(
+        "INSERT INTO provider_secrets (provider_id, ciphertext, nonce, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(provider_id) DO UPDATE SET
+            ciphertext = excluded.ciphertext,
+            nonce = excluded.nonce,
+            updated_at = excluded.updated_at",
+    )
+    .bind(id.as_str())
+    .bind(&encrypted.ciphertext)
+    .bind(&encrypted.nonce)
+    .bind(now_ms())
+    .execute(db.library())
+    .await?;
+    db.bump_write_epoch();
+    Ok(())
+}
+
+async fn delete_provider_api_key(db: &Db, id: MetadataProviderId) -> AppResult<()> {
+    sqlx::query("DELETE FROM provider_secrets WHERE provider_id = ?1")
+        .bind(id.as_str())
+        .execute(db.library())
+        .await?;
+    db.bump_write_epoch();
+    Ok(())
+}
+
+async fn configured_provider_secret_ids(db: &Db) -> AppResult<std::collections::HashSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar("SELECT provider_id FROM provider_secrets")
+        .fetch_all(db.library())
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Default translation settings.
@@ -205,10 +342,27 @@ pub async fn load_settings(db: &Db, config: &Config) -> AppResult<ServerSettings
         Some(v) => v.as_str().unwrap_or("none").to_owned(),
         None => config.hw_transcode.clone(),
     };
-    let metadata_providers = match get_raw(db, KEY_METADATA_PROVIDERS).await? {
-        Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_metadata_providers()),
-        None => default_metadata_providers(),
-    };
+    let stored_providers: Vec<MetadataProviderConfigDto> =
+        match get_raw(db, KEY_METADATA_PROVIDERS).await? {
+            Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_metadata_providers()),
+            None => default_metadata_providers(),
+        };
+    let secret_ids = configured_provider_secret_ids(db).await?;
+    let mut metadata_providers = Vec::new();
+    for mut def in default_metadata_providers() {
+        if let Some(saved) = stored_providers.iter().find(|p| p.id == def.id) {
+            def.enabled = saved.enabled;
+            if !saved.base_url.trim().is_empty() {
+                def.base_url = saved.base_url.clone();
+            }
+        }
+        def.requires_api_key = def.id.requires_api_key();
+        def.api_key_configured =
+            secret_ids.contains(def.id.as_str()) || env_api_key(def.id).is_some();
+        def.api_key = None;
+        def.clear_api_key = None;
+        metadata_providers.push(def);
+    }
     let translation = match get_raw(db, KEY_TRANSLATION).await? {
         Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_translation()),
         None => default_translation(),
@@ -284,6 +438,7 @@ pub async fn save_settings(
     }
 
     if let Some(providers) = update.metadata_providers {
+        let mut sanitized = Vec::with_capacity(providers.len());
         for p in &providers {
             if !p.base_url.starts_with("https://") && !p.base_url.starts_with("http://") {
                 return Err(AppError::validation(format!(
@@ -291,8 +446,29 @@ pub async fn save_settings(
                     p.id.as_str()
                 )));
             }
+            if p.clear_api_key == Some(true) {
+                delete_provider_api_key(db, p.id).await?;
+            } else if let Some(raw_key) = p
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            {
+                save_provider_api_key(db, config, p.id, raw_key).await?;
+            }
+            sanitized.push(MetadataProviderConfigDto {
+                id: p.id,
+                name: p.name.clone(),
+                enabled: p.enabled,
+                base_url: p.base_url.clone(),
+                supported_kinds: p.supported_kinds.clone(),
+                requires_api_key: p.id.requires_api_key(),
+                api_key_configured: false,
+                api_key: None,
+                clear_api_key: None,
+            });
         }
-        set_raw(db, KEY_METADATA_PROVIDERS, &json!(providers)).await?;
+        set_raw(db, KEY_METADATA_PROVIDERS, &json!(sanitized)).await?;
     }
 
     if let Some(mut translation) = update.translation {

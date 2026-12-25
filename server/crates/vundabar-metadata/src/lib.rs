@@ -11,6 +11,7 @@ pub mod matcher;
 pub mod nfo;
 pub mod read_providers;
 pub mod watch_providers;
+pub mod watch_providers_extra;
 
 pub use http_safe::{
     FetchedResponse, HttpError, HttpPolicy, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, SafeHttpClient,

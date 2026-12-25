@@ -584,11 +584,12 @@ external references are removed; resources are served same-origin with
 
 | Method & path | Auth / scope / CSRF | Request | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/read/works/{id}/identify` | `read:read` | query `q` (defaults to work title), `limit` (1–25, default 10) | `IdentifySearchResponse { work_id, query, candidates: [IdentifyCandidate], providers_enabled }`; candidate = `{ provider, provider_id, title, authors: [string], year?, overview?, cover_url?, score }`. Searches enabled providers for the work's kind; supports `provider:id` hints / provider URLs / ISBNs in `q`; cover URLs are not fetched during search; `providers_enabled: false` when no provider applies. Work ACL. |
-| `POST /api/v1/read/works/{id}/identify/apply` | `write:progress` + CSRF | `ApplyIdentifyRequest { provider, provider_id, title?, overview?, year?, cover_url?, tags? }` | `ApplyIdentifyResponse { work: ReadWorkCard, applied: false, queued_for_review: true }` — **enqueues** a pending admin review item; the work is not modified until an admin approves (§13.8). |
+| `GET /api/v1/read/works/{id}/identify` | `read:read` | query `q` (defaults to the **series title** when the work belongs to a series, else the cleaned work title), `limit` (1–25, default 10) | `IdentifySearchResponse { work_id, query, candidates: [IdentifyCandidate], providers_enabled, failed_providers, provider_status }`; candidate = `{ provider, provider_id, title, authors: [string], year?, overview?, cover_url?, score, format_hint? }`; `provider_status` entry = `{ provider, ok, error?, candidates }` (e.g. Hardcover without a token reports `missing_api_key` here and is not counted in `failed_providers`). Searches enabled providers for the work's kind; `q` supports `provider:id` (e.g. `anilist:30642`), provider URLs (`https://anilist.co/manga/30642`) and ISBN-10/13 in `q` and performs **direct by-id/ISBN lookup** with score `1.0`; `Title - Author` and `(year)` hints only affect scoring (providers receive the title-only query); cover URLs are not fetched during search; `providers_enabled: false` when no provider applies. Work ACL. |
+| `POST /api/v1/read/works/{id}/identify/apply` | `write:progress` + CSRF | `ApplyIdentifyRequest { provider, provider_id, title?, overview?, year?, cover_url?, tags?, authors? }` | `ApplyIdentifyResponse { work: ReadWorkCard, applied: false, queued_for_review: true }` — **enqueues** a pending admin review item; the work is not modified until an admin approves (§10.8). `authors` (≤ 16, each 1–100 chars, optional) is stored in the queued candidate and written to the work on approval. |
 
 Admin review queue endpoints are documented under Admin (§13.8) and are owned
-by the Read metadata module (`/api/v1/admin/metadata/queue*`), not by the
+by the Read metadata module (`/api/v1/admin/metadata/queue*`, `.../review*`,
+`.../locks`, `.../match*`), not by the
 admin CRUD module.
 
 ---
@@ -736,16 +737,26 @@ default_endpoint, audit_retention_days }`; `Ao3SettingsDto` = `{ enabled,
 base_url, rate_limit_rpm, flaresolverr_url? }`. Provider defaults and
 semantics are in the operator guide (§10–§12).
 
-### 10.8 Metadata review queue (owned by Read metadata module)
+### 10.8 Metadata review queue, locks and auto-match (owned by Read metadata module)
 
 Despite the `/admin` prefix these routes are registered by
-`read/metadata_api.rs`, not by the admin CRUD module.
+`read/metadata_api.rs` / `read/metadata_review.rs`, not by the admin CRUD
+module. Review items are created by manual identify apply (§7.5) and are also
+the pending queue used for candidate review; `metadata_source` / `do_not_match`
+live in each work's `metadata_json` (`docs/metadata-review.md` §3).
 
 | Method & path | Auth / CSRF | Request | Response |
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/admin/metadata/queue` | admin | `status?` (`pending\|approved\|rejected`), `limit?` (1–200, default 100) | `MetadataQueueResponse { items: [MetadataReviewItemDto], pending }`; pending first, newest first; item = `{ id, work_id, work_title, provider, provider_id, candidate, status, created_at, reviewed_at? }`. |
 | `POST /api/v1/admin/metadata/queue/{id}/approve` | admin + CSRF | empty or `{}` | `ApplyIdentifyResponse { work, applied: true, queued_for_review: false }`. Applies candidate metadata (title/sort, authors, overview, year, tags when provided; `palette_seed` from cached cover) and marks approved; candidate `cover_url` is fetched only over `http(s)` through the strict SSRF-safe client — if blocked/failed, metadata still applies, the cover is skipped and a `metadata.cover` warning is logged. `404` unknown item; `409` if not pending. |
 | `POST /api/v1/admin/metadata/queue/{id}/reject` | admin + CSRF | empty or `{}` | `{ ok: true }`; marks rejected; `404` unknown; `409` if not pending. |
+| `GET /api/v1/admin/metadata/review` | admin | `limit?` (1–200, default 100) | `MetadataQueueResponse { items, pending }` — pending review items only, pending first/newest first (same item shape as the queue list). |
+| `GET /api/v1/admin/metadata/review/{work_id}` | admin | `limit?` | `MetadataQueueResponse` — review items for one work; `pending` = number of returned items; `404` unknown work. |
+| `POST /api/v1/admin/metadata/review/{work_id}/dismiss` | admin + CSRF | empty or `{}` | `{ ok: true }` — rejects all pending review items for that work (idempotent); `404` unknown work; activity `metadata.review_dismiss`. |
+| `GET /api/v1/admin/metadata/locks` | admin | — | `MetadataLocksResponse { work_ids: [i64] }` — sorted works currently locked (`do_not_match: true`). |
+| `PATCH /api/v1/admin/metadata/locks` | admin + CSRF | `MetadataLocksUpdate { work_ids: [i64], locked: bool }` | `{ ok: true }`; `work_ids` 1–200; `404` unknown work; `422` invalid count/id/body. Locks persist in `metadata_json.do_not_match`, survive rescans and are skipped by auto-match; manual identify is unaffected. |
+| `POST /api/v1/admin/metadata/match` | admin + CSRF | `MetadataMatchRequest { work_id?, library_id?, limit? }` (`{}` allowed; `limit` 1–100, default 20) | `MetadataMatchAccepted { job_id: "metadata-match-<uuid>", works }` — starts a background auto-match job; progress is published as `JobProgressDto` (`job_progress` SSE events, `kind: "metadata_match"`) and message `matched X, skipped Y, failed Z`. Eligibility: local works with `library_id`, no `metadata_source`, not `do_not_match`, and an enabled provider for the work kind (oldest ids first). `409` when no provider is enabled or no eligible work exists; activity `metadata.match`. Auto-accept only fills missing overview/year/authors and fetches the candidate cover through the strict SSRF-safe client; it never overwrites an existing title. |
+| `GET /api/v1/admin/metadata/match/{job_id}` | admin | — | `JobProgressDto` for a match job; `404` unknown job id. |
 
 ---
 

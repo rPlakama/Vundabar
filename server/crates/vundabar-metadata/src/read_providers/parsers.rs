@@ -39,6 +39,7 @@ fn make_candidate(
         cover_url,
         score: 0.0,
         format_hint: format_hint.map(|hint| hint.trim().to_ascii_lowercase()),
+        media_fallback: false,
     }
 }
 

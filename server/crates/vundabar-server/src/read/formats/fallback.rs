@@ -398,21 +398,86 @@ fn caps_range(folded: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// Leading chapter marker used by long-running series: `c001`, `c003.1`,
+/// `c017: ...`, `ch012` at the very start of the filename (after a folded
+/// prefix, optional `.N`/`_N` decimal). This is a *chapter* order and beats
+/// every `Volume`/`Chapter` keyword later in the name: `c003.1: Volume 1
+/// Extras` is chapter 3.1 (a bonus following chapter 3), not volume 1.
+///
+/// Requires `c`/`ch` immediately followed by 1–4 digits and then a
+/// non-alphanumeric boundary, so words like `Chapter ...`, `Capítulo ...`,
+/// `Ch. 12` (space/dot before digits) and `covid` never match here and fall
+/// through to the keyword/trailing parsers unchanged.
+fn leading_c_chapter(folded: &str) -> Option<f64> {
+    let trimmed = folded.trim_start();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut index = if chars.first() == Some(&'c') {
+        if chars.get(1) == Some(&'h') { 2 } else { 1 }
+    } else {
+        return None;
+    };
+    let digits_start = index;
+    while index < chars.len() && chars[index].is_ascii_digit() {
+        index += 1;
+    }
+    let digit_count = index - digits_start;
+    if digit_count == 0 || digit_count > 4 {
+        return None;
+    }
+    if index < chars.len() && chars[index].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut number: String = chars[digits_start..index].iter().collect();
+    if index < chars.len()
+        && matches!(chars[index], '.' | '_')
+        && index + 1 < chars.len()
+        && chars[index + 1].is_ascii_digit()
+    {
+        let mut end = index + 1;
+        while end < chars.len() && chars[end].is_ascii_digit() {
+            end += 1;
+        }
+        let fraction: String = chars[index + 1..end].iter().collect();
+        if fraction.len() <= 2 {
+            number.push('.');
+            number.push_str(&fraction);
+            index = end;
+        }
+    }
+    if index < chars.len() && chars[index].is_ascii_alphanumeric() {
+        return None;
+    }
+    number
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 /// Parse filename-derived volume/chapter order (§5.2). First match wins:
-/// volume marker, then chapter marker, then a bare trailing number.
+/// leading `cNNN[.N]`/`chNNN[.N]` chapter marker, then a volume keyword, then
+/// a chapter keyword, then a bare trailing number, then a pure numeric stem.
 #[must_use]
 pub fn parse_filename_order(stem: &str) -> FilenameOrder {
     let folded = fold_order(stem);
     let clean = strip_groups(&folded);
-    let volume = keyword_number(&clean.chars().collect::<Vec<_>>(), VOLUME_KEYWORDS);
-    let chapter_keyword = keyword_number(&clean.chars().collect::<Vec<_>>(), CHAPTER_KEYWORDS);
     let mut result = FilenameOrder {
-        volume,
-        chapter: chapter_keyword,
+        volume: None,
+        chapter: None,
         order: None,
         kind: None,
         chapter_range: caps_range(&folded),
     };
+    // Leading `cNNN[.N]` / `chNNN[.N]` beats any later Volume/Chapter keyword.
+    if let Some(chapter) = leading_c_chapter(&folded) {
+        result.chapter = Some(chapter);
+        result.order = Some(chapter);
+        result.kind = Some("chapter");
+        return result;
+    }
+    let volume = keyword_number(&clean.chars().collect::<Vec<_>>(), VOLUME_KEYWORDS);
+    let chapter_keyword = keyword_number(&clean.chars().collect::<Vec<_>>(), CHAPTER_KEYWORDS);
+    result.volume = volume;
+    result.chapter = chapter_keyword;
     if let Some(volume) = volume {
         result.order = Some(volume);
         result.kind = Some("volume");
@@ -568,6 +633,26 @@ mod tests {
             ("1", Some(1.0), Some("chapter")),
             ("1984", Some(1984.0), Some("chapter")),
             ("Re:IF", None, None),
+            // Bugle Call style leading `cNNN[.N]`: chapter order beats any
+            // Volume keyword later in the filename.
+            ("c003.1: Volume 1 Extras", Some(3.1), Some("chapter")),
+            ("c019.1: Vol. 1", Some(19.1), Some("chapter")),
+            (
+                "c017: Chapter 17 - Volume 6 {f}",
+                Some(17.0),
+                Some("chapter"),
+            ),
+            ("c023.1: Vol.7 Extras", Some(23.1), Some("chapter")),
+            ("c001: Dreams of Sound", Some(1.0), Some("chapter")),
+            ("c046: The Last March", Some(46.0), Some("chapter")),
+            ("c004", Some(4.0), Some("chapter")),
+            ("c010.1: Volume 2 Extras", Some(10.1), Some("chapter")),
+            ("c017.5: Interlude", Some(17.5), Some("chapter")),
+            ("ch012: Side Story", Some(12.0), Some("chapter")),
+            // Keyword forms with a space/dot before digits still work.
+            ("Ch. 20.5", Some(20.5), Some("chapter")),
+            ("Chapter 001", Some(1.0), Some("chapter")),
+            ("Capítulo 76", Some(76.0), Some("chapter")),
         ];
         for (stem, order, kind) in cases {
             let parsed = parse_filename_order(stem);
@@ -585,6 +670,80 @@ mod tests {
         let parsed = parse_filename_order("Vol. 01 [Caps. 001-010]");
         assert_eq!(parsed.chapter_range, Some((1, 10)));
         assert_eq!(parse_filename_order("Capítulo 10").chapter_range, None);
+    }
+
+    #[test]
+    fn bugle_call_style_c_prefix_ordering_has_no_inversions() {
+        // 88 works: c001..c046 plus one `cNNN.1` bonus/extras after each of
+        // c001..c042, some carrying misleading `Volume` text (`c003.1: Volume 1
+        // Extras`, `c017: Chapter 17 - Volume 6 {f}`). Every work must order
+        // by its leading c-marker; extras follow their chapter; zero inversions.
+        let series = "The Bugle Call: Song of War";
+        let mut items: Vec<(f64, String)> = Vec::new();
+        for n in 1..=46u32 {
+            let title = if n == 17 {
+                "c017: Chapter 17 - Volume 6 {f}".to_owned()
+            } else {
+                format!("c{n:03}: Chapter {n}")
+            };
+            items.push((n as f64, title));
+            if n <= 42 {
+                let (expected, title) = match n {
+                    3 => (3.1, "c003.1: Volume 1 Extras".to_owned()),
+                    17 => (17.5, "c017.5: Interlude".to_owned()),
+                    19 => (19.1, "c019.1: Vol. 1".to_owned()),
+                    23 => (23.1, "c023.1: Vol.7 Extras".to_owned()),
+                    _ => (n as f64 + 0.1, format!("c{n:03}.1: Volume {n} Extras")),
+                };
+                items.push((expected, title));
+            }
+        }
+        assert_eq!(items.len(), 88);
+        // The parsed order agrees with the intended numeric order for every
+        // synthetic Bugle Call-style filename.
+        for (expected, title) in &items {
+            let parsed = parse_filename_order(title);
+            assert_eq!(parsed.order, Some(*expected), "{title}");
+            assert_eq!(parsed.kind, Some("chapter"), "{title}");
+            assert_eq!(parsed.volume, None, "{title} volume must not leak");
+        }
+        // Sorting the full 88-work set by the scanner's `sort_title` key is
+        // strictly monotonic in the intended order: zero inversions.
+        let mut sorted: Vec<(String, f64)> = items
+            .iter()
+            .map(|(expected, title)| {
+                let key =
+                    crate::read::series_order::work_sort_key(Some(series), Some(*expected), title);
+                (key, *expected)
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        for pair in sorted.windows(2) {
+            assert!(
+                pair[0].1 < pair[1].1,
+                "inversion between {} and {}",
+                pair[0].1,
+                pair[1].1
+            );
+        }
+        // Extras sit immediately after their chapter (c003, c003.1, c004).
+        let keys: Vec<String> = [
+            "c003: March",
+            "c003.1: Volume 1 Extras",
+            "c004: First Campaign",
+        ]
+        .iter()
+        .map(|title| {
+            let order = parse_filename_order(title).order.unwrap();
+            crate::read::series_order::work_sort_key(Some(series), Some(order), title)
+        })
+        .collect();
+        assert!(keys[0] < keys[1] && keys[1] < keys[2], "{keys:?}");
+        // A non-c word that merely starts with `c` is not a leading marker.
+        assert_eq!(leading_c_chapter("capitulo 5"), None);
+        assert_eq!(leading_c_chapter("chapter 5"), None);
+        assert_eq!(leading_c_chapter("covid 5"), None);
+        assert_eq!(leading_c_chapter("ch. 5"), None);
     }
 
     #[test]

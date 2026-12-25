@@ -321,17 +321,34 @@ async fn anilist_search(
     limit: usize,
 ) -> Result<Vec<IdentifyCandidate>, ProviderError> {
     let url = format!("{}/", base.trim_end_matches('/'));
-    let body = json!({
-        "query": ANILIST_SEARCH_QUERY,
-        "variables": {
-            "search": req.query,
-            "formats": anilist_formats(req.kind),
-            "page": 1,
-            "perPage": limit,
+    let query_for = |formats: &[&str]| {
+        json!({
+            "query": ANILIST_SEARCH_QUERY,
+            "variables": {
+                "search": req.query,
+                "formats": formats,
+                "page": 1,
+                "perPage": limit,
+            }
+        })
+    };
+    let formats = anilist_formats(req.kind);
+    let value = post_json(client, "anilist", &url, &query_for(formats)).await?;
+    let mut candidates = parse_anilist(&value, limit);
+    // Novel/Book libraries can hold webtoon/light-novel entries that AniList
+    // catalogues as MANGA/ONE_SHOT (e.g. image-only web novels like GED). When
+    // the NOVEL query finds nothing, retry once with manga formats; candidates
+    // carry the real `format_hint="manga"` plus `media_fallback=true` so the
+    // kind-mismatch penalty is waived only for this provider-owned fallback.
+    if candidates.is_empty() && req.kind == Some(ReadWorkKind::Novel) && formats == ["NOVEL"] {
+        let fallback =
+            post_json(client, "anilist", &url, &query_for(&["MANGA", "ONE_SHOT"])).await?;
+        candidates = parse_anilist(&fallback, limit);
+        for candidate in &mut candidates {
+            candidate.media_fallback = true;
         }
-    });
-    let value = post_json(client, "anilist", &url, &body).await?;
-    Ok(parse_anilist(&value, limit))
+    }
+    Ok(candidates)
 }
 
 async fn anilist_by_id(

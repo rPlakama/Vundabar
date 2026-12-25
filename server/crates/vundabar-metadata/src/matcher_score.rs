@@ -355,8 +355,8 @@ fn kind_matches(kind: ReadWorkKind, hint: &str) -> bool {
 ///
 /// * explicit external-ID match → `1.0`;
 /// * exact normalized title → `1.0`; other title matches are scaled by `0.92`;
-/// * media-kind alignment: compatible hint `+0.08`, incompatible `-0.18`,
-///   unknown hint `+0.04`;
+/// * media-kind alignment: compatible hint `+0.08`, incompatible `-0.18`
+///   (waived for `media_fallback` candidates), unknown hint `+0.04`;
 /// * author/year hints from the query are already part of [`score_candidate`].
 ///
 /// The `0.90` auto-match gate plus the `0.08` ambiguity margin therefore only
@@ -389,6 +389,11 @@ pub fn score_candidate_with_context(
             Some(hint) => {
                 if kind_matches(kind, hint) {
                     score = (score + 0.08).min(1.0);
+                } else if candidate.media_fallback {
+                    // The provider itself retried with another medium because
+                    // it had no entry in the expected format (webtoon/novel
+                    // catalogued as MANGA): keep the title/author score and
+                    // waive the mismatch penalty; `format_hint` stays real.
                 } else {
                     score = (score - 0.18).max(0.0);
                 }

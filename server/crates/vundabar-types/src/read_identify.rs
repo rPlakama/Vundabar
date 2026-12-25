@@ -67,6 +67,17 @@ pub struct IdentifyCandidate {
     /// light novel is not matched by a manga entry of the same title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_hint: Option<String>,
+    /// True when the provider returned this candidate only through its
+    /// title-format fallback (e.g. AniList NOVEL search empty → MANGA/ONE_SHOT
+    /// retry for webtoon/light-novel entries catalogued as manga). The kind
+    /// mismatch penalty is waived for such provider-owned fallbacks while
+    /// `format_hint` still reports the real medium.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub media_fallback: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Per-provider outcome of one Identify search. `error` is a short safe

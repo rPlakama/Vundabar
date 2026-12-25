@@ -832,9 +832,9 @@ with public base URLs and `enabled: false` in Admin → Settings
 | `anilist` | AniList | `https://graphql.anilist.co` | manga, comic, novel, book |
 | `mangadex` | MangaDex | `https://api.mangadex.org` | manga, comic |
 | `mangaupdates` | MangaUpdates | `https://api.mangaupdates.com` | manga, comic |
-| `ranobedb` | RanobeDB | `https://ranobedb.org` | novel |
+| `ranobedb` | RanobeDB | `https://ranobedb.org` (client appends `/api/v0`; a base ending in `/api/v0` is also accepted) | novel |
 | `openlibrary` | Open Library | `https://openlibrary.org` | book, novel |
-| `hardcover` | Hardcover | `https://api.hardcover.app` | book, novel |
+| `hardcover` | Hardcover | `https://api.hardcover.app` (requires `VUNDABAR_HARDCOVER_API_KEY`) | book, novel |
 
 - **Enable/edit** providers via `PUT /api/v1/admin/settings` with
   `metadata_providers: [...]` (`id`, `name`, `enabled`, `base_url` must be
@@ -843,22 +843,68 @@ with public base URLs and `enabled: false` in Admin → Settings
   `true`, only each configured provider's `host:port` is allowlisted (for mock
   servers), while candidate cover URLs are always fetched through the **strict**
   SSRF-safe client.
+- **Hardcover token:** Hardcover's GraphQL API requires a personal bearer
+  token. Set `VUNDABAR_HARDCOVER_API_KEY` in the server environment (read at
+  request time, never persisted to the database, returned by the API or written
+  to logs). Without a token the provider is reported as
+  `provider_status.error = "missing_api_key"` and is **not** counted as a
+  failed provider or contacted. The token path is not covered by automated
+  tests (no CI token); verify it manually after setting the variable.
+- **Scan-time metadata ingestion (Read):** the scanner fills metadata from the
+  container first, then falls back deterministically (`docs/metadata-review.md`
+  has the full matrix):
+  - `ComicInfo.xml` in CBZ/CBR/CB7: `Title`, `Series`, `Volume`, `Number`,
+    `Writer`/`Penciller`, `Summary`, `Genre`+`Tags`, `Language` (else
+    `LanguageISO`), `Year`, `Publisher`, `Manga`, `Count`, `Web`, `Notes`;
+    `Unknown`/`anonymous` authors and generic `<Series>` values (`original`,
+    `various`, …) are ignored so doujinshi are not grouped into fake series.
+  - EPUB OPF: `dc:title`, creators, `dc:language`, date, description, subjects,
+    `dc:publisher`, `calibre:series` / `calibre:series_index`,
+    `belongs-to-collection` / `group-position`; first raster image as cover
+    fallback when no cover is declared. FB2 `<sequence>`; PDF `/Info`
+    Title/Author; HTML/TXT/MOBI/DOCX/RTF title fallbacks.
+  - Folder-derived series: the first directory under the library root that is
+    not a generic container layer (`mangas`, `novels`, `books`, `articles`, …),
+    with release suffixes/brackets stripped; a declared series wins when ≥ 60 %
+    of the works in a folder agree on it. `books`/`articles` libraries stay
+    standalone. File-name volume/chapter patterns (`Vol. 11`, `v01`, `Ch. 2`,
+    `Capítulo 10`, `[Caps. 001-010]`, `_N` decimals, bare trailing numbers)
+    drive series order and `sort_title` (numeric, so `Vol. 2 < Vol. 10`).
+  - Fallback titles strip bracket/parenthesis release tags and release-tail
+    suffixes; declared titles are never replaced by fallbacks. Provenance and
+    extra fields (`source`/`sources`, `publisher`, `volume`, `number`, `manga`,
+    `web`, `notes`, `series_source`, `series_order*`, `cover_source`, …) are
+    kept in `read_works.metadata_json`; `docs/metadata-review.md` §3 lists every
+    key.
+  - **Rescan safety:** admin-applied external metadata (`metadata_source`,
+    `metadata_json` keys, `read_authors`/tags), an external cover/palette and
+    `do_not_match` locks survive a rescan; re-extraction only refreshes local
+    source fields and content caches.
 - **Identify search:** `GET /api/v1/read/works/{id}/identify?q=&limit=`
-  (`read:read`; `limit` 1–25, default 10; `q` defaults to the work title). The
+  (`read:read`; `limit` 1–25, default 10; `q` defaults to the **series title**
+  when the work belongs to a series, otherwise the cleaned work title). The
   query parser understands `provider:id` prefixes, provider URLs and ISBNs
-  (`parse_magic_input`); a provider hint restricts the search to that provider;
-  only enabled providers for the work's kind are queried. Response
-  `{ work_id, query, candidates: [{ provider, provider_id, title, authors,
-  year, overview, cover_url, score }], providers_enabled }`. Candidate cover
-  URLs are **not** fetched during search. `providers_enabled: false` means no
-  enabled provider applied to the query — point the admin at Settings. Search
-  failures/offsets are reported without leaking upstream bodies.
+  (`parse_magic_input`); these resolve as **direct by-id / ISBN lookups** with
+  score `1.0` (AniList, MangaDex, MangaUpdates, RanobeDB, OpenLibrary,
+  Hardcover). `Title - Author` and `(year)` fragments only influence scoring;
+  providers receive the title-only query. `supported_kinds` filters providers,
+  only enabled providers are queried, and candidate cover URLs are **not**
+  fetched during search. Response `{ work_id, query, candidates: [{ provider,
+  provider_id, title, authors, year, overview, cover_url, score, format_hint }],
+  providers_enabled, failed_providers, provider_status }`. `failed_providers`
+  names providers whose request failed; `provider_status` records each
+  provider's outcome (`ok`, `error`, candidate count) — e.g. Hardcover without
+  a token reports `missing_api_key` there instead of failing.
+  `providers_enabled: false` means no enabled provider applied to the query —
+  point the admin at Settings. Search failures are reported without leaking
+  upstream bodies.
 - **Apply = review queue:** `POST /api/v1/read/works/{id}/identify/apply`
   (`write:progress` + CSRF) with `{ provider, provider_id, title?, overview?,
-  year?, cover_url?, tags? }` validates (`provider_id` 1–128 chars; `title`
-  1–512 if given; `overview` ≤ 8000; `year` 1000–2999; `cover_url` `http(s)`
-  ≤ 2048; ≤ 60 tags, each ≤ 100 chars) and **enqueues a pending review item;
-  the work is not changed yet**. The response is
+  year?, cover_url?, tags?, authors? }` validates (`provider_id` 1–128 chars;
+  `title` 1–512 if given; `overview` ≤ 8000; `year` 1000–2999; `cover_url`
+  `http(s)` ≤ 2048; ≤ 60 tags, each ≤ 100 chars; ≤ 16 authors, each ≤ 100
+  chars) and **enqueues a pending review item; the work is not changed yet**.
+  The response is
   `{ work, applied: false, queued_for_review: true }` and the activity log
   records `metadata.identify`.
 - **Review queue (admin):**
@@ -879,6 +925,29 @@ with public base URLs and `enabled: false` in Admin → Settings
     unchanged.
   - Both actions log an activity entry (`metadata.apply` / rejection) with the
     acting admin and the works' library (never URLs beyond safe messages).
+- **Review, locks and auto-match (parity subset with Luthesca; see
+  `docs/metadata-review.md` §6 for the exact gap matrix):**
+  - `GET /api/v1/admin/metadata/review` lists pending candidates;
+    `GET .../review/{work_id}` shows one work's candidates;
+    `POST .../review/{work_id}/dismiss` rejects all pending candidates for a
+    work (idempotent).
+  - `GET|PATCH /api/v1/admin/metadata/locks` reads/sets whole-work
+    *Do Not Match* locks (`{ work_ids, locked }`); locks persist in
+    `metadata_json.do_not_match` across rescans and are skipped by auto-match.
+  - `POST /api/v1/admin/metadata/match` starts a background match job
+    (`MetadataMatchRequest { work_id?, library_id?, limit? }` → `{ job_id,
+    works }`; progress via SSE `job_progress` and
+    `GET .../match/{job_id}`). It uses the same series-aware query and matcher
+    as identify, deduplicates equal normalized titles across providers
+    (cross-provider consensus) and auto-accepts only unambiguous matches;
+    auto-accept fills missing `overview`/`year`/`authors` and fetches the cover
+    through the strict SSRF-safe client, but **never overwrites an existing
+    title**. Works with `metadata_source` already set or `do_not_match` are
+    skipped; no enabled provider or no eligible work returns `409`.
+  - Not implemented (tracked in `docs/metadata-review.md` §10/§11): the full
+    Luthesca auto-match worker (scan hook/scheduler, persistent queue, rate
+    governor backoff, ambiguous auto-enqueue), provider ping/health endpoint,
+    per-field locks, and identify/review/auto-match Web UI.
 - **Security:** provider base URLs and AO3/translation endpoints are the only
   operator-configurable allowlisted authorities; every candidate-provided URL
   (cover images) is untrusted input and must pass the strict `SafeHttpClient`

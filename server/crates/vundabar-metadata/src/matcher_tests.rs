@@ -22,6 +22,7 @@ fn candidate(
         cover_url: None,
         score: 0.0,
         format_hint: None,
+        media_fallback: false,
     }
 }
 

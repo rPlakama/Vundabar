@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,11 +59,14 @@ import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CollectionPickerDialog
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.rememberHeroHeight
 import dev.vundabar.mobile.ui.components.formatPct
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
 import dev.vundabar.mobile.ui.theme.LocalDynamicCoverPalette
@@ -172,13 +176,15 @@ private fun ReadDetailContent(
         progress!!.chapterIdx > 0 -> "Resume · Ch. ${progress.chapterIdx + 1}"
         else -> "Resume"
     }
+    val heroHeight = rememberHeroHeight()
+    WideContent(maxWidth = 960.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(232.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
                 ArtworkImage(
                     path = work.coverUrl,
                     contentDescription = work.title,
@@ -243,13 +249,13 @@ private fun ReadDetailContent(
                         )
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(onClick = { onRead(-1) }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Button(onClick = { onRead(-1) }) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(readLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -268,7 +274,7 @@ private fun ReadDetailContent(
                         Text("Translate")
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick = onDownload, enabled = !downloading) {
                         Icon(
                             imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
@@ -314,14 +320,11 @@ private fun ReadDetailContent(
         val series = detail.series
         if (series != null) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                FocusableSurface(
+                    onClick = { onOpenSeries(series.id) },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenSeries(series.id) },
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -346,14 +349,11 @@ private fun ReadDetailContent(
                 )
             }
             items(detail.chapters, key = { "ch-${it.index}" }) { chapter ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                FocusableSurface(
+                    onClick = { onRead(chapter.index.toInt()) },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onRead(chapter.index.toInt()) },
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -425,6 +425,7 @@ private fun ReadDetailContent(
             }
         }
     }
+    }
 }
 
 /** Read series detail: resume + ordered works in the series. */
@@ -453,6 +454,7 @@ fun ReadSeriesScreen(
         else -> {
             val detail = state.detail!!
             CoverThemeScope(palette = detail.palette, seed = detail.series.paletteSeed, enabled = dynamicPalette) {
+                WideContent(maxWidth = 960.dp) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 28.dp),
@@ -521,6 +523,7 @@ fun ReadSeriesScreen(
                             },
                         )
                     }
+                }
                 }
             }
         }

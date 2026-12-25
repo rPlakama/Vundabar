@@ -45,6 +45,7 @@ import dev.vundabar.mobile.ui.components.LibraryTile
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.WatchCard
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 /** Watch library index: typed Watch libraries (Films / Series / Anime) as tiles. */
 @Composable
@@ -53,6 +54,7 @@ fun WatchLibrariesScreen(
     viewModel: WatchLibrariesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val tv = LocalIsTelevision.current
     when {
         state.loading && state.libraries.isEmpty() -> LoadingState("Loading libraries…")
         state.error != null && state.libraries.isEmpty() -> ErrorState(
@@ -69,7 +71,7 @@ fun WatchLibrariesScreen(
             )
         }
         else -> LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 180.dp),
+            columns = GridCells.Adaptive(minSize = if (tv) 190.dp else 150.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -100,6 +102,7 @@ fun WatchLibraryScreen(
     viewModel: WatchLibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val tv = LocalIsTelevision.current
     val gridState = rememberLazyGridState()
     val page = state.page
 
@@ -124,7 +127,7 @@ fun WatchLibraryScreen(
             ErrorState(message = page.error.orEmpty(), onRetry = viewModel::reload, title = "Couldn't load this library")
         }
         else -> LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 140.dp),
+            columns = GridCells.Adaptive(minSize = if (tv) 160.dp else 140.dp),
             state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 28.dp),

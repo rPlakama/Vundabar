@@ -1,5 +1,6 @@
 package dev.vundabar.mobile.ui.components
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,14 +25,18 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -43,6 +48,7 @@ import dev.vundabar.mobile.core.network.dto.CollectionDto
 import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.WatchItemCard
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 /** Poster-style shelf card for a Watch item (film/episode). */
 @Composable
@@ -52,11 +58,16 @@ fun WatchCard(
     modifier: Modifier = Modifier,
     onFavorite: (() -> Unit)? = null,
 ) {
+    val tv = LocalIsTelevision.current
+    var focused by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .width(136.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .width(if (tv) 160.dp else 136.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(cardShape)
             .clickable(role = Role.Button, onClick = onClick)
+            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier)
             .semantics { contentDescription = "Open ${item.title}" },
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))) {
@@ -82,20 +93,13 @@ fun WatchCard(
                 }
             }
             if (onFavorite != null) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
-                ) {
-                    IconButton(onClick = onFavorite, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = if (item.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (item.favorite) "Remove from favorites" else "Add to favorites",
-                            tint = if (item.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                OverlayActionButton(
+                    icon = if (item.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (item.favorite) "Remove from favorites" else "Add to favorites",
+                    onClick = onFavorite,
+                    tint = if (item.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
             }
             if (item.kind == dev.vundabar.mobile.core.network.dto.WatchItemKind.Film) {
                 Surface(
@@ -145,11 +149,16 @@ fun ReadCard(
     modifier: Modifier = Modifier,
     onLike: (() -> Unit)? = null,
 ) {
+    val tv = LocalIsTelevision.current
+    var focused by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .width(136.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .width(if (tv) 160.dp else 136.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(cardShape)
             .clickable(role = Role.Button, onClick = onClick)
+            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier)
             .semantics { contentDescription = "Open ${work.title}" },
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))) {
@@ -175,20 +184,13 @@ fun ReadCard(
                 }
             }
             if (onLike != null) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
-                ) {
-                    IconButton(onClick = onLike, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = if (work.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (work.liked) "Remove like" else "Like",
-                            tint = if (work.liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                OverlayActionButton(
+                    icon = if (work.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (work.liked) "Remove like" else "Like",
+                    onClick = onLike,
+                    tint = if (work.liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
             }
             if (work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3) {
                 StatusChip(text = "AO3", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
@@ -243,13 +245,16 @@ fun LibraryTile(
     modifier: Modifier = Modifier,
     icon: ImageVector = Icons.Rounded.Collections,
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
+    val tv = LocalIsTelevision.current
+    val tileShape = RoundedCornerShape(16.dp)
+    FocusableSurface(
+        onClick = onClick,
+        shape = tileShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.width(200.dp).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick),
+        modifier = modifier.width(if (tv) 220.dp else 200.dp),
     ) {
         Column {
-            Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(if (tv) 128.dp else 112.dp)) {
                 ArtworkImage(
                     path = library.coverUrl,
                     contentDescription = library.name,
@@ -290,10 +295,12 @@ fun CollectionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
+    val tv = LocalIsTelevision.current
+    FocusableSurface(
+        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.width(180.dp).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick),
+        modifier = modifier.width(if (tv) 190.dp else 180.dp),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Icon(
@@ -332,10 +339,11 @@ fun ListThumbRow(
     trailing: (@Composable () -> Unit)? = null,
     leadingBadge: String? = null,
 ) {
-    Surface(
+    FocusableSurface(
+        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onClick),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.size(64.dp, 92.dp).clip(RoundedCornerShape(10.dp))) {

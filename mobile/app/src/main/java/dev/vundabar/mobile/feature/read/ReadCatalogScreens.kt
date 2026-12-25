@@ -51,6 +51,7 @@ import dev.vundabar.mobile.ui.components.LibraryTile
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.ReadCard
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.components.Shelf
 
 /** Isolated Read Home: library tiles, Continue Reading and Recently Added shelves. */
@@ -146,6 +147,7 @@ fun ReadLibrariesScreen(
     viewModel: ReadLibrariesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val tv = LocalIsTelevision.current
     when {
         state.loading && state.libraries.isEmpty() -> LoadingState("Loading libraries…")
         state.error != null && state.libraries.isEmpty() -> ErrorState(
@@ -162,7 +164,7 @@ fun ReadLibrariesScreen(
             )
         }
         else -> LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 180.dp),
+            columns = GridCells.Adaptive(minSize = if (tv) 190.dp else 150.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -191,6 +193,7 @@ fun ReadLibraryScreen(
     viewModel: ReadLibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val tv = LocalIsTelevision.current
     val gridState = rememberLazyGridState()
     val page = state.page
     val shouldLoadMore by remember(gridState) {

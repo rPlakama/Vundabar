@@ -62,6 +62,7 @@ import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.ui.components.BusyBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
+import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.theme.AppThemeMode
 
@@ -133,8 +134,9 @@ fun SettingsScreen(
             )
         },
     ) { padding ->
+        WideContent(modifier = Modifier.padding(padding), maxWidth = 840.dp) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -261,6 +263,7 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
         }
     }
 }

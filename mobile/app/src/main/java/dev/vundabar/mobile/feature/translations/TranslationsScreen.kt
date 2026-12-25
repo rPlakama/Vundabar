@@ -65,6 +65,7 @@ import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.WideContent
 import javax.inject.Inject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -307,6 +308,7 @@ fun TranslationsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { /* VM loads in init; polling runs in VM. */ }
 
+    WideContent(maxWidth = 960.dp) {
     when {
         state.loading && state.prefs == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Translations", onBack = onBack)
@@ -383,6 +385,7 @@ fun TranslationsScreen(
                 AuditRow(entry)
             }
         }
+    }
     }
 }
 

@@ -58,12 +58,14 @@ import dev.vundabar.mobile.core.network.dto.Ao3WorkCard
 import dev.vundabar.mobile.core.network.dto.Ao3WorkDetail
 import dev.vundabar.mobile.core.network.dto.VundabarJson
 import dev.vundabar.mobile.ui.components.EmptyState
+import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.WideContent
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -288,10 +290,12 @@ fun Ao3Screen(
     BackHandler(onBack = onBack)
     val state by viewModel.state.collectAsStateWithLifecycle()
     val workId = viewModel.ao3Id
-    if (workId == null) {
-        Ao3Hub(viewModel, state, onBack, onOpenAo3Work)
-    } else {
-        Ao3WorkDetailView(viewModel, state, onBack, onOpenLocalWork)
+    WideContent(maxWidth = 960.dp) {
+        if (workId == null) {
+            Ao3Hub(viewModel, state, onBack, onOpenAo3Work)
+        } else {
+            Ao3WorkDetailView(viewModel, state, onBack, onOpenLocalWork)
+        }
     }
 }
 
@@ -473,14 +477,11 @@ private fun Ao3Hub(
 
 @Composable
 private fun Ao3ResultRow(work: Ao3WorkCard, onClick: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    FocusableSurface(
+        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

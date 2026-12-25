@@ -3,6 +3,7 @@ package dev.vundabar.mobile.feature.watch.player
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +53,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,9 +81,14 @@ import dev.vundabar.mobile.core.network.AuthHeaders
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.formatDuration
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
+import dev.vundabar.mobile.ui.tv.TvKeyMapper
+import dev.vundabar.mobile.ui.tv.toRemoteKey
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -110,6 +124,56 @@ fun PlayerScreen(
 
     val currentPlayback by rememberUpdatedState(state.playback)
     val currentVm by rememberUpdatedState(viewModel)
+
+    // Television / D-pad / keyboard focus: the player surface itself is a focus
+    // target that handles seek ±10s and play/pause while it holds focus; moving
+    // focus down/up reaches the on-screen controls, which keep their native keys.
+    val tv = LocalIsTelevision.current
+    val rootFocus = remember { FocusRequester() }
+    var rootFocused by remember { mutableStateOf(false) }
+
+    fun togglePlayback() {
+        val exo = player ?: return
+        if (exo.isPlaying) {
+            exo.pause()
+            viewModel.reportProgress(exo.currentPosition, durationMs, force = true)
+        } else {
+            if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
+            exo.play()
+        }
+    }
+
+    val onRemoteKey: (KeyEvent) -> Boolean = { event ->
+        if (!tv || !rootFocused || event.type != KeyEventType.KeyDown) {
+            false
+        } else {
+            when (TvKeyMapper.playerAction(event.key.toRemoteKey())) {
+                PlayerRemoteAction.SEEK_BACK -> {
+                    val exo = player
+                    if (exo != null) {
+                        exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
+                        true
+                    } else {
+                        false
+                    }
+                }
+                PlayerRemoteAction.SEEK_FORWARD -> {
+                    val exo = player
+                    if (exo != null) {
+                        exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
+                        true
+                    } else {
+                        false
+                    }
+                }
+                PlayerRemoteAction.TOGGLE_PLAY -> {
+                    togglePlayback()
+                    true
+                }
+                null -> false
+            }
+        }
+    }
 
     // Build/release the ExoPlayer with authenticated data-source headers.
     DisposableEffect(state.authHeaders, state.baseUrl) {
@@ -178,6 +242,13 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(tv, player) {
+        if (tv && player != null) {
+            delay(150)
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
+
     val leave: () -> Unit = {
         val exo = player
         if (exo != null && durationMs > 0L) {
@@ -215,7 +286,15 @@ fun PlayerScreen(
             val nextChapterStart = PlayerMediaFactory.nextChapterStart(plan, positionMs)
             val fraction = scrubFraction ?: if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .onPreviewKeyEvent(onRemoteKey)
+                    .onFocusChanged { rootFocused = it.isFocused }
+                    .focusRequester(rootFocus)
+                    .focusable(),
+            ) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -383,16 +462,7 @@ fun PlayerScreen(
                                 Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                             }
                             FilledTonalIconButton(
-                                onClick = {
-                                    val exo = player ?: return@FilledTonalIconButton
-                                    if (exo.isPlaying) {
-                                        exo.pause()
-                                        viewModel.reportProgress(exo.currentPosition, durationMs, force = true)
-                                    } else {
-                                        if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
-                                        exo.play()
-                                    }
-                                },
+                                onClick = { togglePlayback() },
                                 modifier = Modifier.size(60.dp),
                             ) {
                                 Icon(
@@ -445,6 +515,11 @@ private fun TrackPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(250)
+        runCatching { firstFocus.requestFocus() }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
@@ -458,12 +533,13 @@ private fun TrackPickerSheet(
             if (playback.audioStreams.isEmpty()) {
                 Text("No selectable audio streams.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            playback.audioStreams.forEach { stream ->
+            playback.audioStreams.forEachIndexed { index, stream ->
                 TrackRow(
                     icon = Icons.Rounded.Audiotrack,
                     label = stream.displayLabel,
                     selected = stream.index == selectedAudio,
                     onClick = { onSelectAudio(stream.index) },
+                    modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -473,6 +549,7 @@ private fun TrackPickerSheet(
                 label = "Off",
                 selected = selectedSubtitleIndex == null,
                 onClick = { onSelectSubtitle(null) },
+                modifier = if (playback.audioStreams.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
             )
             if (playback.subtitleTracks.isEmpty()) {
                 Text("No subtitle tracks for this item.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -495,12 +572,14 @@ private fun TrackRow(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Surface(
+    FocusableSurface(
+        onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))

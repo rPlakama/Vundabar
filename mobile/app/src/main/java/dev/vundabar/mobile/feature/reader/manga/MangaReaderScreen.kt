@@ -2,6 +2,8 @@ package dev.vundabar.mobile.feature.reader.manga
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -39,15 +41,24 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -70,8 +81,14 @@ import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.rememberArtworkUrl
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
+import dev.vundabar.mobile.ui.tv.TvKeyMapper
+import dev.vundabar.mobile.ui.tv.toRemoteKey
 import java.io.File
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 /**
  * Fixed-page manga/comic viewer: horizontal pager (LTR or RTL) or continuous
@@ -109,11 +126,69 @@ fun MangaReaderScreen(
     val listState = rememberLazyListState()
     var currentPage by remember { mutableIntStateOf(0) }
 
+    val tv = LocalIsTelevision.current
+    val rootFocus = remember { FocusRequester() }
+    var rootFocused by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
     val prevAvailable by rememberUpdatedState(state.canPrev)
     val nextAvailable by rememberUpdatedState(state.canNext)
     val prevAction by rememberUpdatedState(onPrevEdge)
     val nextAction by rememberUpdatedState(onNextEdge)
     val reduced by rememberUpdatedState(reducedMotion)
+
+    LaunchedEffect(tv, pages.size) {
+        if (tv) {
+            delay(150)
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    // Remote/keyboard paging: in paged mode LEFT/RIGHT turn pages (RTL inverts),
+    // at either end the pull chains to the previous/next chapter or work; in
+    // Webtoon mode UP/DOWN scroll a viewport. When a control has focus
+    // (`rootFocused == false`) keys pass through so D-pad can activate it.
+    val onRemoteKey: (KeyEvent) -> Boolean = { event ->
+        if (!tv || !rootFocused || event.type != KeyEventType.KeyDown) {
+            false
+        } else {
+            when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = webtoon, rtl = rtl)) {
+                ReaderRemoteAction.PAGE_NEXT -> {
+                    if (currentPage < pages.lastIndex) {
+                        scope.launch { pagerState.animateScrollToPage(currentPage + 1) }
+                    } else {
+                        nextAction()
+                    }
+                    true
+                }
+                ReaderRemoteAction.PAGE_PREVIOUS -> {
+                    if (currentPage > 0) {
+                        scope.launch { pagerState.animateScrollToPage(currentPage - 1) }
+                    } else {
+                        prevAction()
+                    }
+                    true
+                }
+                ReaderRemoteAction.SCROLL_DOWN -> {
+                    if (listState.canScrollForward) {
+                        scope.launch { listState.animateScrollBy(560f) }
+                    } else {
+                        nextAction()
+                    }
+                    true
+                }
+                ReaderRemoteAction.SCROLL_UP -> {
+                    if (listState.canScrollBackward) {
+                        scope.launch { listState.animateScrollBy(-560f) }
+                    } else {
+                        prevAction()
+                    }
+                    true
+                }
+                null -> false
+            }
+        }
+    }
 
     val nestedScroll = remember(edgeController, webtoon, rtl) {
         ChapterEdgeNestedScroll(
@@ -168,7 +243,11 @@ fun MangaReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .onPreviewKeyEvent(onRemoteKey)
+            .onFocusChanged { rootFocused = it.isFocused }
+            .focusRequester(rootFocus)
+            .focusable(),
     ) {
         if (webtoon) {
             LazyColumn(

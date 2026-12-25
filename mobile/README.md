@@ -1,6 +1,6 @@
 # Vundabar Mobile Client
 
-Native Android client (Kotlin 2.4, Jetpack Compose, Material 3 Expressive) for Vundabar, maintaining near 1:1 feature parity with the Web Shell (`/web`) over the shared `/api/v1/*` HTTP/JSON + SSE API and `vundabar-types` wire DTOs.
+Native Android client (Kotlin 2.4, Jetpack Compose, Material 3 Expressive) for Vundabar — phones, tablets, and **Google TV / Android TV (Leanback)** — maintaining near 1:1 feature parity with the Web Shell (`/web`) over the shared `/api/v1/*` HTTP/JSON + SSE API and `vundabar-types` wire DTOs. Runnable on Linux via Waydroid (see [Waydroid testing](../docs/waydroid.md)).
 
 This is a clean-room implementation: only build configuration (`deps.json`, Gradle build files, `package.nix`, wrapper, `compose-stability.conf`) follows the verified offline Nix/Gradle pipeline; all Kotlin, resources, Compose UI and tests are Vundabar's own.
 
@@ -31,13 +31,53 @@ Release signing (never committed, never in `/nix/store`): `VUNDABAR_RELEASE_STOR
 
 | Check | Command | Result |
 | :--- | :--- | :--- |
-| JVM unit tests | `gradle :app:testDebugUnitTest` (jdk17, Gradle 9.8.0) | **95 tests, 0 failures** |
-| Debug APK (local Gradle) | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` |
-| Offline Nix debug APK | `nix build .#mobile` (validated via `path:` clean-source flake run) | **SUCCESS** — 24,359,929-byte `vundabar-mobile.apk` in `/nix/store/…-vundabar-mobile-0.1.0/`, Gradle phase 2m30s |
+| JVM unit tests | `gradle :app:testDebugUnitTest` (jdk17, Gradle 9.8.0) | **111 tests, 0 failures** (95 prior + 16 `TvSupportTest`) |
+| Debug APK (local Gradle) | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (25,124,011 bytes) |
+| APK manifest/banner check | `aapt2 dump badging app-debug.apk` | package `dev.vundabar.mobile.debug`; `launchable-activity` **and** `leanback-launchable-activity` = `dev.vundabar.mobile.MainActivity`; both `application` and `leanback-launchable-activity` carry `banner='res/drawable-xhdpi-v4/tv_banner.png'`; `uses-feature-not-required` = leanback, touchscreen, gamepad |
+| Offline Nix debug APK | `nix build .#mobile` (validated via `path:` clean-source copy of the final tree) | **SUCCESS** — exit 0; 24,441,730-byte APK at `/nix/store/2526r8lr7azbj19wl33rrky479mrwsvl-vundabar-mobile-0.1.0/vundabar-mobile.apk`; offline Gradle 48 tasks, 1m55s; same FOD reused (no new dependencies) — see Nix note below |
 | Offline Nix release APK | `nix build .#mobile-release` | not attempted (debug path only; R8/lintVital not verified) |
-| Modularity gate | `bash scripts/check-modularity.sh --quiet` | **PASS** (0 failures, 0 warnings; every `.kt` < 800 LOC) |
+| Modularity gate | `bash scripts/check-modularity.sh --quiet` | **PASS** (0 failures, 0 warnings; largest `.kt` 729 LOC; `NovelReaderScreen` split into 580 + `NovelPageRender` 323) |
 
-Nix build status: **passing** — validated with `nix build path:/tmp/vb-mobile-flake#mobile --no-link --print-build-logs` (exit 0) against a clean source-only copy (flake.nix + flake.lock + `mobile/**`, no `.git`/build dirs, so untracked working-tree files were included); `nix build .#mobile` from the repo flake is equivalent once the working tree is committed. The offline `luthesca-mobile-deps` FOD built/fetched the added Media3, JUnit, fragment, viewpager and appcompat-resources artifacts; Gradle then resolved and compiled the whole app inside the Nix sandbox with no network (48 tasks, `BUILD SUCCESSFUL`, APK installed to `$out/vundabar-mobile.apk`).
+Nix build status: **passing (this round)** — `nix build path:/tmp/vb-mobile-flake2#mobile --no-link --print-build-logs` (exit 0) against a clean source-only copy of the final working tree (all tracked + new files, no `.git`/build dirs). The existing `luthesca-mobile-deps` FOD was reused unchanged: this round introduced **no new Gradle dependencies** (only existing Compose/foundation/UI APIs; `deps.json`, `libs.versions.toml` and `app/build.gradle.kts` untouched), so no new artifacts had to be fetched. Gradle compiled the whole app offline inside the sandbox (48 tasks, `BUILD SUCCESSFUL`, 1m55s) and installed `$out/vundabar-mobile.apk` (24,441,730 bytes). `aapt2 dump badging` on that Nix-built APK confirms the Leanback activity and `tv_banner` resource; once the working tree is committed, `nix build .#mobile` from the repo flake reuses the same FOD and produces the same result.
+
+## Design & size review (Material 3, this round)
+
+Scope: reviewed every screen/component against the M3 type scale (body 14–16sp, label 12–14sp, title 16–22sp, headline 24–32sp; display only for hero moments), Android 48dp touch targets, component heights (NavigationBar 80dp, NavigationRail 80dp, drawer 360dp, buttons 40–48dp, list rows ≥56–72dp), the 8dp spacing rhythm and the 4/8/12/16/28dp shape scale.
+
+**Rendering honesty:** no Android emulator, physical device, or Waydroid session was available in this environment, so the changes below were **not visually rendered or screenshot-verified**. They are verified by code/dimension review, `:app:assembleDebug`, JVM tests and `aapt2 dump badging` only; a real-device/Waydroid visual pass (360×800 phone, 640×360 compact-height landscape, 800×1280 tablet, 960×540 TV) is still required.
+
+| Area | Before | After |
+| :--- | :--- | :--- |
+| Poster-card favourite/like overlay (`Cards.kt`) | 34dp `IconButton` (below the 48dp minimum) | `OverlayActionButton`: 48dp target with a 30dp tonal visual circle + TV focus ring |
+| Novel reader HUD (`NovelReaderScreen`) | TOC/Bookmark/Translate 40dp, Add-bookmark 36dp; page counter crowded the bottom pill; page body padding (84+104dp) was smaller than the chrome, risking text under the HUD | 48dp icon targets; page counter moved into the top title pill; HUD pill centered; geometry/content insets rebalanced (`height − 212dp`, chrome 88dp top / 124dp bottom); render helpers split into `NovelPageRender.kt` |
+| Section headers (`States.kt`) | `titleLarge` 22sp — nearly the page heading size | `titleMedium` 16sp semibold (20sp on TV); `PageHeading` stays the single `headlineSmall` 24sp (32sp on TV) page heading |
+| Empty / Error states | 32dp padding | 24dp padding (fits compact-height viewports) |
+| Search tag chips | Single `Row` (overflowed/clipped with several `@tag`/`!@tag` chips) | `FlowRow` wraps chips |
+| Detail action rows (Watch/Read) | Fixed `Row` with `weight(1f)` primary button; long "Resume · …" labels / 200% font clipped siblings | `FlowRow` wraps buttons without truncating labels; 18dp button icons |
+| Watch/Read libraries grid | `Adaptive(180dp)` → one oversized column on 360dp phones | `Adaptive(150dp)` → 2 columns on 360dp (4–5 on tablets; 4 on TV 960dp) |
+| Detail heroes | Fixed 232dp at every height | 168dp on compact-height (<480dp, e.g. 640×360 landscape), 232dp otherwise |
+| Navigation drawer | Permanent drawer 280dp | 360dp (M3 drawer width; used only ≥1024dp wide — phones keep NavigationBar, tablets/TV-960dp keep NavigationRail) |
+| Wide windows (tablets/TV) | Settings/lists/search/AO3/translations/detail stretched full width | `WideContent` caps single-column content: Settings 840dp; Search/AO3/Translations/detail/lists 960dp, centered; grids/shelves use full width with more columns/cards |
+| Compact navigation trigger | `MoreVert` (same icon as overflow) | `Menu` for the compact-height drawer; `MoreVert` reserved for overflow |
+| Detail "Series" cards, collection rows, AO3 result rows, TOC rows, track rows | raw `Surface + clickable` | shared `FocusableSurface` (button role, 48dp+ rows, TV focus ring) |
+
+Verified in code: M3 NavigationBar 80dp / NavigationRail 80dp defaults, 48dp icon buttons and minimum touch targets, `PrimaryActionButton` on Connect 48dp, switch rows 48dp, `ListThumbRow` 112dp (64×92 poster + padding), poster cards ≥204dp tall, `VundabarShapes` 4/8/12/16/28dp.
+
+## Google TV / Leanback & Waydroid
+
+- **Manifest** (`app/src/main/AndroidManifest.xml`): `uses-feature android.software.leanback required=false`, `android.hardware.touchscreen required=false`, optional `android.hardware.gamepad required=false`; `android:banner="@drawable/tv_banner"` on both `<application>` and `.MainActivity` (so the Leanback launcher row itself carries the banner); `android:resizeableActivity="true"`; `.MainActivity` keeps `MAIN`+`LAUNCHER` and adds a second `MAIN`+`LEANBACK_LAUNCHER` filter. No forced `screenOrientation`.
+- **Banner**: `res/drawable-xhdpi/tv_banner.png` — 640×360px (320×180dp @xhdpi) brand banner: "Ink" background, primary rounded square with "V", "Vundabar" wordmark and "Watch & Read" tagline.
+- **TV / 10-foot detection** (`ui/theme/TvSupport.kt`, provided via `LocalIsTelevision`): `isTelevisionMode` = `UI_MODE_TYPE_TELEVISION` **or** `PackageManager.FEATURE_LEANBACK`; plus `isTelevisionViewport` (900–1080dp × 480–620dp) so TV sessions that use a non-Leanback Waydroid image (TV default 1920×1080 @ 320dpi → **960×540dp**) still get 10-foot sizing. Phones (360–411dp), 800×1280 tablets and 1280×720 desktop windows are not affected.
+- **TV scale** (`tvTypography`): body 14–18sp, label 12–15sp, title 17–26sp, headings 32–36sp. Cards: 160dp poster cards (phone 136dp), 220dp library tiles (phone 200dp), 190dp collection cards (phone 180dp); grids `Adaptive(160dp)` on TV (phone 140dp), libraries `Adaptive(190dp)` (phone 150dp). At 960×540dp the shell uses an 80dp NavigationRail + 880dp content; at ≥1024dp it uses the 360dp permanent drawer; compact-height (<480dp) uses the modal drawer.
+- **Focus visibility**: custom clickables (`FocusableSurface`, `OverlayActionButton`, poster cards) draw an explicit **2dp `primary` focus ring** when focused on TV (primary vs surfaceContainerLow ≈ 8:1 dark / ≈ 6:1 light, ≥3:1); standard M3 controls (buttons, icon buttons, chips, nav items, switches, text fields) keep their built-in focused state layer/ripple. Rings are drawn inside the component bounds so layout never shifts.
+- **D-pad / remote mapping** (`ui/tv/TvKeyMapper.kt` pure + `TvKeyEvents.kt` Compose bridge; 16 JVM tests):
+  - *Player*: while the player surface holds focus — LEFT/RIGHT seek ∓10s, CENTER/Enter toggles play/pause, UP/DOWN moves focus to the on-screen controls (which keep native activation); Back exits via `BackHandler` and forces a progress flush. Track picker requests initial focus on the first audio row (or "Off").
+  - *Manga viewer*: LEFT/RIGHT turn pages (RTL inverts), CENTER advances; at the first/last page it chains to the previous/next chapter or volume; Webtoon mode uses UP/DOWN to scroll a viewport and chains at the ends.
+  - *Novel reader*: paged mode LEFT/RIGHT/CENTER turn pages; scroll mode UP/DOWN scrolls; boundaries chain chapters/works; TOC and bookmark sheets request focus on their first row and the root ignores keys while a sheet is open; Back closes the sheet or exits.
+  - List/grid scrolling relies on Compose's native focus traversal (focused items scroll into view).
+- **Package / component naming**: debug applicationId is `dev.vundabar.mobile.debug`, release is `dev.vundabar.mobile`; the Activity class is always `dev.vundabar.mobile.MainActivity`. Explicit component: `<applicationId>/dev.vundabar.mobile.MainActivity` (e.g. `dev.vundabar.mobile.debug/dev.vundabar.mobile.MainActivity`). Implicit Leanback launch: `am start -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -p <pkg>` resolves through the manifest filter (verified by `aapt2 dump badging` on the debug APK: both `launchable-activity` and `leanback-launchable-activity` list `dev.vundabar.mobile.MainActivity`).
+- **Waydroid**: see [Waydroid testing](../docs/waydroid.md) for the mobile/Google TV runners, APK auto-detection, TV logical viewport (1920×1080 @ 320dpi = 960×540dp) and cleartext LAN setup. D-pad expectations above are designed for that viewport but **not yet exercised on a running Waydroid session**.
+- **TV limitations**: text entry (search, server address, AO3 cookie paste, API keys, forms) needs a hardware keyboard or a usable on-screen IME on the TV; D-pad focus inside bottom sheets is best-effort; there is no Leanback home-channel/recommendations integration (single activity); release APK/R8 not built.
 
 ## Module layout
 
@@ -48,7 +88,7 @@ mobile/
 │   ├── proguard-rules.pro          # R8 keeps for DTOs/API/serialization/JobService
 │   └── src/
 │       ├── main/AndroidManifest.xml
-│       ├── main/res/               # Material theme (platform NoActionBar parent), strings,
+│       ├── main/res/               # Material theme (platform NoActionBar parent), strings, tv_banner.png (640×360),
 │       │                           # network_security_config (LAN HTTP allowed; AO3 HTTPS-only), launcher icon
 │       ├── main/java/dev/vundabar/mobile/
 │       │   ├── VundabarApp.kt      # @HiltAndroidApp + Coil 3 ImageLoader install
@@ -76,13 +116,17 @@ mobile/
 │       │   │   │   │               # ChapterEdgeNestedScroll, StretchyChapterEdgeOverlay, ReducedMotion
 │       │   │   │   ├── manga/      # MangaReaderScreen (pager/RTL/Webtoon/zoom/offline pages)
 │       │   │   │   └── novel/      # NovelBlocks, ChapterHtmlParser, NovelPaginator, NovelReaderScreen
+│       │   │   │                   # (HUD/geometry) + NovelPageRender (page/scroll render, TOC row)
 │       │   │   ├── search/         # Shared Watch/Read hybrid search with @tag/!@tag chips
 │       │   │   ├── ao3/            # AO3 hub (cookie handoff, status, search), work detail/import
 │       │   │   └── translations/   # Provider prefs (write-only key), job queue, cancel/retry, audit
 │       │   └── ui/
+│       │       ├── tv/             # TvKeyMapper (pure D-pad → player/reader actions), TvKeyEvents
 │       │       ├── theme/          # VundabarTheme, AppearanceStore, server Palette→ColorScheme,
-│       │       │                   # material-kolor cover scopes, resting dark/light + AMOLED
-│       │       ├── components/     # Artwork, cards, shelves, states, page heading, collection picker, format
+│       │       │                   # material-kolor cover scopes, resting dark/light + AMOLED,
+│       │       │                   # TvSupport (Leanback/uiMode/960×540dp detection + 10-foot type)
+│       │       ├── components/     # Artwork, cards, shelves, states, page heading, collection picker, format,
+│       │       │                   # Focus (FocusableSurface, OverlayActionButton), WideContent
 │       │       ├── navigation/     # Routes, destinations, space mapping, server-route mapping
 │       │       └── shell/          # AppViewModel, AppShell (adaptive chrome), AppChrome, AppNavigation
 │       └── test/java/dev/vundabar/mobile/   # pure-JVM unit tests (see Tests)
@@ -167,7 +211,7 @@ mobile/
 
 ## Tests (pure JVM, no Robolectric/Android framework)
 
-`nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest'` (or the bare `gradle` command with jdk17 + Android SDK env). Result: **95 tests, 0 failures**.
+`nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest'` (or the bare `gradle` command with jdk17 + Android SDK env). Result: **111 tests, 0 failures**.
 
 | Test class | Tests | Covers |
 | :--- | ---: | :--- |
@@ -178,6 +222,7 @@ mobile/
 | `ProgressReconcilerTest` | 13 | queued vs server timestamp decisions, 2s skew boundary, invalid timestamps, ordered plan, no-overwrite of newer server timestamps, dedupe newest-per-entry, watch/read payload codecs |
 | `NovelPaginatorTest` | 10 | exact slice partition of every character, word-boundary splits, viewport shrink monotonicity, image/divider budget, empty/divider-only chapters, anchor↔page round-trip, progress mapping |
 | `ChapterHtmlParserTest` | 11 | headings/paragraphs/quotes/lists/pre/tables, script/style/iframe stripping, image resource resolution + data-URL drop, bare divs/loose text, heading levels, whitespace collapse |
+| `TvSupportTest` | 16 | TV detection (`UI_MODE_TYPE_TELEVISION`, Leanback feature, night/mask bits, 960×540dp Waydroid viewport vs phone/tablet/desktop sizes); player D-pad (seek ±, play/pause, unmapped up/down/back); reader paged LTR/RTL inversion; Center advances in both directions; scroll-mode Up/Down/Center and direction independence; Back ignored |
 
 ## Platform-justified divergences & current limitations
 
@@ -190,6 +235,9 @@ mobile/
 7. **Manual identify and annotation creation** are wired in `VundabarApi`/DTOs but have no dedicated UI yet; bookmarks and reading progress are fully interactive.
 8. **Release APK:** `mobile-release` (R8 full mode, resource shrinking, `proguard-rules.pro`) and `publish-mobile-release` signing were not built in this pass; only the debug APK was built and validated. Release signing stays outside the Nix store by design.
 9. **`rust-core/`** is an optional JNI helper placeholder; no native crate is built or loaded (all logic is Kotlin/JVM; pure algorithms are covered by JVM tests).
+10. **TV / Leanback scope:** the client is a single-activity Compose app with a Leanback launcher entry and D-pad/focus support — it is not a full Leanback-library app (no BrowseFragment rows, home channels, recommendations or Play Next integration). 10-foot sizing activates on definite TV signals or the 900–1080 × 480–620dp TV viewport heuristic; other large windows (tablets, desktop) use the normal scale with rail/drawer layout.
+11. **Design review is not visual verification:** no emulator/device/Waydroid render was available, so sizes, spacing, focus rings, compact-height behaviour and D-pad flows were checked in code and via build/JVM tests only. Real-device screenshots at 360×800, 640×360, 800×1280 and 960×540 are still outstanding, as are TalkBack and 200% font-scale passes.
+12. **TV input constraints:** remote text entry is limited by the platform IME; modal bottom sheets rely on initial-focus requests for D-pad reachability; `android:banner` is a 640×360 xhdpi PNG (not a vector drawable).
 
 ## Security & privacy notes
 

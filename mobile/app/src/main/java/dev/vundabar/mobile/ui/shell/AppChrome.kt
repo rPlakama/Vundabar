@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -144,7 +145,7 @@ internal fun ShellTopBar(
             navigationIcon = {
                 if (showMenuButton) {
                     IconButton(onClick = onMenu) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Open navigation")
+                        Icon(Icons.Rounded.Menu, contentDescription = "Open navigation")
                     }
                 }
             },

@@ -259,6 +259,10 @@ fun VundabarTheme(
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
+    val tv = rememberIsTelevision()
+    // Outside MaterialExpressiveTheme this reads the default Material typography.
+    val baseTypography = MaterialTheme.typography
+    val typography = remember(tv, baseTypography) { if (tv) tvTypography(baseTypography) else baseTypography }
     val accentSeed = remember(brandAccentHex, appearance.dynamicCoverPalette) {
         if (appearance.dynamicCoverPalette && !brandAccentHex.isNullOrBlank()) parseHexColor(brandAccentHex) else null
     }
@@ -279,12 +283,14 @@ fun VundabarTheme(
     }
     MaterialExpressiveTheme(
         colorScheme = base,
+        typography = typography,
         motionScheme = MotionScheme.expressive(),
         shapes = VundabarShapes,
     ) {
         CompositionLocalProvider(
             LocalIsDarkTheme provides dark,
             LocalDynamicCoverPalette provides appearance.dynamicCoverPalette,
+            LocalIsTelevision provides tv,
             content = content,
         )
     }

@@ -2,6 +2,8 @@ package dev.vundabar.mobile.feature.reader.novel
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,11 +52,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,9 +90,16 @@ import dev.vundabar.mobile.feature.reader.shared.rememberChapterEdgePullControll
 import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.rememberArtworkUrl
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
+import dev.vundabar.mobile.ui.tv.TvKeyMapper
+import dev.vundabar.mobile.ui.tv.toRemoteKey
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 /**
  * Reflowable novel/book/AO3 reader: CSS-like pagination via [NovelPaginator]
@@ -134,16 +152,17 @@ fun NovelReaderScreen(
     val reducedMotion = rememberReducedMotion()
     val edgeController = rememberChapterEdgePullController(rtl = false)
     val listState = rememberLazyListState()
+    val sheetFocus = remember { FocusRequester() }
 
     val prevAvailable by androidx.compose.runtime.rememberUpdatedState(state.canPrev)
     val nextAvailable by androidx.compose.runtime.rememberUpdatedState(state.canNext)
     val prevAction by androidx.compose.runtime.rememberUpdatedState(onPrevEdge)
     val nextAction by androidx.compose.runtime.rememberUpdatedState(onNextEdge)
     val reduced by androidx.compose.runtime.rememberUpdatedState(reducedMotion)
-    val nestedScroll = remember(edgeController) {
+    val nestedScroll = remember(edgeController, scrollMode) {
         ChapterEdgeNestedScroll(
             controller = edgeController,
-            axis = if (false) PullAxis.VERTICAL else PullAxis.HORIZONTAL,
+            axis = if (scrollMode) PullAxis.VERTICAL else PullAxis.HORIZONTAL,
             previousAvailable = { prevAvailable },
             nextAvailable = { nextAvailable },
             reducedMotion = { reduced },
@@ -166,7 +185,7 @@ fun NovelReaderScreen(
         val geometry = remember(widthDp, heightDp, blocks.size) {
             PageGeometry(
                 contentWidthDp = (widthDp - 44f).coerceAtLeast(160f),
-                contentHeightDp = (heightDp - 150f).coerceAtLeast(140f),
+                contentHeightDp = (heightDp - 212f).coerceAtLeast(120f),
                 fontSizeSp = 18f,
                 lineHeightMultiplier = 1.6f,
                 paragraphSpacingDp = 14f,
@@ -175,6 +194,68 @@ fun NovelReaderScreen(
         }
         val pages = remember(blocks, geometry) { NovelPaginator.paginate(blocks, geometry).pages }
         val pagerState = rememberPagerState(pageCount = { pages.size })
+
+        val tv = LocalIsTelevision.current
+        val rootFocus = remember { FocusRequester() }
+        var rootFocused by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+
+        // Remote/keyboard paging: LEFT/RIGHT turn pages in paged mode (CENTER
+        // advances too); UP/DOWN scroll the viewport in continuous scroll mode.
+        // At a page/scroll boundary the pull chains to the previous/next
+        // chapter or work. While a sheet is open or a HUD control has focus the
+        // root ignores keys so D-pad focus navigation and activation keep working.
+        val onRemoteKey: (KeyEvent) -> Boolean = { event ->
+            if (!tv || !rootFocused || showToc || showBookmarks || event.type != KeyEventType.KeyDown) {
+                false
+            } else {
+                when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = scrollMode, rtl = false)) {
+                    ReaderRemoteAction.PAGE_NEXT -> {
+                        if (pagerState.currentPage < pages.lastIndex) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                        } else {
+                            nextAction()
+                        }
+                        true
+                    }
+                    ReaderRemoteAction.PAGE_PREVIOUS -> {
+                        if (pagerState.currentPage > 0) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                        } else {
+                            prevAction()
+                        }
+                        true
+                    }
+                    ReaderRemoteAction.SCROLL_DOWN -> {
+                        if (listState.canScrollForward) {
+                            scope.launch { listState.animateScrollBy(620f) }
+                        } else {
+                            nextAction()
+                        }
+                        true
+                    }
+                    ReaderRemoteAction.SCROLL_UP -> {
+                        if (listState.canScrollBackward) {
+                            scope.launch { listState.animateScrollBy(-620f) }
+                        } else {
+                            prevAction()
+                        }
+                        true
+                    }
+                    null -> false
+                }
+            }
+        }
+
+        LaunchedEffect(tv, showToc, showBookmarks, pages.size) {
+            if (!tv) return@LaunchedEffect
+            delay(200)
+            if (showToc || showBookmarks) {
+                runCatching { sheetFocus.requestFocus() }
+            } else {
+                runCatching { rootFocus.requestFocus() }
+            }
+        }
 
         // Chapter / resume / bookmark navigation.
         LaunchedEffect(state.navigationTick, pages.size, blocks) {
@@ -220,6 +301,14 @@ fun NovelReaderScreen(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent(onRemoteKey)
+                .onFocusChanged { rootFocused = it.isFocused }
+                .focusRequester(rootFocus)
+                .focusable(),
+        ) {
         val scrollableModifier = if (scrollMode) {
             Modifier.fillMaxSize().nestedScroll(nestedScroll)
         } else {
@@ -230,7 +319,7 @@ fun NovelReaderScreen(
             LazyColumn(
                 state = listState,
                 modifier = scrollableModifier,
-                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 84.dp, bottom = 104.dp),
+                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 88.dp, bottom = 124.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 itemsIndexed(blocks, key = { index, _ -> "blk-$index" }) { _, block ->
@@ -267,23 +356,38 @@ fun NovelReaderScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.weight(1f),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.work?.title ?: "Reading",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val chapterTitle = chapters.firstOrNull { it.index == state.chapterIdx }?.title
+                            ?: state.chapterContent?.title
+                            ?: "Chapter ${state.chapterIdx + 1}"
+                        Text(
+                            text = "Ch. ${state.chapterIdx + 1} · $chapterTitle",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = state.work?.title ?: "Reading",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val chapterTitle = chapters.firstOrNull { it.index == state.chapterIdx }?.title
-                        ?: state.chapterContent?.title
-                        ?: "Chapter ${state.chapterIdx + 1}"
-                    Text(
-                        text = "Ch. ${state.chapterIdx + 1} · $chapterTitle",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = if (scrollMode) {
+                            "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size}"
+                        } else {
+                            "${pagerState.currentPage + 1} / ${pages.size}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -300,36 +404,22 @@ fun NovelReaderScreen(
             }
         }
 
-        // Bottom chrome: progress + mode/TOC/bookmark/translation.
+        // Bottom chrome: mode/TOC/bookmark/translation pill (page counter lives in the top pill).
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = if (scrollMode) {
-                                "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size} blocks"
-                            } else {
-                                "${(pagerState.currentPage + 1)} / ${pages.size} pages"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(4.dp))
                         FilterChip(
                             selected = !scrollMode,
                             onClick = { scrollMode = false },
@@ -340,14 +430,14 @@ fun NovelReaderScreen(
                             onClick = { scrollMode = true },
                             label = { Text("Scroll") },
                         )
-                        IconButton(onClick = { showToc = true }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { showToc = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.List, contentDescription = "Table of contents")
                         }
-                        IconButton(onClick = { showBookmarks = true }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { showBookmarks = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.Bookmark, contentDescription = "Bookmarks")
                         }
                         if (state.translationAvailable || state.showTranslated) {
-                            IconButton(onClick = onToggleTranslation, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = onToggleTranslation, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = Icons.Rounded.Translate,
                                     contentDescription = if (state.showTranslated) "Show original" else "Show translation",
@@ -357,7 +447,6 @@ fun NovelReaderScreen(
                         }
                     }
                 }
-            }
             if (state.showTranslated) {
                 Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
                     Text(
@@ -386,7 +475,7 @@ fun NovelReaderScreen(
                     if (chapters.isEmpty()) {
                         Text("This work has no chapter list.", style = MaterialTheme.typography.bodyMedium)
                     }
-                    chapters.forEach { chapter ->
+                    chapters.forEachIndexed { index, chapter ->
                         TocRow(
                             chapter = chapter,
                             current = chapter.index == state.chapterIdx,
@@ -394,6 +483,7 @@ fun NovelReaderScreen(
                                 showToc = false
                                 if (chapter.index != state.chapterIdx) onSelectChapter(chapter.index)
                             },
+                            modifier = if (index == 0) Modifier.focusRequester(sheetFocus) else Modifier,
                         )
                     }
                 }
@@ -436,7 +526,7 @@ fun NovelReaderScreen(
                                 onClick = {
                                     onAddBookmark(currentAnchor, currentPageIdx, pages)
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.focusRequester(sheetFocus).size(48.dp),
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null)
                             }
@@ -485,219 +575,6 @@ fun NovelReaderScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TocRow(chapter: ReadChapterSummary, current: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = if (current) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "${chapter.index + 1}",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.width(32.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = chapter.title.ifBlank { "Chapter ${chapter.index + 1}" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${chapter.wordCount} words" + if (chapter.hasTranslation) " · translation cached" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (current) {
-                Text("Reading", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-            }
         }
     }
 }
-
-/** Render one paginated page: ordered block slices with typography styles. */
-@Composable
-private fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(start = 22.dp, end = 22.dp, top = 84.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.Top,
-    ) {
-        if (page.slices.isEmpty()) {
-            Text(
-                "This page is blank.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        page.slices.forEachIndexed { sliceIndex, slice ->
-            val block = blocks.getOrNull(slice.blockIndex) ?: return@forEachIndexed
-            if (sliceIndex > 0 && slice.startChar == 0) {
-                Spacer(Modifier.height(12.dp))
-            }
-            when (block) {
-                is NovelBlock.Image -> {
-                    val model = rememberArtworkUrl(block.src)
-                    if (model != null) {
-                        val context = LocalContext.current
-                        AsyncImage(
-                            model = ImageRequest.Builder(context).data(model).crossfade(true).build(),
-                            contentDescription = block.alt.ifBlank { "Illustration" },
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 120.dp, max = 260.dp)
-                                .padding(vertical = 8.dp),
-                        )
-                    }
-                }
-                is NovelBlock.Divider -> {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-                }
-                is NovelBlock.Heading -> {
-                    val style = when (block.level) {
-                        1 -> MaterialTheme.typography.headlineSmall
-                        2 -> MaterialTheme.typography.titleLarge
-                        else -> MaterialTheme.typography.titleMedium
-                    }
-                    Text(
-                        text = block.text.substring(slice.startChar.coerceIn(0, block.text.length), slice.endChar.coerceIn(0, block.text.length)),
-                        style = style,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                is NovelBlock.Quote -> {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Box(modifier = Modifier.width(3.dp).heightIn(min = 24.dp).background(MaterialTheme.colorScheme.primary))
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = block.text.substring(slice.startChar.coerceIn(0, block.text.length), slice.endChar.coerceIn(0, block.text.length)),
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 18.sp,
-                                lineHeight = 29.sp,
-                                fontStyle = FontStyle.Italic,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                is NovelBlock.Preformatted -> {
-                    Text(
-                        text = block.text.substring(slice.startChar.coerceIn(0, block.text.length), slice.endChar.coerceIn(0, block.text.length)),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 14.sp,
-                            lineHeight = 22.sp,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(8.dp))
-                            .padding(10.dp),
-                    )
-                }
-                is NovelBlock.ListItem -> {
-                    val rendered = (if (block.ordered) "${block.number}. " else "• ") + block.text
-                    val start = slice.startChar.coerceIn(0, rendered.length)
-                    val end = slice.endChar.coerceIn(start, rendered.length)
-                    Text(
-                        text = rendered.substring(start, end),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 29.sp),
-                    )
-                }
-                is NovelBlock.Paragraph -> {
-                    val start = slice.startChar.coerceIn(0, block.text.length)
-                    val end = slice.endChar.coerceIn(start, block.text.length)
-                    Text(
-                        text = block.text.substring(start, end),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 29.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Render one whole block for continuous scroll mode. */
-@Composable
-private fun NovelBlockView(block: NovelBlock) {
-    when (block) {
-        is NovelBlock.Heading -> {
-            val style = when (block.level) {
-                1 -> MaterialTheme.typography.headlineSmall
-                2 -> MaterialTheme.typography.titleLarge
-                else -> MaterialTheme.typography.titleMedium
-            }
-            Text(block.text, style = style, fontWeight = FontWeight.Bold)
-        }
-        is NovelBlock.Paragraph -> Text(
-            text = block.text,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 29.sp),
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        is NovelBlock.Quote -> Row(modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.width(3.dp).heightIn(min = 24.dp).background(MaterialTheme.colorScheme.primary))
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = block.text,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 18.sp,
-                    lineHeight = 29.sp,
-                    fontStyle = FontStyle.Italic,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        is NovelBlock.Preformatted -> Text(
-            text = block.text,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 14.sp,
-                lineHeight = 22.sp,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(8.dp))
-                .padding(10.dp),
-        )
-        is NovelBlock.ListItem -> Text(
-            text = (if (block.ordered) "${block.number}. " else "• ") + block.text,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 29.sp),
-        )
-        is NovelBlock.Image -> {
-            val model = rememberArtworkUrl(block.src)
-            if (model != null) {
-                val context = LocalContext.current
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(model).crossfade(true).build(),
-                    contentDescription = block.alt.ifBlank { "Illustration" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 320.dp),
-                )
-            }
-        }
-        is NovelBlock.Divider -> HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-    }
-}
-
-@Suppress("unused")
-@Composable
-private fun EmptyChapterHint() {
-    EmptyState(title = "Empty chapter")
-}
-
-@Suppress("unused")
-@Composable
-private fun UnusedColorReference(): Color = Color.Transparent

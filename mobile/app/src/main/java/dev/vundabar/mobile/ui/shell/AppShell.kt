@@ -376,7 +376,7 @@ private fun MainShell(
                 else -> {
                     PermanentNavigationDrawer(
                         drawerContent = {
-                            PermanentDrawerSheet(modifier = Modifier.width(280.dp)) {
+                            PermanentDrawerSheet(modifier = Modifier.width(360.dp)) {
                                 DrawerContent(
                                     activeSpace = activeSpace,
                                     activeDest = activeDest,

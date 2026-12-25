@@ -52,6 +52,9 @@ import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.ReadCard
+import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 /** Read Likes / History / Collections / Collection detail screens. */
 @Composable
@@ -75,6 +78,7 @@ fun ReadListsScreen(
         ReadListMode.COLLECTION -> state.collectionDetail?.collection?.name ?: "Collection"
     }
 
+    WideContent(maxWidth = 960.dp) {
     when {
         state.loading -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = title, onBack = onBack)
@@ -102,6 +106,7 @@ fun ReadListsScreen(
         )
         else -> ReadFavoritesGrid(state, mode, title, onBack, onOpenWork)
     }
+    }
 }
 
 @Composable
@@ -112,8 +117,9 @@ private fun ReadFavoritesGrid(
     onBack: () -> Unit,
     onOpenWork: (Long) -> Unit,
 ) {
+    val tv = LocalIsTelevision.current
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 140.dp),
+        columns = GridCells.Adaptive(minSize = if (tv) 160.dp else 140.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -212,14 +218,11 @@ private fun ReadCollectionsList(
             }
         }
         items(state.collections, key = { it.id }) { collection ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            FocusableSurface(
+                onClick = { onOpenCollection(collection.id) },
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onOpenCollection(collection.id) },
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             ) {
                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Collections, contentDescription = null, tint = MaterialTheme.colorScheme.primary)

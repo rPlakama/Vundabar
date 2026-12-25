@@ -53,6 +53,9 @@ import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.WatchCard
+import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.components.formatRuntime
 
 /**
@@ -81,6 +84,7 @@ fun WatchListsScreen(
         WatchListMode.COLLECTION -> state.collectionDetail?.collection?.name ?: "Collection"
     }
 
+    WideContent(maxWidth = 960.dp) {
     when {
         state.loading -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = title, onBack = onBack)
@@ -113,6 +117,7 @@ fun WatchListsScreen(
             onOpenItem = onOpenItem,
         )
     }
+    }
 }
 
 @Composable
@@ -122,9 +127,10 @@ private fun FavoritesGrid(
     onBack: () -> Unit,
     onOpenItem: (Long) -> Unit,
 ) {
+    val tv = LocalIsTelevision.current
     val title = if (mode == WatchListMode.LIKES) "Watch Likes" else "Watch History"
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 140.dp),
+        columns = GridCells.Adaptive(minSize = if (tv) 160.dp else 140.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -224,14 +230,11 @@ private fun CollectionsList(
             }
         }
         items(state.collections, key = { it.id }) { collection ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            FocusableSurface(
+                onClick = { onOpenCollection(collection.id) },
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onOpenCollection(collection.id) },
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             ) {
                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Collections, contentDescription = null, tint = MaterialTheme.colorScheme.primary)

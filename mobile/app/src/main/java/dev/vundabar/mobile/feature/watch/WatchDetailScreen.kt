@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -61,12 +62,15 @@ import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CollectionPickerDialog
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.Shelf
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.rememberHeroHeight
 import dev.vundabar.mobile.ui.components.WatchCard
 import dev.vundabar.mobile.ui.components.formatDuration
 import dev.vundabar.mobile.ui.components.formatRuntime
@@ -169,13 +173,15 @@ private fun WatchDetailContent(
     val progress = item.progress
     val resumable = progress != null && !played && progress.positionMs > 5_000 && item.progressPct < 98.0
     val playLabel = if (resumable) "Resume · ${formatDuration(progress!!.positionMs)}" else "Play"
+    val heroHeight = rememberHeroHeight()
+    WideContent(maxWidth = 960.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(232.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
                 ArtworkImage(
                     path = item.backdropUrl ?: item.posterUrl,
                     contentDescription = item.title,
@@ -243,17 +249,16 @@ private fun WatchDetailContent(
                         Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = onPlay,
                         enabled = detail.playable && !busy,
-                        modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(playLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -311,14 +316,11 @@ private fun WatchDetailContent(
         val series = detail.series
         if (series != null) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                FocusableSurface(
+                    onClick = { onOpenSeries(series.id) },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenSeries(series.id) },
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -404,6 +406,7 @@ private fun WatchDetailContent(
             }
         }
     }
+    }
 }
 
 /**
@@ -476,13 +479,15 @@ private fun WatchSeriesContent(
 ) {
     val series = detail.series
     val currentGroup = detail.seasons.getOrNull(selectedSeason.coerceIn(0, (detail.seasons.size - 1).coerceAtLeast(0)))
+    val heroHeight = rememberHeroHeight()
+    WideContent(maxWidth = 960.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(232.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
                 ArtworkImage(
                     path = series.backdropUrl ?: series.posterUrl,
                     contentDescription = series.title,
@@ -608,6 +613,7 @@ private fun WatchSeriesContent(
                 }
             }
         }
+    }
     }
 }
 

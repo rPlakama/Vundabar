@@ -3,6 +3,8 @@ package dev.vundabar.mobile.feature.search
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +52,7 @@ import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
+import dev.vundabar.mobile.ui.components.WideContent
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,6 +181,7 @@ fun SearchScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(space, initialQuery) { viewModel.init(space, initialQuery) }
 
+    WideContent(maxWidth = 960.dp) {
     Column(modifier = Modifier.fillMaxSize()) {
         PageHeading(
             title = "Search ${if (space == MediaSpace.Watch) "Watch" else "Read"}",
@@ -204,10 +208,10 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         if (state.parsed.includeTags.isNotEmpty() || state.parsed.excludeTags.isNotEmpty()) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 state.parsed.includeTags.forEach { tag ->
                     FilterChip(
@@ -290,6 +294,7 @@ fun SearchScreen(
                 }
             }
         }
+    }
     }
 }
 

@@ -29,7 +29,7 @@ Artifacts: `.nix-state/benchmarks/report-<UTC>.json` + stable `report.json` +
 | `moontier` Watch scan | `< 2 minutes` (120,000 ms) | **353,331 ms** (353.3 s; 2,032/2,032 files, 2,032 created, 0 errors) | **FAIL** (over budget; see caveat below) |
 | Read fixture scans | completed, `read_works ≥ 1` | manga **629.0 ms** (4 works), novels **421.9 ms** (7 works), 0 errors | **PASS** |
 | Cold startup (`VUNDABAR_STARTUP_TRACE=1`) | record only (no hard budget) | **58.2 ms** wall (spawn → `/health` 200); trace `listening` **46 ms** | recorded |
-| Browser visual/WCAG audit | QA gate (`scripts/check-all.sh`), informational here | `.nix-state/visual-audit/summary.json` at `2026-12-25T00:13:27Z`: **39 runs / 1,307 checks / 1,307 passed / 0 failed** | informational (QA gate) |
+| Browser visual/WCAG audit | QA gate (`scripts/check-all.sh`), informational here | final full audit `.nix-state/visual-audit/summary.json` (`2026-12-25T00:22:52Z`): **450 runs / 10,252 checks / 10,252 passed / 0 failed**, 296 screenshots | informational (QA gate green) |
 
 **Honest caveat on the `moontier` budget (FAIL on this workstation):** `moontier`
 is an sshfs/FUSE mount (1.5 TiB over SSH) with 2,032 MKV files; per-file
@@ -345,26 +345,36 @@ instantiates the ring with the default budget; the 128 MiB default leaves
 
 ### 4.7 Browser-side visual audit artifacts
 
-QA's `scripts/visual-audit.mjs` covers the browser-facing side (routes across
-viewports `320×568`, `360×800`, `640×360`, `768×1024`, `1280×800`, `1600×900`,
-dark/light themes, focus/dialog/offline/zoom interactions, screenshots). The
-benchmark report embeds `.nix-state/visual-audit/summary.json` when present;
-the QA gate owns its pass/fail result.
+QA's `scripts/visual-audit.mjs` covers the browser-facing side across routes,
+viewports (`320×568`, `360×800`, `640×360`, `768×1024`, `1280×800`,
+`1600×900`), dark/light themes, focus/dialog/theme/player/reader/AO3/admin/
+offline/zoom/reduced-motion/member interactions, with screenshots. QA owns the
+gate (`scripts/check-all.sh`); the benchmark harness only embeds the summary
+it finds when it runs.
 
-The audit summary embedded in the final benchmark report was generated
-`2026-12-25T00:13:27Z`: **39 runs / 1,307 checks / 1,307 passed / 0 failed**
-(`matrixRuns: 39`, `interactionRuns: 0`), Chrome `154.0.8037.97`,
-`ringMeasured: false`, `gridColumnsMeasured: false` (`browser_info.note`: the
-OffscreenCanvas ring MiB and grid column counts are not measured over CDP; the
-ring is covered by `worker_ring.test.mjs`, grid bounds by the wasm/web
-constants, and per-route first-content timings live in `perf.routeLoadMs`).
-Earlier in the benchmark window the audit summary was still in flight
-(`23:46Z`: 3 runs / 107 checks / 3 failed; `00:03Z`: 14 runs / 355 checks /
-2 failed); the final state at `00:13Z` is fully green for the matrix pass. QA
-owns the authoritative visual/WCAG gate via `scripts/check-all.sh`; the
-benchmark report embeds `totals`, `browser`, `browser_info`, `perf.timings`,
-`perf.routeLoadMs` summary and failure preview under `results.visual_audit`
-(JSON) and in `report.md`.
+**Final full audit (QA, green on the current tree, `generated_at
+2026-12-25T00:22:52Z`, `.nix-state/visual-audit/summary.json` + 296 PNGs,
+`server.log`, `browser.log`):**
+
+| Metric | Value |
+| :--- | :--- |
+| Totals | **450 runs** (`284` matrix + `166` interaction runs), **10,252 checks, 10,252 passed, 0 failed, 0 skipped** (`failures: []`) |
+| Matrix | 39 routes × 6 viewports × dark/light plan (284 runs + 119 dark/light pairs) |
+| Interactions | 166 checks: auth, shortcut, dialog, theme, player, reader, AO3, admin, offline (15 incl. reader offline chip hide + ledger replay + server progress), zoom (72: 8 routes × 3 viewports × 200% text zoom overflow), reduced-motion (7), members (11: admin redirect + ACL isolation) |
+| Timings (`perf.timings`) | setup 179 ms, browser launch 376 ms, matrix 116,707 ms, interactions 62,585 ms, report 3 ms, **total 204,522 ms (~3 m 25 s)** |
+| First-content / load (`perf.routeLoadMs`) | avg **745 ms**, min 607 ms, max 2,435 ms |
+| Screenshots (`perf.screenshots`) | 296 PNGs, 20,257,526 bytes (~19.3 MiB) |
+| Engine | Chrome `154.0.8037.97` (headless Chromium) |
+| Ring / grid over CDP | `browser_info.ringMeasured: false`, `gridColumnsMeasured: false` — the OffscreenCanvas ring (<150 MiB) and virtual-grid column math are **not** measured over CDP; the audit contributes DOM-observed canvas checks (`read-open-cbz` reader canvases) and first-content/route-load timings. Ring is verified by `tests/web/worker_ring.test.mjs` + the code constant; grid bounds by the wasm/web constants (§4.6). |
+
+The benchmark report `report-20261225T001528Z.json` embeds the audit summary
+that existed at the end of that run (`2026-12-25T00:13:27Z`, an in-flight
+matrix pass: 39 runs / 1,307 checks / 0 failed). The **final full audit**
+numbers above (`00:22:52Z`, 450 runs / 10,252 checks / 0 failed) supersede that
+snapshot; the authoritative artifact is `.nix-state/visual-audit/summary.json`
+on the final tree. Earlier snapshots during the benchmark window
+(`23:46Z`: 3 runs / 3 failed; `00:03Z`: 14 runs / 2 failed) were in-flight QA
+passes and are superseded.
 
 ---
 
@@ -416,9 +426,11 @@ benchmark report embeds `totals`, `browser`, `browser_info`, `perf.timings`,
   bounds for this environment and re-run on the target host for capacity
   planning; a quiet-host scan was not measured.
 - **Visual audit** is informational in this report; it does not measure the
-  worker ring MiB over CDP (see §4.7). The embedded final summary (00:13 UTC)
-  is green (39 runs / 1,307 checks / 0 failed); QA still owns the authoritative
-  gate.
+  worker ring MiB over CDP (see §4.7). QA's final full audit (`00:22:52Z`) is
+  green: 450 runs / 10,252 checks / 0 failed, 296 screenshots, route-load
+  avg 745 ms (max 2,435 ms); the report's embedded summary is the earlier
+  `00:13:27Z` snapshot (39 runs / 1,307 checks / 0 failed) taken during the
+  benchmark run. QA still owns the authoritative gate (`scripts/check-all.sh`).
 
 ---
 
@@ -431,6 +443,7 @@ benchmark report embeds `totals`, `browser`, `browser_info`, `perf.timings`,
 | 23:52–23:59 | debug `7e12560` (4-way chunked, pre-optimization) | 4-way chunked; persist after probes | full Watch scan: **379.4 s**, 2,032/2,032 files, 2,032 items created, 0 errors (harness edit interrupted the later stages; data recorded from stderr + kept temp dir) |
 | 23:59 | debug `5b15693` | optimized scanner | fixtures-only validation: PASS (startup 53.7 ms; manga 4 works 632.5 ms; novels 7 works 439.9 ms) |
 | 00:09 | debug `a38ddca` (final build) | optimized scanner, P24 | full run above — **final report** |
+| 00:22:52 | final tree | — | QA final full audit green: 450 runs / 10,252 checks / 0 failed, 296 screenshots, route-load avg 745 ms (max 2,435 ms), total 204.5 s; artifact `.nix-state/visual-audit/summary.json` |
 | 23:59–00:06 | debug (`5b15693` binary built 20:58 with streaming scanner; worktree `808db38`), 270,735,440 bytes | continuous 16-way probe pool + overlapped persist (default) | full: Watch **390.8 s** (2032/2032, 2032 created, 0 errors), read scans 428.8/425.5 ms, guard 0/0; **FAIL** (only the 120 s `moontier` budget); report `report-20261225T000551Z.json` |
 | 00:09–00:15 | debug (`a38ddca`, fresh build by harness 00:09:29 UTC), 270,319,096 bytes | continuous **24-way** probe pool + overlapped persist (`VUNDABAR_PROBE_CONCURRENCY=24`, timeout 600 s) | full: Watch **353.3 s** (2032/2032, 2032 created, 0 errors, phases `discovering→probing→persisting→completed`), read scans 629.0/421.9 ms, `watch_items` 2,032 / `read_works` 11, guard 0/0, DB/cache sizes in §4.4, audit 39/1307/0; **FAIL** (only the 120 s `moontier` budget); **final report** `report-20261225T001528Z.json` + `report.json` + `report.md` |
 

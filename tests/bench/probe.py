@@ -481,6 +481,10 @@ def extract_visual():
         compact_perf = {}
         if isinstance(perf.get("timings"), dict):
             compact_perf["timings"] = perf["timings"]
+        if isinstance(perf.get("screenshots"), dict):
+            compact_perf["screenshots"] = {
+                k: perf["screenshots"][k] for k in ("count", "bytes") if k in perf["screenshots"]
+            }
         rl = perf.get("routeLoadMs")
         if isinstance(rl, dict):
             compact_perf["routeLoadMs"] = {

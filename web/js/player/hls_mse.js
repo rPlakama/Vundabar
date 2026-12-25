@@ -119,6 +119,8 @@ export class MseLoader {
     this.mediaSource = null;
     this.sourceBuffer = null;
     this.objectUrl = null;
+    this.usesBlob = false;
+    this._srcObject = false;
     this._abort = null;
     this._cancelAppend = null;
     this._cancelOpen = null;
@@ -165,8 +167,25 @@ export class MseLoader {
       };
       ms.addEventListener('sourceopen', onOpen);
     });
-    this.objectUrl = URL.createObjectURL(ms);
-    this.video.src = this.objectUrl;
+    // Prefer MediaSourceHandle via srcObject where available: it attaches the
+    // MediaSource without a blob: URL, which strict `media-src 'self'` CSPs
+    // block. Fall back to an object URL for browsers without handle support.
+    let attached = false;
+    const handle = typeof MediaSourceHandle !== 'undefined' && ms && 'handle' in ms ? ms.handle : null;
+    if (handle) {
+      try {
+        this.video.srcObject = handle;
+        this._srcObject = true;
+        attached = true;
+      } catch {
+        this._srcObject = false;
+      }
+    }
+    if (!attached) {
+      this.objectUrl = URL.createObjectURL(ms);
+      this.usesBlob = true;
+      this.video.src = this.objectUrl;
+    }
     await openPromise;
     if (this.stopped) return;
     let sb;
@@ -210,6 +229,14 @@ export class MseLoader {
     }
     this.mediaSource = null;
     this.sourceBuffer = null;
+    if (this._srcObject) {
+      try {
+        if (this.video.srcObject) this.video.srcObject = null;
+      } catch {
+        /* ignore */
+      }
+      this._srcObject = false;
+    }
     if (this.objectUrl) {
       try {
         URL.revokeObjectURL(this.objectUrl);
@@ -218,6 +245,7 @@ export class MseLoader {
       }
       this.objectUrl = null;
     }
+    this.usesBlob = false;
   }
 
   // --- Playlist pump ---------------------------------------------------------

@@ -302,29 +302,28 @@ async fn ao3_import_persists_work_chapters_and_cached_metadata() {
         );
     }
 
-    // Reader chapter endpoint (owned by read-formats) must serve the cached
-    // content when the route is available; tolerate it not being mounted yet.
+    // The shared reader endpoint (read-formats) serves the imported chapter
+    // from media.db:chapter_cache for the AO3 work.
     let r = bob
         .get(&format!("/api/v1/read/works/{local_work_id}/chapters/0"))
         .await;
-    if r.status == StatusCode::OK {
-        let content: ReadChapterContent = r.json();
-        assert_eq!(content.work_id, local_work_id);
-        assert_eq!(content.index, 0);
-        assert!(
-            content.html.contains("First chapter text."),
-            "reader html: {}",
-            content.html
-        );
-        assert_eq!(content.total_chapters, 2);
-    } else {
-        assert_ne!(
-            r.status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "reader route errored: {}",
-            r.text()
-        );
-    }
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "reader chapter failed: {}",
+        r.text()
+    );
+    let content: ReadChapterContent = r.json();
+    assert_eq!(content.work_id, local_work_id);
+    assert_eq!(content.index, 0);
+    assert_eq!(content.title, "The Beginning");
+    assert!(
+        content.html.contains("First chapter text."),
+        "reader html: {}",
+        content.html
+    );
+    assert!(!content.translated);
+    assert_eq!(content.total_chapters, 2);
 
     // Catalog detail for the imported AO3 work: global read access, tags, no neighbors.
     let r = carol

@@ -19,7 +19,7 @@ use watch_support::{
     row_i64, row_string, scalar, scan_fixture, scan_now, tree_snapshot,
 };
 
-fn episode_of<'a>(cards: &'a [WatchItemCard], season: i32, episode: i32) -> &'a WatchItemCard {
+fn episode_of(cards: &[WatchItemCard], season: i32, episode: i32) -> &WatchItemCard {
     cards
         .iter()
         .find(|card| {

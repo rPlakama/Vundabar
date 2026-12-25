@@ -36,12 +36,7 @@ fn ids(items: &[WatchItemCard]) -> Vec<i64> {
     items.iter().map(|card| card.id).collect()
 }
 
-async fn listing(
-    app: &TestApp,
-    admin: &common::TestClient,
-    library_id: i64,
-    query: &str,
-) -> WatchItemsPage {
+async fn listing(admin: &common::TestClient, library_id: i64, query: &str) -> WatchItemsPage {
     let response = admin
         .get(&format!(
             "/api/v1/watch/libraries/{library_id}/items?{query}"
@@ -62,7 +57,7 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
     let admin = app.setup_admin("admin", "password123").await;
     let (library_id, _) = scan_fixture(&app, json!({})).await;
 
-    let all = listing(&app, &admin, library_id, "limit=50").await;
+    let all = listing(&admin, library_id, "limit=50").await;
     let film = all
         .items
         .iter()
@@ -77,40 +72,40 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
     // Default sort: title asc => film, S01E01, S01E02, S02E01.
     assert_eq!(ids(&all.items), vec![film.id, e01.id, e02.id, s02e01.id]);
     // Explicit title asc agrees.
-    let title_asc = listing(&app, &admin, library_id, "sort=title&order=asc").await;
+    let title_asc = listing(&admin, library_id, "sort=title&order=asc").await;
     assert_eq!(
         ids(&title_asc.items),
         vec![film.id, e01.id, e02.id, s02e01.id]
     );
-    let title_desc = listing(&app, &admin, library_id, "sort=title&order=desc").await;
+    let title_desc = listing(&admin, library_id, "sort=title&order=desc").await;
     assert_eq!(
         ids(&title_desc.items),
         vec![s02e01.id, e02.id, e01.id, film.id]
     );
 
     // Year desc: episodes (2021) before the film (2020), ties by id desc.
-    let year_desc = listing(&app, &admin, library_id, "sort=year&order=desc").await;
+    let year_desc = listing(&admin, library_id, "sort=year&order=desc").await;
     assert_eq!(
         ids(&year_desc.items),
         vec![s02e01.id, e02.id, e01.id, film.id]
     );
-    let year_asc = listing(&app, &admin, library_id, "sort=year&order=asc").await;
+    let year_asc = listing(&admin, library_id, "sort=year&order=asc").await;
     assert_eq!(
         ids(&year_asc.items),
         vec![film.id, e01.id, e02.id, s02e01.id]
     );
 
     // Rating desc: the rated film first; unrated episodes follow.
-    let rating = listing(&app, &admin, library_id, "sort=rating&order=desc").await;
+    let rating = listing(&admin, library_id, "sort=rating&order=desc").await;
     assert_eq!(rating.items[0].id, film.id);
     assert_eq!(rating.items.len(), 4);
 
     // Added desc: all created in one scan => id desc.
-    let added = listing(&app, &admin, library_id, "sort=added&order=desc").await;
+    let added = listing(&admin, library_id, "sort=added&order=desc").await;
     assert_eq!(ids(&added.items), vec![s02e01.id, e02.id, e01.id, film.id]);
 
     // Duration: monotonically sorted in the requested direction.
-    let dur_desc = listing(&app, &admin, library_id, "sort=duration&order=desc").await;
+    let dur_desc = listing(&admin, library_id, "sort=duration&order=desc").await;
     let durations: Vec<i64> = dur_desc.items.iter().map(|c| c.duration_ms).collect();
     assert!(durations.windows(2).all(|w| w[0] >= w[1]), "{durations:?}");
     assert_eq!(
@@ -127,59 +122,56 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
         assert_eq!(got, want);
     };
     check(
-        &listing(&app, &admin, library_id, "genre=Drama").await,
+        &listing(&admin, library_id, "genre=Drama").await,
         vec![film.id, e01.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "genre=Sci-Fi").await,
+        &listing(&admin, library_id, "genre=Sci-Fi").await,
+        vec![film.id],
+    );
+    check(&listing(&admin, library_id, "genre=Unknown").await, vec![]);
+    check(
+        &listing(&admin, library_id, "year=2020").await,
         vec![film.id],
     );
     check(
-        &listing(&app, &admin, library_id, "genre=Unknown").await,
-        vec![],
-    );
-    check(
-        &listing(&app, &admin, library_id, "year=2020").await,
-        vec![film.id],
-    );
-    check(
-        &listing(&app, &admin, library_id, "year=2021").await,
+        &listing(&admin, library_id, "year=2021").await,
         vec![e01.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "studio=Fixture%20Studio").await,
+        &listing(&admin, library_id, "studio=Fixture%20Studio").await,
         vec![film.id, e01.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "person=Ada%20Actor").await,
+        &listing(&admin, library_id, "person=Ada%20Actor").await,
         vec![film.id],
     );
     check(
-        &listing(&app, &admin, library_id, "person=Dana%20Director").await,
+        &listing(&admin, library_id, "person=Dana%20Director").await,
         vec![film.id],
     );
     check(
-        &listing(&app, &admin, library_id, "tag=sci-fi").await,
+        &listing(&admin, library_id, "tag=sci-fi").await,
         vec![film.id],
     );
     check(
-        &listing(&app, &admin, library_id, "tag=fixture").await,
+        &listing(&admin, library_id, "tag=fixture").await,
         vec![film.id, e01.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "q=test%20film").await,
+        &listing(&admin, library_id, "q=test%20film").await,
         vec![film.id],
     );
     check(
-        &listing(&app, &admin, library_id, "q=show").await,
+        &listing(&admin, library_id, "q=show").await,
         vec![e01.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "q=deterministic%20series").await,
+        &listing(&admin, library_id, "q=deterministic%20series").await,
         vec![e01.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "q=does-not-exist").await,
+        &listing(&admin, library_id, "q=does-not-exist").await,
         vec![],
     );
     // Combined filters.
@@ -204,17 +196,17 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
         .json();
     assert!(played.watched);
     check(
-        &listing(&app, &admin, library_id, "unwatched=true").await,
+        &listing(&admin, library_id, "unwatched=true").await,
         vec![film.id, e02.id, s02e01.id],
     );
     check(
-        &listing(&app, &admin, library_id, "unwatched=false").await,
+        &listing(&admin, library_id, "unwatched=false").await,
         vec![film.id, e01.id, e02.id, s02e01.id],
     );
 
     // --- keyset pagination (limit=2 => 2 pages of 2) ------------------------
     let expected = vec![film.id, e01.id, e02.id, s02e01.id];
-    let page1 = listing(&app, &admin, library_id, "sort=title&order=asc&limit=2").await;
+    let page1 = listing(&admin, library_id, "sort=title&order=asc&limit=2").await;
     assert_eq!(ids(&page1.items), expected[0..2].to_vec());
     assert_eq!(page1.page.limit, 2);
     assert_eq!(page1.page.total, Some(4));
@@ -242,7 +234,7 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
             Some(cursor) => format!("sort=title&order=asc&limit=1&cursor={cursor}"),
             None => "sort=title&order=asc&limit=1".to_owned(),
         };
-        let page = listing(&app, &admin, library_id, &query).await;
+        let page = listing(&admin, library_id, &query).await;
         walked.extend(ids(&page.items));
         next = page.next_cursor.clone();
         if next.is_none() {
@@ -251,7 +243,7 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
     }
     assert_eq!(walked, expected);
     // Cursor works with other sorts too (year desc).
-    let year_page1 = listing(&app, &admin, library_id, "sort=year&order=desc&limit=1").await;
+    let year_page1 = listing(&admin, library_id, "sort=year&order=desc&limit=1").await;
     let year_cursor = year_page1.next_cursor.clone().expect("year cursor");
     let year_page2 = listing(
         &app,
@@ -263,9 +255,9 @@ async fn library_listing_sorts_filters_paginates_and_exposes_facets() {
     assert_eq!(year_page2.items[0].id, e02.id);
 
     // Limit clamping + invalid parameters.
-    let clamped = listing(&app, &admin, library_id, "limit=999").await;
+    let clamped = listing(&admin, library_id, "limit=999").await;
     assert_eq!(clamped.page.limit, 200);
-    let minimum = listing(&app, &admin, library_id, "limit=0").await;
+    let minimum = listing(&admin, library_id, "limit=0").await;
     assert_eq!(minimum.page.limit, 1);
     let bad_sort = admin
         .get(&format!(

@@ -53,6 +53,7 @@ export class PlaybackEngine {
     this._token = 0;
     this._waiters = new Set();
     this._mseLoader = null;
+    this._mseUsesBlob = false;
     this._tracks = new TrackController(video);
     this._internalPause = false;
     this._suppressVideoError = false;
@@ -213,7 +214,10 @@ export class PlaybackEngine {
     }
 
     // Outside the buffered window (or before baseMs): restart the session at the target.
-    const startAt = duration > 0 ? Math.max(0, Math.min(target, Math.max(0, duration - 1500))) : target;
+    // Keep at least ~400 ms of media after a session restart so a seek near the
+    // end (e.g. "Skip Credits" -> end_ms == duration) still finishes cleanly
+    // instead of restarting at 0 on short items.
+    const startAt = duration > 0 ? Math.max(0, Math.min(target, Math.max(0, duration - 400))) : target;
     const play = this.playIntent || this.state === 'playing' || this.state === 'buffering';
     await this._negotiate({
       startPositionMs: startAt,
@@ -429,7 +433,7 @@ export class PlaybackEngine {
     let startMs = Math.max(0, Math.round(Number(startPositionMs) || 0));
     if (info.tier !== 'direct_play' || !info.direct_url) {
       mode = this._canNativeHls() ? 'hls-native' : 'hls-mse';
-      if (this.durationMs > 0) startMs = Math.min(startMs, Math.max(0, this.durationMs - 1500));
+      if (this.durationMs > 0) startMs = Math.min(startMs, Math.max(0, this.durationMs - 400));
     } else if (this.durationMs > 0) {
       startMs = Math.min(startMs, Math.max(0, this.durationMs - 250));
     }
@@ -550,6 +554,7 @@ export class PlaybackEngine {
       throw error;
     }
     if (this._isStale(token)) return;
+    this._mseUsesBlob = !!loader.usesBlob;
     this._tracks.select(this.selectedSubtitle);
   }
 
@@ -588,6 +593,7 @@ export class PlaybackEngine {
       /* ignore */
     }
     this._mseLoader = null;
+    this._mseUsesBlob = false;
     this._internalPause = true;
     try {
       this.video.pause();
@@ -596,6 +602,11 @@ export class PlaybackEngine {
     }
     this._internalPause = false;
     this._suppressVideoError = true;
+    try {
+      if (this.video.srcObject) this.video.srcObject = null;
+    } catch {
+      /* ignore */
+    }
     try {
       this.video.removeAttribute('src');
       this.video.load();
@@ -653,6 +664,16 @@ export class PlaybackEngine {
 
   _mediaError() {
     const mediaError = this.video.error;
+    // MSE fallback relies on a blob: URL unless MediaSourceHandle is available;
+    // a strict `media-src 'self'` CSP rejects that URL and the element reports
+    // code 4. Surface the real cause instead of a generic codec message.
+    if (this.mode === 'hls-mse' && ((this._mseLoader && this._mseLoader.usesBlob) || this._mseUsesBlob)) {
+      const blocked = new Error(
+        'This browser cannot play HLS streams inline: the page Content-Security-Policy blocks blob: media. Use a browser with native HLS playback, or allow blob: in media-src.',
+      );
+      blocked.name = 'MediaError';
+      return blocked;
+    }
     const messages = {
       1: 'Playback was aborted.',
       2: 'A network error interrupted playback.',

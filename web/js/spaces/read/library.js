@@ -616,6 +616,7 @@ export async function mount(root, ctx) {
     state.tab = tab;
     state.cursor = null;
     state.items = [];
+    if (tab !== 'works' && tab !== 'unread') state.downloaded = false;
     syncUrl();
     renderTabs();
     updateChrome();

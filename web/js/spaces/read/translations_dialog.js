@@ -41,11 +41,16 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
       }
 
       const errorEl = el('p', { class: 'read-inline-error', id: 'new-translation-error', role: 'alert', hidden: true });
+      // Prefer a library that can hold reflowable works (novels/books) so the
+      // dialog opens on a useful work list; manga-only libraries have nothing
+      // to translate and are filtered out of the work select below.
+      const preferredLibrary =
+        libraries.find((library) => library && String(library.kind || '').toLowerCase() !== 'manga') || libraries[0];
       const libraryField = read.selectField({
         id: 'new-translation-library',
         name: 'library_id',
         label: 'Library',
-        value: String(libraries[0].id),
+        value: String(preferredLibrary.id),
         options: libraries.map((library) => ({ value: String(library.id), label: library.name || `Library #${library.id}` })),
       });
       const workField = read.selectField({
@@ -55,7 +60,7 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
         value: '',
         options: [],
         includeEmpty: 'Select a work…',
-        hint: 'Works from the selected library (first 50, sorted by title).',
+        hint: 'Reflowable works from the selected library (first 50, sorted by title); fixed-page manga/comics cannot be translated.',
       });
       const chapterField = read.textField({
         id: 'new-translation-chapter',
@@ -106,7 +111,7 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
         }
         workField.select.disabled = worksLoading || !worksForLibrary.length;
         if (!worksLoading && !worksForLibrary.length) {
-          workField.select.appendChild(el('option', { value: '' }, 'No works in this library yet'));
+          workField.select.appendChild(el('option', { value: '' }, 'No reflowable works in this library — choose another library'));
         }
       }
 
@@ -118,7 +123,10 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
         try {
           const page = await read.getLibraryWorks(libraryId, { sort: 'title', order: 'asc', limit: 50 });
           if (isDisposed() || token !== worksSeq) return;
-          worksForLibrary = Array.isArray(page && page.works) ? page.works : [];
+          const allWorks = Array.isArray(page && page.works) ? page.works : [];
+          // Only reflowable works have chapters to translate; fixed-page works
+          // are rejected by the server (`work has no reflowable chapters`).
+          worksForLibrary = allWorks.filter((work) => work && String(work.reader_kind || '') !== 'fixed_page');
           worksLoading = false;
           fillWorks();
         } catch (err) {

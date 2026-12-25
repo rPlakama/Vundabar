@@ -21,7 +21,7 @@ use watch_support::{
     scan_fixture, scan_now, set_library_options, tree_snapshot,
 };
 
-async fn items(app: &TestApp, admin: &common::TestClient, library_id: i64) -> WatchItemsPage {
+async fn items(admin: &common::TestClient, library_id: i64) -> WatchItemsPage {
     let response = admin
         .get(&format!(
             "/api/v1/watch/libraries/{library_id}/items?limit=50"
@@ -77,7 +77,7 @@ async fn lazy_generation_manifest_sprite_bytes_and_cache() {
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
     let (library_id, _) = scan_fixture(&app, json!({"trickplay_enabled": true})).await;
-    let page = items(&app, &admin, library_id).await;
+    let page = items(&admin, library_id).await;
     let film = film_of(&page);
     let film_media_id = db_i64(
         &app,
@@ -218,7 +218,7 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
     let (library_id, _) = scan_fixture(&app, json!({"trickplay_enabled": false})).await;
-    let page = items(&app, &admin, library_id).await;
+    let page = items(&admin, library_id).await;
     let film = film_of(&page);
     let film_media_id = db_i64(
         &app,

@@ -21,7 +21,8 @@ use read_ao3_support::*;
 use read_support::{login_bob, seed};
 use serde_json::json;
 use vundabar_types::{
-    TranslationAuditDto, TranslationJobDto, TranslationJobStatus, TranslationPrefsDto,
+    ReadChapterContent, TranslationAuditDto, TranslationJobDto, TranslationJobStatus,
+    TranslationPrefsDto,
 };
 
 #[tokio::test]
@@ -181,6 +182,27 @@ async fn translation_prefs_jobs_cache_hit_miss_and_audit() {
         "cached html: {content_html}"
     );
     assert!(content_html.contains("<p>Chapter one text.</p>"));
+
+    // The shared reader endpoint serves the cached translation via `?lang=de`.
+    let r = bob
+        .get(&format!("/api/v1/read/works/{}/chapters/0?lang=de", s.w2))
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "translated chapter failed: {}",
+        r.text()
+    );
+    let content: ReadChapterContent = r.json();
+    assert!(content.translated, "expected translated chapter");
+    assert_eq!(content.translated_lang.as_deref(), Some("de"));
+    assert!(
+        content.html.contains("[translated]"),
+        "translated reader html: {}",
+        content.html
+    );
+    assert!(content.original_html.is_none());
+    assert_eq!(content.title, "Chapter One");
 
     // Audit: one non-cached provider call.
     let r = bob.get("/api/v1/read/translations/audit").await;

@@ -82,7 +82,7 @@ export function bindVideoEvents(engine, video) {
         break;
       }
       case 'error': {
-        if (engine._suppressVideoError || engine._internalPause || !video.getAttribute('src')) break;
+        if (engine._suppressVideoError || engine._internalPause || (!video.getAttribute('src') && !video.srcObject)) break;
         engine._fail(engine._mediaError());
         break;
       }

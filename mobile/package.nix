@@ -122,7 +122,6 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       meta = {
         inherit description;
         platforms = [ "x86_64-linux" ];
-        mainProgram = null;
       };
     };
 

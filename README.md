@@ -5,7 +5,7 @@ Vundabar is a self-hosted, multi-user media library unifying **Watch** (Films, S
 - **Server:** Linux-only Rust workspace (Axum + SQLite WAL + SSE + `vundabar-theme` HCT engine + `vundabar-wasm` client core + `vundabar-probe`/`vundabar-metadata`/`vundabar-ao3`), embedding the Web Shell and WASM bundle in one self-contained binary.
 - **Web Shell:** zero-bundler Vanilla ES Modules + Material Design 3 (semantic tokens, cover-derived HCT palettes scoped to detail/reader/player boundaries, adaptive Drawer/Rail/Bottom-Bar chrome, Watch/Read space switcher, route-backed immersive player & readers, IndexedDB offline ledger, silent health-probe reconnect). Strict CSP; no inline scripts/styles.
 - **Admin:** isolated `/admin/*` sub-shell (Overview, Libraries & Scans, Users & ACLs, Scheduled Tasks, Activity & Logs, Settings & Branding) with RBAC/ACL matrix, scoped API keys, backups and a live SSE scan/job HUD.
-- **Mobile:** native Android Jetpack Compose / Material 3 client (1:1 parity target) under `mobile/`.
+- **Mobile:** native Android Jetpack Compose / Material 3 client (1:1 parity target) under `mobile/`, with Google TV / Leanback support (D-pad focus, TV layout, banner) and a Waydroid runner workflow for testing the APK on Linux.
 
 ## Monorepo Layout
 
@@ -18,6 +18,7 @@ Vundabar is a self-hosted, multi-user media library unifying **Watch** (Films, S
 │   └── nix/         # NixOS module, source allowlist, checks
 ├── web/             # Zero-bundler Vanilla ES Modules + Material Design 3 Web Shell (embedded by server)
 ├── mobile/          # Native Android Jetpack Compose / Material 3 client (1:1 parity target)
+├── nix/waydroid/    # Waydroid runners + NixOS module (Mobile & Google TV test workflow)
 ├── tests/           # Fixtures (watch-library, read-library, security), visual audit config, web unit tests
 ├── scripts/         # Quality gates, WASM build, fixture generator, benchmark, visual audit
 └── docs/            # Architecture, operator guide, API reference, benchmarks
@@ -29,6 +30,9 @@ Vundabar is a self-hosted, multi-user media library unifying **Watch** (Films, S
 - [Operator Guide](docs/operator.md)
 - [API Reference (`/api/v1/*`)](docs/api.md)
 - [Benchmarks & Performance Budgets](docs/benchmarks.md)
+- [Design Review — Web & Mobile M3 sizing audit](docs/design-review.md)
+- [Metadata System Review vs Luthesca](docs/metadata-review.md) · [Literature Directory Metadata Report](docs/literature-metadata-report.md)
+- [Waydroid: Android Client on Linux (Mobile & Google TV)](docs/waydroid.md)
 - [Server Workspace](server/README.md) · [Web Client](web/README.md) · [Mobile Client](mobile/README.md)
 - [Engineering Contract (AGENTS.md)](AGENTS.md) · [Task Plan (TASKS.md)](TASKS.md)
 - Internal agent contracts: [server](docs/impl-contract.md) · [web](docs/web-contract.md)
@@ -49,9 +53,14 @@ NIX_CONFIG='eval-cache = false' nix run .#localLibTest
 nix build .#server          # single binary embedding web/ + WASM
 nix build .#wasm-assets     # wasm-bindgen package + manifest
 nix build .#mobile          # Android APK (P3; see mobile/README.md)
+
+# Waydroid test workflow (Mobile + Google TV/Leanback; NixOS module: nixosModules.waydroid)
+nix run .#waydroid -- --help              # start/inspect/stop the Waydroid session
+nix run .#waydroid-mobile -- --dry-run    # install + launch the Vundabar APK
+nix run .#waydroid-tv -- --dry-run        # 1920x1080@320dpi Leanback test mode
 ```
 
-Local test notes: declarative libraries are upserted at boot but **not auto-scanned** — complete `/setup`, then use **Admin → Libraries & Scans → Scan** (or `POST /api/v1/admin/libraries/{id}/scan`). Point local runs at the committed fixtures with `VUNDABAR_LOCAL_WATCH_PATH="$PWD/tests/fixtures/watch-library"`. Library roots are strictly read-only; caches live under `data/`, `cache/` and `transcode/`.
+Local test notes: declarative libraries are upserted at boot but **not auto-scanned** — complete `/setup`, then use **Admin → Libraries & Scans → Scan** (or `POST /api/v1/admin/libraries/{id}/scan`). Point local runs at the committed fixtures with `VUNDABAR_LOCAL_WATCH_PATH="$PWD/tests/fixtures/watch-library"`. Library roots are strictly read-only; caches live under `data/`, `cache/` and `transcode/`. For the Waydroid client, bind the server to `0.0.0.0:8097` (`VUNDABAR_LOCAL_BIND=0.0.0.0:8097`, `secure_cookies: false` over HTTP) and point the app at the host bridge (commonly `http://192.168.240.1:8097`) — see [docs/waydroid.md](docs/waydroid.md).
 
 ## Quality Gates
 

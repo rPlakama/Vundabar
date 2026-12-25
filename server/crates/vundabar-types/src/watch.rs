@@ -42,6 +42,14 @@ pub struct WatchProgressUpdate {
     pub duration_ms: Option<i64>,
     #[serde(default)]
     pub watched: Option<bool>,
+    /// Optional client timestamp (Unix ms) for offline sync conflict checks;
+    /// updates older than the server's stored `updated_at` are ignored unless
+    /// `force_reset` is `true`.
+    #[serde(default)]
+    pub client_updated_at: Option<i64>,
+    /// Explicitly allow resetting/overwriting newer server progress.
+    #[serde(default)]
+    pub force_reset: Option<bool>,
 }
 
 /// Compact item card used by shelves, grids, search and lists.
@@ -379,6 +387,20 @@ pub struct PlaybackInfoRequest {
     /// configured and available. `force_transcode` still forces transcoding.
     #[serde(default)]
     pub force_software_transcode: Option<bool>,
+    /// Client-supported containers for Direct Play (e.g. `["mkv","mp4","webm","mov","ts"]`).
+    /// When omitted, defaults to web-safe MP4/WebM only.
+    #[serde(default)]
+    pub supported_containers: Option<Vec<String>>,
+    /// True when the client can switch non-default embedded audio streams natively
+    /// during Direct Play without server remuxing (e.g. Android ExoPlayer/Rust player).
+    #[serde(default)]
+    pub supports_multi_audio_direct: Option<bool>,
+    /// Client-supported HDR transfer formats (e.g. `["hdr10","hlg","dv"]`).
+    #[serde(default)]
+    pub supported_hdr_formats: Option<Vec<String>>,
+    /// Optional bitrate cap in bits/sec; streams exceeding this transcode.
+    #[serde(default)]
+    pub max_bitrate_bps: Option<u64>,
 }
 
 /// Subtitle track descriptor returned to the player.
@@ -447,6 +469,9 @@ pub struct PlaybackInfo {
     pub chapters: Vec<WatchChapterDto>,
     pub segments: Vec<WatchSegmentDto>,
     pub session_id: Option<String>,
+    /// Actual start offset (ms) for HLS sessions so clients compute `hls_start_ms + local_pos`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hls_start_ms: Option<i64>,
 }
 
 /// Active playback session descriptor (`GET /api/v1/watch/playback/sessions`).

@@ -109,6 +109,28 @@ pub async fn update_progress(
     auth.require_csrf(&headers)?;
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     let (item, _library) = require_item_access(&state.db, &auth, item_id).await?;
+    let force_reset = update.force_reset.unwrap_or(false);
+    if !force_reset
+        && let Some(client_ts) = update.client_updated_at.filter(|ts| *ts > 0)
+        && let Some(existing) = sqlx::query(
+            "SELECT position_ms, duration_ms, watched, updated_at
+             FROM watch_progress WHERE account_id = ?1 AND item_id = ?2",
+        )
+        .bind(auth.account.id)
+        .bind(item.id)
+        .fetch_optional(state.db.library())
+        .await?
+    {
+        let stored_updated: i64 = existing.try_get("updated_at")?;
+        if client_ts < stored_updated {
+            return Ok(Json(WatchProgressDto {
+                position_ms: existing.try_get("position_ms")?,
+                duration_ms: existing.try_get("duration_ms")?,
+                watched: existing.try_get::<i64, _>("watched")? != 0,
+                updated_at: stored_updated,
+            }));
+        }
+    }
     let duration = update
         .duration_ms
         .filter(|d| *d > 0)

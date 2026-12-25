@@ -52,6 +52,34 @@ pub fn is_direct_container(raw: &str) -> bool {
     )
 }
 
+/// Whether the client can play `raw` container directly (honors explicit
+/// `supported_containers` from native clients like Android; falls back to
+/// web-safe MP4/WebM when omitted).
+#[must_use]
+pub fn is_client_container_supported(raw: &str, supported: Option<&[String]>) -> bool {
+    let Some(list) = supported else {
+        return is_direct_container(raw);
+    };
+    let kind = classify_container(raw);
+    let raw_lower = raw.trim().to_ascii_lowercase();
+    list.iter().any(|entry| {
+        let e = entry.trim().to_ascii_lowercase();
+        if e.is_empty() {
+            return false;
+        }
+        match kind {
+            ContainerKind::Mkv => matches!(e.as_str(), "mkv" | "matroska"),
+            ContainerKind::Mp4 => matches!(e.as_str(), "mp4" | "mov" | "m4v" | "quicktime"),
+            ContainerKind::Webm => e == "webm",
+            ContainerKind::Other => {
+                (raw_lower.contains("mpegts") || raw_lower == "ts")
+                    && matches!(e.as_str(), "ts" | "mpegts")
+                    || raw_lower == e
+            }
+        }
+    })
+}
+
 /// HTTP `Content-Type` for the direct stream endpoint.
 #[must_use]
 pub fn direct_content_type(raw: &str) -> &'static str {
@@ -101,13 +129,19 @@ pub fn is_client_video_codec_supported(
         "av1" | "av01" => "av1",
         _ => return false,
     };
-    let is_h264_non_8bit_420 = norm == "h264"
+    let is_h264_10bit =
+        norm == "h264" && profile.is_some_and(|p| p.to_ascii_lowercase().contains("10"));
+    let is_h264_non_420 = norm == "h264"
         && profile.is_some_and(|p| {
             let lower = p.to_ascii_lowercase();
-            lower.contains("10") || lower.contains("4:2:2") || lower.contains("4:4:4")
+            lower.contains("4:2:2") || lower.contains("4:4:4")
         });
-    if is_h264_non_8bit_420 {
+    if is_h264_non_420 {
         return false;
+    }
+    if is_h264_10bit {
+        return supported
+            .is_some_and(|list| list.iter().any(|c| c.eq_ignore_ascii_case("h264_high10")));
     }
     let is_hevc_10bit = norm == "hevc"
         && profile.is_some_and(|p| {
@@ -174,6 +208,13 @@ fn normalize_audio_codec(raw: &str) -> String {
         "mp3" | "mp4a.40.34" => "mp3".to_owned(),
         "opus" => "opus".to_owned(),
         "vorbis" => "vorbis".to_owned(),
+        "ac3" | "ac-3" => "ac3".to_owned(),
+        "eac3" | "ec-3" | "e-ac-3" => "eac3".to_owned(),
+        "dts" | "dca" => "dts".to_owned(),
+        "truehd" => "truehd".to_owned(),
+        "flac" => "flac".to_owned(),
+        "alac" => "alac".to_owned(),
+        other if other.starts_with("pcm_") || other == "pcm" => "pcm".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -439,6 +480,36 @@ mod tests {
             "h264",
             Some("High 4:4:4 Predictive"),
             Some(&supported)
+        ));
+        let android_caps = vec!["h264".to_owned(), "h264_high10".to_owned()];
+        assert!(is_client_video_codec_supported(
+            "h264",
+            Some("High 10"),
+            Some(&android_caps)
+        ));
+        let android_containers = vec!["mkv".to_owned(), "mp4".to_owned(), "webm".to_owned()];
+        assert!(is_client_container_supported(
+            "matroska,webm",
+            Some(&android_containers)
+        ));
+        assert!(!is_client_container_supported("matroska,webm", None));
+        let android_audio = vec![
+            "aac".to_owned(),
+            "ac3".to_owned(),
+            "eac3".to_owned(),
+            "flac".to_owned(),
+        ];
+        assert!(is_client_audio_codec_supported(
+            "ac-3",
+            Some(&android_audio)
+        ));
+        assert!(is_client_audio_codec_supported(
+            "ec-3",
+            Some(&android_audio)
+        ));
+        assert!(is_client_audio_codec_supported(
+            "flac",
+            Some(&android_audio)
         ));
     }
 

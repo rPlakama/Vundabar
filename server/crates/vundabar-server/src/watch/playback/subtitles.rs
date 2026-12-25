@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
+use serde::Deserialize;
 use sqlx::Row;
 use vundabar_types::{ApiKeyScope, ErrorCode};
 
@@ -131,12 +132,47 @@ fn subtitle_cache_path(state: &AppState, media_file_id: i64, stream_index: i32) 
         .join(format!("{media_file_id}-{stream_index}.vtt"))
 }
 
-/// GET `/api/v1/watch/subtitles/{media_file_id}/{stream_index}` — WebVTT for
-/// any embedded or external subtitle track.
+#[derive(Debug, Default, Deserialize)]
+struct SubtitleQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+fn raw_subtitle_spec(codec: &str) -> (&'static str, &'static str, &'static str) {
+    match codec.trim().to_ascii_lowercase().as_str() {
+        "ass" | "ssa" => ("ass", "ass", "text/x-ssa; charset=utf-8"),
+        "subrip" | "srt" => ("srt", "srt", "application/x-subrip; charset=utf-8"),
+        "webvtt" | "vtt" => ("vtt", "webvtt", "text/vtt; charset=utf-8"),
+        "hdmv_pgs_subtitle" | "pgs" | "pgssub" | "hdmv_pgs" => {
+            ("sup", "sup", "application/octet-stream")
+        }
+        _ => ("srt", "srt", "text/plain; charset=utf-8"),
+    }
+}
+
+fn raw_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
+    response
+}
+
+/// GET `/api/v1/watch/subtitles/{media_file_id}/{stream_index}` — WebVTT by
+/// default, or unmodified raw subtitle bytes when `?format=raw` is passed.
 async fn get_subtitle(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     AxumPath((raw_media, raw_index)): AxumPath<(String, String)>,
+    Query(query): Query<SubtitleQuery>,
 ) -> AppResult<Response> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     let media_file_id = parse_id_i64(&raw_media, "media file")?;
@@ -150,8 +186,90 @@ async fn get_subtitle(
     let Some(track) = tracks.into_iter().find(|track| track.index == stream_index) else {
         return Err(AppError::not_found("subtitle track not found"));
     };
+    if query
+        .format
+        .as_deref()
+        .is_some_and(|fmt| fmt.eq_ignore_ascii_case("raw"))
+    {
+        let (bytes, mime) = resolve_subtitle_raw(&state, &media, &library, &track).await?;
+        return Ok(raw_response(bytes, mime));
+    }
     let vtt = resolve_subtitle_vtt(&state, &media, &library, &track).await?;
     Ok(vtt_response(vtt))
+}
+
+async fn resolve_subtitle_raw(
+    state: &AppState,
+    media: &MediaFileRow,
+    library: &LibraryRow,
+    track: &SubtitleTrack,
+) -> AppResult<(Vec<u8>, &'static str)> {
+    let (ext, fmt, mime) = raw_subtitle_spec(&track.codec);
+    if track.is_external {
+        let Some(raw_path) = track.path.as_deref() else {
+            return Err(AppError::not_found("subtitle file is not available"));
+        };
+        let path = verify_within_library(raw_path, library).await?;
+        let metadata = tokio::fs::metadata(&path)
+            .await
+            .map_err(|_| AppError::not_found("subtitle file is not available"))?;
+        if !metadata.is_file() {
+            return Err(AppError::not_found("subtitle file is not available"));
+        }
+        if metadata.len() > MAX_SUBTITLE_BYTES {
+            return Err(AppError::validation("subtitle file is too large"));
+        }
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|_| AppError::internal("failed to read subtitle file"))?;
+        return Ok((bytes, mime));
+    }
+    let dir = state.config.cache_dir.join("subtitles");
+    let cache_path = dir.join(format!("{}-{}.raw.{ext}", media.id, track.index));
+    if let Ok(bytes) = tokio::fs::read(&cache_path).await
+        && !bytes.is_empty()
+    {
+        return Ok((bytes, mime));
+    }
+    tokio::fs::create_dir_all(&dir).await?;
+    let tmp_path = dir.join(format!(
+        ".{}-{}.raw.{}.tmp",
+        media.id,
+        track.index,
+        crate::auth::password::random_token(4)?
+    ));
+    let args = vec![
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "error".to_owned(),
+        "-nostdin".to_owned(),
+        "-y".to_owned(),
+        "-i".to_owned(),
+        media.fs_path.clone(),
+        "-map".to_owned(),
+        format!("0:{}", track.index),
+        "-c:s".to_owned(),
+        "copy".to_owned(),
+        "-f".to_owned(),
+        fmt.to_owned(),
+        tmp_path.to_string_lossy().into_owned(),
+    ];
+    let outcome = match run_ffmpeg(&args).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            remove_tmp(&tmp_path).await;
+            return Err(err);
+        }
+    };
+    if !outcome.success {
+        remove_tmp(&tmp_path).await;
+        return Err(AppError::internal("failed to extract raw subtitle track"));
+    }
+    let bytes = tokio::fs::read(&tmp_path)
+        .await
+        .map_err(|_| AppError::internal("failed to read extracted subtitle track"))?;
+    let _ = tokio::fs::rename(&tmp_path, &cache_path).await;
+    Ok((bytes, mime))
 }
 
 async fn resolve_subtitle_vtt(

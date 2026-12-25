@@ -99,20 +99,46 @@ fn content_length_header(length: u64) -> AppResult<HeaderValue> {
         .map_err(|_| AppError::internal("invalid content length"))
 }
 
+fn weak_etag(total: u64, meta: &std::fs::Metadata) -> Option<HeaderValue> {
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis());
+    HeaderValue::from_str(&format!("W/\"{total}-{mtime_ms}\"")).ok()
+}
+
+fn if_range_matches(headers: &HeaderMap, etag: Option<&HeaderValue>) -> bool {
+    let Some(if_range) = headers
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    let Some(current) = etag.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if_range == current || if_range.trim_start_matches("W/") == current.trim_start_matches("W/")
+}
+
 fn apply_media_headers(
     response: &mut Response,
     content_type: &'static str,
     content_length: u64,
+    disposition: &HeaderValue,
+    etag: Option<&HeaderValue>,
 ) -> AppResult<()> {
     let length = content_length_header(content_length)?;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("inline"),
-    );
+    headers.insert(header::CONTENT_DISPOSITION, disposition.clone());
     headers.insert(header::CONTENT_LENGTH, length);
+    if let Some(tag) = etag {
+        headers.insert(header::ETAG, tag.clone());
+    }
     Ok(())
 }
 
@@ -141,13 +167,15 @@ async fn open_media(path: &FsPath) -> AppResult<tokio::fs::File> {
     }
 }
 
-async fn full_response(
-    path: &FsPath,
-    total: u64,
+struct ServeMeta<'a> {
     content_type: &'static str,
+    disposition: &'a HeaderValue,
+    etag: Option<&'a HeaderValue>,
     head: bool,
-) -> AppResult<Response> {
-    let body = if head {
+}
+
+async fn full_response(path: &FsPath, total: u64, meta: &ServeMeta<'_>) -> AppResult<Response> {
+    let body = if meta.head {
         Body::empty()
     } else {
         let file = open_media(path).await?;
@@ -155,7 +183,13 @@ async fn full_response(
     };
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
-    apply_media_headers(&mut response, content_type, total)?;
+    apply_media_headers(
+        &mut response,
+        meta.content_type,
+        total,
+        meta.disposition,
+        meta.etag,
+    )?;
     Ok(response)
 }
 
@@ -164,11 +198,10 @@ async fn partial_response(
     total: u64,
     start: u64,
     end: u64,
-    content_type: &'static str,
-    head: bool,
+    meta: &ServeMeta<'_>,
 ) -> AppResult<Response> {
     let length = end - start + 1;
-    let body = if head {
+    let body = if meta.head {
         Body::empty()
     } else {
         let mut file = open_media(path).await?;
@@ -179,11 +212,61 @@ async fn partial_response(
         .map_err(|_| AppError::internal("invalid content range"))?;
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-    apply_media_headers(&mut response, content_type, length)?;
+    apply_media_headers(
+        &mut response,
+        meta.content_type,
+        length,
+        meta.disposition,
+        meta.etag,
+    )?;
     response
         .headers_mut()
         .insert(header::CONTENT_RANGE, content_range);
     Ok(response)
+}
+
+/// Shared resumable byte-range file streamer with weak `ETag` + `If-Range`.
+pub(crate) async fn serve_media_file(
+    path: &FsPath,
+    content_type: &'static str,
+    disposition: HeaderValue,
+    method: Method,
+    headers: &HeaderMap,
+) -> AppResult<Response> {
+    let head = method == Method::HEAD;
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Err(AppError::not_found("media file is not available")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::not_found("media file is not available"));
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "stat media file");
+            return Err(AppError::internal("media file is not readable"));
+        }
+    };
+    let total = meta.len();
+    let etag = weak_etag(total, &meta);
+    let serve_meta = ServeMeta {
+        content_type,
+        disposition: &disposition,
+        etag: etag.as_ref(),
+        head,
+    };
+    let range_raw = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let outcome = match range_raw {
+        Some(raw) if if_range_matches(headers, etag.as_ref()) => parse_range(raw, total),
+        _ => RangeOutcome::Full,
+    };
+    match outcome {
+        RangeOutcome::Unsatisfiable => Ok(range_not_satisfiable(total)),
+        RangeOutcome::Full => full_response(path, total, &serve_meta).await,
+        RangeOutcome::Partial { start, end } => {
+            partial_response(path, total, start, end, &serve_meta).await
+        }
+    }
 }
 
 /// GET|HEAD `/api/v1/watch/stream/direct/{media_file_id}` — direct byte-range
@@ -199,35 +282,15 @@ async fn stream_direct(
     let media_file_id = parse_id_i64(&raw_id, "media file")?;
     let media = media::load_media_file(&state.db, media_file_id).await?;
     require_item_access(&state.db, &auth, media.item_id).await?;
-
-    let head = method == Method::HEAD;
-    let path = FsPath::new(&media.fs_path);
-    let total = match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() => meta.len(),
-        Ok(_) => return Err(AppError::not_found("media file is not available")),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(AppError::not_found("media file is not available"));
-        }
-        Err(err) => {
-            tracing::error!(error = %err, media_file_id, "stat media file");
-            return Err(AppError::internal("media file is not readable"));
-        }
-    };
     let content_type = direct_content_type(&media.container);
-    let outcome = match headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(raw) => parse_range(raw, total),
-        None => RangeOutcome::Full,
-    };
-    match outcome {
-        RangeOutcome::Unsatisfiable => Ok(range_not_satisfiable(total)),
-        RangeOutcome::Full => full_response(path, total, content_type, head).await,
-        RangeOutcome::Partial { start, end } => {
-            partial_response(path, total, start, end, content_type, head).await
-        }
-    }
+    serve_media_file(
+        FsPath::new(&media.fs_path),
+        content_type,
+        HeaderValue::from_static("inline"),
+        method,
+        &headers,
+    )
+    .await
 }
 
 #[cfg(test)]

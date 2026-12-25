@@ -280,6 +280,11 @@ impl TranscodeManager {
     pub async fn ensure_started(&self, session: &Arc<Session>) -> AppResult<()> {
         self.inner.ensure_started(session).await
     }
+
+    /// Borrow one encode semaphore slot for bounded offline download transcoding.
+    pub fn try_acquire_encode_permit(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.inner.encode_sem).try_acquire_owned().ok()
+    }
 }
 
 impl ManagerInner {

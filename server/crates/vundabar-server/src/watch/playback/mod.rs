@@ -17,6 +17,7 @@
 
 pub mod codec;
 pub mod direct;
+pub mod download;
 pub mod external;
 pub mod hls;
 pub mod language;
@@ -40,6 +41,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .merge(planner::router())
         .merge(direct::router())
+        .merge(download::router())
         .merge(hls::router())
         .merge(preferences::router())
         .merge(subtitles::router())

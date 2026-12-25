@@ -125,15 +125,25 @@ pub async fn plan_playback(
     );
     let needs_downscale =
         max_height.is_some_and(|limit| video.height.is_some_and(|height| height > limit));
-    let needs_video_transcode =
-        force_transcode || force_software_transcode || !client_video_ok || needs_downscale;
+    let est_bitrate = estimate_bandwidth(&media, PlaybackTier::Remux);
+    let exceeds_bitrate = req
+        .max_bitrate_bps
+        .filter(|cap| *cap > 0)
+        .is_some_and(|cap| est_bitrate > cap);
+    let needs_video_transcode = force_transcode
+        || force_software_transcode
+        || !client_video_ok
+        || needs_downscale
+        || exceeds_bitrate;
     let default_audio_pos = audio_rows
         .iter()
         .position(|stream| stream.is_default)
         .unwrap_or(0);
+    let supports_multi_audio_direct = req.supports_multi_audio_direct.unwrap_or(false);
     let audio_is_default_selection =
         audio_rows.is_empty() || selected_audio_pos == Some(default_audio_pos);
-    let container_direct = codec::is_direct_container(&media.container);
+    let container_direct =
+        codec::is_client_container_supported(&media.container, req.supported_containers.as_deref());
     let audio_name = selected_audio.map_or("no", |stream| stream.codec.as_str());
 
     let (tier, video_mode, audio_mode, reason) = if needs_video_transcode {
@@ -188,13 +198,13 @@ pub async fn plan_playback(
                 video.codec
             ),
         )
-    } else if container_direct && audio_is_default_selection {
+    } else if container_direct && (audio_is_default_selection || supports_multi_audio_direct) {
         (
             PlaybackTier::DirectPlay,
             VideoMode::Copy,
             AudioMode::Copy,
             format!(
-                "{} container with browser-compatible {} video and {} audio; default audio selected, serving the original file directly",
+                "{} container with client-compatible {} video and {} audio; serving the original file directly",
                 media.container, video.codec, audio_name
             ),
         )
@@ -256,10 +266,12 @@ pub async fn plan_playback(
     let mut hls_url: Option<String> = None;
     let mut hls: Option<HlsInfoDto> = None;
     let mut session_id: Option<String> = None;
+    let mut hls_start_ms: Option<i64> = None;
     if tier == PlaybackTier::DirectPlay {
         direct_url = Some(format!("/api/v1/watch/stream/direct/{}", media.id));
     } else {
         let start_ms = normalize_start(req.start_position_ms, media.duration_ms);
+        hls_start_ms = Some(start_ms);
         let scale_height = if needs_downscale { max_height } else { None };
         let (out_width, out_height) = output_dimensions(video, scale_height);
         let plan = SessionPlan {
@@ -319,6 +331,7 @@ pub async fn plan_playback(
         chapters,
         segments,
         session_id,
+        hls_start_ms,
     })
 }
 

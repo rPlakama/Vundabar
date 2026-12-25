@@ -74,6 +74,9 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', initial
           : `Applied metadata from ${candidate.provider}.`,
         { variant: queuedOnly ? 'info' : 'success' },
       );
+      try {
+        window.dispatchEvent(new CustomEvent('vundabar:catalog-changed'));
+      } catch { /* ignore in non-browser tests */ }
       if (dlg && typeof dlg.close === 'function') dlg.close();
       if (typeof onApplied === 'function') onApplied();
     } catch (err) {
@@ -109,7 +112,10 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', initial
       }
       statusEl.textContent = `Found ${candidates.length} ${candidates.length === 1 ? 'candidate' : 'candidates'}.`;
       for (const candidate of candidates) {
-        const thumbUrl = candidate.cover_url || candidate.poster_url || null;
+        const rawThumb = candidate.cover_url || candidate.poster_url || null;
+        const thumbUrl = rawThumb && /^https?:\/\//i.test(rawThumb)
+          ? `/api/v1/metadata/cover-proxy?url=${encodeURIComponent(rawThumb)}`
+          : rawThumb;
         const metaParts = [
           String(candidate.provider || '').toUpperCase(),
           candidate.year ? String(candidate.year) : null,
@@ -121,10 +127,15 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', initial
           variant: 'tonal',
           onClick: () => applyCandidate(candidate, applyBtn),
         });
+        let thumbEl = null;
+        if (thumbUrl) {
+          thumbEl = el('img', { class: 'identify-thumb', src: thumbUrl, alt: '', loading: 'lazy', decoding: 'async' });
+          thumbEl.addEventListener('error', () => { thumbEl.hidden = true; }, { once: true });
+        }
         const row = el(
           'div',
           { class: 'identify-row' },
-          thumbUrl ? el('img', { class: 'identify-thumb', src: thumbUrl, alt: '', loading: 'lazy', decoding: 'async' }) : null,
+          thumbEl,
           el(
             'div',
             { class: 'identify-row-main' },

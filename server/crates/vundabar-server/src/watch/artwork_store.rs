@@ -48,11 +48,30 @@ pub fn watch_artwork_url(id: i64, kind: ArtworkKind) -> String {
     format!("/api/v1/watch/artwork/{id}/{}", kind.as_str())
 }
 
+/// Versioned Watch item artwork URL (`?v=<hash12>`) for instant cache-busting.
+#[must_use]
+pub fn watch_artwork_url_versioned(id: i64, kind: ArtworkKind, content_hash: &str) -> String {
+    crate::read::catalog_queries::versioned_artwork_url(watch_artwork_url(id, kind), content_hash)
+}
+
 /// Unambiguous artwork URL for a series slot
 /// (`/artwork/series/{series_id}/{kind}`), never shadowed by an item id.
 #[must_use]
 pub fn watch_series_artwork_url(series_id: i64, kind: ArtworkKind) -> String {
     format!("/api/v1/watch/artwork/series/{series_id}/{}", kind.as_str())
+}
+
+/// Versioned Watch series artwork URL (`?v=<hash12>`) for instant cache-busting.
+#[must_use]
+pub fn watch_series_artwork_url_versioned(
+    series_id: i64,
+    kind: ArtworkKind,
+    content_hash: &str,
+) -> String {
+    crate::read::catalog_queries::versioned_artwork_url(
+        watch_series_artwork_url(series_id, kind),
+        content_hash,
+    )
 }
 
 /// Stored palette row for an entry.
@@ -414,14 +433,14 @@ fn prepare_artwork(
 /// Store remote-fetched artwork bytes (from manual Watch Identify) into
 /// `cache_dir/artwork/watch/<entry_kind>/<entry_id>/<kind>.<ext>`, upsert
 /// `media.db:artwork_cache`, and (for posters) extract & upsert the HCT
-/// palette into `media.db:palette_cache`. Returns the extracted palette seed.
+/// palette into `media.db:palette_cache`. Returns `(palette_seed, content_hash)`.
 pub async fn store_remote_artwork(
     state: &AppState,
     entry_kind: &str,
     entry_id: i64,
     kind: ArtworkKind,
     bytes: Vec<u8>,
-) -> AppResult<Option<u32>> {
+) -> AppResult<Option<(Option<u32>, String)>> {
     let cache_dir = state
         .config
         .cache_dir
@@ -449,6 +468,7 @@ pub async fn store_remote_artwork(
         return Ok(None);
     };
     let now = now_ms();
+    let content_hash = decoded.content_hash.clone();
     sqlx::query(
         "INSERT INTO artwork_cache
             (space, entry_kind, entry_id, kind, source_path, cache_path, mime_type, width, height, content_hash, updated_at)
@@ -470,7 +490,7 @@ pub async fn store_remote_artwork(
     .bind(&decoded.mime_type)
     .bind(i64::from(decoded.width))
     .bind(i64::from(decoded.height))
-    .bind(&decoded.content_hash)
+    .bind(&content_hash)
     .bind(now)
     .execute(state.db.media())
     .await?;
@@ -484,14 +504,14 @@ pub async fn store_remote_artwork(
         let palette = EntryPalette {
             seed,
             source_hex: source_hex(seed),
-            source_hash: decoded.content_hash,
+            source_hash: content_hash.clone(),
             scheme_json,
         };
         upsert_palette(state, entry_kind, entry_id, &palette).await?;
         seed_out = Some(seed);
     }
     state.db.bump_write_epoch();
-    Ok(seed_out)
+    Ok(Some((seed_out, content_hash)))
 }
 
 /// Remove local cached artwork/palette rows for one entry while preserving

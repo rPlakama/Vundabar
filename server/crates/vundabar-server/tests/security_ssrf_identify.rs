@@ -395,6 +395,44 @@ async fn identify_cover_approval_never_contacts_loopback_even_with_private_provi
         "blocked cover must not be cached even with the private-provider flag"
     );
 
+    // --- Cover preview proxy (`/api/v1/metadata/cover-proxy`) requires auth and
+    //     uses the strict client even when `allow_private_provider_endpoints` is on. ---
+    let proxy_loopback = format!(
+        "/api/v1/metadata/cover-proxy?url=http%3A%2F%2F127.0.0.1%3A{cover_port}%2Fsecret-cover.png"
+    );
+    assert_error_envelope(
+        &app.client().get(&proxy_loopback).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "anonymous cover-proxy",
+    );
+    assert_error_envelope(
+        &admin
+            .get("/api/v1/metadata/cover-proxy?url=file%3A%2F%2F%2Fetc%2Fpasswd")
+            .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "cover-proxy file scheme",
+    );
+    assert_error_envelope(
+        &admin.get(&proxy_loopback).await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "cover-proxy loopback (strict)",
+    );
+    assert_error_envelope(
+        &admin2.get(&proxy_loopback).await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "cover-proxy loopback (private-provider config)",
+    );
+    settle().await;
+    assert_eq!(
+        cover_target.count(),
+        0,
+        "cover-proxy must never connect to loopback"
+    );
+
     cover_target.abort();
     app.shutdown().await;
     private_app.shutdown().await;

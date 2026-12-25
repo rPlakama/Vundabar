@@ -348,7 +348,7 @@ async fn work_detail_returns_palette_chapters_neighbors_collections_and_acl() {
     assert_eq!(detail.work.series_title.as_deref(), Some("Test Manga"));
     assert_eq!(
         detail.work.cover_url.as_deref(),
-        Some(format!("/api/v1/read/artwork/{}/cover", s.w2).as_str())
+        Some(format!("/api/v1/read/artwork/{}/cover?v=hash", s.w2).as_str())
     );
     assert!(detail.work.liked);
     assert_eq!(detail.work.progress_pct, 50.0);
@@ -486,7 +486,7 @@ async fn neighbors_chain_in_library_order_and_series_detail_resumes() {
     assert_eq!(palette.seed_argb, 0xFFAA_5500);
     assert_eq!(
         series.series.cover_url.as_deref(),
-        Some(format!("/api/v1/read/artwork/series/{}/cover", s.series).as_str())
+        Some(format!("/api/v1/read/artwork/series/{}/cover?v=hash", s.series).as_str())
     );
     assert_eq!(series.resume_work.as_ref().map(|w| w.id), Some(s.w2));
     assert_eq!(series.works[1].progress_pct, 30.0);

@@ -577,6 +577,10 @@ async fn artwork_is_served_with_etag_and_missing_artwork_is_not_advertised() {
         .await;
     assert_eq!(series_poster.status, StatusCode::OK);
     assert_eq!(
+        series_poster.header("cache-control").as_deref(),
+        Some("private, no-cache")
+    );
+    assert_eq!(
         series_poster.header("content-type").as_deref(),
         Some("image/jpeg")
     );
@@ -591,8 +595,16 @@ async fn artwork_is_served_with_etag_and_missing_artwork_is_not_advertised() {
     assert_eq!(episode_fallback.status, StatusCode::OK);
     assert_eq!(episode_fallback.body, series_poster.body);
     let episode_url = e01.poster_url.as_deref().expect("episode poster url");
+    assert!(
+        episode_url.contains("?v="),
+        "expected versioned poster URL, got {episode_url}"
+    );
     let from_dto = admin.get(episode_url).await;
     assert_eq!(from_dto.status, StatusCode::OK);
+    assert_eq!(
+        from_dto.header("cache-control").as_deref(),
+        Some("private, max-age=86400, immutable")
+    );
     assert_eq!(from_dto.body, series_poster.body);
     // Unknown kind / unknown entry => 404 envelope.
     let logo = admin

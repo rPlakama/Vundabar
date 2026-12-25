@@ -22,7 +22,7 @@ use vundabar_metadata::watch_hygiene::{
     score_watch_candidate,
 };
 use vundabar_metadata::watch_providers::{
-    ProviderError, WatchProvider, WatchProviderClient, WatchProviderConfig, fetch_cover,
+    ProviderError, WatchProvider, WatchProviderClient, WatchProviderConfig,
 };
 use vundabar_types::{
     ApiKeyScope, IdentifyProviderStatus, JobStatus, MetadataMatchAccepted, MetadataProviderId,
@@ -36,12 +36,13 @@ use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
 use crate::jobs::new_job;
+use crate::read::cover_proxy::fetch_strict_cover;
 use crate::settings::{load_provider_api_key, load_settings};
 use crate::state::AppState;
 use crate::watch::access::{require_item_access, require_series_access};
 use crate::watch::artwork_store::{
-    ArtworkKind, ITEM_KIND, SERIES_KIND, store_remote_artwork, watch_artwork_url,
-    watch_series_artwork_url,
+    ArtworkKind, ITEM_KIND, SERIES_KIND, store_remote_artwork, watch_artwork_url_versioned,
+    watch_series_artwork_url_versioned,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -414,39 +415,54 @@ async fn fetch_and_store_artwork(
     let mut backdrop_url = None;
     let mut seed = None;
 
-    if let Some(url) = poster_src.map(str::trim).filter(|u| !u.is_empty())
-        && let Ok(cover) = fetch_cover(&state.http, url).await
-    {
-        seed = store_remote_artwork(
-            state,
-            entry_kind,
-            entry_id,
-            ArtworkKind::Poster,
-            cover.bytes,
-        )
-        .await?;
-        poster_url = Some(if is_series {
-            watch_series_artwork_url(entry_id, ArtworkKind::Poster)
-        } else {
-            watch_artwork_url(entry_id, ArtworkKind::Poster)
-        });
+    if let Some(url) = poster_src.map(str::trim).filter(|u| !u.is_empty()) {
+        match fetch_strict_cover(&state.config.user_agent, url).await {
+            Ok((bytes, _mime)) => {
+                if let Some((stored_seed, hash)) =
+                    store_remote_artwork(state, entry_kind, entry_id, ArtworkKind::Poster, bytes)
+                        .await?
+                {
+                    seed = stored_seed;
+                    poster_url = Some(if is_series {
+                        watch_series_artwork_url_versioned(entry_id, ArtworkKind::Poster, &hash)
+                    } else {
+                        watch_artwork_url_versioned(entry_id, ArtworkKind::Poster, &hash)
+                    });
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    entry_kind,
+                    entry_id,
+                    warning = %err.warning_message(),
+                    "watch poster fetch skipped"
+                );
+            }
+        }
     }
-    if let Some(url) = backdrop_src.map(str::trim).filter(|u| !u.is_empty())
-        && let Ok(cover) = fetch_cover(&state.http, url).await
-    {
-        let _ = store_remote_artwork(
-            state,
-            entry_kind,
-            entry_id,
-            ArtworkKind::Backdrop,
-            cover.bytes,
-        )
-        .await?;
-        backdrop_url = Some(if is_series {
-            watch_series_artwork_url(entry_id, ArtworkKind::Backdrop)
-        } else {
-            watch_artwork_url(entry_id, ArtworkKind::Backdrop)
-        });
+    if let Some(url) = backdrop_src.map(str::trim).filter(|u| !u.is_empty()) {
+        match fetch_strict_cover(&state.config.user_agent, url).await {
+            Ok((bytes, _mime)) => {
+                if let Some((_seed, hash)) =
+                    store_remote_artwork(state, entry_kind, entry_id, ArtworkKind::Backdrop, bytes)
+                        .await?
+                {
+                    backdrop_url = Some(if is_series {
+                        watch_series_artwork_url_versioned(entry_id, ArtworkKind::Backdrop, &hash)
+                    } else {
+                        watch_artwork_url_versioned(entry_id, ArtworkKind::Backdrop, &hash)
+                    });
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    entry_kind,
+                    entry_id,
+                    warning = %err.warning_message(),
+                    "watch backdrop fetch skipped"
+                );
+            }
+        }
     }
     Ok((poster_url, backdrop_url, seed))
 }

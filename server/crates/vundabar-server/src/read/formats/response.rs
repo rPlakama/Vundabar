@@ -6,8 +6,12 @@ use axum::response::{IntoResponse, Response};
 
 /// Cache policy for content-addressed/immutable page image bytes.
 pub const IMMUTABLE_CACHE: &str = "public, max-age=86400, immutable";
-/// Cache policy for mutable artwork (cover/backdrop) files.
-pub const ARTWORK_CACHE: &str = "public, max-age=3600";
+/// Cache policy for versioned artwork (`?v=<hash>`) — busts immediately when
+/// metadata/cover changes, stays cached indefinitely until then.
+pub const ARTWORK_VERSIONED_CACHE: &str = "private, max-age=86400, immutable";
+/// Cache policy for unversioned artwork requests — revalidates via ETag (304)
+/// so updated covers are visible immediately instead of staying stale for 1h.
+pub const ARTWORK_CACHE: &str = "private, no-cache";
 
 /// Build a strong ETag (`"<sha256>"`) for response bytes.
 #[must_use]

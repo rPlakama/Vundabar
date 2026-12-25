@@ -13,9 +13,6 @@
 
 use serde_json::{Value, json};
 use sqlx::Row;
-use vundabar_metadata::http_safe::{
-    MAX_IMAGE_BYTES, SafeHttpClient, is_raster_image_mime, sniff_image_mime,
-};
 use vundabar_types::{
     ApplyIdentifyRequest, ApplyIdentifyResponse, MetadataProviderId, MetadataQueueResponse,
     MetadataReviewItemDto, PaletteScheme,
@@ -28,6 +25,8 @@ use crate::read::access::{load_series, load_work};
 use crate::read::catalog_queries::{
     build_card, normalize_names, replace_work_authors, replace_work_tags, sha256_hex,
 };
+use crate::read::cover_proxy::fetch_strict_cover;
+use crate::read::formats::media::artwork_cache_root;
 use crate::read::series_order;
 use crate::state::AppState;
 
@@ -229,10 +228,18 @@ enum CoverOutcome {
 }
 
 fn decode_cover(bytes: &[u8]) -> Option<DecodedCover> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let seed = vundabar_theme::dominant_seed_rgba(width, height, rgba.as_raw());
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let (width, height) = (image.width(), image.height());
+    let thumb = image.thumbnail(256, 256).into_rgba8();
+    let seed = vundabar_theme::dominant_seed_rgba(thumb.width(), thumb.height(), thumb.as_raw());
     let scheme = seed.map(vundabar_theme::palette_for_seed);
     Some(DecodedCover {
         width,
@@ -262,52 +269,17 @@ async fn cache_cover_for(
     entry_id: i64,
     cover_url: &str,
 ) -> CoverOutcome {
-    let client = SafeHttpClient::strict(state.config.user_agent.clone());
-    let fetched = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        client.get(cover_url, &[("accept", "image/*")]),
-    )
-    .await;
-    let response = match fetched {
-        Err(_) => {
-            return CoverOutcome::Skipped {
-                warning: "cover fetch timed out".to_owned(),
-            };
+    let (bytes, mime) = match fetch_strict_cover(&state.config.user_agent, cover_url).await {
+        Ok(ok) => ok,
+        Err(err) => {
+            let warning = err.warning_message();
+            tracing::warn!(entry_kind, entry_id, warning = %warning, "external cover skipped");
+            return CoverOutcome::Skipped { warning };
         }
-        Ok(Err(err)) => {
-            let warning = if err.is_ssrf() {
-                "blocked non-public cover URL"
-            } else if err.is_too_large() {
-                "cover image exceeds size cap"
-            } else {
-                "cover fetch failed"
-            };
-            return CoverOutcome::Skipped {
-                warning: warning.to_owned(),
-            };
-        }
-        Ok(Ok(response)) => response,
     };
-    if !response.is_success() {
-        return CoverOutcome::Skipped {
-            warning: format!("cover returned HTTP {}", response.status),
-        };
-    }
-    if response.body.len() > MAX_IMAGE_BYTES {
-        return CoverOutcome::Skipped {
-            warning: "cover image exceeds size cap".to_owned(),
-        };
-    }
-    let Some(mime) = sniff_image_mime(&response.body).filter(|mime| is_raster_image_mime(mime))
-    else {
-        return CoverOutcome::Skipped {
-            warning: "cover is not a raster image".to_owned(),
-        };
-    };
-    let bytes = response.body;
     let content_hash = sha256_hex(&bytes);
     let now = now_ms();
-    let dir = state.config.cache_dir.join("read-covers");
+    let dir = artwork_cache_root(&state.config.cache_dir);
     if let Err(err) = tokio::fs::create_dir_all(&dir).await {
         tracing::warn!(entry_kind, entry_id, error = %err, "cover cache dir creation failed");
         return CoverOutcome::Skipped {
@@ -315,15 +287,28 @@ async fn cache_cover_for(
         };
     }
     let short_hash: String = content_hash.chars().take(16).collect();
-    let prefix = if entry_kind == "read_series" {
-        "series"
-    } else {
-        "work"
-    };
+    let entry_prefix = format!("{entry_kind}-{entry_id}-");
     let cache_path = dir.join(format!(
-        "{prefix}-{entry_id}-{short_hash}.{}",
+        "{entry_prefix}{short_hash}.{}",
         cover_extension(mime)
     ));
+    let cleanup_dir = dir.clone();
+    let cleanup_prefix = entry_prefix;
+    let keep_name = cache_path.file_name().map(std::ffi::OsStr::to_os_string);
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(entries) = std::fs::read_dir(&cleanup_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if keep_name.as_ref() == Some(&name) {
+                    continue;
+                }
+                if name.to_string_lossy().starts_with(&cleanup_prefix) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    })
+    .await;
     if let Err(err) = tokio::fs::write(&cache_path, &bytes).await {
         tracing::warn!(entry_kind, entry_id, error = %err, "cover cache write failed");
         return CoverOutcome::Skipped {
@@ -335,6 +320,7 @@ async fn cache_cover_for(
         Ok(Some(decoded)) => decoded,
         _ => {
             let _ = tokio::fs::remove_file(&cache_path).await;
+            tracing::warn!(entry_kind, entry_id, "external cover decode failed");
             return CoverOutcome::Skipped {
                 warning: "cover image could not be decoded".to_owned(),
             };

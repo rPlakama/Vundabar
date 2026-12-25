@@ -9,6 +9,7 @@ pub mod ao3_store;
 pub mod artwork_api;
 pub mod catalog;
 pub mod catalog_queries;
+pub mod cover_proxy;
 pub mod formats;
 pub mod home;
 pub mod identify_store;
@@ -33,6 +34,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(ao3_api::router())
         .merge(artwork_api::router())
         .merge(catalog::router())
+        .merge(cover_proxy::router())
         .merge(formats::router())
         .merge(home::router())
         .merge(metadata_api::router())

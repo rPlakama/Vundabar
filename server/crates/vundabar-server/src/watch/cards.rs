@@ -18,14 +18,15 @@ use crate::state::AppState;
 use crate::watch::access::{WatchItemRow, WatchSeriesRow};
 use crate::watch::artwork_store::{self, ArtworkKind, SERIES_KIND};
 
-/// Outcome of one artwork batch lookup: which entries have a cached poster /
-/// backdrop. URL builders fall back from an item to its series.
+/// Outcome of one artwork batch lookup: content hashes of entries that have a
+/// cached poster / backdrop. URL builders fall back from an item to its series
+/// and include `?v=<hash12>` so metadata updates bust browser caches immediately.
 #[derive(Debug, Default, Clone)]
 pub struct ArtworkIndex {
-    pub item_poster: HashSet<i64>,
-    pub item_backdrop: HashSet<i64>,
-    pub series_poster: HashSet<i64>,
-    pub series_backdrop: HashSet<i64>,
+    pub item_poster: HashMap<i64, String>,
+    pub item_backdrop: HashMap<i64, String>,
+    pub series_poster: HashMap<i64, String>,
+    pub series_backdrop: HashMap<i64, String>,
 }
 
 impl ArtworkIndex {
@@ -35,34 +36,52 @@ impl ArtworkIndex {
     /// an episode and an unrelated series/film).
     #[must_use]
     pub fn item_poster_url(&self, item_id: i64, series_id: Option<i64>) -> Option<String> {
-        let own = self.item_poster.contains(&item_id);
-        let fallback = series_id.is_some_and(|series_id| self.series_poster.contains(&series_id));
-        (own || fallback).then(|| artwork_store::watch_artwork_url(item_id, ArtworkKind::Poster))
+        let hash = self
+            .item_poster
+            .get(&item_id)
+            .or_else(|| series_id.and_then(|sid| self.series_poster.get(&sid)))?;
+        Some(artwork_store::watch_artwork_url_versioned(
+            item_id,
+            ArtworkKind::Poster,
+            hash,
+        ))
     }
 
     /// Backdrop URL for an item: own backdrop, else its series backdrop.
     #[must_use]
     pub fn item_backdrop_url(&self, item_id: i64, series_id: Option<i64>) -> Option<String> {
-        let own = self.item_backdrop.contains(&item_id);
-        let fallback = series_id.is_some_and(|series_id| self.series_backdrop.contains(&series_id));
-        (own || fallback).then(|| artwork_store::watch_artwork_url(item_id, ArtworkKind::Backdrop))
+        let hash = self
+            .item_backdrop
+            .get(&item_id)
+            .or_else(|| series_id.and_then(|sid| self.series_backdrop.get(&sid)))?;
+        Some(artwork_store::watch_artwork_url_versioned(
+            item_id,
+            ArtworkKind::Backdrop,
+            hash,
+        ))
     }
 
     /// Poster URL for a series (explicit series route; never shadowed by an
     /// item id).
     #[must_use]
     pub fn series_poster_url(&self, series_id: i64) -> Option<String> {
-        self.series_poster
-            .contains(&series_id)
-            .then(|| artwork_store::watch_series_artwork_url(series_id, ArtworkKind::Poster))
+        let hash = self.series_poster.get(&series_id)?;
+        Some(artwork_store::watch_series_artwork_url_versioned(
+            series_id,
+            ArtworkKind::Poster,
+            hash,
+        ))
     }
 
     /// Backdrop URL for a series.
     #[must_use]
     pub fn series_backdrop_url(&self, series_id: i64) -> Option<String> {
-        self.series_backdrop
-            .contains(&series_id)
-            .then(|| artwork_store::watch_series_artwork_url(series_id, ArtworkKind::Backdrop))
+        let hash = self.series_backdrop.get(&series_id)?;
+        Some(artwork_store::watch_series_artwork_url_versioned(
+            series_id,
+            ArtworkKind::Backdrop,
+            hash,
+        ))
     }
 }
 
@@ -236,7 +255,7 @@ pub async fn load_artwork_index(
         return Ok(index);
     }
     let sql = format!(
-        "SELECT entry_kind, entry_id, kind FROM artwork_cache
+        "SELECT entry_kind, entry_id, kind, content_hash FROM artwork_cache
          WHERE space = 'watch' AND kind IN ('poster', 'backdrop') AND entry_id IN ({})",
         placeholders(ids.len())
     );
@@ -248,18 +267,19 @@ pub async fn load_artwork_index(
         let entry_kind: String = row.try_get("entry_kind")?;
         let entry_id: i64 = row.try_get("entry_id")?;
         let kind: String = row.try_get("kind")?;
+        let content_hash: String = row.try_get("content_hash")?;
         match (entry_kind.as_str(), kind.as_str()) {
             ("watch_item", "poster") => {
-                index.item_poster.insert(entry_id);
+                index.item_poster.insert(entry_id, content_hash);
             }
             ("watch_item", "backdrop") => {
-                index.item_backdrop.insert(entry_id);
+                index.item_backdrop.insert(entry_id, content_hash);
             }
             ("watch_series", "poster") => {
-                index.series_poster.insert(entry_id);
+                index.series_poster.insert(entry_id, content_hash);
             }
             ("watch_series", "backdrop") => {
-                index.series_backdrop.insert(entry_id);
+                index.series_backdrop.insert(entry_id, content_hash);
             }
             _ => {}
         }

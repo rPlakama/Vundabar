@@ -257,7 +257,18 @@ async fn artwork_endpoint_serves_covers_with_etag_and_disambiguates_series() {
         Some("nosniff")
     );
     let etag = response.header("etag").unwrap();
-    assert!(response.header("cache-control").is_some());
+    assert_eq!(
+        response.header("cache-control").as_deref(),
+        Some("private, no-cache")
+    );
+    let versioned = admin
+        .get(&format!("/api/v1/read/artwork/{vol1}/cover?v=abc123def456"))
+        .await;
+    assert_eq!(versioned.status, StatusCode::OK);
+    assert_eq!(
+        versioned.header("cache-control").as_deref(),
+        Some("private, max-age=86400, immutable")
+    );
     // ETag / 304.
     let cached = get_with_headers(
         &app,

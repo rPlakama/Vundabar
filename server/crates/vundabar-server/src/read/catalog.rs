@@ -1,7 +1,7 @@
 //! Read catalog routes: ACL-filtered libraries, keyset-paginated work listings,
 //! facets, work/series detail payloads and library-sequence neighbors.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -24,9 +24,10 @@ use crate::read::access::{
     require_work_access,
 };
 use crate::read::catalog_queries::{
-    build_card, build_cards, clamp_limit, cover_work_ids, decode_cursor, encode_cursor,
+    build_card, build_cards, clamp_limit, cover_work_hashes, decode_cursor, encode_cursor,
     list_series_works, load_annotations, load_bookmarks, load_chapters, metadata_source,
-    placeholders, resolve_neighbors, series_palette, series_summary, work_from_row, work_palette,
+    placeholders, resolve_neighbors, series_palette, series_summary, versioned_artwork_url,
+    work_from_row, work_palette,
 };
 use crate::state::AppState;
 
@@ -575,14 +576,14 @@ async fn list_library_series(
     }
 
     // 1. Check direct `read_series` covers in media.db (metadata / folder cover).
-    let series_cover_set = series_cover_ids(db, &series_ids).await?;
+    let series_cover_map = series_cover_hashes(db, &series_ids).await?;
 
     // 2. For series missing a direct cover, batch-load their works in natural
     // volume order and pick the first volume that has a cached `read_work` cover.
     let missing_ids: Vec<i64> = series_ids
         .iter()
         .copied()
-        .filter(|id| !series_cover_set.contains(id))
+        .filter(|id| !series_cover_map.contains_key(id))
         .collect();
     let fallback_covers = first_volume_covers(db, &missing_ids).await?;
 
@@ -591,13 +592,19 @@ async fn list_library_series(
         let id: i64 = row.try_get("id")?;
         let palette_seed: Option<i64> = row.try_get("palette_seed")?;
         let mut palette_seed_u32 = palette_seed.and_then(|v| u32::try_from(v).ok());
-        let cover_url = if series_cover_set.contains(&id) {
-            Some(format!("/api/v1/read/artwork/series/{id}/cover"))
-        } else if let Some((work_id, work_palette_seed)) = fallback_covers.get(&id) {
+        let cover_url = if let Some(hash) = series_cover_map.get(&id) {
+            Some(versioned_artwork_url(
+                format!("/api/v1/read/artwork/series/{id}/cover"),
+                hash,
+            ))
+        } else if let Some((work_id, work_palette_seed, work_hash)) = fallback_covers.get(&id) {
             if palette_seed_u32.is_none() {
                 palette_seed_u32 = *work_palette_seed;
             }
-            Some(format!("/api/v1/read/artwork/{work_id}/cover"))
+            Some(versioned_artwork_url(
+                format!("/api/v1/read/artwork/{work_id}/cover"),
+                work_hash,
+            ))
         } else {
             None
         };
@@ -620,26 +627,33 @@ async fn list_library_series(
     Ok(Json(ReadSeriesPage { library, series }))
 }
 
-async fn series_cover_ids(db: &Db, ids: &[i64]) -> AppResult<HashSet<i64>> {
+async fn series_cover_hashes(db: &Db, ids: &[i64]) -> AppResult<HashMap<i64, String>> {
     if ids.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(HashMap::new());
     }
     let in_sql = placeholders(1, ids.len());
     let sql = format!(
-        "SELECT entry_id FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_series' AND kind = 'cover' AND entry_id IN ({in_sql})"
+        "SELECT entry_id, content_hash FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_series' AND kind = 'cover' AND entry_id IN ({in_sql})"
     );
-    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in ids {
         query = query.bind(*id);
     }
     let rows = query.fetch_all(db.media()).await?;
-    Ok(rows.into_iter().collect())
+    let mut out = HashMap::with_capacity(rows.len());
+    for row in rows {
+        out.insert(
+            row.try_get::<i64, _>("entry_id")?,
+            row.try_get::<String, _>("content_hash")?,
+        );
+    }
+    Ok(out)
 }
 
 async fn first_volume_covers(
     db: &Db,
     series_ids: &[i64],
-) -> AppResult<HashMap<i64, (i64, Option<u32>)>> {
+) -> AppResult<HashMap<i64, (i64, Option<u32>, String)>> {
     if series_ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -658,19 +672,23 @@ async fn first_volume_covers(
     for row in &work_rows {
         work_ids.push(row.try_get("id")?);
     }
-    let covered_works = cover_work_ids(db, &work_ids).await?;
-    let mut result: HashMap<i64, (i64, Option<u32>)> = HashMap::new();
+    let covered_works = cover_work_hashes(db, &work_ids).await?;
+    let mut result: HashMap<i64, (i64, Option<u32>, String)> = HashMap::new();
     for row in &work_rows {
         let series_id: i64 = row.try_get("series_id")?;
         if result.contains_key(&series_id) {
             continue;
         }
         let work_id: i64 = row.try_get("id")?;
-        if covered_works.contains(&work_id) {
+        if let Some(hash) = covered_works.get(&work_id) {
             let seed: Option<i64> = row.try_get("palette_seed")?;
             result.insert(
                 series_id,
-                (work_id, seed.and_then(|v| u32::try_from(v).ok())),
+                (
+                    work_id,
+                    seed.and_then(|v| u32::try_from(v).ok()),
+                    hash.clone(),
+                ),
             );
         }
     }

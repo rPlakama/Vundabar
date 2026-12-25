@@ -21,16 +21,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
+use serde::Deserialize;
 
 use crate::auth::extractors::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::read::access;
 use crate::read::formats::media::{self, ArtworkRow};
-use crate::read::formats::response::{ARTWORK_CACHE, binary_response, etag_for, etag_from_hash};
+use crate::read::formats::response::{
+    ARTWORK_CACHE, ARTWORK_VERSIONED_CACHE, binary_response, etag_for, etag_from_hash,
+};
 use crate::read::formats::sanitize::sniff_raster_mime;
 use crate::state::AppState;
 
@@ -90,6 +93,20 @@ async fn read_artwork_bytes(row: &ArtworkRow) -> Option<Vec<u8>> {
     .flatten()
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ArtworkQuery {
+    #[serde(default)]
+    v: Option<String>,
+}
+
+fn cache_policy(query: &ArtworkQuery) -> &'static str {
+    if query.v.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        ARTWORK_VERSIONED_CACHE
+    } else {
+        ARTWORK_CACHE
+    }
+}
+
 /// Serve one artwork entry, or `Ok(None)` when no `artwork_cache` row exists.
 async fn try_serve_artwork(
     state: &Arc<AppState>,
@@ -97,6 +114,7 @@ async fn try_serve_artwork(
     entry_id: i64,
     kind: &str,
     headers: &HeaderMap,
+    cache_control: &str,
 ) -> AppResult<Option<Response>> {
     let Some(row) = media::load_artwork(&state.db, entry_kind, entry_id, kind).await? else {
         return Ok(None);
@@ -117,7 +135,7 @@ async fn try_serve_artwork(
         headers,
         bytes,
         mime,
-        ARTWORK_CACHE,
+        cache_control,
         Some(&etag),
     )))
 }
@@ -127,10 +145,12 @@ async fn get_artwork_ambiguous(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((raw_id, raw_kind)): Path<(String, String)>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let id = parse_id(&raw_id)?;
     let kind = validate_kind(&raw_kind)?;
+    let cache_control = cache_policy(&query);
 
     let mut denied: Option<AppError> = None;
 
@@ -138,7 +158,8 @@ async fn get_artwork_ambiguous(
         match access::require_work_access(&state.db, &auth, id).await {
             Ok(_) => {
                 if let Some(response) =
-                    try_serve_artwork(&state, "read_work", work.id, kind, &headers).await?
+                    try_serve_artwork(&state, "read_work", work.id, kind, &headers, cache_control)
+                        .await?
                 {
                     return Ok(response);
                 }
@@ -148,8 +169,15 @@ async fn get_artwork_ambiguous(
                     && access::require_series_access(&state.db, &auth, id)
                         .await
                         .is_ok()
-                    && let Some(response) =
-                        try_serve_artwork(&state, "read_series", series.id, kind, &headers).await?
+                    && let Some(response) = try_serve_artwork(
+                        &state,
+                        "read_series",
+                        series.id,
+                        kind,
+                        &headers,
+                        cache_control,
+                    )
+                    .await?
                 {
                     return Ok(response);
                 }
@@ -162,8 +190,15 @@ async fn get_artwork_ambiguous(
     if let Ok(series) = access::load_series(&state.db, id).await {
         match access::require_series_access(&state.db, &auth, id).await {
             Ok(_) => {
-                if let Some(response) =
-                    try_serve_artwork(&state, "read_series", series.id, kind, &headers).await?
+                if let Some(response) = try_serve_artwork(
+                    &state,
+                    "read_series",
+                    series.id,
+                    kind,
+                    &headers,
+                    cache_control,
+                )
+                .await?
                 {
                     return Ok(response);
                 }
@@ -190,12 +225,14 @@ async fn get_work_artwork(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((raw_id, raw_kind)): Path<(String, String)>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let id = parse_id(&raw_id)?;
     let kind = validate_kind(&raw_kind)?;
+    let cache_control = cache_policy(&query);
     let (work, _library) = access::require_work_access(&state.db, &auth, id).await?;
-    match try_serve_artwork(&state, "read_work", work.id, kind, &headers).await? {
+    match try_serve_artwork(&state, "read_work", work.id, kind, &headers, cache_control).await? {
         Some(response) => Ok(response),
         None => Err(AppError::not_found("artwork not found")),
     }
@@ -206,12 +243,23 @@ async fn get_series_artwork(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((raw_id, raw_kind)): Path<(String, String)>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let id = parse_id(&raw_id)?;
     let kind = validate_kind(&raw_kind)?;
+    let cache_control = cache_policy(&query);
     let (series, _library) = access::require_series_access(&state.db, &auth, id).await?;
-    match try_serve_artwork(&state, "read_series", series.id, kind, &headers).await? {
+    match try_serve_artwork(
+        &state,
+        "read_series",
+        series.id,
+        kind,
+        &headers,
+        cache_control,
+    )
+    .await?
+    {
         Some(response) => Ok(response),
         None => Err(AppError::not_found("artwork not found")),
     }

@@ -54,6 +54,7 @@ pub async fn security_headers_middleware(
     // endpoints set their own validator/caching headers in `assets`/handlers.
     let is_api = path == "/api" || path.starts_with("/api/");
     let is_streaming = path.starts_with("/api/v1/watch/stream/")
+        || path == "/api/v1/metadata/cover-proxy"
         || path.contains("/artwork/")
         || path.contains("/pages/")
         || path.contains("/subtitles/")

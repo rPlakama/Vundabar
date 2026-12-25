@@ -721,6 +721,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
     }
     document.addEventListener('click', handleDocumentClick);
     window.addEventListener('popstate', handlePopState);
+    window.addEventListener('vundabar:catalog-changed', clearViewCache);
     if (api && typeof api.on === 'function') {
       unsubscribeFns.push(api.on('auth:expired', handleAuthExpired));
       unsubscribeFns.push(api.on('auth:changed', clearViewCache));
@@ -734,6 +735,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
     started = false;
     document.removeEventListener('click', handleDocumentClick);
     window.removeEventListener('popstate', handlePopState);
+    window.removeEventListener('vundabar:catalog-changed', clearViewCache);
     for (const off of unsubscribeFns) {
       try {
         if (typeof off === 'function') off();

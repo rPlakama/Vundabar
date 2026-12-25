@@ -9,10 +9,11 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
+use serde::Deserialize;
 use sqlx::Row;
 use vundabar_metadata::artwork::ArtworkKind;
 use vundabar_metadata::http_safe::{is_raster_image_mime, sniff_image_mime};
@@ -146,11 +147,26 @@ fn etag_matches(headers: &HeaderMap, hash: &str) -> bool {
     false
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ArtworkQuery {
+    #[serde(default)]
+    pub v: Option<String>,
+}
+
+fn artwork_cache_control(query: &ArtworkQuery) -> &'static str {
+    if query.v.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        "private, max-age=86400, immutable"
+    } else {
+        "private, no-cache"
+    }
+}
+
 fn artwork_response(
     status: StatusCode,
     bytes: Option<Vec<u8>>,
     mime: &'static str,
     hash: &str,
+    cache_control: &'static str,
 ) -> Response {
     let mut response = Response::new(match bytes {
         Some(bytes) => axum::body::Body::from(bytes),
@@ -166,7 +182,7 @@ fn artwork_response(
     }
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
+        HeaderValue::from_static(cache_control),
     );
     response
 }
@@ -176,11 +192,13 @@ pub async fn get_artwork(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((id, kind_raw)): Path<(i64, String)>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let Some(kind) = ArtworkKind::parse(&kind_raw) else {
         return Err(AppError::not_found("artwork not found"));
     };
+    let cache_control = artwork_cache_control(&query);
     // Resolve the entry: item first, then series. Access checks happen before
     // any artwork row is read so a missing vs. forbidden resource cannot leak.
     let (entry_kind, entry_id, series_fallback, library_root) = match load_item(&state.db, id).await
@@ -214,6 +232,7 @@ pub async fn get_artwork(
         &library_root,
         kind,
         &headers,
+        cache_control,
     )
     .await
 }
@@ -223,11 +242,13 @@ pub async fn get_series_artwork(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((id, kind_raw)): Path<(i64, String)>,
+    Query(query): Query<ArtworkQuery>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let Some(kind) = ArtworkKind::parse(&kind_raw) else {
         return Err(AppError::not_found("artwork not found"));
     };
+    let cache_control = artwork_cache_control(&query);
     let series = load_series(&state.db, id).await?;
     let library = require_watch_library_access(&state.db, &auth, series.library_id).await?;
     let library_root = PathBuf::from(&library.root_path);
@@ -239,6 +260,7 @@ pub async fn get_series_artwork(
         &library_root,
         kind,
         &headers,
+        cache_control,
     )
     .await
 }
@@ -255,6 +277,7 @@ async fn respond_with_artwork(
     library_root: &FsPath,
     kind: ArtworkKind,
     headers: &HeaderMap,
+    cache_control: &'static str,
 ) -> AppResult<Response> {
     let mut row = load_artwork_row(state, entry_kind, entry_id, kind).await?;
     if row.is_none()
@@ -275,6 +298,7 @@ async fn respond_with_artwork(
             None,
             mime,
             &row.content_hash,
+            cache_control,
         ));
     }
     let Some(bytes) = read_artwork_bytes(state, &row, library_root).await else {
@@ -292,7 +316,14 @@ async fn respond_with_artwork(
             None,
             mime,
             &hash,
+            cache_control,
         ));
     }
-    Ok(artwork_response(StatusCode::OK, Some(bytes), mime, &hash))
+    Ok(artwork_response(
+        StatusCode::OK,
+        Some(bytes),
+        mime,
+        &hash,
+        cache_control,
+    ))
 }

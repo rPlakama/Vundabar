@@ -154,38 +154,53 @@ pub fn decode_cursor(raw: &str) -> AppResult<(serde_json::Value, i64)> {
     Ok((key, id))
 }
 
-/// Ids of the works in `ids` that have a cached cover row, for ACL/list
-/// helpers that only need the boolean existence check.
-pub async fn cover_work_ids(db: &Db, ids: &[i64]) -> AppResult<HashSet<i64>> {
+pub use crate::read::cover_proxy::versioned_artwork_url;
+
+/// Map of work id -> `content_hash` for works that have a cached cover row.
+pub async fn cover_work_hashes(db: &Db, ids: &[i64]) -> AppResult<HashMap<i64, String>> {
     if ids.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(HashMap::new());
     }
     let in_sql = placeholders(1, ids.len());
     let sql = format!(
-        "SELECT entry_id FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_work' AND kind = 'cover' AND entry_id IN ({in_sql})"
+        "SELECT entry_id, content_hash FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_work' AND kind = 'cover' AND entry_id IN ({in_sql})"
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in ids {
         query = query.bind(*id);
     }
     let rows = query.fetch_all(db.media()).await?;
-    let mut out = HashSet::new();
+    let mut out = HashMap::with_capacity(rows.len());
     for row in rows {
-        out.insert(row.try_get::<i64, _>("entry_id")?);
+        out.insert(
+            row.try_get::<i64, _>("entry_id")?,
+            row.try_get::<String, _>("content_hash")?,
+        );
     }
     Ok(out)
 }
 
-/// Whether a cached cover exists for a work/series entry.
-pub async fn has_cover(db: &Db, entry_kind: &str, entry_id: i64) -> AppResult<bool> {
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM artwork_cache WHERE space = 'read' AND entry_kind = ?1 AND kind = 'cover' AND entry_id = ?2 LIMIT 1",
+/// Ids of the works in `ids` that have a cached cover row, for ACL/list
+/// helpers that only need the boolean existence check.
+pub async fn cover_work_ids(db: &Db, ids: &[i64]) -> AppResult<HashSet<i64>> {
+    Ok(cover_work_hashes(db, ids).await?.into_keys().collect())
+}
+
+/// Content hash of the cached cover for a work/series entry, if any.
+pub async fn cover_hash(db: &Db, entry_kind: &str, entry_id: i64) -> AppResult<Option<String>> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT content_hash FROM artwork_cache WHERE space = 'read' AND entry_kind = ?1 AND kind = 'cover' AND entry_id = ?2 LIMIT 1",
     )
     .bind(entry_kind)
     .bind(entry_id)
     .fetch_optional(db.media())
     .await?;
-    Ok(found.is_some())
+    Ok(found)
+}
+
+/// Whether a cached cover exists for a work/series entry.
+pub async fn has_cover(db: &Db, entry_kind: &str, entry_id: i64) -> AppResult<bool> {
+    Ok(cover_hash(db, entry_kind, entry_id).await?.is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -199,7 +214,7 @@ pub struct CardContext {
     pub progress: HashMap<i64, ReadProgressDto>,
     pub liked: HashSet<i64>,
     pub tags: HashMap<i64, Vec<String>>,
-    pub cover_ids: HashSet<i64>,
+    pub cover_hashes: HashMap<i64, String>,
     pub series_titles: HashMap<i64, String>,
 }
 
@@ -266,8 +281,8 @@ pub async fn load_card_context(
         ctx.tags.entry(work_id).or_default().push(name);
     }
 
-    // Cover existence (batch on media.db).
-    ctx.cover_ids = cover_work_ids(db, &work_ids).await?;
+    // Cover hashes (batch on media.db).
+    ctx.cover_hashes = cover_work_hashes(db, &work_ids).await?;
 
     // Series titles.
     let mut series_ids: Vec<i64> = works.iter().filter_map(|work| work.series_id).collect();
@@ -297,9 +312,9 @@ pub fn work_card(work: &ReadWorkRow, ctx: &CardContext) -> ReadWorkCard {
         .map(|p| (p.pct.clamp(0.0, 1.0)) * 100.0)
         .unwrap_or(0.0);
     let cover_url = ctx
-        .cover_ids
-        .contains(&work.id)
-        .then(|| format!("/api/v1/read/artwork/{}/cover", work.id));
+        .cover_hashes
+        .get(&work.id)
+        .map(|hash| versioned_artwork_url(format!("/api/v1/read/artwork/{}/cover", work.id), hash));
     let series_title = work
         .series_id
         .and_then(|series_id| ctx.series_titles.get(&series_id).cloned());
@@ -355,7 +370,7 @@ pub async fn series_summary(db: &Db, series: &ReadSeriesRow) -> AppResult<ReadSe
             .bind(series.id)
             .fetch_one(db.library())
             .await?;
-    let cover = has_cover(db, "read_series", series.id).await?;
+    let cover = cover_hash(db, "read_series", series.id).await?;
     Ok(ReadSeriesSummary {
         id: series.id,
         library_id: series.library_id,
@@ -363,7 +378,12 @@ pub async fn series_summary(db: &Db, series: &ReadSeriesRow) -> AppResult<ReadSe
         sort_title: series.sort_title.clone(),
         year: series.year,
         overview: series.overview.clone(),
-        cover_url: cover.then(|| format!("/api/v1/read/artwork/series/{}/cover", series.id)),
+        cover_url: cover.map(|hash| {
+            versioned_artwork_url(
+                format!("/api/v1/read/artwork/series/{}/cover", series.id),
+                &hash,
+            )
+        }),
         palette_seed: series.palette_seed,
         work_count,
         progress_pct: 0.0,

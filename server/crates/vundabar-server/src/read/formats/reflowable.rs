@@ -193,13 +193,9 @@ pub fn element_text_by_tag(doc: &str, tag: &str) -> Option<String> {
             search_from = after_name;
             continue;
         }
-        let Some(gt_rel) = lower[after_name..].find('>') else {
-            return None;
-        };
+        let gt_rel = lower[after_name..].find('>')?;
         let content_start = after_name + gt_rel + 1;
-        let Some(close_rel) = lower[content_start..].find(&close_needle) else {
-            return None;
-        };
+        let close_rel = lower[content_start..].find(&close_needle)?;
         let inner = &doc[content_start..content_start + close_rel];
         let text = collapse_ws(&html_to_text(inner));
         if !text.is_empty() {

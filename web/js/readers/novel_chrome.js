@@ -2,7 +2,7 @@
 // sheet. Built with native `<dialog>` + `components.openDialog` (focus trap and
 // focus restore for free), and native labelled controls.
 
-import { el, openDialog } from '../../core/components.js';
+import { el, openDialog } from '../core/components.js';
 import {
   DEFAULT_NOVEL_PREFS,
   FONT_SIZE_RANGE,

@@ -118,8 +118,7 @@ pub async fn update_progress(
     if duration > 0 {
         position = position.min(duration);
     }
-    let auto_watched =
-        duration > 0 && position.saturating_mul(10) >= duration.saturating_mul(9);
+    let auto_watched = duration > 0 && position.saturating_mul(10) >= duration.saturating_mul(9);
     let watched = update.watched.unwrap_or(auto_watched);
     if watched && duration > 0 && position == 0 {
         position = duration;
@@ -154,7 +153,15 @@ pub async fn mark_played(
     } else {
         (0, false)
     };
-    let dto = upsert_progress(&state, auth.account.id, item.id, position, duration, watched).await?;
+    let dto = upsert_progress(
+        &state,
+        auth.account.id,
+        item.id,
+        position,
+        duration,
+        watched,
+    )
+    .await?;
     Ok(Json(dto))
 }
 

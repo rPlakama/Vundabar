@@ -12,8 +12,8 @@
 // (via `novel_annotations.js`), TOC & typography dialogs, and edge-pull
 // chapter/work transitions.
 
-import { el, openMenu, showSnackbar } from '../../core/components.js';
-import { ledger } from '../../core/offline_ledger.js';
+import { el, openMenu, showSnackbar } from '../core/components.js';
+import { ledger } from '../core/offline_ledger.js';
 import * as apiRead from '../spaces/read/api_read.js';
 import { renderChapterHtml, chapterHasTranslation } from './novel_canvas.js';
 import {
@@ -41,6 +41,7 @@ import {
 } from './novel_pager.js';
 import { openTocDialog, openTypographyDialog, chapterLabel } from './novel_chrome.js';
 import { createAnnotationLayer } from './novel_annotations.js';
+import { createNovelSource } from './novel_flow.js';
 
 function finite(value, fallback = 0) {
   const n = Number(value);
@@ -106,8 +107,7 @@ export function createNovelReader({ shell }) {
   let resizeRaf = 0;
   let imageRaf = 0;
   let resizeObserver = null;
-  const prefetched = new Set();
-  const prefetching = new Set();
+  const source = createNovelSource({ workId, targetLang, isOfflineNow });
 
   // --- initial position from the route + saved progress ----------------------
   const getQuery = (name) => (ctx?.query?.get ? ctx.query.get(name) : null);
@@ -305,83 +305,10 @@ export function createNovelReader({ shell }) {
     }
   }
 
-  // --- chapter fetch / cache ---------------------------------------------------
-
-  async function fetchChapter(idx) {
-    const offline = isOfflineNow() || (typeof navigator !== 'undefined' && navigator.onLine === false);
-    const cacheKey = `${workId}:${idx}`;
-    if (offline) {
-      const cached = await ledger.getChapter(workId, idx).catch(() => null);
-      if (cached) return { chapter: cached, fromCache: true };
-      const error = new Error('offline');
-      error.offline = true;
-      throw error;
-    }
-    try {
-      const data = await apiRead.getChapter(workId, idx, { lang: targetLang, original: true });
-      if (data && typeof data === 'object') {
-        prefetched.add(cacheKey);
-        ledger.cacheChapter(workId, idx, data).catch(() => {});
-      }
-      return { chapter: data, fromCache: false };
-    } catch (err) {
-      if (err && err.name === 'AbortError') throw err;
-      const cached = await ledger.getChapter(workId, idx).catch(() => null);
-      if (cached) return { chapter: cached, fromCache: true };
-      if (isOfflineNow() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-        const error = new Error('offline');
-        error.offline = true;
-        throw error;
-      }
-      throw err;
-    }
-  }
-
-  function prefetchChapters(centerIdx) {
-    if (destroyed || isOfflineNow()) return;
-    for (const idx of [centerIdx, centerIdx + 1, centerIdx - 1]) {
-      if (idx < 0 || idx >= chapterCount) continue;
-      const cacheKey = `${workId}:${idx}`;
-      if (prefetched.has(cacheKey) || prefetching.has(cacheKey)) continue;
-      prefetching.add(cacheKey);
-      apiRead
-        .getChapter(workId, idx, { lang: targetLang, original: true })
-        .then((data) => {
-          if (!data || typeof data !== 'object') return null;
-          prefetched.add(cacheKey);
-          return ledger.cacheChapter(workId, idx, data);
-        })
-        .catch(() => {
-          /* best effort */
-        })
-        .finally(() => {
-          prefetching.delete(cacheKey);
-        });
-    }
-  }
-
+  // --- chapter cache helpers (network + ledger live in novel_flow.js) ------------
   async function loadAnnotations() {
-    try {
-      const list = await apiRead.getAnnotations(workId);
-      annotations = Array.isArray(list) ? list : [];
-      ledger.cacheJson(`annotations:${workId}`, annotations).catch(() => {});
-    } catch {
-      const cached = await ledger.getJson(`annotations:${workId}`).catch(() => null);
-      annotations = Array.isArray(cached) ? cached : [];
-    }
+    annotations = await source.loadAnnotations();
     if (!destroyed && layer && chapter) layer.refresh(annotations, chapterIdx);
-  }
-
-  async function fetchBookmarks() {
-    try {
-      const list = await apiRead.getBookmarks(workId);
-      const array = Array.isArray(list) ? list : [];
-      ledger.cacheJson(`bookmarks:${workId}`, array).catch(() => {});
-      return array;
-    } catch {
-      const cached = await ledger.getJson(`bookmarks:${workId}`).catch(() => null);
-      return Array.isArray(cached) ? cached : [];
-    }
   }
 
   // --- rendering ----------------------------------------------------------------
@@ -462,7 +389,7 @@ export function createNovelReader({ shell }) {
     shell.hideNotice();
     let result;
     try {
-      result = await fetchChapter(nextIdx);
+      result = await source.fetchChapter(nextIdx);
     } catch (err) {
       if (myToken !== chapterToken || destroyed) return false;
       const offlineErr = isOfflineNow() || Boolean(err && err.offline) || (typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -484,7 +411,7 @@ export function createNovelReader({ shell }) {
     if (!chapterHasTranslation(chapter)) showTranslated = false;
     if (shell.setOfflineCopy) shell.setOfflineCopy(Boolean(result.fromCache) && (isOfflineNow() || (typeof navigator !== 'undefined' && navigator.onLine === false)));
     renderCurrent({ page: targetPage, blockIdx, pos });
-    prefetchChapters(chapterIdx);
+    source.prefetchChapters(chapterIdx, chapterCount);
     if (announceChapter) {
       shell.announce(`Chapter ${chapterIdx + 1} of ${chapterCount}. ${chapterLabel(chapterList, chapterIdx)}`);
     }
@@ -668,7 +595,7 @@ export function createNovelReader({ shell }) {
     openTocDialog({
       chapters: chapterList,
       currentChapter: chapterIdx,
-      getBookmarks: fetchBookmarks,
+      getBookmarks: () => source.fetchBookmarks(),
       onSelectChapter: (idx) => {
         if (idx === chapterIdx) return;
         void loadChapter(idx, { page: 0 });
@@ -815,6 +742,7 @@ export function createNovelReader({ shell }) {
     if (destroyed) return;
     destroyed = true;
     chapterToken += 1;
+    source.destroy();
     if (scrollRaf) cancelAnimationFrame(scrollRaf);
     if (resizeRaf) cancelAnimationFrame(resizeRaf);
     if (imageRaf) cancelAnimationFrame(imageRaf);

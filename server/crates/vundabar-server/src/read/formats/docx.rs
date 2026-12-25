@@ -52,11 +52,7 @@ fn parse_core(xml: &str) -> CoreMeta {
     let mut reader = Reader::from_str(xml);
     let mut current: Option<String> = None;
     let mut text = String::new();
-    loop {
-        let event = match reader.read_event() {
-            Ok(event) => event,
-            Err(_) => break,
-        };
+    while let Ok(event) = reader.read_event() {
         match &event {
             Event::Start(element) => {
                 let name = local_name(element.name().as_ref()).to_ascii_lowercase();
@@ -146,11 +142,7 @@ fn parse_docx_body(xml: &str) -> Vec<DocBlock> {
     let mut para_text = String::new();
     let mut style: Option<String> = None;
     let mut outline: Option<u8> = None;
-    loop {
-        let event = match reader.read_event() {
-            Ok(event) => event,
-            Err(_) => break,
-        };
+    while let Ok(event) = reader.read_event() {
         match &event {
             Event::Start(element) => {
                 let name = local_name(element.name().as_ref()).to_ascii_lowercase();

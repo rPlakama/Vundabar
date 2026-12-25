@@ -11,7 +11,7 @@
 // (Highlight / Add note / Copy), the add-note and edit/delete dialogs and the
 // annotations list dialog. Network calls go through `api_read.js`.
 
-import { el, openDialog, showSnackbar } from '../../core/components.js';
+import { el, openDialog, showSnackbar } from '../core/components.js';
 import * as apiRead from '../spaces/read/api_read.js';
 
 const MARK_COLORS = ['yellow', 'green', 'blue', 'pink'];

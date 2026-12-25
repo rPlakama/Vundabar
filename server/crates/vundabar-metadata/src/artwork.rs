@@ -151,7 +151,9 @@ pub fn discover_artwork(dir: &Path) -> Vec<DiscoveredArtwork> {
         if !meta.is_file() {
             continue;
         }
-        files.entry(name.to_ascii_lowercase()).or_insert(entry.path());
+        files
+            .entry(name.to_ascii_lowercase())
+            .or_insert(entry.path());
     }
     let mut out = Vec::new();
     for kind in ArtworkKind::ALL {
@@ -192,24 +194,27 @@ pub fn decode_artwork(bytes: &[u8]) -> Result<DecodedArtwork, ArtworkError> {
     if !crate::http_safe::is_raster_image_mime(mime) {
         return Err(ArtworkError::Unsupported(mime.to_owned()));
     }
-    let image = image::load_from_memory(bytes)
-        .map_err(|err| ArtworkError::Decode(err.to_string()))?;
+    let image =
+        image::load_from_memory(bytes).map_err(|err| ArtworkError::Decode(err.to_string()))?;
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return Err(ArtworkError::Decode("image has zero dimensions".to_owned()));
     }
     let rgba = image.to_rgba8();
-    let (sample_width, sample_height, sample) = if width > MAX_PALETTE_SAMPLE
-        || height > MAX_PALETTE_SAMPLE
-    {
-        let scale = f64::from(MAX_PALETTE_SAMPLE) / f64::from(width.max(height));
-        let target_width = (f64::from(width) * scale).round().clamp(1.0, f64::from(MAX_PALETTE_SAMPLE)) as u32;
-        let target_height = (f64::from(height) * scale).round().clamp(1.0, f64::from(MAX_PALETTE_SAMPLE)) as u32;
-        let thumb = image::imageops::thumbnail(&rgba, target_width, target_height);
-        (thumb.width(), thumb.height(), thumb.into_raw())
-    } else {
-        (width, height, rgba.into_raw())
-    };
+    let (sample_width, sample_height, sample) =
+        if width > MAX_PALETTE_SAMPLE || height > MAX_PALETTE_SAMPLE {
+            let scale = f64::from(MAX_PALETTE_SAMPLE) / f64::from(width.max(height));
+            let target_width = (f64::from(width) * scale)
+                .round()
+                .clamp(1.0, f64::from(MAX_PALETTE_SAMPLE)) as u32;
+            let target_height = (f64::from(height) * scale)
+                .round()
+                .clamp(1.0, f64::from(MAX_PALETTE_SAMPLE)) as u32;
+            let thumb = image::imageops::thumbnail(&rgba, target_width, target_height);
+            (thumb.width(), thumb.height(), thumb.into_raw())
+        } else {
+            (width, height, rgba.into_raw())
+        };
     let palette_seed = vundabar_theme::dominant_seed_rgba(sample_width, sample_height, &sample);
     let palette = palette_seed.map(vundabar_theme::palette_for_seed);
     Ok(DecodedArtwork {
@@ -299,7 +304,10 @@ mod tests {
             discover_kind(&dir, ArtworkKind::Backdrop),
             Some(dir.join("fanart.webp"))
         );
-        assert_eq!(discover_kind(&dir, ArtworkKind::Poster), Some(dir.join("poster.jpg")));
+        assert_eq!(
+            discover_kind(&dir, ArtworkKind::Poster),
+            Some(dir.join("poster.jpg"))
+        );
     }
 
     #[test]
@@ -324,7 +332,10 @@ mod tests {
 
         let backdrop = std::fs::read(film.join("backdrop.jpg")).expect("read backdrop");
         let decoded_backdrop = decode_artwork(&backdrop).expect("decode backdrop");
-        assert_eq!((decoded_backdrop.width, decoded_backdrop.height), (640, 360));
+        assert_eq!(
+            (decoded_backdrop.width, decoded_backdrop.height),
+            (640, 360)
+        );
         assert_ne!(decoded_backdrop.content_hash, decoded.content_hash);
         assert!(decoded_backdrop.palette.is_some());
 

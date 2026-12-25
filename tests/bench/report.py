@@ -394,6 +394,7 @@ def main():
         "moontier_reason": moontier_reason,
         "scan_timeout_secs": scan_timeout,
         "moontier_budget_ms": moontier_budget,
+        "watch_probe_concurrency": fact("PROBE_CONCURRENCY", "auto"),
         "wasm_budget_bytes": probe.WASM_BUDGET,
         "ring_budget_bytes": probe.RING_BUDGET,
         "temp_dir_kept": fact("KEEP_TMP", "0") == "1",
@@ -406,6 +407,7 @@ def main():
         "Scan wall time is measured from the scan trigger POST to the terminal "
         "`done: true` snapshot polled from GET /api/v1/admin/scans every 200 ms; the "
         "moontier scan is time-boxed and cancelled when it exceeds the budget.",
+        "Watch probe concurrency defaults to min(16, cores) (VUNDABAR_PROBE_CONCURRENCY overrides); it is recorded in the environment table.",
         "Watch library is registered with options.trickplay_enabled=false; trickplay "
         "generation, HLS/transcode, hardware transcode and browser playback are outside "
         "this benchmark.",

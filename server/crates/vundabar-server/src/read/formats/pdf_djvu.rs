@@ -403,8 +403,8 @@ fn ppm_to_png(ppm: &[u8]) -> Result<Vec<u8>, RenderError> {
     if sample_bytes == 1 {
         rgb.extend_from_slice(&raster[..samples]);
     } else {
-        for pair in raster[..needed].chunks_exact(2) {
-            rgb.push(pair[0]);
+        for index in (0..needed).step_by(2) {
+            rgb.push(raster[index]);
         }
     }
     encode_png(&rgb, width, height)

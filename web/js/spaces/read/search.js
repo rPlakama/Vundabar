@@ -292,13 +292,15 @@ export async function mount(root, ctx = {}) {
   }
 
   function tagChip(tag, exclude) {
-    const label = `${exclude ? '!' : ''}@${tag}`;
+    const raw = String(tag);
+    const display = /\s/.test(raw) ? `@"${raw}"` : `@${raw}`;
+    const label = `${exclude ? '!' : ''}${display}`;
     const chipBtn = el(
       'button',
       {
         type: 'button',
         class: 'read-tag-chip',
-        dataset: { state: exclude ? 'exclude' : 'include', tag: String(tag) },
+        dataset: { state: exclude ? 'exclude' : 'include', tag: raw },
         title: `Remove filter ${label}`,
         'aria-label': `Remove filter ${label}`,
       },

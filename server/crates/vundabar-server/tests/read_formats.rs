@@ -89,6 +89,7 @@ async fn cbz_pages_manifest_and_page_bytes() {
     let not_modified = get_with_headers(
         &app,
         &format!("/api/v1/read/works/{solo}/pages/0"),
+        &admin.cookies,
         &[("if-none-match", &etag)],
     )
     .await;
@@ -261,6 +262,7 @@ async fn artwork_endpoint_serves_covers_with_etag_and_disambiguates_series() {
     let cached = get_with_headers(
         &app,
         &format!("/api/v1/read/artwork/{vol1}/cover"),
+        &admin.cookies,
         &[("if-none-match", &etag)],
     )
     .await;

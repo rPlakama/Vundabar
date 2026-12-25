@@ -257,9 +257,18 @@ fn cover_extension(mime: &str) -> &'static str {
 /// cache rows. Any failure is reported as a safe warning (never an SSRF bypass).
 async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOutcome {
     let client = SafeHttpClient::strict(state.config.user_agent.clone());
-    let response = match client.get(cover_url, &[("accept", "image/*")]).await {
-        Ok(response) => response,
-        Err(err) => {
+    let fetched = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.get(cover_url, &[("accept", "image/*")]),
+    )
+    .await;
+    let response = match fetched {
+        Err(_) => {
+            return CoverOutcome::Skipped {
+                warning: "cover fetch timed out".to_owned(),
+            };
+        }
+        Ok(Err(err)) => {
             let warning = if err.is_ssrf() {
                 "blocked non-public cover URL"
             } else if err.is_too_large() {
@@ -271,6 +280,7 @@ async fn cache_cover(state: &AppState, work_id: i64, cover_url: &str) -> CoverOu
                 warning: warning.to_owned(),
             };
         }
+        Ok(Ok(response)) => response,
     };
     if !response.is_success() {
         return CoverOutcome::Skipped {

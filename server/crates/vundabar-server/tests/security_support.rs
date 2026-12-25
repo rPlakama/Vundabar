@@ -173,6 +173,9 @@ pub fn assert_api_json_headers(resp: &TestResponse, label: &str) {
 }
 
 /// Assert a typed `{ "error": { code, message, details? } }` envelope.
+/// Every API error response — including artwork/pages/resources/subtitles/fonts/
+/// trickplay/stream paths — must be `Cache-Control: no-store` (headers.rs marks
+/// all client/server errors uncacheable even on streaming routes).
 /// Returns the parsed JSON value for follow-up assertions.
 pub fn assert_error_envelope(
     resp: &TestResponse,

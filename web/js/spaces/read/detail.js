@@ -426,7 +426,8 @@ export async function mount(root, ctx) {
           palette_seed: work.palette_seed ?? null,
           series_title: work.series_title || null,
         };
-        await ledger.markDownloaded(workId, meta);
+        const markedOk = await ledger.markDownloaded(workId, meta);
+        if (markedOk === false) throw new Error('Offline storage is unavailable in this browser.');
         marked = true;
         await ledger.cacheManifest(workId, manifest).catch(() => {});
         if (fixed) {
@@ -469,7 +470,6 @@ export async function mount(root, ctx) {
           }
         }
         downloaded = await ledger.isDownloaded(workId).catch(() => true);
-        if (!downloaded) downloaded = true;
         if (failedChapters > 0) {
           showSnackbar(`Downloaded for offline (${failedChapters} ${failedChapters === 1 ? 'chapter was' : 'chapters were'} unavailable).`, {
             variant: 'info',

@@ -240,8 +240,16 @@ pub(crate) async fn load_artwork_sets(db: &Db, space: MediaSpace) -> AppResult<A
     Ok(sets)
 }
 
-/// Poster URL for a Watch hit; episodes fall back to the series poster when
-/// the item has no poster of its own (same library, checked at build time).
+/// Poster URL for a Watch hit.
+///
+/// URL shapes mirror the Watch catalog (`watch/cards.rs`) so search results
+/// never 404 on the artwork endpoint:
+/// * Series use the explicit `/watch/artwork/series/{id}/poster` route (series
+///   ids collide with item ids, and the ambiguous route resolves items first).
+/// * Films/episodes always use the item route `/watch/artwork/{item_id}/poster`.
+///   For an episode without its own poster, that route resolves the episode
+///   and falls back to its series poster; the URL is emitted only when either
+///   the episode poster or the series poster exists.
 #[must_use]
 pub(crate) fn watch_poster_url(
     kind: &str,
@@ -253,28 +261,29 @@ pub(crate) fn watch_poster_url(
         return sets
             .series
             .contains(&entry_id)
-            .then(|| format!("/api/v1/watch/artwork/{entry_id}/poster"));
+            .then(|| format!("/api/v1/watch/artwork/series/{entry_id}/poster"));
     }
-    if sets.items.contains(&entry_id) {
-        return Some(format!("/api/v1/watch/artwork/{entry_id}/poster"));
-    }
-    if kind == "episode" {
-        return series_id
-            .filter(|series_id| sets.series.contains(series_id))
-            .map(|series_id| format!("/api/v1/watch/artwork/{series_id}/poster"));
-    }
-    None
+    let own = sets.items.contains(&entry_id);
+    let series_fallback =
+        kind == "episode" && series_id.is_some_and(|series_id| sets.series.contains(&series_id));
+    (own || series_fallback).then(|| format!("/api/v1/watch/artwork/{entry_id}/poster"))
 }
 
-/// Cover URL for a Read hit (`entry_kind` resolved from `kind`).
+/// Cover URL for a Read hit, mirroring the Read catalog (`read/catalog_queries.rs`):
+/// works use `/read/artwork/{work_id}/cover`, series use the explicit
+/// `/read/artwork/series/{series_id}/cover` route (the ambiguous route resolves
+/// works first and work/series ids collide).
 #[must_use]
 pub(crate) fn read_poster_url(kind: &str, entry_id: i64, sets: &ArtworkSets) -> Option<String> {
-    let present = if kind == "series" {
-        sets.series.contains(&entry_id)
-    } else {
-        sets.items.contains(&entry_id)
-    };
-    present.then(|| format!("/api/v1/read/artwork/{entry_id}/cover"))
+    if kind == "series" {
+        return sets
+            .series
+            .contains(&entry_id)
+            .then(|| format!("/api/v1/read/artwork/series/{entry_id}/cover"));
+    }
+    sets.items
+        .contains(&entry_id)
+        .then(|| format!("/api/v1/read/artwork/{entry_id}/cover"))
 }
 
 /// Tracks the running footprint estimate against the configured budget.

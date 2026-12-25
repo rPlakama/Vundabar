@@ -476,6 +476,23 @@ async fn playback_info_transcodes_video_in_software_and_hardware() {
     assert_eq!(&init.body[4..8], b"ftyp");
     stop_session(&admin, &session_id).await;
 
+    // Stopping a session while ffmpeg is still encoding kills the process and
+    // removes the session directory.
+    let running = playback_json(&admin, E01_ITEM, Some(json!({ "max_height": 120 }))).await;
+    let running_id = running["session_id"].as_str().unwrap().to_owned();
+    let master = admin
+        .get(running["hls"]["master_url"].as_str().unwrap())
+        .await;
+    assert_eq!(master.status, StatusCode::OK);
+    stop_session(&admin, &running_id).await;
+    let running_dir = std::fs::canonicalize(&app.state.config.transcode_dir)
+        .unwrap()
+        .join(&running_id);
+    assert!(
+        !running_dir.exists(),
+        "running session dir must be removed on stop"
+    );
+
     // Unsupported source video codec -> SwTranscode without downscaling.
     run_sql(
         &app,

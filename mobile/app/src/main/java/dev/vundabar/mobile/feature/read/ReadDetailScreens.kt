@@ -1,0 +1,528 @@
+package dev.vundabar.mobile.feature.read
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.vundabar.mobile.core.network.dto.ReadWorkCard
+import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
+import dev.vundabar.mobile.core.network.dto.ReaderKind
+import dev.vundabar.mobile.ui.components.ArtworkImage
+import dev.vundabar.mobile.ui.components.CollectionPickerDialog
+import dev.vundabar.mobile.ui.components.ErrorBanner
+import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.ListThumbRow
+import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.PageHeading
+import dev.vundabar.mobile.ui.components.SectionHeader
+import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.formatPct
+import dev.vundabar.mobile.ui.theme.CoverThemeScope
+import dev.vundabar.mobile.ui.theme.LocalDynamicCoverPalette
+
+/**
+ * Read work detail: dynamic HCT hero, Read/Resume, Like, Translate, Download
+ * for offline, add to collection, chapter list (reflowable), neighbor works
+ * and series link.
+ */
+@Composable
+fun ReadDetailScreen(
+    onBack: () -> Unit,
+    onOpenReader: (workId: Long, chapterIdx: Int) -> Unit,
+    onOpenSeries: (Long) -> Unit,
+    onOpenWork: (Long) -> Unit,
+    onOpenTranslations: () -> Unit,
+    viewModel: ReadDetailViewModel = hiltViewModel(),
+) {
+    BackHandler(onBack = onBack)
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var pickerOpen by remember { mutableStateOf(false) }
+    val dynamicPalette = LocalDynamicCoverPalette.current
+
+    LaunchedEffect(state.translationStarted) {
+        if (state.translationStarted) {
+            viewModel.consumeTranslationStarted()
+            onOpenTranslations()
+        }
+    }
+
+    when {
+        state.loading && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Work", onBack = onBack)
+            LoadingState("Loading work…")
+        }
+        state.error != null && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Work", onBack = onBack)
+            ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't load this work")
+        }
+        state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Work", onBack = onBack)
+            LoadingState("Loading work…")
+        }
+        else -> {
+            val detail = state.detail!!
+            CoverThemeScope(palette = detail.palette, seed = detail.work.paletteSeed, enabled = dynamicPalette) {
+                ReadDetailContent(
+                    detail = detail,
+                    liked = state.liked,
+                    busy = state.busy,
+                    isDownloaded = state.isDownloaded,
+                    downloading = state.downloading,
+                    downloadProgress = state.downloadProgress,
+                    message = state.message,
+                    actionError = state.actionError,
+                    onBack = onBack,
+                    onRead = { chapterIdx -> onOpenReader(detail.work.id, chapterIdx) },
+                    onToggleLike = viewModel::toggleLike,
+                    onTranslate = viewModel::translate,
+                    onDownload = viewModel::download,
+                    onOpenSeries = onOpenSeries,
+                    onOpenWork = onOpenWork,
+                    onOpenPicker = {
+                        viewModel.loadCollections()
+                        pickerOpen = true
+                    },
+                )
+            }
+            if (pickerOpen) {
+                CollectionPickerDialog(
+                    collections = state.collections,
+                    loading = state.loadingCollections,
+                    onAdd = { id -> viewModel.addToCollection(id); pickerOpen = false },
+                    onCreate = { name -> viewModel.createCollectionAndAdd(name); pickerOpen = false },
+                    onDismiss = { pickerOpen = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadDetailContent(
+    detail: ReadWorkDetail,
+    liked: Boolean,
+    busy: Boolean,
+    isDownloaded: Boolean,
+    downloading: Boolean,
+    downloadProgress: Float,
+    message: String?,
+    actionError: String?,
+    onBack: () -> Unit,
+    onRead: (chapterIdx: Int) -> Unit,
+    onToggleLike: () -> Unit,
+    onTranslate: () -> Unit,
+    onDownload: () -> Unit,
+    onOpenSeries: (Long) -> Unit,
+    onOpenWork: (Long) -> Unit,
+    onOpenPicker: () -> Unit,
+) {
+    val work = detail.work
+    val progress = work.progress
+    val resumable = progress != null && (progress.chapterIdx > 0 || progress.pageIdx > 0 || progress.pct > 0.0)
+    val readLabel = when {
+        !resumable -> "Read"
+        work.readerKind == ReaderKind.FixedPage -> "Resume · page ${progress!!.pageIdx + 1}"
+        progress!!.chapterIdx > 0 -> "Resume · Ch. ${progress.chapterIdx + 1}"
+        else -> "Resume"
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        item {
+            Box(modifier = Modifier.fillMaxWidth().height(232.dp)) {
+                ArtworkImage(
+                    path = work.coverUrl,
+                    contentDescription = work.title,
+                    seed = work.paletteSeed,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = 0.dp,
+                    monogram = work.title,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                }
+                if (work.progressPct > 0.0) {
+                    LinearProgressIndicator(
+                        progress = { (work.progressPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(5.dp),
+                    )
+                }
+            }
+        }
+        item {
+            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(work.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusChip(text = work.kind.label)
+                    StatusChip(text = work.format.wire.uppercase())
+                    work.year?.let { Text(it.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (work.progressPct > 0.0) {
+                        Text(formatPct(work.progressPct), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                if (!work.author.isNullOrBlank()) {
+                    Text(work.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (actionError != null) ErrorBanner(message = actionError)
+                if (message != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = { /* dismissed on next action */ }),
+                    ) {
+                        Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (downloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Downloading for offline reading — ${(downloadProgress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = { onRead(-1) }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(readLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(onClick = onToggleLike, enabled = !busy) {
+                        Icon(
+                            imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (liked) "Liked" else "Like")
+                    }
+                    FilledTonalButton(onClick = onTranslate, enabled = !busy) {
+                        Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Translate")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = onDownload, enabled = !downloading) {
+                        Icon(
+                            imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                downloading -> "Downloading…"
+                                isDownloaded -> "Downloaded"
+                                else -> "Download"
+                            },
+                        )
+                    }
+                    FilledTonalButton(onClick = onOpenPicker, enabled = !busy) {
+                        Icon(Icons.Rounded.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Collection")
+                    }
+                }
+            }
+        }
+        val overview = detail.work.overview?.takeIf { it.isNotBlank() }
+        if (!overview.isNullOrBlank()) {
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Overview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(overview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (work.tags.isNotEmpty()) {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(work.tags) { tag -> StatusChip(text = "#$tag") }
+                }
+            }
+        }
+        val series = detail.series
+        if (series != null) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onOpenSeries(series.id) },
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Series", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(series.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${series.workCount} volume${if (series.workCount == 1L) "" else "s"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                    }
+                }
+            }
+        }
+        if (detail.chapters.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Chapters",
+                    subtitle = "${detail.chapters.size} chapter${if (detail.chapters.size == 1) "" else "s"} · ${work.wordCount} words",
+                )
+            }
+            items(detail.chapters, key = { "ch-${it.index}" }) { chapter ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onRead(chapter.index.toInt()) },
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${chapter.index + 1}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.width(32.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = chapter.title.ifBlank { "Chapter ${chapter.index + 1}" },
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${chapter.wordCount} words" + if (chapter.hasTranslation) " · translation cached" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (chapter.hasTranslation) {
+                            StatusChip(text = "Translated")
+                        }
+                    }
+                }
+            }
+        }
+        val prev = detail.neighbors.prevWork
+        val next = detail.neighbors.nextWork
+        if (prev != null || next != null) {
+            item { SectionHeader(title = "In this library sequence") }
+            if (prev != null) {
+                item {
+                    ListThumbRow(
+                        title = prev.title,
+                        subtitle = "Previous · " + (prev.author ?: prev.kind.label),
+                        artworkPath = prev.coverUrl,
+                        seed = prev.paletteSeed,
+                        onClick = { onOpenWork(prev.id) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                        leadingBadge = "Prev",
+                    )
+                }
+            }
+            if (next != null) {
+                item {
+                    ListThumbRow(
+                        title = next.title,
+                        subtitle = "Next · " + (next.author ?: next.kind.label),
+                        artworkPath = next.coverUrl,
+                        seed = next.paletteSeed,
+                        onClick = { onOpenWork(next.id) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                        leadingBadge = "Next",
+                    )
+                }
+            }
+        }
+        if (detail.collections.isNotEmpty()) {
+            item { SectionHeader(title = "In collections") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(detail.collections, key = { it.id }) { ref -> StatusChip(text = ref.name) }
+                }
+            }
+        }
+    }
+}
+
+/** Read series detail: resume + ordered works in the series. */
+@Composable
+fun ReadSeriesScreen(
+    onBack: () -> Unit,
+    onOpenWork: (Long) -> Unit,
+    viewModel: ReadSeriesViewModel = hiltViewModel(),
+) {
+    BackHandler(onBack = onBack)
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val dynamicPalette = LocalDynamicCoverPalette.current
+    when {
+        state.loading && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Series", onBack = onBack)
+            LoadingState("Loading series…")
+        }
+        state.error != null && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Series", onBack = onBack)
+            ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't load this series")
+        }
+        state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+            PageHeading(title = "Series", onBack = onBack)
+            LoadingState("Loading series…")
+        }
+        else -> {
+            val detail = state.detail!!
+            CoverThemeScope(palette = detail.palette, seed = detail.series.paletteSeed, enabled = dynamicPalette) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier.padding(start = 4.dp, end = 16.dp, top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            }
+                            Column {
+                                Text(detail.series.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    buildString {
+                                        detail.series.year?.let { append("$it · ") }
+                                        append("${detail.series.workCount} volume${if (detail.series.workCount == 1L) "" else "s"}")
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    if (!detail.series.overview.isNullOrBlank()) {
+                        item {
+                            Text(
+                                detail.series.overview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+                    val resume = detail.resumeWork
+                    if (resume != null) {
+                        item {
+                            Button(
+                                onClick = { onOpenWork(resume.id) },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Resume · ${resume.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    items(detail.works, key = { it.id }) { work: ReadWorkCard ->
+                        ListThumbRow(
+                            title = work.title,
+                            subtitle = buildString {
+                                work.author?.takeIf { it.isNotBlank() }?.let { append(it).append(" · ") }
+                                append(work.kind.label)
+                                if (work.progressPct > 0.0) append(" · ${formatPct(work.progressPct)} read")
+                            },
+                            artworkPath = work.coverUrl,
+                            seed = work.paletteSeed,
+                            onClick = { onOpenWork(work.id) },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            trailing = {
+                                if (work.liked) {
+                                    Icon(Icons.Rounded.Favorite, contentDescription = "Liked", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

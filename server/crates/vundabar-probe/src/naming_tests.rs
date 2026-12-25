@@ -34,7 +34,10 @@ fn parses_fixture_series_episodes() {
     assert_eq!(e01.label.as_deref(), Some("1080p"));
     assert_eq!(e01.media_dir, "Series/Test Show/Season 01");
     assert_eq!(e01.series_dir.as_deref(), Some("Series/Test Show"));
-    assert_eq!(e01.season_dir.as_deref(), Some("Series/Test Show/Season 01"));
+    assert_eq!(
+        e01.season_dir.as_deref(),
+        Some("Series/Test Show/Season 01")
+    );
     assert_eq!(e01.year, None);
 
     let e02 = rel("Series/Test Show/Season 01/Test.Show.S01E02.1080p.mkv");
@@ -47,7 +50,10 @@ fn parses_fixture_series_episodes() {
     assert_eq!(s02.season_number, Some(2));
     assert_eq!(s02.episode_number, Some(1));
     assert_eq!(s02.series_dir.as_deref(), Some("Series/Test Show"));
-    assert_eq!(s02.season_dir.as_deref(), Some("Series/Test Show/Season 02"));
+    assert_eq!(
+        s02.season_dir.as_deref(),
+        Some("Series/Test Show/Season 02")
+    );
 }
 
 #[test]
@@ -84,15 +90,14 @@ fn parses_sxxeyy_variants_and_nxm() {
 
 #[test]
 fn parses_moontier_release_filename() {
-    let entry = rel("Hell's Paradise/Season 1/Hells.Paradise.S01E01.The.Death.Row.Convict.and.the.Executioner.REPACK.1080p.CR.WEB-DL.AAC.2.0.h265.DUAL-Kallango.mkv");
+    let entry = rel(
+        "Hell's Paradise/Season 1/Hells.Paradise.S01E01.The.Death.Row.Convict.and.the.Executioner.REPACK.1080p.CR.WEB-DL.AAC.2.0.h265.DUAL-Kallango.mkv",
+    );
     assert_eq!(entry.kind, ParsedKind::Episode);
     assert_eq!(entry.series_title.as_deref(), Some("Hell's Paradise"));
     assert_eq!(entry.season_number, Some(1));
     assert_eq!(entry.episode_number, Some(1));
-    assert_eq!(
-        entry.title,
-        "The Death Row Convict and the Executioner"
-    );
+    assert_eq!(entry.title, "The Death Row Convict and the Executioner");
     assert_eq!(entry.label.as_deref(), Some("1080p"));
     assert_eq!(entry.release_group.as_deref(), Some("Kallango"));
     assert_eq!(entry.series_dir.as_deref(), Some("Hell's Paradise"));

@@ -212,7 +212,7 @@ async fn translation_prefs_jobs_cache_hit_miss_and_audit() {
     let audit: Vec<TranslationAuditDto> = r.json();
     assert_eq!(audit.len(), 2);
     assert!(audit[0].cached, "newest audit row is a cache hit");
-    assert_eq!(audit[1].cached, false);
+    assert!(!audit[1].cached);
 
     // All-chapters job: chapter 0 hits cache, chapter 1 misses -> 2 audit rows.
     let job = create_job(&bob, json!({"work_id": s.w2})).await;

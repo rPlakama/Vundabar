@@ -36,8 +36,14 @@ fn join_rel(root: &Path, rel: &str) -> PathBuf {
 
 /// Update `palette_seed` only when it actually changed (keeps re-scans write
 /// free for unchanged entries).
-async fn set_palette_seed(state: &AppState, table: &'static str, id: i64, seed: Option<i64>) -> AppResult<()> {
-    let sql = format!("UPDATE {table} SET palette_seed = ?1 WHERE id = ?2 AND palette_seed IS NOT ?1");
+async fn set_palette_seed(
+    state: &AppState,
+    table: &'static str,
+    id: i64,
+    seed: Option<i64>,
+) -> AppResult<()> {
+    let sql =
+        format!("UPDATE {table} SET palette_seed = ?1 WHERE id = ?2 AND palette_seed IS NOT ?1");
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(seed)
         .bind(id)

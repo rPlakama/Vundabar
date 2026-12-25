@@ -40,9 +40,18 @@ fn parses_anilist_candidates() {
     assert_eq!(first.title, "One Piece");
     assert_eq!(first.original_title, None);
     assert_eq!(first.year, Some(1999));
-    assert_eq!(first.overview.as_deref(), Some("A pirate & his crew. Long journey."));
-    assert_eq!(first.poster_url.as_deref(), Some("https://cdn.example/op.jpg"));
-    assert_eq!(first.backdrop_url.as_deref(), Some("https://cdn.example/op-banner.jpg"));
+    assert_eq!(
+        first.overview.as_deref(),
+        Some("A pirate & his crew. Long journey.")
+    );
+    assert_eq!(
+        first.poster_url.as_deref(),
+        Some("https://cdn.example/op.jpg")
+    );
+    assert_eq!(
+        first.backdrop_url.as_deref(),
+        Some("https://cdn.example/op-banner.jpg")
+    );
     assert_eq!(first.rating, Some(8.5));
     assert_eq!(first.genres, vec!["Action", "Adventure"]);
 
@@ -94,7 +103,7 @@ fn candidate_to_nfo_maps_metadata() {
     assert_eq!(nfo.rating, Some(8.5));
     assert_eq!(nfo.genres, vec!["Action", "Adventure"]);
     assert!(nfo.overview().is_some());
-    assert!(nfo.is_empty() == false);
+    assert!(!nfo.is_empty());
 }
 
 #[test]
@@ -118,8 +127,12 @@ fn config_validation_and_disabled_state() {
     assert!(WatchProvider::parse("AniList") == Some(WatchProvider::AniList));
     assert!(WatchProvider::parse("tmdb") == Some(WatchProvider::Tmdb));
     assert!(WatchProvider::parse("other").is_none());
-    assert_eq!(WatchProviderConfig::anilist(None).enabled, false);
-    assert!(WatchProviderConfig::tmdb(Some("k".into())).enabled(true).enabled);
+    assert!(!WatchProviderConfig::anilist(None).enabled);
+    assert!(
+        WatchProviderConfig::tmdb(Some("k".into()))
+            .enabled(true)
+            .enabled
+    );
 
     let bad = WatchProviderConfig {
         provider: WatchProvider::Tmdb,
@@ -142,10 +155,7 @@ fn config_validation_and_disabled_state() {
 }
 
 /// Spawn a one-shot mock HTTP server on loopback; captures the raw request.
-async fn mock_server(
-    status: u16,
-    body: &'static str,
-) -> (String, tokio::task::JoinHandle<String>) {
+async fn mock_server(status: u16, body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock");
@@ -215,7 +225,10 @@ async fn anilist_search_uses_operator_allowlist_when_enabled() {
     let request = server.await.expect("mock task");
     let lower = request.to_ascii_lowercase();
     assert!(lower.starts_with("post "), "expected POST, got {lower}");
-    assert!(lower.contains("accept: application/json"), "request: {lower}");
+    assert!(
+        lower.contains("accept: application/json"),
+        "request: {lower}"
+    );
     assert!(
         lower.contains("content-type: application/json"),
         "POST must carry a JSON content-type: {lower}"
@@ -235,12 +248,18 @@ async fn tmdb_search_uses_operator_allowlist_when_enabled() {
     };
     let client =
         WatchProviderClient::from_config("VundabarTests/1.0", &config, true).expect("client");
-    let candidates = client.search("Fight Club", Some(1999)).await.expect("search");
+    let candidates = client
+        .search("Fight Club", Some(1999))
+        .await
+        .expect("search");
     assert_eq!(candidates.len(), 2);
     assert_eq!(candidates[0].external_id, "550");
     let request = server.await.expect("mock task");
     let lower = request.to_ascii_lowercase();
-    assert!(lower.starts_with("get /search/movie?"), "unexpected request: {lower}");
+    assert!(
+        lower.starts_with("get /search/movie?"),
+        "unexpected request: {lower}"
+    );
     assert!(lower.contains("query=fight+club") || lower.contains("query=fight%20club"));
     assert!(lower.contains("year=1999"));
     assert!(lower.contains("api_key=test-key"));
@@ -263,7 +282,10 @@ async fn strict_policy_blocks_loopback_provider_endpoints() {
     let client =
         WatchProviderClient::from_config("VundabarTests/1.0", &config, false).expect("client");
     let result = client.search("One Piece", None).await;
-    assert!(matches!(result, Err(ProviderError::Blocked)), "got {result:?}");
+    assert!(
+        matches!(result, Err(ProviderError::Blocked)),
+        "got {result:?}"
+    );
 
     // A candidate cover URL is always fetched with the strict client and
     // must be blocked too, even when the provider endpoint itself was an

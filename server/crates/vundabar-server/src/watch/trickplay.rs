@@ -128,10 +128,7 @@ struct TrickplayCacheRow {
     updated_at: i64,
 }
 
-async fn load_primary_media(
-    state: &AppState,
-    item_id: i64,
-) -> AppResult<Option<MediaFileRow>> {
+async fn load_primary_media(state: &AppState, item_id: i64) -> AppResult<Option<MediaFileRow>> {
     let row = sqlx::query(
         "SELECT id, fs_path, duration_ms, probed_at FROM watch_media_files
          WHERE item_id = ?1 ORDER BY id LIMIT 1",
@@ -251,12 +248,7 @@ async fn generate_for_media(
     let fs_path = media.fs_path.clone();
     let duration_ms = media.duration_ms;
     let generated = tokio::task::spawn_blocking(move || {
-        render_tiles(
-            &fs_path,
-            &sprite_dir_for_task,
-            interval_secs,
-            duration_ms,
-        )
+        render_tiles(&fs_path, &sprite_dir_for_task, interval_secs, duration_ms)
     })
     .await
     .map_err(|err| AppError::internal(format!("trickplay worker failed: {err}")))??;
@@ -322,8 +314,9 @@ fn render_tiles(
             AppError::internal(format!("could not clear trickplay cache dir: {err}"))
         })?;
     }
-    std::fs::create_dir_all(sprite_dir)
-        .map_err(|err| AppError::internal(format!("could not create trickplay cache dir: {err}")))?;
+    std::fs::create_dir_all(sprite_dir).map_err(|err| {
+        AppError::internal(format!("could not create trickplay cache dir: {err}"))
+    })?;
     let program = std::env::var_os(FFMPEG_ENV)
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| std::ffi::OsString::from("ffmpeg"));
@@ -335,14 +328,16 @@ fn render_tiles(
     command
         .args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(fs_path)
-        .args([
-            "-map", "0:v:0", "-an", "-sn", "-dn", "-threads", "1",
-        ]);
+        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-threads", "1"]);
     if duration_ms > 0 {
         let limit_secs = (duration_ms / 1000) + 2;
         command.args(["-t", &limit_secs.to_string()]);
     }
-    command.arg("-vf").arg(&filter).args(["-q:v", "5"]).arg(&output_pattern);
+    command
+        .arg("-vf")
+        .arg(&filter)
+        .args(["-q:v", "5"])
+        .arg(&output_pattern);
     let output = match command.output() {
         Ok(output) => output,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -413,7 +408,9 @@ fn manifest_from_cache(
     let rows = cache.rows.max(1);
     let count = cache.count.max(1);
     let wanted_tiles = tile_count(count, cols, rows);
-    let usable = i64::try_from(available_tiles).unwrap_or(0).min(wanted_tiles);
+    let usable = i64::try_from(available_tiles)
+        .unwrap_or(0)
+        .min(wanted_tiles);
     let available = usable > 0;
     let mut tiles = Vec::new();
     if available {
@@ -474,7 +471,9 @@ async fn build_manifest(
         return Ok(unavailable_manifest(item_id, media.id));
     };
     let tiles = count_tile_files(Path::new(&cache.sprite_dir)).await;
-    Ok(manifest_from_cache(item_id, media.id, &cache, tiles, generated))
+    Ok(manifest_from_cache(
+        item_id, media.id, &cache, tiles, generated,
+    ))
 }
 
 /// `GET /api/v1/watch/items/{id}/trickplay`
@@ -483,7 +482,8 @@ pub async fn get_trickplay(
     auth: AuthUser,
     AxumPath(item_id): AxumPath<i64>,
 ) -> AppResult<Json<TrickplayManifestDto>> {
-    let (_item, library) = crate::watch::access::require_item_access(&state.db, &auth, item_id).await?;
+    let (_item, library) =
+        crate::watch::access::require_item_access(&state.db, &auth, item_id).await?;
     let manifest = build_manifest(&state, &library, item_id, false, true).await?;
     Ok(Json(manifest))
 }
@@ -497,7 +497,8 @@ pub async fn post_trickplay(
 ) -> AppResult<Json<TrickplayManifestDto>> {
     auth.require_csrf(&headers)?;
     auth.require_scope(vundabar_types::ApiKeyScope::WriteProgress)?;
-    let (_item, library) = crate::watch::access::require_item_access(&state.db, &auth, item_id).await?;
+    let (_item, library) =
+        crate::watch::access::require_item_access(&state.db, &auth, item_id).await?;
     if load_primary_media(&state, item_id).await?.is_none() {
         return Err(AppError::not_found("item has no media file"));
     }
@@ -511,12 +512,11 @@ pub async fn get_tile(
     auth: AuthUser,
     AxumPath((media_file_id, tile)): AxumPath<(i64, i64)>,
 ) -> AppResult<Response> {
-    let item_id: Option<i64> = sqlx::query_scalar(
-        "SELECT item_id FROM watch_media_files WHERE id = ?1",
-    )
-    .bind(media_file_id)
-    .fetch_optional(state.db.library())
-    .await?;
+    let item_id: Option<i64> =
+        sqlx::query_scalar("SELECT item_id FROM watch_media_files WHERE id = ?1")
+            .bind(media_file_id)
+            .fetch_optional(state.db.library())
+            .await?;
     let Some(item_id) = item_id else {
         return Err(AppError::not_found("trickplay tile not found"));
     };
@@ -582,10 +582,7 @@ struct JobCandidate {
 /// 2 jobs run concurrently and at most [`MAX_JOBS_PER_CALL`] are queued per
 /// call. Returns the number of jobs queued; the work runs detached and
 /// publishes `JobProgressDto` events (`job_id = "trickplay-<uuid>"`).
-pub async fn spawn_library_jobs(
-    state: &Arc<AppState>,
-    library: &LibraryRow,
-) -> AppResult<u32> {
+pub async fn spawn_library_jobs(state: &Arc<AppState>, library: &LibraryRow) -> AppResult<u32> {
     if library.space != MediaSpace::Watch || !trickplay_enabled(&library.options) {
         return Ok(0);
     }
@@ -711,10 +708,11 @@ pub async fn cleanup_stale(state: &AppState, valid_media_ids: &HashSet<i64>) -> 
         return Ok(());
     }
     let cache_root = state.config.cache_dir.join("trickplay");
-    let canonical_root = tokio::task::spawn_blocking(move || std::fs::canonicalize(&cache_root).ok())
-        .await
-        .ok()
-        .flatten();
+    let canonical_root =
+        tokio::task::spawn_blocking(move || std::fs::canonicalize(&cache_root).ok())
+            .await
+            .ok()
+            .flatten();
     for row in rows {
         let media_file_id: i64 = row.try_get("media_file_id")?;
         if valid_media_ids.contains(&media_file_id) {
@@ -742,7 +740,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/api/v1/watch/items/{id}/trickplay",
             get(get_trickplay).post(post_trickplay),
         )
-        .route("/api/v1/watch/trickplay/{media_file_id}/{tile}", get(get_tile))
+        .route(
+            "/api/v1/watch/trickplay/{media_file_id}/{tile}",
+            get(get_tile),
+        )
 }
 
 #[cfg(test)]

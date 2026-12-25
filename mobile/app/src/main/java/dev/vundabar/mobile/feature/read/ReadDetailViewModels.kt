@@ -1,0 +1,240 @@
+package dev.vundabar.mobile.feature.read
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.vundabar.mobile.core.network.ApiException
+import dev.vundabar.mobile.core.network.VundabarApi
+import dev.vundabar.mobile.core.network.dto.CollectionDto
+import dev.vundabar.mobile.core.network.dto.CollectionItemsRequest
+import dev.vundabar.mobile.core.network.dto.CreateCollectionRequest
+import dev.vundabar.mobile.core.network.dto.CreateTranslationJobRequest
+import dev.vundabar.mobile.core.network.dto.LikeRequest
+import dev.vundabar.mobile.core.network.dto.MediaSpace
+import dev.vundabar.mobile.core.network.dto.ReadSeriesDetail
+import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
+import dev.vundabar.mobile.core.sync.OfflineStore
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ReadDetailUiState(
+    val loading: Boolean = true,
+    val detail: ReadWorkDetail? = null,
+    val error: String? = null,
+    val liked: Boolean = false,
+    val busy: Boolean = false,
+    val collections: List<CollectionDto> = emptyList(),
+    val loadingCollections: Boolean = false,
+    val isDownloaded: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val message: String? = null,
+    val actionError: String? = null,
+    val translationStarted: Boolean = false,
+)
+
+/**
+ * Read work detail: Resume/Read, Like, Translate (creates a translation job
+ * using the account's translation prefs), Download for offline, add to
+ * collection, chapter list, series link and neighbors (prev/next volume).
+ */
+@HiltViewModel
+class ReadDetailViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val api: VundabarApi,
+    private val offlineStore: OfflineStore,
+) : ViewModel() {
+    val workId: Long = savedStateHandle.get<Long>("workId") ?: 0L
+
+    private val _state = MutableStateFlow(ReadDetailUiState())
+    val state: StateFlow<ReadDetailUiState> = _state.asStateFlow()
+
+    init {
+        load()
+    }
+
+    fun load() {
+        _state.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val detail = api.readWork(workId)
+                val downloaded = runCatching { offlineStore.isDownloaded(workId) }.getOrDefault(false)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        detail = detail,
+                        error = null,
+                        liked = detail.work.liked,
+                        isDownloaded = downloaded,
+                    )
+                }
+            } catch (e: ApiException) {
+                _state.update { it.copy(loading = false, error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun clearMessage() = _state.update { it.copy(message = null, actionError = null) }
+    fun consumeTranslationStarted() = _state.update { it.copy(translationStarted = false) }
+
+    fun toggleLike() {
+        val current = _state.value
+        if (current.busy || current.detail == null) return
+        val next = !current.liked
+        _state.update { it.copy(liked = next, busy = true, actionError = null) }
+        viewModelScope.launch {
+            try {
+                api.readLike(workId, LikeRequest(next))
+                _state.update { it.copy(busy = false, message = if (next) "Added to likes." else "Removed from likes.") }
+            } catch (e: ApiException) {
+                _state.update { it.copy(busy = false, liked = !next, actionError = e.userMessage()) }
+            }
+        }
+    }
+
+    /** Create a translation job for the current chapter (or the whole work when unstarted). */
+    fun translate() {
+        val current = _state.value
+        if (current.busy || current.detail == null) return
+        _state.update { it.copy(busy = true, actionError = null, message = null) }
+        viewModelScope.launch {
+            try {
+                val prefs = api.translationPrefs()
+                val chapterIdx = current.detail.work.progress?.chapterIdx
+                val job = api.createTranslationJob(
+                    CreateTranslationJobRequest(
+                        workId = workId,
+                        chapterIdx = chapterIdx,
+                        sourceLanguage = prefs.sourceLanguage,
+                        targetLanguage = prefs.targetLanguage,
+                        provider = prefs.provider,
+                    ),
+                )
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        translationStarted = true,
+                        message = "Translation job queued for ${job.targetLanguage} (${job.provider.label}).",
+                    )
+                }
+            } catch (e: ApiException) {
+                _state.update { it.copy(busy = false, actionError = e.userMessage()) }
+            }
+        }
+    }
+
+    /** Download the work for offline reading (pages or chapters + manifest). */
+    fun download() {
+        val current = _state.value
+        if (current.downloading || current.detail == null) return
+        _state.update { it.copy(downloading = true, downloadProgress = 0f, actionError = null, message = null) }
+        viewModelScope.launch {
+            val result = offlineStore.downloadWork(workId) { pct ->
+                _state.update { it.copy(downloadProgress = pct.coerceIn(0f, 1f)) }
+            }
+            result.onSuccess {
+                _state.update {
+                    it.copy(
+                        downloading = false,
+                        isDownloaded = true,
+                        downloadProgress = 1f,
+                        message = "Downloaded “${it.workTitle()}” for offline reading.",
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(
+                        downloading = false,
+                        actionError = when (error) {
+                            is ApiException -> error.userMessage()
+                            else -> error.message ?: "Download failed."
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadCollections() {
+        if (_state.value.loadingCollections) return
+        _state.update { it.copy(loadingCollections = true) }
+        viewModelScope.launch {
+            runCatching { api.collections(MediaSpace.Read.wire) }
+                .onSuccess { list -> _state.update { it.copy(collections = list, loadingCollections = false) } }
+                .onFailure { _state.update { it.copy(loadingCollections = false) } }
+        }
+    }
+
+    fun addToCollection(collectionId: Long) {
+        viewModelScope.launch {
+            try {
+                api.addCollectionItem(collectionId, CollectionItemsRequest(MediaSpace.Read, workId))
+                _state.update { it.copy(message = "Added to collection.") }
+            } catch (e: ApiException) {
+                _state.update { it.copy(actionError = e.userMessage()) }
+            }
+        }
+    }
+
+    fun createCollectionAndAdd(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(actionError = "Enter a collection name.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val created = api.createCollection(CreateCollectionRequest(MediaSpace.Read, trimmed))
+                api.addCollectionItem(created.id, CollectionItemsRequest(MediaSpace.Read, workId))
+                _state.update {
+                    it.copy(
+                        collections = it.collections + created,
+                        message = "Created “${created.name}” and added this work.",
+                    )
+                }
+            } catch (e: ApiException) {
+                _state.update { it.copy(actionError = e.userMessage()) }
+            }
+        }
+    }
+
+    private fun ReadDetailUiState.workTitle(): String = detail?.work?.title ?: "this work"
+}
+
+data class ReadSeriesUiState(
+    val loading: Boolean = true,
+    val detail: ReadSeriesDetail? = null,
+    val error: String? = null,
+)
+
+/** Read series detail (manga/novel series volumes with resume + neighbors). */
+@HiltViewModel
+class ReadSeriesViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val api: VundabarApi,
+) : ViewModel() {
+    val seriesId: Long = savedStateHandle.get<Long>("seriesId") ?: 0L
+
+    private val _state = MutableStateFlow(ReadSeriesUiState())
+    val state: StateFlow<ReadSeriesUiState> = _state.asStateFlow()
+
+    init {
+        load()
+    }
+
+    fun load() {
+        _state.value = _state.value.copy(loading = true, error = null)
+        viewModelScope.launch {
+            try {
+                _state.value = ReadSeriesUiState(loading = false, detail = api.readSeries(seriesId), error = null)
+            } catch (e: ApiException) {
+                _state.value = _state.value.copy(loading = false, error = e.userMessage())
+            }
+        }
+    }
+}

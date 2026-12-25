@@ -65,12 +65,16 @@ pub(crate) async fn scan_library(app: &TestApp, library_id: i64) -> ScanProgress
 pub(crate) async fn get_with_headers(
     app: &TestApp,
     path: &str,
+    cookies: &str,
     headers: &[(&str, &str)],
 ) -> TestResponse {
     let mut builder = Request::builder()
         .method(Method::GET)
         .uri(path)
         .header("user-agent", "VundabarTests/1.0");
+    if !cookies.is_empty() {
+        builder = builder.header("cookie", cookies);
+    }
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }

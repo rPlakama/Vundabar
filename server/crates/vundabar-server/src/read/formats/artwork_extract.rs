@@ -443,7 +443,7 @@ pub async fn reconcile_series(
 
         if existing_artwork.contains(&series_id) {
             if let Some(artwork) =
-                super::media::load_artwork(&db, "read_series", series_id, "cover").await?
+                super::media::load_artwork(db, "read_series", series_id, "cover").await?
                 && let Some(seed) = artwork.palette_seed
             {
                 sqlx::query("UPDATE read_series SET palette_seed = COALESCE(palette_seed, ?1) WHERE id = ?2")
@@ -470,7 +470,7 @@ pub async fn reconcile_series(
             .await
             .map_err(|err| AppError::internal(format!("series artwork task failed: {err}")))?;
             if let Some(prepared) = prepared {
-                save_artwork(&db, "read_series", series_id, "cover", &prepared).await?;
+                save_artwork(db, "read_series", series_id, "cover", &prepared).await?;
                 palette_seed = prepared.palette_seed;
             }
         } else {
@@ -484,11 +484,10 @@ pub async fn reconcile_series(
             .await?;
             for row in rows {
                 let work_id: i64 = row.try_get("id")?;
-                if copy_artwork(&db, "read_work", work_id, "read_series", series_id, "cover")
-                    .await?
+                if copy_artwork(db, "read_work", work_id, "read_series", series_id, "cover").await?
                 {
                     if let Some(artwork) =
-                        super::media::load_artwork(&db, "read_series", series_id, "cover").await?
+                        super::media::load_artwork(db, "read_series", series_id, "cover").await?
                     {
                         palette_seed = artwork.palette_seed;
                     }

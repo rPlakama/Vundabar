@@ -10,7 +10,6 @@ pub struct CleanText {
     pub release_group: Option<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RawToken {
     text: String,
@@ -146,7 +145,10 @@ pub fn clean_title_text(input: &str) -> CleanText {
         // the head decides whether this is a release token.
         if let Some((head, tail)) = lower.rsplit_once('-')
             && (is_release_tag(head)
-                || matches!(head, "dual" | "multi" | "sub" | "subs" | "dub" | "dubs" | "web"))
+                || matches!(
+                    head,
+                    "dual" | "multi" | "sub" | "subs" | "dub" | "dubs" | "web"
+                ))
         {
             stopped = true;
             if out.label.is_none() && is_resolution(head) {
@@ -191,10 +193,7 @@ pub fn clean_title_text(input: &str) -> CleanText {
             title_parts.push(raw.to_owned());
         } else if out.label.is_none() && is_resolution(&lower) {
             out.label = Some(lower);
-        } else if out.release_group.is_none()
-            && lower.starts_with('-')
-            && lower.len() > 1
-        {
+        } else if out.release_group.is_none() && lower.starts_with('-') && lower.len() > 1 {
             let group = raw.trim_start_matches('-');
             if is_group_name(group) {
                 out.release_group = Some(group.to_owned());

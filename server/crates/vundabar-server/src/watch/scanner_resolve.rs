@@ -74,7 +74,11 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 /// Resolve metadata for a film (`NFO > probe > filename`).
-pub(crate) fn resolve_film(parsed: &vundabar_probe::ParsedEntry, probe: &ProbeOutput, nfo: Option<&NfoData>) -> Resolved {
+pub(crate) fn resolve_film(
+    parsed: &vundabar_probe::ParsedEntry,
+    probe: &ProbeOutput,
+    nfo: Option<&NfoData>,
+) -> Resolved {
     let nfo_title = nfo.and_then(|n| non_empty(n.title.clone()));
     let probe_title = non_empty(probe.title.clone());
     let parsed_title = non_empty(Some(parsed.title.clone()));
@@ -82,9 +86,7 @@ pub(crate) fn resolve_film(parsed: &vundabar_probe::ParsedEntry, probe: &ProbeOu
         .or(probe_title)
         .or(parsed_title)
         .unwrap_or_else(|| "Untitled".to_owned());
-    let year = nfo
-        .and_then(|n| n.year)
-        .or(parsed.year);
+    let year = nfo.and_then(|n| n.year).or(parsed.year);
     let overview = nfo.and_then(|n| n.overview().map(str::to_owned));
     let rating = nfo.and_then(|n| n.rating);
     let genres = nfo.map(|n| n.genres.clone()).unwrap_or_default();

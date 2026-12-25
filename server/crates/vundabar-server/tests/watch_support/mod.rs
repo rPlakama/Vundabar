@@ -1,6 +1,10 @@
 //! Shared helpers for the Watch integration tests (`watch_scan.rs`,
 //! `watch_catalog.rs`, `watch_trickplay.rs`): fixture path, isolated library
 //! insertion, scan triggering/polling, fixture copying and tree snapshots.
+#![allow(
+    dead_code,
+    reason = "shared helpers used by a subset of the Watch test binaries"
+)]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -106,14 +110,8 @@ pub fn assert_completed(snapshot: &ScanProgressDto) {
 /// Insert a Watch library pointing at the committed fixture root, scan it and
 /// return `(library_id, snapshot)`.
 pub async fn scan_fixture(app: &TestApp, options: Value) -> (i64, ScanProgressDto) {
-    let library_id = insert_watch_library(
-        app,
-        "Watch Fixture",
-        "series",
-        &fixture_root(),
-        options,
-    )
-    .await;
+    let library_id =
+        insert_watch_library(app, "Watch Fixture", "series", &fixture_root(), options).await;
     let snapshot = scan_now(app, library_id).await;
     assert_completed(&snapshot);
     (library_id, snapshot)
@@ -164,7 +162,11 @@ pub async fn db_string(app: &TestApp, sql: &'static str, bind: i64) -> Option<St
 }
 
 /// One row selected with multiple column helpers (tests only).
-pub async fn db_row(app: &TestApp, sql: &'static str, bind: i64) -> Option<sqlx::sqlite::SqliteRow> {
+pub async fn db_row(
+    app: &TestApp,
+    sql: &'static str,
+    bind: i64,
+) -> Option<sqlx::sqlite::SqliteRow> {
     sqlx::query(sql)
         .bind(bind)
         .fetch_optional(app.state.db.library())
@@ -188,7 +190,8 @@ pub fn row_i64(row: &sqlx::sqlite::SqliteRow, column: &str) -> i64 {
 /// mutable copy; the committed fixtures are never written to).
 pub fn copy_tree(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap_or_else(|err| panic!("mkdir {}: {err}", dst.display()));
-    let entries = std::fs::read_dir(src).unwrap_or_else(|err| panic!("read {}: {err}", src.display()));
+    let entries =
+        std::fs::read_dir(src).unwrap_or_else(|err| panic!("read {}: {err}", src.display()));
     for entry in entries {
         let entry = entry.expect("dir entry");
         let from = entry.path();
@@ -206,7 +209,8 @@ pub fn copy_tree(src: &Path, dst: &Path) {
 /// Used to prove the scanner never writes/renames/deletes inside a library root.
 pub fn tree_snapshot(root: &Path) -> Vec<(String, u64, i128)> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64, i128)>) {
-        let entries = std::fs::read_dir(dir).unwrap_or_else(|err| panic!("read {}: {err}", dir.display()));
+        let entries =
+            std::fs::read_dir(dir).unwrap_or_else(|err| panic!("read {}: {err}", dir.display()));
         for entry in entries {
             let entry = entry.expect("dir entry");
             let path = entry.path();
@@ -269,7 +273,9 @@ pub async fn get_with_headers(
     for (name, value) in extra {
         builder = builder.header(*name, *value);
     }
-    let request = builder.body(axum::body::Body::empty()).expect("build request");
+    let request = builder
+        .body(axum::body::Body::empty())
+        .expect("build request");
     let response = tower::ServiceExt::oneshot(client.app.clone(), request)
         .await
         .expect("oneshot request");

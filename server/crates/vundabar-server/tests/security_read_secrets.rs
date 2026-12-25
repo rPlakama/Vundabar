@@ -267,23 +267,25 @@ async fn ao3_cookies_are_encrypted_at_rest_and_never_leaked() {
     error_bodies.push(("AO3 handoff CSRF".to_owned(), not_configured_handoff.text()));
 
     // --- Activity log + admin activity feed never contain the cookie values. ---
-    let activity_text = activity_text(&app).await;
+    let activity_log = activity_text(&app).await;
     let admin_activity = admin.get("/api/v1/admin/activity?limit=100").await;
     assert_eq!(admin_activity.status, StatusCode::OK, "admin activity: {}", admin_activity.text());
     let admin_activity_text = admin_activity.text();
+    let (bob_session, bob_csrf) = cookie_values(&bob.cookies);
+    let (admin_session, _admin_csrf) = cookie_values(&admin.cookies);
     let secrets: Vec<(&str, &str)> = vec![
         ("AO3 session cookie", COOKIE_A),
         ("AO3 credentials cookie", COOKIE_B),
         ("bad cookie value", BAD_VALUE_SECRET),
         ("csrf-only cookie", "csrf-only-SECRET-cookie"),
-        ("bob session token", &cookie_values(&bob.cookies).0),
-        ("bob CSRF token", &cookie_values(&bob.cookies).1),
-        ("admin session token", &cookie_values(&admin.cookies).0),
+        ("bob session token", &bob_session),
+        ("bob CSRF token", &bob_csrf),
+        ("admin session token", &admin_session),
     ];
     for (label, body) in &error_bodies {
         assert_no_secrets(body, &secrets, &format!("AO3 response ({label})"));
     }
-    assert_no_secrets(&activity_text, &secrets, "activity log (AO3)");
+    assert_no_secrets(&activity_log, &secrets, "activity log (AO3)");
     assert_no_secrets(&admin_activity_text, &secrets, "admin activity feed (AO3)");
     // Encrypted blob / key bytes never appear in the activity feed either.
     assert!(
@@ -487,11 +489,12 @@ async fn translation_api_key_is_encrypted_write_only_and_errors_are_secret_free(
     assert_eq!(admin_activity.status, StatusCode::OK);
     error_bodies.push(("admin activity".to_owned(), admin_activity.text()));
 
+    let (admin_session, admin_csrf) = cookie_values(&admin.cookies);
     let secrets: Vec<(&str, &str)> = vec![
         ("translation API key", API_KEY),
         ("rejected API key", BAD_API_KEY),
-        ("admin session token", &cookie_values(&admin.cookies).0),
-        ("admin CSRF token", &cookie_values(&admin.cookies).1),
+        ("admin session token", &admin_session),
+        ("admin CSRF token", &admin_csrf),
     ];
     for (label, body) in &error_bodies {
         assert_no_secrets(body, &secrets, &format!("translation response ({label})"));

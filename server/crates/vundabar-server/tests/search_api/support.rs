@@ -16,6 +16,9 @@ use crate::common::{TestApp, TestClient};
 pub const T0: i64 = 1_700_000_000_000;
 /// Warning returned when the fuzzy index is over its memory budget.
 pub const OVER_BUDGET_WARNING: &str = "search index over memory budget; using FTS5";
+/// Minimal PNG signature; enough for the artwork endpoint's MIME sniffing (it
+/// serves raster bytes without decoding).
+pub const PNG_BYTES: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
 
 // ---------------------------------------------------------------------------
 // Request / assertion helpers
@@ -240,6 +243,7 @@ pub struct Fixture {
     pub bob: TestClient,
     pub carol: TestClient,
     pub watch_a: i64,
+    pub read_a: i64,
 }
 
 impl Fixture {
@@ -280,6 +284,7 @@ impl Fixture {
             bob,
             carol,
             watch_a,
+            read_a,
         }
     }
 }
@@ -296,7 +301,7 @@ pub fn filler_overview() -> String {
 }
 
 pub struct BudgetFixture {
-    pub _app: TestApp,
+    pub app: TestApp,
     pub bob: TestClient,
     pub carol: TestClient,
 }
@@ -353,9 +358,5 @@ pub async fn budget_fixture() -> BudgetFixture {
     bump(&app, "library_rev").await;
     let bob = app.login("bob", "memberpass1").await;
     let carol = app.login("carol", "memberpass2").await;
-    BudgetFixture {
-        _app: app,
-        bob,
-        carol,
-    }
+    BudgetFixture { app, bob, carol }
 }

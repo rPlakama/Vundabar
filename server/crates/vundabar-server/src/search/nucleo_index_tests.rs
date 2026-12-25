@@ -155,7 +155,7 @@ fn fuzzy_search_ranks_title_before_subtitle_and_overview() {
     assert_eq!(hits[3].entry_id, 2, "overview match must rank last");
     assert_eq!(hits[0].space, MediaSpace::Watch);
     assert!(hits.iter().all(|hit| hit.score > 0.0));
-    assert_eq!(hits[0].matched_tags, Vec::<String>::new());
+    assert!(hits[0].matched_tags.is_empty());
     assert!(search(&watch, &parsed, &[], 50).is_empty());
 
     let read = index(vec![

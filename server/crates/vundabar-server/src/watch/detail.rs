@@ -9,15 +9,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use sqlx::Row;
+use vundabar_types::CollectionRef;
 use vundabar_types::MediaSpace;
 use vundabar_types::watch::{
     WatchChapterDto, WatchItemCard, WatchItemDetail, WatchMediaFileDto, WatchSeasonGroup,
     WatchSegmentDto, WatchSeriesDetail, WatchStreamDto,
 };
-use vundabar_types::CollectionRef;
 
 use crate::auth::extractors::AuthUser;
 use crate::error::AppResult;
@@ -83,14 +83,8 @@ pub async fn get_item(
         item.episode_number,
     ) {
         ("episode", Some(series_id), Some(season_number), Some(episode_number)) => {
-            cards::next_episode_after(
-                &state,
-                account_id,
-                series_id,
-                season_number,
-                episode_number,
-            )
-            .await?
+            cards::next_episode_after(&state, account_id, series_id, season_number, episode_number)
+                .await?
         }
         _ => None,
     };
@@ -116,10 +110,7 @@ pub async fn get_item(
     }))
 }
 
-async fn load_media_file(
-    state: &AppState,
-    item_id: i64,
-) -> AppResult<Option<WatchMediaFileDto>> {
+async fn load_media_file(state: &AppState, item_id: i64) -> AppResult<Option<WatchMediaFileDto>> {
     let row = sqlx::query(
         "SELECT id, container, duration_ms, width, height, video_codec, audio_codec, fs_size, label
          FROM watch_media_files WHERE item_id = ?1 ORDER BY id LIMIT 1",
@@ -312,7 +303,7 @@ async fn similar_items(
         .map(card_source_from_row)
         .collect::<AppResult<Vec<_>>>()?;
 
-    let key_for = |source: &CardSource| source.series_id.map_or(-source.id, |series_id| series_id);
+    let key_for = |source: &CardSource| source.series_id.unwrap_or(-source.id);
     let mut picked: Vec<CardSource> = Vec::new();
     let mut seen: HashSet<i64> = HashSet::new();
     for source in candidates {

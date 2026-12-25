@@ -242,6 +242,10 @@ pub async fn list_audit(
 }
 
 /// Create a queued job row and return it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "job row fields map 1:1 to the translation_jobs table"
+)]
 pub async fn create_job(
     db: &Db,
     id: &str,

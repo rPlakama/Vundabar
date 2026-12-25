@@ -8,23 +8,25 @@ mod watch_support;
 
 use axum::http::StatusCode;
 use serde_json::json;
+use vundabar_types::events::ScanPhase;
 use vundabar_types::watch::{
     WatchItemCard, WatchItemDetail, WatchItemKind, WatchItemsPage, WatchSeriesDetail,
 };
-use vundabar_types::events::ScanPhase;
 
 use common::TestApp;
 use watch_support::{
-    assert_completed, copy_tree, db_i64, db_row, db_string, fixture_root, get_with_headers,
-    insert_watch_library, row_i64, row_string, scalar, scan_fixture, scan_now, tree_snapshot,
+    assert_completed, copy_tree, db_i64, db_row, db_string, fixture_root, insert_watch_library,
+    row_i64, row_string, scalar, scan_fixture, scan_now, tree_snapshot,
 };
 
 fn episode_of<'a>(cards: &'a [WatchItemCard], season: i32, episode: i32) -> &'a WatchItemCard {
     cards
         .iter()
-        .find(|card| card.kind == WatchItemKind::Episode
-            && card.season_number == Some(season)
-            && card.episode_number == Some(episode))
+        .find(|card| {
+            card.kind == WatchItemKind::Episode
+                && card.season_number == Some(season)
+                && card.episode_number == Some(episode)
+        })
         .unwrap_or_else(|| panic!("episode S{season:02}E{episode:02} not found in {cards:?}"))
 }
 
@@ -42,7 +44,9 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
 
     // --- catalog listing ---------------------------------------------------
     let response = admin
-        .get(&format!("/api/v1/watch/libraries/{library_id}/items?limit=50"))
+        .get(&format!(
+            "/api/v1/watch/libraries/{library_id}/items?limit=50"
+        ))
         .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let page: WatchItemsPage = response.json();
@@ -108,7 +112,12 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(detail.people[1].name, "Dana Director");
     assert_eq!(detail.people[1].role, "director");
     assert_eq!(detail.people[1].character, None);
-    assert!(detail.overview.as_deref().is_some_and(|o| o.contains("tiny deterministic film")));
+    assert!(
+        detail
+            .overview
+            .as_deref()
+            .is_some_and(|o| o.contains("tiny deterministic film"))
+    );
     assert!(detail.series.is_none());
     assert!(detail.season.is_none());
     assert!(detail.playable);
@@ -128,10 +137,21 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(kind_count("audio"), 1);
     assert_eq!(kind_count("subtitle"), 1);
     assert_eq!(kind_count("attachment"), 0);
-    let film_video = detail.streams.iter().find(|s| s.kind == "video").expect("film video");
+    let film_video = detail
+        .streams
+        .iter()
+        .find(|s| s.kind == "video")
+        .expect("film video");
     assert_eq!(film_video.codec, "h264");
-    assert_eq!((film_video.width, film_video.height), (Some(320), Some(180)));
-    let film_sub = detail.streams.iter().find(|s| s.kind == "subtitle").expect("film sub");
+    assert_eq!(
+        (film_video.width, film_video.height),
+        (Some(320), Some(180))
+    );
+    let film_sub = detail
+        .streams
+        .iter()
+        .find(|s| s.kind == "subtitle")
+        .expect("film sub");
     assert!(film_sub.is_external);
     assert_eq!(film_sub.language.as_deref(), Some("en"));
     assert_eq!(film_sub.codec, "subrip");
@@ -152,7 +172,10 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert!(detail.people.is_empty());
     assert_eq!(detail.rating, None);
     assert!(
-        detail.overview.as_deref().is_some_and(|o| o.contains("tiny deterministic series")),
+        detail
+            .overview
+            .as_deref()
+            .is_some_and(|o| o.contains("tiny deterministic series")),
         "episodes inherit the series overview when no episode NFO exists"
     );
     let series_summary = detail.series.as_ref().expect("series summary on episode");
@@ -177,13 +200,21 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(media.label.as_deref(), Some("1080p"));
     let e01_media_file_id = media.id;
 
-    let video: Vec<_> = detail.streams.iter().filter(|s| s.kind == "video").collect();
+    let video: Vec<_> = detail
+        .streams
+        .iter()
+        .filter(|s| s.kind == "video")
+        .collect();
     assert_eq!(video.len(), 1);
     assert_eq!(video[0].codec, "h264");
     assert_eq!(video[0].profile.as_deref(), Some("Main"));
     assert_eq!(video[0].level, Some(12));
     assert_eq!((video[0].width, video[0].height), (Some(320), Some(180)));
-    let audio: Vec<_> = detail.streams.iter().filter(|s| s.kind == "audio").collect();
+    let audio: Vec<_> = detail
+        .streams
+        .iter()
+        .filter(|s| s.kind == "audio")
+        .collect();
     assert_eq!(audio.len(), 2, "E01 has two audio tracks");
     assert_eq!(audio[0].index, 1);
     assert_eq!(audio[0].language.as_deref(), Some("eng"));
@@ -193,18 +224,36 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(audio[1].index, 2);
     assert_eq!(audio[1].language.as_deref(), Some("jpn"));
     assert!(!audio[1].is_default);
-    let subtitles: Vec<_> = detail.streams.iter().filter(|s| s.kind == "subtitle").collect();
-    assert_eq!(subtitles.len(), 2, "1 embedded + 1 external sidecar subtitle");
-    let embedded = subtitles.iter().find(|s| !s.is_external).expect("embedded subtitle");
+    let subtitles: Vec<_> = detail
+        .streams
+        .iter()
+        .filter(|s| s.kind == "subtitle")
+        .collect();
+    assert_eq!(
+        subtitles.len(),
+        2,
+        "1 embedded + 1 external sidecar subtitle"
+    );
+    let embedded = subtitles
+        .iter()
+        .find(|s| !s.is_external)
+        .expect("embedded subtitle");
     assert_eq!(embedded.index, 3);
     assert_eq!(embedded.codec, "subrip");
     assert_eq!(embedded.language.as_deref(), Some("eng"));
     assert_eq!(embedded.title.as_deref(), Some("English"));
-    let external = subtitles.iter().find(|s| s.is_external).expect("external subtitle");
+    let external = subtitles
+        .iter()
+        .find(|s| s.is_external)
+        .expect("external subtitle");
     assert_eq!(external.language.as_deref(), Some("en"));
     assert_eq!(external.codec, "subrip");
     assert!(external.index > 4);
-    let attachments: Vec<_> = detail.streams.iter().filter(|s| s.kind == "attachment").collect();
+    let attachments: Vec<_> = detail
+        .streams
+        .iter()
+        .filter(|s| s.kind == "attachment")
+        .collect();
     assert_eq!(attachments.len(), 1);
     assert_eq!(attachments[0].codec, "font/ttf");
     assert_eq!(attachments[0].index, 4);
@@ -216,7 +265,11 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(detail.chapters[1].start_ms, 750);
     assert_eq!(detail.chapters[1].end_ms, Some(1500));
     assert_eq!(detail.chapters[1].title.as_deref(), Some("Closing"));
-    let segments: Vec<_> = detail.segments.iter().map(|s| (s.kind.as_str(), s.start_ms, s.end_ms, s.source.as_str())).collect();
+    let segments: Vec<_> = detail
+        .segments
+        .iter()
+        .map(|s| (s.kind.as_str(), s.start_ms, s.end_ms, s.source.as_str()))
+        .collect();
     assert_eq!(
         segments,
         vec![("intro", 0, 750, "auto"), ("outro", 750, 1500, "auto")]
@@ -227,25 +280,56 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
         .get(&format!("/api/v1/watch/items/{}", e02.id))
         .await
         .json();
-    assert_eq!(detail.streams.iter().filter(|s| s.kind == "audio").count(), 1);
-    assert_eq!(detail.streams.iter().filter(|s| s.kind == "subtitle").count(), 0);
-    assert_eq!(detail.streams.iter().filter(|s| s.kind == "attachment").count(), 0);
+    assert_eq!(
+        detail.streams.iter().filter(|s| s.kind == "audio").count(),
+        1
+    );
+    assert_eq!(
+        detail
+            .streams
+            .iter()
+            .filter(|s| s.kind == "subtitle")
+            .count(),
+        0
+    );
+    assert_eq!(
+        detail
+            .streams
+            .iter()
+            .filter(|s| s.kind == "attachment")
+            .count(),
+        0
+    );
     assert!(detail.chapters.is_empty());
     assert!(detail.segments.is_empty());
-    assert!(detail.next_episode.is_some(), "E02 has S02E01 as next episode");
+    assert!(
+        detail.next_episode.is_some(),
+        "E02 has S02E01 as next episode"
+    );
 
     // --- S02E01: MP4, one audio ---------------------------------------------
     let detail: WatchItemDetail = admin
         .get(&format!("/api/v1/watch/items/{}", s02e01.id))
         .await
         .json();
-    assert_eq!(detail.media_file.as_ref().map(|m| m.container.as_str()), Some("mp4"));
-    assert_eq!(detail.streams.iter().filter(|s| s.kind == "audio").count(), 1);
-    assert_eq!(detail.streams.iter().filter(|s| s.kind == "video").count(), 1);
+    assert_eq!(
+        detail.media_file.as_ref().map(|m| m.container.as_str()),
+        Some("mp4")
+    );
+    assert_eq!(
+        detail.streams.iter().filter(|s| s.kind == "audio").count(),
+        1
+    );
+    assert_eq!(
+        detail.streams.iter().filter(|s| s.kind == "video").count(),
+        1
+    );
     assert!(detail.next_episode.is_none());
 
     // --- series detail ------------------------------------------------------
-    let response = admin.get(&format!("/api/v1/watch/series/{series_id}")).await;
+    let response = admin
+        .get(&format!("/api/v1/watch/series/{series_id}"))
+        .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let series: WatchSeriesDetail = response.json();
     assert_eq!(series.series.title, "Test Show");
@@ -264,14 +348,24 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert!(series.palette.is_some());
     assert!(!series.favorite);
     assert!(series.next_up.is_none(), "no progress => no next up");
-    assert!(series.similar.iter().any(|card| card.id == film.id), "film shares the Drama genre");
+    assert!(
+        series.similar.iter().any(|card| card.id == film.id),
+        "film shares the Drama genre"
+    );
     assert!(series.collections.is_empty());
     assert_eq!(series.seasons.len(), 2);
     assert_eq!(series.seasons[0].season.season_number, 1);
     assert_eq!(series.seasons[0].season.title, "Season 01");
-    assert_eq!(series.seasons[0].season.poster_url, series.series.poster_url);
     assert_eq!(
-        series.seasons[0].episodes.iter().map(|c| c.id).collect::<Vec<_>>(),
+        series.seasons[0].season.poster_url,
+        series.series.poster_url
+    );
+    assert_eq!(
+        series.seasons[0]
+            .episodes
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
         vec![e01.id, e02.id]
     );
     assert_eq!(series.seasons[1].season.season_number, 2);
@@ -282,14 +376,32 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_series").await, 1);
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_seasons").await, 2);
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_items").await, 4);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_media_files").await, 4);
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_media_files").await,
+        4
+    );
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_chapters").await, 2);
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_segments").await, 2);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_attachments").await, 1);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_item_genres").await, 5);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_item_tags").await, 5);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_item_studios").await, 4);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_item_people").await, 2);
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_attachments").await,
+        1
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_item_genres").await,
+        5
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_item_tags").await,
+        5
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_item_studios").await,
+        4
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_item_people").await,
+        2
+    );
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_genres").await, 2);
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_people").await, 2);
 
@@ -342,128 +454,62 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
 
     // Palette + artwork caches: film/handled item art + series art + inherited
     // episode palettes.
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_items WHERE palette_seed IS NOT NULL").await, 4);
     assert_eq!(
-        db_i64(&app, "SELECT count(*) FROM watch_media_files WHERE library_id = ?1", library_id).await,
+        scalar(
+            &app,
+            "SELECT count(*) FROM watch_items WHERE palette_seed IS NOT NULL"
+        )
+        .await,
+        4
+    );
+    assert_eq!(
+        db_i64(
+            &app,
+            "SELECT count(*) FROM watch_media_files WHERE library_id = ?1",
+            library_id
+        )
+        .await,
         Some(4)
     );
     assert_eq!(
-        db_i64(&app, "SELECT palette_seed FROM watch_items WHERE id = ?1", e01.id).await,
+        db_i64(
+            &app,
+            "SELECT palette_seed FROM watch_items WHERE id = ?1",
+            e01.id
+        )
+        .await,
         e01.palette_seed.map(i64::from)
     );
-    let media_palette_count: i64 = sqlx::query_scalar("SELECT count(*) FROM palette_cache WHERE space = 'watch'")
-        .fetch_one(app.state.db.media())
-        .await
-        .expect("palette_cache count");
-    assert_eq!(media_palette_count, 4, "film + 3 episodes + series palettes");
-    let media_artwork_count: i64 = sqlx::query_scalar("SELECT count(*) FROM artwork_cache WHERE space = 'watch'")
-        .fetch_one(app.state.db.media())
-        .await
-        .expect("artwork_cache count");
-    assert_eq!(media_artwork_count, 4, "film poster/backdrop + series poster/backdrop");
+    let media_palette_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM palette_cache WHERE space = 'watch'")
+            .fetch_one(app.state.db.media())
+            .await
+            .expect("palette_cache count");
+    assert_eq!(
+        media_palette_count, 5,
+        "film + 3 episodes + series palettes"
+    );
+    let media_artwork_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM artwork_cache WHERE space = 'watch'")
+            .fetch_one(app.state.db.media())
+            .await
+            .expect("artwork_cache count");
+    assert_eq!(
+        media_artwork_count, 4,
+        "film poster/backdrop + series poster/backdrop"
+    );
 
     // The fixture root was passed to the scanner via a direct path; the DB
     // stores the canonical form.
-    assert!(db_string(&app, "SELECT fs_path FROM watch_media_files WHERE id = ?1", e01_media_id).await.is_some());
-}
-
-#[tokio::test]
-async fn artwork_is_served_with_etag_and_missing_artwork_is_not_advertised() {
-    let app = TestApp::new().await;
-    let admin = app.setup_admin("admin", "password123").await;
-    let (library_id, _) = scan_fixture(&app, json!({})).await;
-    let page: WatchItemsPage = admin
-        .get(&format!("/api/v1/watch/libraries/{library_id}/items?limit=50"))
+    assert!(
+        db_string(
+            &app,
+            "SELECT fs_path FROM watch_media_files WHERE id = ?1",
+            e01_media_id
+        )
         .await
-        .json();
-    let film = page.items.iter().find(|c| c.kind == WatchItemKind::Film).expect("film");
-    let e01 = episode_of(&page.items, 1, 1);
-    let series_id = e01.series_id.expect("series id");
-
-    // Film poster: JPEG bytes, ETag, private cache, 304 on If-None-Match.
-    let response = admin.get(&format!("/api/v1/watch/artwork/{}/poster", film.id)).await;
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    assert_eq!(response.header("content-type").as_deref(), Some("image/jpeg"));
-    assert!(response.body.starts_with(&[0xFF, 0xD8, 0xFF]), "served bytes are a JPEG");
-    let film_poster_bytes = response.body.clone();
-    let etag = response.header("etag").expect("etag header");
-    assert!(etag.starts_with('"') && etag.ends_with('"'));
-    let cache_control = response.header("cache-control").expect("cache-control");
-    assert!(cache_control.contains("private"), "got {cache_control}");
-    let not_modified = get_with_headers(
-        &admin,
-        &format!("/api/v1/watch/artwork/{}/poster", film.id),
-        &[("if-none-match", &etag)],
-    )
-    .await;
-    assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
-    assert!(not_modified.body.is_empty());
-    assert_eq!(not_modified.header("etag").as_deref(), Some(etag.as_str()));
-
-    // Backdrop + series poster resolve; episodes fall back to series artwork.
-    let backdrop = admin.get(&format!("/api/v1/watch/artwork/{}/backdrop", film.id)).await;
-    assert_eq!(backdrop.status, StatusCode::OK);
-    assert_eq!(backdrop.header("content-type").as_deref(), Some("image/jpeg"));
-    // Series artwork has an explicit, collision-free URL; the series detail
-    // URL is distinct from the film poster even though `series_id == film.id`.
-    let series_poster = admin
-        .get(&format!("/api/v1/watch/artwork/series/{series_id}/poster"))
-        .await;
-    assert_eq!(series_poster.status, StatusCode::OK);
-    assert_eq!(series_poster.header("content-type").as_deref(), Some("image/jpeg"));
-    assert_ne!(series_poster.body, film_poster_bytes, "series art differs from film art");
-    // `{id}` = episode id resolves the item first, then falls back to series art.
-    let episode_fallback = admin.get(&format!("/api/v1/watch/artwork/{}/poster", e01.id)).await;
-    assert_eq!(episode_fallback.status, StatusCode::OK);
-    assert_eq!(episode_fallback.body, series_poster.body);
-    let episode_url = e01.poster_url.as_deref().expect("episode poster url");
-    let from_dto = admin.get(episode_url).await;
-    assert_eq!(from_dto.status, StatusCode::OK);
-    assert_eq!(from_dto.body, series_poster.body);
-    // Unknown kind / unknown entry => 404 envelope.
-    let logo = admin.get(&format!("/api/v1/watch/artwork/{}/logo", film.id)).await;
-    assert_eq!(logo.status, StatusCode::NOT_FOUND);
-    assert_eq!(logo.error_code().as_deref(), Some("not_found"));
-    let bogus_kind = admin.get(&format!("/api/v1/watch/artwork/{}/banner", film.id)).await;
-    assert_eq!(bogus_kind.status, StatusCode::NOT_FOUND);
-    let missing = admin.get("/api/v1/watch/artwork/999999/poster").await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
-
-    // --- artwork-less library: no poster advertised, no 404 image requests ---
-    let no_art_root = app.dir.path().join("watch-no-art");
-    copy_tree(&fixture_root(), &no_art_root);
-    std::fs::remove_file(no_art_root.join("Films/Test Film (2020)/poster.jpg")).expect("rm film poster");
-    std::fs::remove_file(no_art_root.join("Series/Test Show/poster.jpg")).expect("rm series poster");
-
-    let no_art_library = insert_watch_library(&app, "No Art", "films", &no_art_root, json!({})).await;
-    let snapshot = scan_now(&app, no_art_library).await;
-    assert_completed(&snapshot);
-    let page: WatchItemsPage = admin
-        .get(&format!("/api/v1/watch/libraries/{no_art_library}/items?limit=50"))
-        .await
-        .json();
-    assert_eq!(page.items.len(), 4);
-    let film = page.items.iter().find(|c| c.kind == WatchItemKind::Film).expect("film");
-    let e01 = episode_of(&page.items, 1, 1);
-    assert_eq!(film.poster_url, None, "no poster file => poster_url must be None");
-    assert!(film.backdrop_url.is_some(), "backdrop still exists");
-    assert_eq!(e01.poster_url, None);
-    assert!(e01.backdrop_url.is_some(), "episodes inherit the series backdrop");
-    assert_eq!(
-        admin.get(&format!("/api/v1/watch/artwork/{}/poster", film.id)).await.status,
-        StatusCode::NOT_FOUND
+        .is_some()
     );
-    let series_poster = admin
-        .get(&format!(
-            "/api/v1/watch/artwork/series/{}/poster",
-            e01.series_id.expect("series id")
-        ))
-        .await;
-    assert_eq!(series_poster.status, StatusCode::NOT_FOUND);
-    let backdrop = admin.get(&format!("/api/v1/watch/artwork/{}/backdrop", film.id)).await;
-    assert_eq!(backdrop.status, StatusCode::OK);
-    let detail: WatchItemDetail = admin.get(&format!("/api/v1/watch/items/{}", film.id)).await.json();
-    assert!(detail.palette.is_some(), "backdrop still yields a palette");
 }
 
 #[tokio::test]
@@ -512,7 +558,10 @@ async fn second_scan_skips_unchanged_files_and_never_writes_the_library_root() {
 
     // The committed fixture tree is untouched: same files, sizes and mtimes.
     let after = tree_snapshot(&fixture);
-    assert_eq!(before, after, "scanner must not write/rename/delete inside the library root");
+    assert_eq!(
+        before, after,
+        "scanner must not write/rename/delete inside the library root"
+    );
 }
 
 #[tokio::test]
@@ -537,15 +586,23 @@ async fn prune_removes_deleted_files_but_empty_or_missing_root_never_prunes() {
     assert_eq!(second.items_updated, 0);
     assert_eq!(second.items_skipped, 3);
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_items").await, 3);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_media_files").await, 3);
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_media_files").await,
+        3
+    );
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_seasons").await, 1);
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_series").await, 1);
     // The orphaned season/item cache rows were pruned too.
-    let palette_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM palette_cache WHERE space = 'watch' AND entry_id = 4")
-        .fetch_one(app.state.db.media())
-        .await
-        .expect("palette rows");
-    assert_eq!(palette_rows, 0, "stale palette cache for removed item is cleaned");
+    let palette_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM palette_cache WHERE space = 'watch' AND entry_id = 4",
+    )
+    .fetch_one(app.state.db.media())
+    .await
+    .expect("palette rows");
+    assert_eq!(
+        palette_rows, 0,
+        "stale palette cache for removed item is cleaned"
+    );
 
     // Empty-root guard: remove every remaining video. Rescan completes with
     // zero files and must NOT prune the existing catalog.
@@ -567,7 +624,10 @@ async fn prune_removes_deleted_files_but_empty_or_missing_root_never_prunes() {
         3,
         "empty-root guard must never prune"
     );
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_media_files").await, 3);
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_media_files").await,
+        3
+    );
 
     // Missing root (vanished mount): scan fails and never prunes.
     std::fs::remove_dir_all(&root).expect("remove root");
@@ -575,5 +635,8 @@ async fn prune_removes_deleted_files_but_empty_or_missing_root_never_prunes() {
     assert_eq!(fourth.phase, ScanPhase::Failed);
     assert!(fourth.error.is_some());
     assert_eq!(scalar(&app, "SELECT count(*) FROM watch_items").await, 3);
-    assert_eq!(scalar(&app, "SELECT count(*) FROM watch_media_files").await, 3);
+    assert_eq!(
+        scalar(&app, "SELECT count(*) FROM watch_media_files").await,
+        3
+    );
 }

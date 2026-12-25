@@ -23,7 +23,7 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
       }
       let libraries = [];
       try {
-        const result = await read.listLibraries();
+        const result = await read.getLibraries();
         libraries = Array.isArray(result) ? result : [];
       } catch (err) {
         newDialogOpen = false;

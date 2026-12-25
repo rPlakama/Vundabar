@@ -143,9 +143,7 @@ fn sanitize_img_src(value: &str, rewrite: Option<&ResourceRewrite>) -> Option<St
     if lower.starts_with("data:") || lower.starts_with("http:") || lower.starts_with("https:") {
         return None;
     }
-    let Some(rewrite) = rewrite else {
-        return None;
-    };
+    let rewrite = rewrite?;
     let cleaned = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
     if cleaned.is_empty() {
         return None;
@@ -265,7 +263,7 @@ pub fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
         if hay[start..start + needle.len()]
             .iter()
             .zip(needle)
-            .all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
         {
             return Some(start);
         }

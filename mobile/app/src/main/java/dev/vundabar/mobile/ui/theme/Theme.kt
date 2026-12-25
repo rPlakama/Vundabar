@@ -1,0 +1,338 @@
+package dev.vundabar.mobile.ui.theme
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.materialkolor.PaletteStyle
+import com.materialkolor.rememberDynamicColorScheme
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.vundabar.mobile.core.network.dto.PaletteRolesDto
+import dev.vundabar.mobile.core.network.dto.PaletteSchemeDto
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Reader/M3 appearance mode (mirrors the Web Shell's `vundabar.theme`). */
+enum class AppThemeMode(val label: String) {
+    SYSTEM("Auto"),
+    LIGHT("Light"),
+    DARK("Dark"),
+}
+
+/** Persisted appearance preferences (plain SharedPreferences; never secrets). */
+@Immutable
+data class AppearancePrefs(
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    /** Derive detail/reader/player color roles from cover artwork when available. */
+    val dynamicCoverPalette: Boolean = true,
+    /** Use true black surfaces in dark mode. */
+    val amoledDark: Boolean = false,
+)
+
+@Singleton
+class AppearanceStore @Inject constructor(
+    @ApplicationContext context: Context,
+) {
+    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<AppearancePrefs> = _state.asStateFlow()
+
+    fun setThemeMode(mode: AppThemeMode) = update { it.copy(themeMode = mode) }
+
+    fun setDynamicCoverPalette(enabled: Boolean) = update { it.copy(dynamicCoverPalette = enabled) }
+
+    fun setAmoledDark(enabled: Boolean) = update { it.copy(amoledDark = enabled) }
+
+    private fun update(transform: (AppearancePrefs) -> AppearancePrefs) {
+        val next = transform(_state.value)
+        if (next == _state.value) return
+        prefs.edit()
+            .putString(KEY_THEME, next.themeMode.name)
+            .putBoolean(KEY_DYNAMIC, next.dynamicCoverPalette)
+            .putBoolean(KEY_AMOLED, next.amoledDark)
+            .apply()
+        _state.value = next
+    }
+
+    private fun load(): AppearancePrefs {
+        val mode = runCatching { AppThemeMode.valueOf(prefs.getString(KEY_THEME, AppThemeMode.SYSTEM.name) ?: "SYSTEM") }
+            .getOrDefault(AppThemeMode.SYSTEM)
+        return AppearancePrefs(
+            themeMode = mode,
+            dynamicCoverPalette = prefs.getBoolean(KEY_DYNAMIC, true),
+            amoledDark = prefs.getBoolean(KEY_AMOLED, false),
+        )
+    }
+
+    private companion object {
+        const val PREFS = "vundabar_appearance"
+        const val KEY_THEME = "theme_mode"
+        const val KEY_DYNAMIC = "dynamic_cover_palette"
+        const val KEY_AMOLED = "amoled_dark"
+    }
+}
+
+/** Whether the resolved app theme is dark (set by [VundabarTheme], read by cover scopes). */
+val LocalIsDarkTheme = compositionLocalOf { true }
+
+/** Whether cover-derived palettes are enabled (user preference; read by detail/reader scopes). */
+val LocalDynamicCoverPalette = compositionLocalOf { true }
+
+// ---------------------------------------------------------------------------
+// Vundabar resting palettes ("Ink" dark / "Paper" light) aligned with the Web
+// Shell's M3 token roles; cover-derived palettes override them on detail/reader
+// boundaries.
+// ---------------------------------------------------------------------------
+
+val VundabarDarkScheme: ColorScheme = darkColorScheme(
+    primary = Color(0xFFD0BCFF),
+    onPrimary = Color(0xFF381E72),
+    primaryContainer = Color(0xFF4F378B),
+    onPrimaryContainer = Color(0xFFEADDFF),
+    secondary = Color(0xFFCCC2DC),
+    onSecondary = Color(0xFF332D41),
+    secondaryContainer = Color(0xFF4A4458),
+    onSecondaryContainer = Color(0xFFE8DEF8),
+    tertiary = Color(0xFFEFB8C8),
+    onTertiary = Color(0xFF492532),
+    tertiaryContainer = Color(0xFF633B48),
+    onTertiaryContainer = Color(0xFFFFD8E4),
+    error = Color(0xFFF2B8B5),
+    onError = Color(0xFF601410),
+    errorContainer = Color(0xFF8C1D18),
+    onErrorContainer = Color(0xFFF9DEDC),
+    background = Color(0xFF141218),
+    onBackground = Color(0xFFE6E0E9),
+    surface = Color(0xFF141218),
+    onSurface = Color(0xFFE6E0E9),
+    surfaceVariant = Color(0xFF49454F),
+    onSurfaceVariant = Color(0xFFCAC4D0),
+    surfaceDim = Color(0xFF141218),
+    surfaceBright = Color(0xFF3B383E),
+    surfaceContainerLowest = Color(0xFF0F0D13),
+    surfaceContainerLow = Color(0xFF1D1B20),
+    surfaceContainer = Color(0xFF211F26),
+    surfaceContainerHigh = Color(0xFF2B2930),
+    surfaceContainerHighest = Color(0xFF36343B),
+    inverseSurface = Color(0xFFE6E0E9),
+    inverseOnSurface = Color(0xFF322F35),
+    inversePrimary = Color(0xFF6750A4),
+    outline = Color(0xFF938F99),
+    outlineVariant = Color(0xFF49454F),
+    scrim = Color(0xFF000000),
+    surfaceTint = Color(0xFFD0BCFF),
+)
+
+val VundabarLightScheme: ColorScheme = lightColorScheme(
+    primary = Color(0xFF6750A4),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFEADDFF),
+    onPrimaryContainer = Color(0xFF21005D),
+    secondary = Color(0xFF625B71),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE8DEF8),
+    onSecondaryContainer = Color(0xFF1D192B),
+    tertiary = Color(0xFF7D5260),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFD8E4),
+    onTertiaryContainer = Color(0xFF31111D),
+    error = Color(0xFFB3261E),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
+    background = Color(0xFFFDF8F6),
+    onBackground = Color(0xFF1C1B1F),
+    surface = Color(0xFFFDF8F6),
+    onSurface = Color(0xFF1C1B1F),
+    surfaceVariant = Color(0xFFE7E0EC),
+    onSurfaceVariant = Color(0xFF49454F),
+    surfaceDim = Color(0xFFE0DBD6),
+    surfaceBright = Color(0xFFFFFBF8),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8F2EF),
+    surfaceContainer = Color(0xFFF2ECE9),
+    surfaceContainerHigh = Color(0xFFECE6E3),
+    surfaceContainerHighest = Color(0xFFE6E0DD),
+    inverseSurface = Color(0xFF313033),
+    inverseOnSurface = Color(0xFFF4EFF4),
+    inversePrimary = Color(0xFFD0BCFF),
+    outline = Color(0xFF79747E),
+    outlineVariant = Color(0xFFCAC4D0),
+    scrim = Color(0xFF000000),
+    surfaceTint = Color(0xFF6750A4),
+)
+
+/** M3 Expressive shapes shared across the app (aligned with Web `--md-sys-shape-*`). */
+val VundabarShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+/** Parse `#RRGGBB` / `#AARRGGBB` into a Compose color, falling back safely. */
+fun parseHexColor(hex: String?, fallback: Color = Color(0xFF6750A4)): Color {
+    val raw = hex?.trim()?.removePrefix("#") ?: return fallback
+    val value = raw.toLongOrNull(16) ?: return fallback
+    return when (raw.length) {
+        6 -> Color(0xFF000000L or value)
+        8 -> Color(value)
+        else -> fallback
+    }
+}
+
+/** Convert a server-produced palette role set (kebab-case hex roles) to a Compose scheme. */
+fun PaletteRolesDto.toColorScheme(dark: Boolean, surfaceTint: Color = parseHexColor(primary)): ColorScheme {
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = parseHexColor(primary, base.primary),
+        onPrimary = parseHexColor(onPrimary, base.onPrimary),
+        primaryContainer = parseHexColor(primaryContainer, base.primaryContainer),
+        onPrimaryContainer = parseHexColor(onPrimaryContainer, base.onPrimaryContainer),
+        secondary = parseHexColor(secondary, base.secondary),
+        onSecondary = parseHexColor(onSecondary, base.onSecondary),
+        secondaryContainer = parseHexColor(secondaryContainer, base.secondaryContainer),
+        onSecondaryContainer = parseHexColor(onSecondaryContainer, base.onSecondaryContainer),
+        tertiary = parseHexColor(tertiary, base.tertiary),
+        onTertiary = parseHexColor(onTertiary, base.onTertiary),
+        tertiaryContainer = parseHexColor(tertiaryContainer, base.tertiaryContainer),
+        onTertiaryContainer = parseHexColor(onTertiaryContainer, base.onTertiaryContainer),
+        error = parseHexColor(error, base.error),
+        onError = parseHexColor(onError, base.onError),
+        errorContainer = parseHexColor(errorContainer, base.errorContainer),
+        onErrorContainer = parseHexColor(onErrorContainer, base.onErrorContainer),
+        background = parseHexColor(background, base.background),
+        onBackground = parseHexColor(onBackground, base.onBackground),
+        surface = parseHexColor(surface, base.surface),
+        onSurface = parseHexColor(onSurface, base.onSurface),
+        surfaceVariant = parseHexColor(surfaceVariant, base.surfaceVariant),
+        onSurfaceVariant = parseHexColor(onSurfaceVariant, base.onSurfaceVariant),
+        surfaceContainerLowest = parseHexColor(surfaceContainerLowest, base.surfaceContainerLowest),
+        surfaceContainerLow = parseHexColor(surfaceContainerLow, base.surfaceContainerLow),
+        surfaceContainer = parseHexColor(surfaceContainer, base.surfaceContainer),
+        surfaceContainerHigh = parseHexColor(surfaceContainerHigh, base.surfaceContainerHigh),
+        surfaceContainerHighest = parseHexColor(surfaceContainerHighest, base.surfaceContainerHighest),
+        surfaceDim = parseHexColor(surfaceDim, base.surfaceDim),
+        surfaceBright = parseHexColor(surfaceBright, base.surfaceBright),
+        outline = parseHexColor(outline, base.outline),
+        outlineVariant = parseHexColor(outlineVariant, base.outlineVariant),
+        inverseSurface = parseHexColor(inverseSurface, base.inverseSurface),
+        inverseOnSurface = parseHexColor(inverseOnSurface, base.inverseOnSurface),
+        inversePrimary = parseHexColor(inversePrimary, base.inversePrimary),
+        scrim = parseHexColor(scrim, base.scrim),
+        surfaceTint = surfaceTint,
+    )
+}
+
+fun PaletteSchemeDto.toColorScheme(dark: Boolean): ColorScheme {
+    val roles = if (dark) this.dark else this.light
+    return roles.toColorScheme(dark, parseHexColor(roles.primary))
+}
+
+@Composable
+fun VundabarTheme(
+    appearance: AppearancePrefs,
+    brandAccentHex: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val dark = when (appearance.themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+    val accentSeed = remember(brandAccentHex, appearance.dynamicCoverPalette) {
+        if (appearance.dynamicCoverPalette && !brandAccentHex.isNullOrBlank()) parseHexColor(brandAccentHex) else null
+    }
+    val brandScheme: ColorScheme? = if (accentSeed != null) {
+        rememberDynamicColorScheme(
+            seedColor = accentSeed,
+            isDark = dark,
+            isAmoled = appearance.amoledDark && dark,
+            style = PaletteStyle.Expressive,
+        )
+    } else {
+        null
+    }
+    val base = when {
+        brandScheme != null -> brandScheme
+        dark -> if (appearance.amoledDark) amoled(VundabarDarkScheme) else VundabarDarkScheme
+        else -> VundabarLightScheme
+    }
+    MaterialExpressiveTheme(
+        colorScheme = base,
+        motionScheme = MotionScheme.expressive(),
+        shapes = VundabarShapes,
+    ) {
+        CompositionLocalProvider(
+            LocalIsDarkTheme provides dark,
+            LocalDynamicCoverPalette provides appearance.dynamicCoverPalette,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Scoped cover-derived M3 palette (detail hero, series, reader, player accents).
+ * Uses the server's HCT palette when present (exact Web parity), otherwise
+ * expands `palette_seed` locally with material-kolor (expressive scheme).
+ */
+@Composable
+fun CoverThemeScope(
+    palette: PaletteSchemeDto?,
+    seed: Long?,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled || (palette == null && seed == null)) {
+        content()
+        return
+    }
+    val dark = LocalIsDarkTheme.current
+    val serverScheme: ColorScheme? = remember(palette, dark) { palette?.toColorScheme(dark) }
+    val localScheme: ColorScheme? = if (serverScheme == null && seed != null) {
+        rememberDynamicColorScheme(
+            seedColor = Color((seed and 0xFFFFFFFFL).toInt()),
+            isDark = dark,
+            isAmoled = false,
+            style = PaletteStyle.Expressive,
+        )
+    } else {
+        null
+    }
+    val scheme = serverScheme ?: localScheme ?: MaterialTheme.colorScheme
+    // MaterialTheme scopes the cover-derived palette to this subtree while
+    // preserving the current typography/shapes from the expressive root theme.
+    val typography = MaterialTheme.typography
+    val shapes = MaterialTheme.shapes
+    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
+}
+
+private fun amoled(scheme: ColorScheme): ColorScheme = scheme.copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0D),
+    surfaceContainer = Color(0xFF121216),
+    surfaceContainerHigh = Color(0xFF1A1A20),
+    surfaceContainerHighest = Color(0xFF22222A),
+)

@@ -281,11 +281,7 @@ fn parse_nav_titles(xml: &str, nav_dir: &str) -> HashMap<String, String> {
     let mut in_anchor = false;
     let mut href = String::new();
     let mut text = String::new();
-    loop {
-        let event = match reader.read_event() {
-            Ok(event) => event,
-            Err(_) => break,
-        };
+    while let Ok(event) = reader.read_event() {
         match &event {
             Event::Start(element) => {
                 let name = local_name(element.name().as_ref()).to_owned();
@@ -330,11 +326,7 @@ fn parse_ncx_titles(xml: &str, ncx_dir: &str) -> HashMap<String, String> {
     let mut in_text = false;
     let mut text = String::new();
     let mut pending_title: Option<String> = None;
-    loop {
-        let event = match reader.read_event() {
-            Ok(event) => event,
-            Err(_) => break,
-        };
+    while let Ok(event) = reader.read_event() {
         match &event {
             Event::Start(element) => {
                 let name = local_name(element.name().as_ref()).to_ascii_lowercase();

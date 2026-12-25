@@ -1,0 +1,544 @@
+package dev.vundabar.mobile.feature.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.vundabar.mobile.core.auth.AuthMode
+import dev.vundabar.mobile.core.auth.ServerCredentials
+import dev.vundabar.mobile.core.network.dto.ApiKeyDto
+import dev.vundabar.mobile.core.network.dto.ApiKeyScope
+import dev.vundabar.mobile.core.network.dto.SessionDto
+import dev.vundabar.mobile.core.sync.DownloadedWork
+import dev.vundabar.mobile.ui.components.BusyBar
+import dev.vundabar.mobile.ui.components.EmptyState
+import dev.vundabar.mobile.ui.components.ErrorBanner
+import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.theme.AppThemeMode
+
+/**
+ * Shared Settings / Account screen: appearance, offline sync + downloads,
+ * active sessions, scoped API keys (one-time token copy dialog), password
+ * change, and sign-out / switch-server actions. Mirrors `/settings` +
+ * `/settings/api-keys` + `/account` from the Web Shell in one mobile surface.
+ */
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onSignOut: () -> Unit,
+    onSwitchServer: () -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+
+    state.createdKeyToken?.let { token ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissCreatedKey,
+            title = { Text("API key created") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Copy this token now. It is shown once and cannot be recovered later.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = token,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                    Text("Key: ${state.createdKeyName}", style = MaterialTheme.typography.labelMedium)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(token))
+                    viewModel.dismissCreatedKey()
+                }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy & close")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissCreatedKey) { Text("Close") }
+            },
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item { BusyBar(visible = state.busy) }
+            if (state.error != null) {
+                item { ErrorBanner(message = state.error.orEmpty(), modifier = Modifier.padding(horizontal = 16.dp)) }
+            }
+            if (state.message != null) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    ) {
+                        Text(state.message.orEmpty(), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+
+            item { SettingsSectionTitle("Appearance") }
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Theme", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = state.appearance.themeMode == mode,
+                                onClick = { viewModel.setThemeMode(mode) },
+                                label = { Text(mode.label) },
+                                leadingIcon = if (state.appearance.themeMode == mode) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    }
+                    SwitchRow(
+                        title = "Dynamic cover palette",
+                        subtitle = "Tint detail, reader and player accents from cover artwork (HCT).",
+                        checked = state.appearance.dynamicCoverPalette,
+                        onCheckedChange = viewModel::setDynamicCoverPalette,
+                    )
+                    SwitchRow(
+                        title = "AMOLED black",
+                        subtitle = "Use true black surfaces in dark mode.",
+                        checked = state.appearance.amoledDark,
+                        onCheckedChange = viewModel::setAmoledDark,
+                    )
+                }
+            }
+
+            item { SettingsSectionTitle("Server & account") }
+            item { ServerAccountCard(state.credentials, state.pendingCount, viewModel, onSignOut, onSwitchServer) }
+
+            item { SettingsSectionTitle("Offline downloads") }
+            if (state.downloads.isEmpty()) {
+                item {
+                    Text(
+                        "No offline downloads yet. Open a Read work and tap Download to keep it on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            } else {
+                items(state.downloads, key = { "dl-${it.workId}" }) { download ->
+                    DownloadRow(download, onDelete = { viewModel.deleteDownload(download.workId) })
+                }
+            }
+
+            item { SettingsSectionTitle("API keys") }
+            if (state.credentials?.authMode == AuthMode.ApiKey) {
+                item {
+                    Text(
+                        "API key management requires signing in with a password session.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            } else {
+                items(state.apiKeys, key = { "key-${it.id}" }) { key ->
+                    ApiKeyRow(key, onRevoke = { viewModel.revokeApiKey(key.id) })
+                }
+                item { CreateApiKeyCard(state, viewModel) }
+            }
+
+            item { SettingsSectionTitle("Active sessions") }
+            if (state.sessions.isEmpty()) {
+                item {
+                    Text(
+                        "No session information available.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            } else {
+                items(state.sessions, key = { "sess-${it.id}" }) { session ->
+                    SessionRow(session, onRevoke = { viewModel.revokeSession(session.id) })
+                }
+                item {
+                    OutlinedButton(
+                        onClick = viewModel::signOutAll,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        enabled = !state.busy,
+                    ) { Text("Sign out all other sessions") }
+                }
+            }
+
+            item { SettingsSectionTitle("Change password") }
+            item { ChangePasswordCard(state, viewModel) }
+
+            item { SettingsSectionTitle("About") }
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Vundabar Mobile 0.1.0", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Native Jetpack Compose / Material 3 client — near 1:1 parity with the Web Shell.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ServerAccountCard(
+    credentials: ServerCredentials?,
+    pendingCount: Int,
+    viewModel: SettingsViewModel,
+    onSignOut: () -> Unit,
+    onSwitchServer: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (credentials == null) {
+                Text("Not connected.", style = MaterialTheme.typography.bodyMedium)
+                return@Column
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = credentials.username ?: "Unknown account",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                credentials.role?.let { StatusChip(text = it.replaceFirstChar { c -> c.uppercase() }) }
+                StatusChip(text = if (credentials.authMode == AuthMode.ApiKey) "API key" else "Session")
+            }
+            Text(credentials.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (credentials.scopes.isNotEmpty()) {
+                Text(
+                    "Scopes: ${credentials.scopes.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Offline progress queue", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (pendingCount == 0) "All caught up." else "$pendingCount change(s) waiting to sync.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(onClick = viewModel::syncNow, enabled = pendingCount > 0) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Sync now")
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onSwitchServer, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Switch server")
+                }
+                Button(onClick = onSignOut, modifier = Modifier.weight(1f)) { Text("Sign out") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadRow(download: DownloadedWork, onDelete: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(download.title.ifBlank { "Work #${download.workId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                val detail = if (download.readerKind == "fixed_page") {
+                    "${download.pageCount} pages offline"
+                } else {
+                    "${download.chapterCount} chapters offline"
+                }
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Remove offline download")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApiKeyRow(key: ApiKeyDto, onRevoke: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(key.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "vnd_…${key.prefix} · ${key.scopes.joinToString(", ") { it.wire }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    key.lastUsed?.let { "Last used ${formatEpoch(it)}" } ?: "Never used",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onRevoke) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Revoke ${key.name}")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateApiKeyCard(state: SettingsUiState, viewModel: SettingsViewModel) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Create an API key", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                value = state.newKeyName,
+                onValueChange = viewModel::onNewKeyNameChange,
+                label = { Text("Key name") },
+                placeholder = { Text("Android TV / automation") },
+                singleLine = true,
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Scopes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ApiKeyScopesRow(state, viewModel)
+            Button(onClick = viewModel::createApiKey, enabled = !state.busy) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Create key")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ApiKeyScopesRow(state: SettingsUiState, viewModel: SettingsViewModel) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ApiKeyScope.all.forEach { scope ->
+            FilterChip(
+                selected = scope in state.newKeyScopes,
+                onClick = { viewModel.toggleNewKeyScope(scope) },
+                label = { Text(scope.wire) },
+                leadingIcon = if (scope in state.newKeyScopes) {
+                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                } else {
+                    null
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionRow(session: SessionDto, onRevoke: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(session.username.ifBlank { "Session" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (session.current) StatusChip(text = "This device")
+                }
+                Text(
+                    session.userAgent?.takeIf { it.isNotBlank() } ?: "Unknown client",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Text(
+                    "Last seen ${formatEpoch(session.lastSeenAt ?: session.createdAt)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!session.current) {
+                IconButton(onClick = onRevoke) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Revoke session")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangePasswordCard(state: SettingsUiState, viewModel: SettingsViewModel) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = state.currentPassword,
+                onValueChange = viewModel::onCurrentPasswordChange,
+                label = { Text("Current password") },
+                singleLine = true,
+                enabled = !state.busy,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = state.newPassword,
+                onValueChange = viewModel::onNewPasswordChange,
+                label = { Text("New password") },
+                singleLine = true,
+                enabled = !state.busy,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                supportingText = { Text("At least 8 characters.") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FilledTonalButton(onClick = viewModel::changePassword, enabled = !state.busy) { Text("Change password") }
+        }
+    }
+}
+
+/** Render a Unix-ms timestamp as a short deterministic label (no locale dependency issues). */
+internal fun formatEpoch(ms: Long): String {
+    if (ms <= 0) return "never"
+    val seconds = ms / 1000
+    val days = seconds / 86400
+    return if (days > 0) "${days}d ago" else "${(seconds / 3600).coerceAtLeast(0)}h ago"
+}
+
+@Suppress("unused")
+@Composable
+private fun EmptyPlaceholder() {
+    EmptyState(title = "Nothing here yet")
+}

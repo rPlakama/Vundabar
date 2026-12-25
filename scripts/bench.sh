@@ -37,6 +37,7 @@
 #   VUNDABAR_BENCH_SCAN_TIMEOUT=SECS   per-scan timeout (default 180)
 #   VUNDABAR_BENCH_MOONTIER_BUDGET_MS  moontier wall budget (default 120000)
 #   VUNDABAR_BENCH_LOG=FILTER          tracing filter for the server (default warn)
+#   VUNDABAR_PROBE_CONCURRENCY=N       passed through to the Watch scanner (default auto: min(16, cores))
 #   VUNDABAR_BENCH_REPORT_DIR=DIR      report directory (default .nix-state/benchmarks)
 #   VUNDABAR_BENCH_KEEP=1              keep /tmp/vundabar-bench-<pid> + logs
 #   VUNDABAR_BENCH_NO_NIX=1            never re-exec via nix develop
@@ -279,6 +280,22 @@ fact WASM_CHECK_RC "$WASM_CHECK_RC"
 fact WASM_CHECK_LOG "$WASM_CHECK_OUT"
 log "WASM size gate: $(tail -n 1 "$WASM_CHECK_OUT" 2>/dev/null || echo "rc=$WASM_CHECK_RC")"
 
+# --- Fixed-page reader ring unit test (worker-enforced cap) -----------------
+# The ring constant is a code budget; the Node test proves the worker-enforced
+# LRU never exceeds it (`stats().bytes <= maxBytes` after put()).
+RING_TEST_LOG="$TMP_DIR/logs/ring-test.log"
+RING_TEST_RC=127
+if command -v node >/dev/null 2>&1 && [ -f "$ROOT/tests/web/worker_ring.test.mjs" ]; then
+  if (cd "$ROOT" && timeout 60 node --test tests/web/worker_ring.test.mjs) >"$RING_TEST_LOG" 2>&1; then
+    RING_TEST_RC=0
+  else
+    RING_TEST_RC=$?
+  fi
+fi
+fact RING_TEST_RC "$RING_TEST_RC"
+fact RING_TEST_LOG "$RING_TEST_LOG"
+log "reader ring unit test: rc=$RING_TEST_RC ($(grep -E 'pass|fail' "$RING_TEST_LOG" 2>/dev/null | tr '\n' ' ' || true))"
+
 # --- Temp instance config --------------------------------------------------
 if [ -n "${VUNDABAR_BENCH_PORT:-}" ]; then
   PORT="$VUNDABAR_BENCH_PORT"
@@ -304,6 +321,7 @@ fact MOONTIER_MODE "$MOONTIER_MODE"
 fact MOONTIER_REASON "$MOONTIER_REASON"
 fact SCAN_TIMEOUT "$SCAN_TIMEOUT"
 fact MOONTIER_BUDGET_MS "$MOONTIER_BUDGET_MS"
+fact PROBE_CONCURRENCY "${VUNDABAR_PROBE_CONCURRENCY:-auto}"
 
 if [ ! -d "$FIXTURE_MANGA" ] || [ ! -d "$FIXTURE_NOVELS" ]; then
   fatal "Read fixtures missing: expected $FIXTURE_MANGA and $FIXTURE_NOVELS"

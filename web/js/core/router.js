@@ -59,6 +59,59 @@ function scrollToY(y) {
   }
 }
 
+/**
+ * Restore a saved scroll offset after a popstate. Views may mount before their
+ * async data/cards arrive, so the document can still be too short for the
+ * target; re-apply briefly until the content is tall enough (or the user takes
+ * over scrolling). Gives up after ~2.5s.
+ */
+function restoreScrollWhenReady(y) {
+  const target = Math.max(0, Number(y) || 0);
+  if (target <= 0) {
+    scrollToY(0);
+    return;
+  }
+  let tries = 0;
+  let cancelled = false;
+  let firstReachedAt = 0;
+  const stop = () => {
+    cancelled = true;
+    window.removeEventListener('wheel', onUser);
+    window.removeEventListener('touchstart', onUser);
+    window.removeEventListener('keydown', onUserKey);
+  };
+  const onUser = () => stop();
+  const onUserKey = (event) => {
+    if (event && ['PageDown', 'PageUp', 'ArrowDown', 'ArrowUp', 'Home', 'End', ' '].includes(event.key)) stop();
+  };
+  window.addEventListener('wheel', onUser, { passive: true });
+  window.addEventListener('touchstart', onUser, { passive: true });
+  window.addEventListener('keydown', onUserKey);
+  const apply = () => {
+    if (cancelled) return;
+    let max = 0;
+    try {
+      max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    } catch {
+      max = 0;
+    }
+    const want = Math.min(target, max);
+    if (Math.abs((window.scrollY || 0) - want) > 1) scrollToY(want);
+    tries += 1;
+    // Views often mount a skeleton/page header first and re-render async data
+    // afterwards (which can clamp the scroll position when the document shrinks);
+    // keep re-applying for a short settle window once the target is reachable.
+    if (want >= target && firstReachedAt === 0) firstReachedAt = Date.now();
+    const settled = firstReachedAt > 0 && Date.now() - firstReachedAt >= 1100;
+    if (settled || tries >= 46) {
+      stop();
+      return;
+    }
+    setTimeout(apply, 80);
+  };
+  apply();
+}
+
 function isImmersivePath(pathname) {
   return /^\/watch\/play\/[^/]+$/.test(pathname) || /^\/read\/open\/[^/]+$/.test(pathname);
 }
@@ -405,11 +458,8 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
     // --- Scroll + focus restoration ---
     if (mode === 'pop') {
       const y = scrollPositions.get(key);
-      const restore = () => {
-        if (y !== undefined) scrollToY(y);
-      };
-      restore();
-      if (y !== undefined && typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);
+      if (y !== undefined) restoreScrollWhenReady(y);
+      else scrollToY(0);
     } else if (mode === 'push' || mode === 'replace') {
       scrollToY(0);
     } else if (mode === 'rerender') {

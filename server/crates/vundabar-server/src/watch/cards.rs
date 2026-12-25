@@ -6,17 +6,17 @@
 use std::collections::{HashMap, HashSet};
 
 use sqlx::Row;
+use vundabar_types::PaletteScheme;
 use vundabar_types::watch::{
     PersonCredit, WatchItemCard, WatchItemKind, WatchProgressDto, WatchSeasonSummary,
     WatchSeriesSummary,
 };
-use vundabar_types::PaletteScheme;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::watch::artwork_store::{self, ArtworkKind, SERIES_KIND};
 use crate::watch::access::{WatchItemRow, WatchSeriesRow};
+use crate::watch::artwork_store::{self, ArtworkKind, SERIES_KIND};
 
 /// Outcome of one artwork batch lookup: which entries have a cached poster /
 /// backdrop. URL builders fall back from an item to its series.
@@ -45,8 +45,7 @@ impl ArtworkIndex {
     pub fn item_backdrop_url(&self, item_id: i64, series_id: Option<i64>) -> Option<String> {
         let own = self.item_backdrop.contains(&item_id);
         let fallback = series_id.is_some_and(|series_id| self.series_backdrop.contains(&series_id));
-        (own || fallback)
-            .then(|| artwork_store::watch_artwork_url(item_id, ArtworkKind::Backdrop))
+        (own || fallback).then(|| artwork_store::watch_artwork_url(item_id, ArtworkKind::Backdrop))
     }
 
     /// Poster URL for a series (explicit series route; never shadowed by an
@@ -106,9 +105,7 @@ pub fn card_source_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<CardSour
         episode_number: row.try_get("episode_number")?,
         overview: row.try_get("overview")?,
         duration_ms: row.try_get("duration_ms")?,
-        rating: row
-            .try_get::<Option<f64>, _>("rating")?
-            .map(|v| v as f32),
+        rating: row.try_get::<Option<f64>, _>("rating")?.map(|v| v as f32),
         palette_seed: row
             .try_get::<Option<i64>, _>("palette_seed")?
             .map(|v| v as u32),
@@ -624,14 +621,13 @@ pub async fn item_palette(
     item_id: i64,
     series_id: Option<i64>,
 ) -> AppResult<Option<PaletteScheme>> {
-    if let Some(found) = artwork_store::palette_for_entry(state, artwork_store::ITEM_KIND, item_id)
-        .await?
+    if let Some(found) =
+        artwork_store::palette_for_entry(state, artwork_store::ITEM_KIND, item_id).await?
     {
         return Ok(Some(found.scheme));
     }
     if let Some(series_id) = series_id
-        && let Some(found) =
-            artwork_store::palette_for_entry(state, SERIES_KIND, series_id).await?
+        && let Some(found) = artwork_store::palette_for_entry(state, SERIES_KIND, series_id).await?
     {
         return Ok(Some(found.scheme));
     }
@@ -640,9 +636,11 @@ pub async fn item_palette(
 
 /// Series palette lookup.
 pub async fn series_palette(state: &AppState, series_id: i64) -> AppResult<Option<PaletteScheme>> {
-    Ok(artwork_store::palette_for_entry(state, SERIES_KIND, series_id)
-        .await?
-        .map(|found| found.scheme))
+    Ok(
+        artwork_store::palette_for_entry(state, SERIES_KIND, series_id)
+            .await?
+            .map(|found| found.scheme),
+    )
 }
 
 /// Convenience: series title lookup (used when building a detail card source).

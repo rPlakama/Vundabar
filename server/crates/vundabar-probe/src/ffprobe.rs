@@ -294,9 +294,9 @@ fn parse_stream(raw: &Value, position: usize) -> ProbeStream {
     let mime_type = tag(raw, "mimetype").filter(|v| !v.trim().is_empty());
     let codec = match (&codec_name, kind) {
         (Some(name), _) => name.clone(),
-        (None, StreamKind::Attachment) => mime_type
-            .clone()
-            .unwrap_or_else(|| "attachment".to_owned()),
+        (None, StreamKind::Attachment) => {
+            mime_type.clone().unwrap_or_else(|| "attachment".to_owned())
+        }
         (None, _) => "unknown".to_owned(),
     };
     let disposition = raw.get("disposition").cloned().unwrap_or(Value::Null);
@@ -551,12 +551,16 @@ mod tests {
 
     #[test]
     fn tolerates_missing_sections_and_derives_duration() {
-        let probe = probe_json(r#"{"streams": [{"index": 0, "codec_type": "video", "duration": "2.25"}]}"#)
-            .expect("tolerant parse");
+        let probe =
+            probe_json(r#"{"streams": [{"index": 0, "codec_type": "video", "duration": "2.25"}]}"#)
+                .expect("tolerant parse");
         assert_eq!(probe.duration_ms, 2250);
         assert_eq!(probe.size_bytes, 0);
         assert_eq!(probe.chapters.len(), 0);
-        assert_eq!(probe.video_stream().map(|s| s.codec.as_str()), Some("unknown"));
+        assert_eq!(
+            probe.video_stream().map(|s| s.codec.as_str()),
+            Some("unknown")
+        );
 
         let empty = probe_json("{}").expect("empty object parses");
         assert_eq!(empty.duration_ms, 0);
@@ -594,10 +598,22 @@ mod tests {
 
     #[test]
     fn container_mapping_prefers_extension_then_format() {
-        assert_eq!(container_for_path(Path::new("a/b.mkv"), "matroska,webm"), "mkv");
-        assert_eq!(container_for_path(Path::new("a/b.mp4"), "mov,mp4,m4a"), "mp4");
-        assert_eq!(container_for_path(Path::new("a/b.webm"), "matroska,webm"), "webm");
-        assert_eq!(container_for_path(Path::new("a/b.bin"), "matroska,webm"), "mkv");
+        assert_eq!(
+            container_for_path(Path::new("a/b.mkv"), "matroska,webm"),
+            "mkv"
+        );
+        assert_eq!(
+            container_for_path(Path::new("a/b.mp4"), "mov,mp4,m4a"),
+            "mp4"
+        );
+        assert_eq!(
+            container_for_path(Path::new("a/b.webm"), "matroska,webm"),
+            "webm"
+        );
+        assert_eq!(
+            container_for_path(Path::new("a/b.bin"), "matroska,webm"),
+            "mkv"
+        );
         assert_eq!(container_for_path(Path::new("a/b.bin"), "mpegts"), "ts");
         assert_eq!(container_for_path(Path::new("a/b.bin"), "weird"), "weird");
     }
@@ -607,13 +623,17 @@ mod tests {
         // The fixture root is read-only; snapshot sizes+mtime before/after.
         let root = fixture("");
         let e01 = fixture("Series/Test Show/Season 01/Test.Show.S01E01.1080p.mkv");
-        let before = std::fs::metadata(&e01).ok().map(|m| (m.len(), m.modified().ok()));
+        let before = std::fs::metadata(&e01)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
         let probe = match probe_path(&e01) {
             Ok(probe) => probe,
             Err(err) if err.is_unavailable() => return,
             Err(err) => panic!("probe E01: {err}"),
         };
-        let after = std::fs::metadata(&e01).ok().map(|m| (m.len(), m.modified().ok()));
+        let after = std::fs::metadata(&e01)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
         assert_eq!(before, after, "probing must not mutate the source file");
         assert!(root.exists());
 

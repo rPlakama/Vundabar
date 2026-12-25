@@ -325,6 +325,9 @@ async function main() {
       interactions.push({ group: 'auth', route: 'login-flow', viewport: '1280x800', theme: 'dark', checks: flow.checks, failed: flow.failed });
       log.info(`auth login flow: ${flow.failed.length === 0 ? 'PASS' : `${flow.failed.length} failure(s)`}`);
     }
+    // Close the auth page before the matrix so its SSE stream does not consume
+    // one of Chromium's six HTTP/1.1 connections per origin.
+    if (!opts.keepServer) await browser.closePage(authPage);
 
     // --- route matrix --------------------------------------------------------
     if (!opts.onlyInteractions) {
@@ -340,20 +343,29 @@ async function main() {
     if (!opts.noInteractions) {
       const interactionStarted = Date.now();
       log.step('interactive flows: keyboard shortcut, dialogs, theme, player, readers, AO3, admin, offline, zoom, reduced motion, members');
-      const pageFor = async (name) =>
-        browser.createPage({ name, baseUrl: ctx.baseUrl, session: ctx.adminSession, theme: 'dark', width: 1280, height: 800 });
-
-      interactions.push(...(await groupRun('shortcut', 'slash-search', log, async () => runShortcutAudit(await pageFor('shortcut'), ctx))));
-      interactions.push(...(await groupRun('dialog', 'dialog-focus-trap', log, async () => runDialogAudit(await pageFor('dialog'), ctx))));
-      interactions.push(...(await groupRun('theme', 'settings-theme', log, async () => runThemeSettingsAudit(await pageFor('theme'), ctx))));
-      interactions.push(...(await groupRun('player', 'watch-player-flow', log, async () => runPlayerAudit(await pageFor('player'), ctx))));
-      interactions.push(...(await groupRun('reader', 'reader-interactions', log, async () => runReaderAudit(await pageFor('reader'), ctx))));
-      interactions.push(...(await groupRun('ao3', 'ao3-interactions', log, async () => runAo3Audit(await pageFor('ao3'), ctx))));
-      interactions.push(...(await groupRun('admin', 'admin-flows', log, async () => runAdminAudit(await pageFor('admin'), ctx))));
-      interactions.push(...(await groupRun('offline', 'offline-flow', log, async () => runOfflineAudit(await pageFor('offline'), ctx))));
-      interactions.push(...(await groupRun('zoom', 'zoom-200', log, async () => runZoomAudit(await pageFor('zoom'), ctx))));
-      interactions.push(...(await groupRun('reduced-motion', 'reduced-motion', log, async () => runReducedMotionAudit(await pageFor('motion'), ctx))));
-      interactions.push(...(await groupRun('members', 'member-acl', log, async () => runMemberAudit(browser, ctx))));
+      // Each interaction group gets one fresh page/context and closes it
+      // afterwards (SSE streams stay open per page; Chromium allows 6 HTTP/1.1
+      // connections per origin, so pages must not accumulate).
+      const withPage = async (name, fn) => {
+        const page = await browser.createPage({ name, baseUrl: ctx.baseUrl, session: ctx.adminSession, theme: 'dark', width: 1280, height: 800 });
+        try {
+          return await fn(page);
+        } finally {
+          await browser.closePage(page);
+        }
+      };
+      const wantGroup = (name) => opts.groups.length === 0 || opts.groups.includes(name);
+      if (wantGroup('shortcut')) interactions.push(...(await groupRun('shortcut', 'slash-search', log, () => withPage('shortcut', (p) => runShortcutAudit(p, ctx)))));
+      if (wantGroup('dialog')) interactions.push(...(await groupRun('dialog', 'dialog-focus-trap', log, () => withPage('dialog', (p) => runDialogAudit(p, ctx)))));
+      if (wantGroup('theme')) interactions.push(...(await groupRun('theme', 'settings-theme', log, () => withPage('theme', (p) => runThemeSettingsAudit(p, ctx)))));
+      if (wantGroup('player')) interactions.push(...(await groupRun('player', 'watch-player-flow', log, () => withPage('player', (p) => runPlayerAudit(p, ctx)))));
+      if (wantGroup('reader')) interactions.push(...(await groupRun('reader', 'reader-interactions', log, () => withPage('reader', (p) => runReaderAudit(p, ctx)))));
+      if (wantGroup('ao3')) interactions.push(...(await groupRun('ao3', 'ao3-interactions', log, () => withPage('ao3', (p) => runAo3Audit(p, ctx)))));
+      if (wantGroup('admin')) interactions.push(...(await groupRun('admin', 'admin-flows', log, () => withPage('admin', (p) => runAdminAudit(p, ctx)))));
+      if (wantGroup('offline')) interactions.push(...(await groupRun('offline', 'offline-flow', log, () => withPage('offline', (p) => runOfflineAudit(p, ctx)))));
+      if (wantGroup('zoom')) interactions.push(...(await groupRun('zoom', 'zoom-200', log, () => withPage('zoom', (p) => runZoomAudit(p, ctx)))));
+      if (wantGroup('reduced-motion')) interactions.push(...(await groupRun('reduced-motion', 'reduced-motion', log, () => withPage('motion', (p) => runReducedMotionAudit(p, ctx)))));
+      if (wantGroup('members')) interactions.push(...(await groupRun('members', 'member-acl', log, () => runMemberAudit(browser, ctx))));
       timings.interactionsMs = Date.now() - interactionStarted;
     }
 

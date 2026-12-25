@@ -166,8 +166,8 @@ impl ListParams {
         let cursor = match query.cursor.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(raw) => {
-                let cursor = decode_cursor(raw)
-                    .ok_or_else(|| AppError::validation("invalid cursor"))?;
+                let cursor =
+                    decode_cursor(raw).ok_or_else(|| AppError::validation("invalid cursor"))?;
                 // The key type must match the requested sort.
                 match sort {
                     SortKey::Title => {}
@@ -211,7 +211,11 @@ enum Bind {
 }
 
 /// Build the shared WHERE clause + binds for a listing or count query.
-fn build_filters(library_id: i64, params: &ListParams, include_cursor: bool) -> (String, Vec<Bind>) {
+fn build_filters(
+    library_id: i64,
+    params: &ListParams,
+    include_cursor: bool,
+) -> (String, Vec<Bind>) {
     let mut clauses: Vec<String> = vec![
         "i.library_id = ?".to_owned(),
         "i.kind IN ('film', 'episode')".to_owned(),
@@ -265,9 +269,7 @@ fn build_filters(library_id: i64, params: &ListParams, include_cursor: bool) -> 
         binds.push(Bind::Text(q.clone()));
         binds.push(Bind::Text(q.clone()));
     }
-    if include_cursor
-        && let Some(cursor) = &params.cursor
-    {
+    if include_cursor && let Some(cursor) = &params.cursor {
         let expr = params.sort.expr();
         let op = params.order.op();
         let value = match params.sort {
@@ -445,12 +447,18 @@ mod tests {
         assert_eq!(SortKey::parse(None).expect("default"), SortKey::Title);
         assert_eq!(SortKey::parse(Some("")).expect("blank"), SortKey::Title);
         assert_eq!(SortKey::parse(Some("year")).expect("year"), SortKey::Year);
-        assert_eq!(SortKey::parse(Some("added")).expect("added"), SortKey::Added);
+        assert_eq!(
+            SortKey::parse(Some("added")).expect("added"),
+            SortKey::Added
+        );
         assert_eq!(
             SortKey::parse(Some("duration")).expect("duration"),
             SortKey::Duration
         );
-        assert_eq!(SortKey::parse(Some("rating")).expect("rating"), SortKey::Rating);
+        assert_eq!(
+            SortKey::parse(Some("rating")).expect("rating"),
+            SortKey::Rating
+        );
         assert!(SortKey::parse(Some("bogus")).is_err());
 
         assert_eq!(

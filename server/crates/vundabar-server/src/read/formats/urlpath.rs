@@ -126,7 +126,7 @@ pub fn normalized_mime_or_guess(mime: &str, path: &str) -> Option<String> {
     }
     mime_guess::from_path(strip_query_fragment(path))
         .first_raw()
-        .map(|guessed| base_mime(guessed))
+        .map(base_mime)
 }
 
 #[cfg(test)]

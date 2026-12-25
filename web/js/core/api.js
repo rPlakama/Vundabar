@@ -318,40 +318,41 @@ function markOnline() {
  * healthy response flips connectivity online, emits `connectivity`, reconnects
  * SSE with a fresh EventSource and stops the probe. Idempotent.
  */
+async function probeHealthOnce() {
+  if (healthInFlight || connectionState !== 'offline') return;
+  healthInFlight = true;
+  const ctrl = new AbortController();
+  healthAbort = ctrl;
+  const timeout = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch {
+      /* ignore */
+    }
+  }, HEALTH_TIMEOUT_MS);
+  try {
+    const res = await fetch(HEALTH_URL, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: ctrl.signal,
+    });
+    if (res.ok) markOnline();
+  } catch {
+    /* still offline; next interval retries */
+  } finally {
+    clearTimeout(timeout);
+    if (healthAbort === ctrl) healthAbort = null;
+    healthInFlight = false;
+  }
+}
+
 export function startHealthProbe() {
   if (healthTimer) return;
-  const probeOnce = async () => {
-    if (healthInFlight || connectionState !== 'offline') return;
-    healthInFlight = true;
-    const ctrl = new AbortController();
-    healthAbort = ctrl;
-    const timeout = setTimeout(() => {
-      try {
-        ctrl.abort();
-      } catch {
-        /* ignore */
-      }
-    }, HEALTH_TIMEOUT_MS);
-    try {
-      const res = await fetch(HEALTH_URL, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-        signal: ctrl.signal,
-      });
-      if (res.ok) markOnline();
-    } catch {
-      /* still offline; next interval retries */
-    } finally {
-      clearTimeout(timeout);
-      if (healthAbort === ctrl) healthAbort = null;
-      healthInFlight = false;
-    }
-  };
-  void probeOnce();
+  void probeHealthOnce();
   healthTimer = setInterval(() => {
-    if (connectionState === 'offline') void probeOnce();
+    if (connectionState === 'offline') void probeHealthOnce();
   }, HEALTH_INTERVAL_MS);
 }
 
@@ -450,6 +451,23 @@ export function subscribeEvents() {
         stopSseSource();
       }
     });
+    // Browser connectivity signals: CDP/OS offline fires `offline` even while
+    // an open SSE socket is still idling (no error until the next heartbeat),
+    // so mark offline immediately, close SSE and let the health probe confirm.
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('offline', () => {
+        if (!sseDesired) return;
+        stopSseSource();
+        markOffline();
+      });
+      window.addEventListener('online', () => {
+        if (!sseDesired) return;
+        if (connectionState === 'offline') {
+          if (healthTimer) void probeHealthOnce();
+          else startHealthProbe();
+        }
+      });
+    }
   }
   if (authState.authenticated) connectSse();
   return () => {

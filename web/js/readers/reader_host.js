@@ -7,9 +7,9 @@
 // responsibilities: keyboard shortcuts, debounced/queued progress sync, the
 // offline chip, `pagehide` beacons, loading/error states and cleanup.
 
-import { el, linkButton, button } from '../../core/components.js';
-import { api as coreApi } from '../../core/api.js';
-import { ledger } from '../../core/offline_ledger.js';
+import { el, linkButton, button } from '../core/components.js';
+import { api as coreApi } from '../core/api.js';
+import { ledger } from '../core/offline_ledger.js';
 import * as apiRead from '../spaces/read/api_read.js';
 import { createMangaReader } from './manga.js';
 import { createNovelReader } from './novel.js';
@@ -339,7 +339,8 @@ export async function mount(root, ctx) {
   const targetLang = await apiRead.resolveTargetLanguage();
   if (destroyed) return;
 
-  const work = detail.work || {};
+  const work = { ...(detail.work || {}) };
+  if (detail.language && !work.language) work.language = detail.language;
   const format = manifest.format || work.format || '';
   const readerKind = manifest.reader_kind === 'fixed_page' || manifest.reader_kind === 'reflowable'
     ? manifest.reader_kind

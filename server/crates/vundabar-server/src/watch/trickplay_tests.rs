@@ -58,8 +58,12 @@ fn manifest_lists_only_available_tiles() {
 
 #[test]
 fn trickplay_option_and_unavailable_manifest() {
-    assert!(trickplay_enabled(&serde_json::json!({"trickplay_enabled": true})));
-    assert!(!trickplay_enabled(&serde_json::json!({"trickplay_enabled": false})));
+    assert!(trickplay_enabled(
+        &serde_json::json!({"trickplay_enabled": true})
+    ));
+    assert!(!trickplay_enabled(
+        &serde_json::json!({"trickplay_enabled": false})
+    ));
     assert!(!trickplay_enabled(&serde_json::json!({})));
     assert!(!trickplay_enabled(&serde_json::json!(null)));
     let manifest = unavailable_manifest(5, 9);

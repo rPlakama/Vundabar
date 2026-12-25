@@ -385,12 +385,27 @@ async fn malicious_epub_svg_and_html_chapters_are_sanitized_end_to_end() {
     let html_chapter: Value = html_resp.json();
     let safe_html = html_chapter["html"].as_str().expect("HTML chapter html");
     let safe_lower = safe_html.to_ascii_lowercase();
-    for forbidden in ["<script", "onclick", "javascript:", "alert("] {
+    // Note: the fixture prose itself says "points at a javascript: URL", so the
+    // literal phrase may remain as text; what must be gone is any script,
+    // handler or executable URL in markup.
+    for forbidden in [
+        "<script",
+        "onclick",
+        "onerror",
+        "javascript:alert",
+        "href=\"javascript",
+        "href='javascript",
+        "alert(",
+    ] {
         assert!(
             !safe_lower.contains(forbidden),
             "HTML chapter still contains `{forbidden}`: {safe_html}"
         );
     }
+    assert!(
+        !safe_lower.contains("unsafe link</a>") || !safe_lower.contains("href="),
+        "dangerous link markup must be neutralized: {safe_html}"
+    );
     assert!(
         safe_html.contains("Brief HTML Tale"),
         "HTML chapter heading must be preserved: {safe_html}"
@@ -418,7 +433,7 @@ async fn crafted_epub_with_uppercase_parameterised_svg_mime_is_sanitized() {
     let bob_id = app.insert_account("bob", "bobpassword1", "member").await;
     let bob = app.login("bob", "bobpassword1").await;
 
-    let crafted_svg = r#"<?xml version="1.0" encoding="UTF-8"?>
+    let crafted_svg = r##"<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 100" preserveAspectRatio="xMinYMin slice" width="200" height="100" onload="alert('svg onload')">
   <script type="text/javascript">alert('crafted svg')</script>
   <foreignObject width="20" height="20"><body xmlns="http://www.w3.org/1999/xhtml"><script>alert('foreign')</script></body></foreignObject>
@@ -430,7 +445,7 @@ async fn crafted_epub_with_uppercase_parameterised_svg_mime_is_sanitized() {
   <use href="https://evil.example/sprite.svg#icon" x="0" y="0"/>
   <animate attributeName="x" onbegin="alert('anim')" dur="1s"/>
 </svg>
-"#;
+"##;
     let lib_root = app.dir.path().join("epub-crafted-lib");
     write_crafted_epub(
         &lib_root.join("crafted.epub"),

@@ -24,7 +24,6 @@ pub use markers::{EpisodeMarker, parse_episode_marker};
 
 use std::path::Path;
 
-
 /// Video extensions recognised by Watch discovery (lowercase, without dot).
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "mov", "webm", "avi", "ts", "m2ts", "mts", "wmv", "flv", "ogv", "mpg",
@@ -86,15 +85,16 @@ pub struct ParsedEntry {
     pub season_dir: Option<String>,
 }
 
-/// An episode marker found inside a filename stem (byte offsets into the stem).
-
 #[must_use]
 pub fn parse_season_dir(name: &str) -> Option<i32> {
     let trimmed = name.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
         return None;
     }
-    if matches!(trimmed.as_str(), "specials" | "special" | "ova" | "ovas" | "extras") {
+    if matches!(
+        trimmed.as_str(),
+        "specials" | "special" | "ova" | "ovas" | "extras"
+    ) {
         return Some(0);
     }
     if let Some(rest) = trimmed.strip_prefix("season") {
@@ -249,7 +249,12 @@ fn parse_episode(
         if dirs.len() >= 2 {
             let series_dir = dirs[..dirs.len() - 1].join("/");
             let dir_clean = clean_title_text(&dirs[dirs.len() - 2]);
-            (season_dir, Some(series_dir), Some(dir_clean.title), dir_clean.year)
+            (
+                season_dir,
+                Some(series_dir),
+                Some(dir_clean.title),
+                dir_clean.year,
+            )
         } else {
             (season_dir, None, None, None)
         }
@@ -328,8 +333,6 @@ fn fallback_title(stem: &str) -> String {
         collapsed
     }
 }
-
-/// Find the episode marker in a filename stem (first applicable pattern).
 
 #[cfg(test)]
 #[path = "naming_tests.rs"]

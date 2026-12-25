@@ -269,7 +269,11 @@ impl WatchProviderClient {
         });
         let response = self
             .http
-            .post_json(&self.config.base_url, &[("accept", "application/json")], &body)
+            .post_json(
+                &self.config.base_url,
+                &[("accept", "application/json")],
+                &body,
+            )
             .await
             .map_err(|err| sanitize_http_error(&err))?;
         if !response.is_success() {
@@ -321,10 +325,7 @@ pub fn parse_anilist_search(json: &str) -> Result<Vec<ProviderCandidate>, Provid
             "provider returned GraphQL errors".to_owned(),
         ));
     }
-    let Some(media) = root
-        .pointer("/data/Page/media")
-        .and_then(Value::as_array)
-    else {
+    let Some(media) = root.pointer("/data/Page/media").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();

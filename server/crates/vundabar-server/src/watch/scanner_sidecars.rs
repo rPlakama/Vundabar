@@ -12,7 +12,6 @@ pub(crate) struct ExternalSub {
     pub(crate) codec: &'static str,
 }
 
-
 pub(crate) async fn collect_external_subtitles(
     root: &Path,
     media_dir: &Path,
@@ -117,8 +116,12 @@ fn subtitle_language_for(video_stem: &str, sub_stem: &str) -> Option<Option<Stri
     ))
 }
 
+fn is_boundary_char(ch: char) -> bool {
+    matches!(ch, '.' | '_' | ' ' | '-')
+}
+
 fn language_from_suffix(rest: &str) -> Option<String> {
-    let cleaned = rest.trim_start_matches(|ch: char| matches!(ch, '.' | '_' | ' ' | '-'));
+    let cleaned = rest.trim_start_matches(['.', '_', ' ', '-']);
     let token = cleaned
         .split(['.', '_', ' ', '-'])
         .next()

@@ -49,8 +49,10 @@ function seasonKey(group, index) {
 
 function seasonLabel(group, index) {
   const season = group && group.season;
-  if (season && season.title) return season.title;
-  const number = season && season.season_number !== null && season.season_number !== undefined ? season.season_number : index + 1;
+  const number = season && season.season_number !== null && season.season_number !== undefined ? Number(season.season_number) : index + 1;
+  const title = season && season.title ? String(season.title).trim() : '';
+  // Normalize generic "Season 01" titles to "Season 1"; keep custom season names.
+  if (title && !/^season\s*0*\d+$/i.test(title)) return title;
   return `Season ${number}`;
 }
 

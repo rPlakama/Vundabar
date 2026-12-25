@@ -16,10 +16,11 @@
 //!   chapter and extra flag; [`work_order_key`] turns those into one sortable
 //!   key for series work lists and multi-volume neighbors.
 //!
-//! All comparisons are total and deterministic: equal natural values fall back
-//! to a lowercase then original-string tie-break only when the lowercase forms
-//! differ (`Ch. 01` sorts before `Ch. 1`), and pure case differences compare
-//! equal.
+//! Comparisons are case-insensitive and leading-zero-insensitive: `Ch. 2`,
+//! `ch. 02` and `Ch. 2` compare equal, matching [`natural_key`] (which gives
+//! them the same key). Equal natural values are ordered by the callers' stable
+//! tie-breaker (row id / title), keeping scanner and catalog ordering
+//! deterministic.
 
 use std::cmp::Ordering;
 
@@ -162,7 +163,7 @@ fn compare_token(a: &Token, b: &Token) -> Ordering {
                 .then_with(|| a_int.cmp(b_int))
                 // An absent fraction is zero; any non-empty fraction (trailing
                 // zeros stripped) is greater than zero and compares digit-wise.
-                .then_with(|| a_frac.is_empty().cmp(&b_frac.is_empty()))
+                .then_with(|| b_frac.is_empty().cmp(&a_frac.is_empty()))
                 .then_with(|| a_frac.cmp(b_frac))
         }
         (Token::Text(a), Token::Text(b)) => a.cmp(b),
@@ -184,10 +185,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             return ord;
         }
     }
-    match left.len().cmp(&right.len()) {
-        Ordering::Equal => a.to_lowercase().cmp(&b.to_lowercase()),
-        other => other,
-    }
+    left.len().cmp(&right.len())
 }
 
 /// Match one of `keywords` (lowercase ASCII) at `chars[i]`, requiring a word
@@ -448,7 +446,8 @@ mod tests {
         assert_eq!(natural_cmp("Vol. 1", "Vol 1"), Ordering::Equal);
         assert_eq!(natural_cmp("Vol. 1", "Vol1"), Ordering::Equal);
         assert_eq!(natural_cmp("Vol_2", "Vol. 2"), Ordering::Equal);
-        assert_eq!(natural_cmp("Ch. 01", "Ch. 1"), Ordering::Less);
+        assert_eq!(natural_cmp("Ch. 01", "Ch. 1"), Ordering::Equal);
+        assert_eq!(natural_cmp("Ch. 007", "Ch. 7"), Ordering::Equal);
         assert_eq!(natural_cmp("2 Fast", "Fast"), Ordering::Less);
         assert_eq!(natural_cmp("", "anything"), Ordering::Less);
     }
@@ -478,7 +477,7 @@ mod tests {
         assert!(natural_key("Ch. 10") < natural_key("Ch. 10.5"));
         assert!(natural_key("Ch. 10.5") < natural_key("Ch. 11"));
         assert_eq!(natural_key("Ch. 007"), natural_key("Ch. 7"));
-        assert_ne!(natural_key("Ch. 01"), natural_key("Ch. 1"));
+        assert_eq!(natural_key("Ch. 01"), natural_key("Ch. 1"));
         assert_eq!(natural_key("Ch. 1"), "ch !011");
         assert_eq!(natural_key("Vol. 2 Ch. 10.5"), "vol !012 ch !0210.5");
     }
@@ -544,7 +543,7 @@ mod tests {
 
     #[test]
     fn work_order_key_orders_volumes_then_chapters_then_extras() {
-        let mut keys = vec![
+        let mut keys = [
             ("Vol. 2 Ch. 10.5", title_order_key("Vol. 2 Ch. 10.5")),
             ("Vol. 1 Ch. 2", title_order_key("Vol. 1 Ch. 2")),
             ("Vol. 1 Ch. 1.5", title_order_key("Vol. 1 Ch. 1.5")),

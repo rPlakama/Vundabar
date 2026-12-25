@@ -69,6 +69,7 @@ def render(report, ctx, budgets, notes):
         server_line += f", listening on `{startup['listening_url']}`"
     add(f"| Server | {server_line} |")
     add(f"| Watch root | `{env['watch_root']}` (moontier mode: {env['moontier_mode']}) |")
+    add(f"| Watch probe concurrency | `{env.get('watch_probe_concurrency', 'auto')}` (auto = min(16, cores); `VUNDABAR_PROBE_CONCURRENCY` overrides) |")
     add("")
 
     # --- Startup -----------------------------------------------------------
@@ -275,6 +276,20 @@ def render(report, ctx, budgets, notes):
         f"{grid['status'].upper()} |"
     )
     add("")
+    unit = ring.get("unit_test") or {}
+    if unit.get("rc") == 0 and unit.get("tests") is not None:
+        add(
+            f"`node --test tests/web/worker_ring.test.mjs`: {unit.get('passed', '?')}/"
+            f"{unit['tests']} tests pass (worker-enforced ring cap)."
+        )
+    elif unit.get("rc") == 127:
+        add("`node --test tests/web/worker_ring.test.mjs` was not run (node unavailable).")
+    elif unit.get("rc") is not None:
+        add(
+            f"`node --test tests/web/worker_ring.test.mjs` FAILED (rc {unit['rc']}): "
+            + " | ".join(unit.get("output_tail", [])[-2:])
+        )
+    add("")
 
     # --- Visual audit ------------------------------------------------------
     add("### Visual audit artifacts")
@@ -285,11 +300,24 @@ def render(report, ctx, budgets, notes):
         add("```json")
         add(
             json.dumps(
-                {k: visual[k] for k in ("totals", "browser", "perf") if k in visual},
+                {
+                    k: visual[k]
+                    for k in ("totals", "browser", "browser_info", "perf", "interactions", "failure_count")
+                    if k in visual
+                },
                 indent=2,
             )
         )
         add("```")
+        if visual.get("failures_preview"):
+            add("")
+            add("Recent audit failures (QA owns the pass/fail gate; listed for context):")
+            add("")
+            for f in visual["failures_preview"]:
+                add(
+                    f"- `{f.get('route', '?')}` @ {f.get('viewport', '?')} "
+                    f"({f.get('theme', '?')}): `{f.get('check', '?')}` — {f.get('detail', '')}"
+                )
     else:
         add(f"`{visual['path']}` not present. {visual.get('note', '')}")
     add("")

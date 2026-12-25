@@ -8,6 +8,7 @@
 //! returned in `rejected` so the scanner counts them as per-file errors instead
 //! of failing the scan.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use vundabar_types::ReadFormat;
@@ -161,6 +162,7 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
         .map_err(|_| AppError::not_found("library root could not be resolved"))?;
     let walker = walkdir::WalkDir::new(&canonical_root)
         .follow_links(false)
+        .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
@@ -171,6 +173,9 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
         });
 
     let mut discovery = Discovery::default();
+    // Canonical paths already indexed: symlink aliases inside the root resolve
+    // to the same canonical target and must not create duplicate works.
+    let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
     for entry in walker {
         let Ok(entry) = entry else {
             continue;
@@ -185,7 +190,7 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
             Ok(path) => path,
             Err(_) => continue,
         };
-        if !canonical.starts_with(&canonical_root) {
+        if !canonical.starts_with(&canonical_root) || !seen_canonical.insert(canonical.clone()) {
             continue;
         }
         let Ok(meta) = std::fs::metadata(&canonical) else {
@@ -246,11 +251,14 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
 mod tests {
     use super::*;
 
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "vb-discover-{tag}-{}-{}",
+            "vb-discover-{tag}-{}-{}-{}",
             std::process::id(),
-            crate::db::now_ms()
+            crate::db::now_ms(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::create_dir_all(&dir);
         dir
@@ -274,6 +282,7 @@ mod tests {
         let series = root.join("Test Manga");
         let _ = std::fs::create_dir_all(&series);
         let _ = std::fs::create_dir_all(root.join(".hidden"));
+        let _ = std::fs::create_dir_all(root.join("__MACOSX"));
         let zip = b"PK\x03\x04fakezipdata";
         std::fs::write(root.join("Solo Comic.cbz"), zip).unwrap();
         std::fs::write(series.join("Vol. 1 Ch. 1.cbz"), zip).unwrap();
@@ -320,9 +329,10 @@ mod tests {
         }
         let found = discover(&root).unwrap();
         let paths: Vec<&str> = found.files.iter().map(|f| f.relative.as_str()).collect();
-        assert!(paths.contains(&"inside.cbz"), "{paths:?}");
-        assert!(paths.contains(&"link-inside.cbz"), "{paths:?}");
-        assert!(!paths.contains(&"link-outside.cbz"), "{paths:?}");
+        // Deterministic walk order sees `inside.cbz` first; the in-root symlink
+        // alias resolves to the same canonical file and is deduplicated, and
+        // the escaping symlink is rejected.
+        assert_eq!(paths, vec!["inside.cbz"], "{paths:?}");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
     }

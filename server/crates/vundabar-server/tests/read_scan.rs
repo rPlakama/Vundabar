@@ -116,10 +116,9 @@ async fn scan_manga_library_groups_series_and_naturally_orders_works() {
 
     // Artwork: works with a sibling cover + Solo Comic's first page; series
     // cover from Test Manga/cover.jpg; palettes for every artwork row.
-    let artwork = media_count(
+    let artwork = media_total(
         &app,
-        "SELECT COUNT(*) FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_work' AND kind = 'cover' AND entry_id IN (SELECT id FROM read_works WHERE library_id = ?1)",
-        lib,
+        "SELECT COUNT(*) FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_work' AND kind = 'cover'",
     )
     .await;
     assert_eq!(artwork, 4);
@@ -345,8 +344,12 @@ async fn scan_novels_library_extracts_reflowable_formats() {
         "handler leaked: {html_body}"
     );
     assert!(
-        !html_body.contains("javascript:"),
+        !html_body.contains("javascript:alert"),
         "javascript URL leaked: {html_body}"
+    );
+    assert!(
+        html_body.contains("<a rel=\"noopener noreferrer\">Unsafe link</a>"),
+        "neutralized link lost: {html_body}"
     );
 
     // --- DOCX ---
@@ -729,7 +732,20 @@ async fn corrupt_and_unsupported_files_are_counted_not_fatal() {
     assert_eq!(load_works(&app, lib).await[0].title, "Good Story");
     // No orphan placeholder rows or media rows remain for failed files.
     assert_eq!(
-        media_count(&app, "SELECT COUNT(*) FROM archive_entries WHERE work_id NOT IN (SELECT id FROM read_works WHERE library_id = ?1)", lib).await,
+        media_total(&app, "SELECT COUNT(*) FROM archive_entries").await,
         0
+    );
+    assert_eq!(
+        media_total(&app, "SELECT COUNT(*) FROM chapter_cache").await,
+        1
+    );
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM read_works WHERE library_id = ?1",
+            lib
+        )
+        .await,
+        1
     );
 }

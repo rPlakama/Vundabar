@@ -146,7 +146,7 @@ fn html_document_extracts_body_and_drops_head() {
 fn html_text_helpers_count_words_and_escape() {
     assert_eq!(count_words("<p>one two&nbsp;three</p><p>four</p>"), 4);
     assert_eq!(count_words("<p>café — naïve</p>"), 2);
-    assert_eq!(html_to_text("<p>a &amp; b</p>"), "a & b ");
+    assert_eq!(html_to_text("<p>a &amp; b</p>").trim(), "a & b");
     assert_eq!(html_escape("<a & \"b\">"), "&lt;a &amp; &quot;b&quot;&gt;");
 }
 

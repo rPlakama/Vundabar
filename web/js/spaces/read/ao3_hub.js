@@ -28,6 +28,15 @@ function ao3WorkRoute(ao3Id) {
   return `/read/ao3/work/${encodeURIComponent(String(ao3Id))}`;
 }
 
+function ao3Date(value) {
+  if (value === undefined || value === null || value === '') return '';
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return formatDate(numeric);
+  const text = String(value).trim();
+  if (!text) return '';
+  return text.length > 10 ? text.slice(0, 10) : text;
+}
+
 function isAdminUser(ctx) {
   return Boolean(ctx.auth && ctx.auth.role === 'admin');
 }
@@ -165,7 +174,7 @@ export async function mount(root, ctx) {
     if (Number(card.chapters) > 0) meta.push(`${Number(card.chapters)} ${Number(card.chapters) === 1 ? 'chapter' : 'chapters'}`);
     if (Number(card.kudos) > 0) meta.push(`${Number(card.kudos).toLocaleString()} kudos`);
     if (card.rating) meta.push(String(card.rating));
-    if (card.updated_at) meta.push(`Updated ${formatDate(card.updated_at)}`);
+    if (card.updated_at) meta.push(`Updated ${ao3Date(card.updated_at)}`);
     if (meta.length) cardEl.appendChild(el('p', { class: 'ao3-work-meta' }, meta.join(' · ')));
 
     const importBtn = button({
@@ -391,7 +400,7 @@ export async function mountWork(root, ctx) {
     if (Number(work.words) > 0) pills.appendChild(el('span', { class: 'read-pill' }, `${Number(work.words).toLocaleString()} words`));
     if (Number(work.chapters) > 0) pills.appendChild(el('span', { class: 'read-pill' }, `${Number(work.chapters)} ${Number(work.chapters) === 1 ? 'chapter' : 'chapters'}`));
     if (Number(work.kudos) > 0) pills.appendChild(el('span', { class: 'read-pill' }, `${Number(work.kudos).toLocaleString()} kudos`));
-    if (work.updated_at) pills.appendChild(el('span', { class: 'read-pill' }, `Updated ${formatDate(work.updated_at)}`));
+    if (work.updated_at) pills.appendChild(el('span', { class: 'read-pill' }, `Updated ${ao3Date(work.updated_at)}`));
     if (pills.childElementCount) hero.appendChild(pills);
 
     if (work.summary) hero.appendChild(el('p', { class: 'ao3-work-hero-summary' }, work.summary));

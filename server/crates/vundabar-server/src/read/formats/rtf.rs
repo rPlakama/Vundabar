@@ -61,7 +61,9 @@ impl RtfParagraph {
         }
     }
 
-    fn push_char(&mut self, ch: char) {
+    fn push_char(&mut self, ch: char, bold: bool, italic: bool) {
+        self.bold = bold;
+        self.italic = italic;
         if ch != '\n' {
             self.plain.push(ch);
             if !ch.is_whitespace() {
@@ -75,7 +77,9 @@ impl RtfParagraph {
         self.html.push_str(&html_escape(&ch.to_string()));
     }
 
-    fn push_break(&mut self) {
+    fn push_break(&mut self, bold: bool, italic: bool) {
+        self.bold = bold;
+        self.italic = italic;
         self.sync_tags();
         self.html.push_str("<br>");
     }
@@ -159,7 +163,7 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                 match next {
                     '\\' | '{' | '}' => {
                         if !skip && !skip_fallback {
-                            para.push_char(next);
+                            para.push_char(next, bold, italic);
                         }
                         skip_fallback = false;
                         index += 2;
@@ -169,7 +173,7 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                             if skip_fallback {
                                 skip_fallback = false;
                             } else if !skip {
-                                para.push_char(cp1252_char(byte));
+                                para.push_char(cp1252_char(byte), bold, italic);
                             }
                         }
                         index += 4;
@@ -232,12 +236,12 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                             }
                             "line" => {
                                 if !skip {
-                                    para.push_break();
+                                    para.push_break(bold, italic);
                                 }
                             }
                             "tab" => {
                                 if !skip {
-                                    para.push_char(' ');
+                                    para.push_char(' ', bold, italic);
                                 }
                             }
                             "b" => {
@@ -267,23 +271,21 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                                     para.max_fs = para.max_fs.max(param);
                                 }
                             }
-                            "u" => {
-                                if !skip && has_param {
-                                    let code = if param < 0 { param + 65536 } else { param };
-                                    if let Ok(code) = u32::try_from(code)
-                                        && let Some(decoded) = char::from_u32(code)
-                                    {
-                                        para.push_char(decoded);
-                                    }
-                                    skip_fallback = true;
+                            "u" if !skip && has_param => {
+                                let code = if param < 0 { param + 65536 } else { param };
+                                if let Ok(code) = u32::try_from(code)
+                                    && let Some(decoded) = char::from_u32(code)
+                                {
+                                    para.push_char(decoded, bold, italic);
                                 }
+                                skip_fallback = true;
                             }
                             _ => {}
                         }
                     }
                     '~' => {
                         if !skip && !skip_fallback {
-                            para.push_char(' ');
+                            para.push_char(' ', bold, italic);
                         }
                         skip_fallback = false;
                         index += 2;
@@ -304,7 +306,7 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                     if skip_fallback {
                         skip_fallback = false;
                     } else {
-                        para.push_char(other);
+                        para.push_char(other, bold, italic);
                     }
                 }
                 index += 1;

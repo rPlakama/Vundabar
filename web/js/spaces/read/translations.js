@@ -544,20 +544,20 @@ export async function mount(root, ctx) {
     if (disposed || !event || typeof event !== 'object') return;
     const jobId = String(event.job_id || '');
     if (!jobId.startsWith('translation-')) return;
-    const rawId = jobId.slice('translation-'.length);
-    const job = jobs.find((item) => String(item.id) === rawId);
+    // DTO id and SSE job_id are both `translation-<uuid>`; tolerate a bare uuid too.
+    const shortId = jobId.slice('translation-'.length);
+    const job = jobs.find((item) => String(item.id) === jobId) || jobs.find((item) => String(item.id) === shortId);
     const terminal = event.done || ['completed', 'failed', 'cancelled'].includes(String(event.status || ''));
     if (!job) {
       scheduleJobsRefresh(200);
       return;
     }
     if (event.status) job.status = String(event.status);
-    if (Number.isFinite(Number(event.pct))) {
-      const raw = Number(event.pct);
-      if (job.total > 0) {
-        const fraction = raw <= 1 ? raw : raw / 100;
-        job.progress = Math.max(0, Math.min(job.total, Math.round(fraction * job.total)));
-      }
+    if (event.message) job.error = String(event.message);
+    // SSE `pct` is an integer 0..100 (JobProgressDto.pct: Option<u32>).
+    if (Number.isFinite(Number(event.pct)) && job.total > 0) {
+      const raw = Math.max(0, Math.min(100, Number(event.pct)));
+      job.progress = Math.max(0, Math.min(job.total, Math.round((raw / 100) * job.total)));
     }
     let card = null;
     for (const node of jobsHost.querySelectorAll('[data-job-id]')) {

@@ -31,7 +31,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use security_support::common::{TestApp, TestClient, TestResponse};
+use security_support::common::{TestApp, TestResponse};
 use security_support::*;
 use serde_json::Value;
 
@@ -359,7 +359,7 @@ async fn archive_symlink_and_epub_resource_traversal_never_escape() {
                 page0.body.starts_with(b"\x89PNG\r\n\x1a\n"),
                 "page 0 must be the legitimate PNG entry"
             );
-            assert!(!page0.body.contains(&b"OUTSIDE_THE_LIBRARY".to_vec()[..]));
+            assert_no_outside_leak(&page0, hostname.as_deref(), "archive page 0");
         }
     } else {
         // Even if a scanner declines to index an archive containing a symlink

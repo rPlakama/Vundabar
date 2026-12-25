@@ -17,13 +17,15 @@ use vundabar_types::watch::{TrickplayManifestDto, WatchItemKind, WatchItemsPage}
 
 use common::TestApp;
 use watch_support::{
-    assert_completed, db_i64, fixture_root, insert_watch_library, media_i64, member, scan_fixture,
-    scan_now, set_library_options, tree_snapshot,
+    assert_completed, copy_tree, db_i64, fixture_root, insert_watch_library, media_i64,
+    scan_fixture, scan_now, set_library_options, tree_snapshot,
 };
 
 async fn items(app: &TestApp, admin: &common::TestClient, library_id: i64) -> WatchItemsPage {
     let response = admin
-        .get(&format!("/api/v1/watch/libraries/{library_id}/items?limit=50"))
+        .get(&format!(
+            "/api/v1/watch/libraries/{library_id}/items?limit=50"
+        ))
         .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     response.json()
@@ -41,7 +43,7 @@ async fn spawn_and_wait_jobs(app: &TestApp, library_id: i64, expected_cache_rows
     for _ in 0..800 {
         let cached = media_i64(
             app,
-            "SELECT count(*) FROM trickplay_cache WHERE media_file_id IN (SELECT id FROM watch_media_files)",
+            "SELECT count(*) FROM trickplay_cache WHERE media_file_id > ?1",
             0,
         )
         .await
@@ -62,7 +64,7 @@ async fn spawn_and_wait_jobs(app: &TestApp, library_id: i64, expected_cache_rows
         "trickplay jobs did not finish in time (library {library_id}, cache rows target {expected_cache_rows}; cached={:?}, jobs={:?})",
         media_i64(
             app,
-            "SELECT count(*) FROM trickplay_cache WHERE media_file_id IN (SELECT id FROM watch_media_files)",
+            "SELECT count(*) FROM trickplay_cache WHERE media_file_id > ?1",
             0
         )
         .await,
@@ -96,7 +98,10 @@ async fn lazy_generation_manifest_sprite_bytes_and_cache() {
     assert_eq!(manifest.item_id, film.id);
     assert_eq!(manifest.media_file_id, film_media_id);
     assert!(manifest.available);
-    assert!(manifest.generated, "first request generated the sprite sheet");
+    assert!(
+        manifest.generated,
+        "first request generated the sprite sheet"
+    );
     assert_eq!(manifest.interval_secs, 10);
     assert_eq!(manifest.tile_width, 320);
     assert_eq!(manifest.tile_height, 180);
@@ -138,15 +143,32 @@ async fn lazy_generation_manifest_sprite_bytes_and_cache() {
         .join("trickplay")
         .join(film_media_id.to_string());
     let tile_path = sprite_dir.join("tile_001.jpg");
-    assert!(tile_path.is_file(), "sprite tile missing at {}", tile_path.display());
-    assert!(!sprite_dir.starts_with(&fixture), "sprites must not be written into the library root");
-    assert_eq!(tree_snapshot(&fixture), before, "trickplay generation must not touch the library root");
+    assert!(
+        tile_path.is_file(),
+        "sprite tile missing at {}",
+        tile_path.display()
+    );
+    assert!(
+        !sprite_dir.starts_with(&fixture),
+        "sprites must not be written into the library root"
+    );
+    assert_eq!(
+        tree_snapshot(&fixture),
+        before,
+        "trickplay generation must not touch the library root"
+    );
 
     // Sprite bytes endpoint: JPEG, ETag + private cache, ACL-checked.
     let response = admin.get(&manifest.tiles[0].url).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    assert_eq!(response.header("content-type").as_deref(), Some("image/jpeg"));
-    assert!(response.body.starts_with(&[0xFF, 0xD8, 0xFF]), "sprite is a JPEG");
+    assert_eq!(
+        response.header("content-type").as_deref(),
+        Some("image/jpeg")
+    );
+    assert!(
+        response.body.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "sprite is a JPEG"
+    );
     assert!(!response.body.is_empty());
     assert!(response.header("etag").is_some());
     assert!(
@@ -171,7 +193,11 @@ async fn lazy_generation_manifest_sprite_bytes_and_cache() {
     let e01 = page
         .items
         .iter()
-        .find(|c| c.kind == WatchItemKind::Episode && c.season_number == Some(1) && c.episode_number == Some(1))
+        .find(|c| {
+            c.kind == WatchItemKind::Episode
+                && c.season_number == Some(1)
+                && c.episode_number == Some(1)
+        })
         .expect("E01")
         .clone();
     let response = admin
@@ -204,7 +230,11 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
     let e02 = page
         .items
         .iter()
-        .find(|c| c.kind == WatchItemKind::Episode && c.season_number == Some(1) && c.episode_number == Some(2))
+        .find(|c| {
+            c.kind == WatchItemKind::Episode
+                && c.season_number == Some(1)
+                && c.episode_number == Some(2)
+        })
         .expect("E02")
         .clone();
 
@@ -227,18 +257,24 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
         .await,
         Some(0)
     );
-    let tile = admin.get(&format!("/api/v1/watch/trickplay/{film_media_id}/0")).await;
+    let tile = admin
+        .get(&format!("/api/v1/watch/trickplay/{film_media_id}/0"))
+        .await;
     assert_eq!(tile.status, StatusCode::NOT_FOUND);
 
     // A member without access cannot read the manifest or sprites (403).
     let bob_id = app.insert_account("bob", "memberpass1", "member").await;
     let bob = app.login("bob", "memberpass1").await;
     assert_eq!(
-        bob.get(&format!("/api/v1/watch/items/{}/trickplay", film.id)).await.status,
+        bob.get(&format!("/api/v1/watch/items/{}/trickplay", film.id))
+            .await
+            .status,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        bob.get(&format!("/api/v1/watch/trickplay/{film_media_id}/0")).await.status,
+        bob.get(&format!("/api/v1/watch/trickplay/{film_media_id}/0"))
+            .await
+            .status,
         StatusCode::FORBIDDEN
     );
 
@@ -264,13 +300,19 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
     assert!(forced.generated);
     assert_eq!(forced.tiles.len(), 1);
     assert_eq!(
-        admin.get(&forced.tiles[0].url).await.header("content-type").as_deref(),
+        admin
+            .get(&forced.tiles[0].url)
+            .await
+            .header("content-type")
+            .as_deref(),
         Some("image/jpeg")
     );
 
     app.grant_access(bob_id, library_id).await;
     assert_eq!(
-        bob.get(&format!("/api/v1/watch/trickplay/{film_media_id}/0")).await.status,
+        bob.get(&format!("/api/v1/watch/trickplay/{film_media_id}/0"))
+            .await
+            .status,
         StatusCode::OK
     );
     // Still disabled: E02 manifest is unavailable until forced/jobs run.
@@ -281,8 +323,15 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
     assert!(!e02_manifest.available);
 
     // `spawn_library_jobs` does nothing while the option is disabled.
-    let library = get_library(&app.state.db, library_id).await.expect("library");
-    assert_eq!(spawn_library_jobs(&app.state, &library).await.expect("jobs"), 0);
+    let library = get_library(&app.state.db, library_id)
+        .await
+        .expect("library");
+    assert_eq!(
+        spawn_library_jobs(&app.state, &library)
+            .await
+            .expect("jobs"),
+        0
+    );
 
     // Enable + force E02 so the fixture has 2 fresh entries and 2 missing ones.
     set_library_options(&app, library_id, json!({"trickplay_enabled": true})).await;
@@ -293,9 +342,16 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
         )
         .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    let library = get_library(&app.state.db, library_id).await.expect("library");
-    let queued = spawn_library_jobs(&app.state, &library).await.expect("spawn jobs");
-    assert_eq!(queued, 2, "E01 and S02E01 lack trickplay; film + E02 are fresh");
+    let library = get_library(&app.state.db, library_id)
+        .await
+        .expect("library");
+    let queued = spawn_library_jobs(&app.state, &library)
+        .await
+        .expect("spawn jobs");
+    assert_eq!(
+        queued, 2,
+        "E01 and S02E01 lack trickplay; film + E02 are fresh"
+    );
     spawn_and_wait_jobs(&app, library_id, 4).await;
 
     let jobs: Vec<_> = app
@@ -309,7 +365,7 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
     for job in &jobs {
         assert_eq!(job.status, JobStatus::Completed, "job {:?}", job);
         assert!(job.done);
-        assert!(job.pct == Some(100));
+        assert_eq!(job.pct, Some(100));
         assert!(!job.label.is_empty(), "job label carries the item title");
         assert!(job.job_id.starts_with("trickplay-"));
     }
@@ -326,25 +382,38 @@ async fn disabled_library_reports_unavailable_until_forced_then_jobs_fill_the_re
         assert_eq!(tile.header("content-type").as_deref(), Some("image/jpeg"));
     }
     // A second run queues nothing.
-    let library = get_library(&app.state.db, library_id).await.expect("library");
-    assert_eq!(spawn_library_jobs(&app.state, &library).await.expect("jobs"), 0);
+    let library = get_library(&app.state.db, library_id)
+        .await
+        .expect("library");
+    assert_eq!(
+        spawn_library_jobs(&app.state, &library)
+            .await
+            .expect("jobs"),
+        0
+    );
 
-    // Work cannot be queued for a library that is not a Watch library.
-    let read_library = insert_watch_library(
+    // A second, freshly scanned enabled library queues one job per item.
+    let other_root = app.dir.path().join("watch-other");
+    copy_tree(&fixture_root(), &other_root);
+    let other_library = insert_watch_library(
         &app,
         "Other",
         "films",
-        &fixture_root(),
+        &other_root,
         json!({"trickplay_enabled": true}),
     )
     .await;
-    let other = scan_now(&app, read_library).await;
+    let other = scan_now(&app, other_library).await;
     assert_completed(&other);
-    let other_row = get_library(&app.state.db, read_library).await.expect("other library");
+    let other_row = get_library(&app.state.db, other_library)
+        .await
+        .expect("other library");
     assert_eq!(
-        spawn_library_jobs(&app.state, &other_row).await.expect("jobs"),
+        spawn_library_jobs(&app.state, &other_row)
+            .await
+            .expect("jobs"),
         4,
         "a fresh enabled library queues one job per item"
     );
-    spawn_and_wait_jobs(&app, read_library, 8).await;
+    spawn_and_wait_jobs(&app, other_library, 8).await;
 }

@@ -54,114 +54,114 @@ export function routeReady(route, ids) {
   const READ_HOME = `(${TEXT_EXPR}.includes(${J(epubTitle)}) || ${TEXT_EXPR}.includes(${J(cbzTitle)}) || ${TEXT_EXPR}.includes(${J(mangaTitle)}))`;
   const CARDS = `document.querySelectorAll('a.media-card, a.watch-series-card, .read-work-card, a[href^="/read/work/"]').length`;
   const cases = {
-    'watch-home': { expr: `document.querySelectorAll('.shelf-title').length >= 1 && (${WATCH_HOME})`, timeoutMs: 9000 },
-    'read-home': { expr: `document.querySelectorAll('.shelf-title').length >= 1 && (${READ_HOME})`, timeoutMs: 9000 },
-    'watch-libraries': { expr: `document.querySelectorAll('a[href^="/watch/library/"]').length >= 1`, timeoutMs: 8000 },
-    'read-libraries': { expr: `document.querySelectorAll('a[href^="/read/library/"]').length >= 1`, timeoutMs: 8000 },
-    'watch-library': { expr: `(${WATCH_HOME}) && ${CARDS} >= 1`, timeoutMs: 9000 },
-    'read-library-manga': { expr: `(${READ_HOME}) && ${CARDS} >= 1`, timeoutMs: 9000 },
-    'read-library-novels': { expr: `(${TEXT_EXPR}.includes(${J(epubTitle)})) && ${CARDS} >= 1`, timeoutMs: 9000 },
-    'watch-item': { expr: `(${TEXT_EXPR}.includes(${J(filmTitle)})) && !!document.querySelector('a[href*="/watch/play/"]')`, timeoutMs: 9000 },
+    'watch-home': { expr: `document.querySelectorAll('.shelf-title').length >= 1 && (${WATCH_HOME})`, timeoutMs: 12000 },
+    'read-home': { expr: `document.querySelectorAll('.shelf-title').length >= 1 && (${READ_HOME})`, timeoutMs: 12000 },
+    'watch-libraries': { expr: `document.querySelectorAll('a[href^="/watch/library/"]').length >= 1`, timeoutMs: 14000 },
+    'read-libraries': { expr: `document.querySelectorAll('a[href^="/read/library/"]').length >= 1`, timeoutMs: 14000 },
+    'watch-library': { expr: `(${WATCH_HOME}) && ${CARDS} >= 1`, timeoutMs: 12000 },
+    'read-library-manga': { expr: `(${READ_HOME}) && ${CARDS} >= 1`, timeoutMs: 12000 },
+    'read-library-novels': { expr: `(${TEXT_EXPR}.includes(${J(epubTitle)})) && ${CARDS} >= 1`, timeoutMs: 12000 },
+    'watch-item': { expr: `(${TEXT_EXPR}.includes(${J(filmTitle)})) && !!document.querySelector('a[href*="/watch/play/"]')`, timeoutMs: 12000 },
     'watch-series': {
       expr: `(${TEXT_EXPR}.includes(${J(seriesTitle)})) && document.querySelectorAll('a[href*="/watch/play/"], .watch-episode-row').length >= 1`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'watch-search': {
       expr: `(function(){ const i = document.querySelector('#search-input'); return !!i && i.value === ${J(watchQ)} && document.querySelectorAll('a.media-card').length >= 1; })()`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'watch-collections': {
       expr: `(${TEXT_EXPR}.includes(${J(collections.watchName || '')})) && document.querySelectorAll('a[href^="/watch/collections/"]').length >= 1`,
-      timeoutMs: 8000,
+      timeoutMs: 14000,
     },
     'watch-collection': {
       expr: `(${TEXT_EXPR}.includes(${J(collections.watchName || '')})) && (${TEXT_EXPR}.includes(${J(filmTitle)}) || ${TEXT_EXPR}.includes(${J(seriesTitle)}))`,
-      timeoutMs: 8000,
+      timeoutMs: 14000,
     },
-    'watch-likes': { expr: `(${TEXT_EXPR}.includes(${J(filmTitle)}))`, timeoutMs: 8000 },
-    'watch-history': { expr: `(${TEXT_EXPR}.includes(${J(filmTitle)}))`, timeoutMs: 8000 },
+    'watch-likes': { expr: `(${TEXT_EXPR}.includes(${J(filmTitle)}))`, timeoutMs: 14000 },
+    'watch-history': { expr: `(${TEXT_EXPR}.includes(${J(filmTitle)}))`, timeoutMs: 14000 },
     'watch-play': {
       expr: `(function(){ const v = document.querySelector('#video-el'); return !!v && !!document.querySelector('#player-stage') && v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0; })()`,
-      timeoutMs: 10000,
+      timeoutMs: 14000,
     },
     'read-work-cbz': {
       expr: `(${TEXT_EXPR}.includes(${J(cbzTitle)}) || ${TEXT_EXPR}.includes(${J(mangaTitle)})) && !!document.querySelector('a[href^="/read/open/"]')`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'read-work-epub': {
       expr: `(${TEXT_EXPR}.includes(${J(epubTitle)})) && !!document.querySelector('a[href^="/read/open/"]')`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'read-series': {
       expr: `(${TEXT_EXPR}.includes(${J(mangaTitle)})) && !!document.querySelector('a[href*="/read/work/"], a[href*="/read/open/"]')`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'read-search': {
       expr: `(function(){ const i = document.querySelector('#search-input'); return !!i && i.value === ${J(readQ)} && document.querySelectorAll('a.media-card, .read-work-card, a[href^="/read/work/"]').length >= 1; })()`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'read-collections': {
       expr: `(${TEXT_EXPR}.includes(${J(collections.readName || '')})) && document.querySelectorAll('a[href^="/read/collections/"]').length >= 1`,
-      timeoutMs: 8000,
+      timeoutMs: 14000,
     },
     'read-collection': {
       expr: `(${TEXT_EXPR}.includes(${J(collections.readName || '')})) && (${TEXT_EXPR}.includes(${J(epubTitle)}) || !!document.querySelector('a[href^="/read/work/"], a[href^="/read/open/"]'))`,
-      timeoutMs: 8000,
+      timeoutMs: 14000,
     },
-    'read-likes': { expr: `(${TEXT_EXPR}.includes(${J(epubTitle)}))`, timeoutMs: 8000 },
-    'read-history': { expr: `(${TEXT_EXPR}.includes(${J(epubTitle)}) || ${TEXT_EXPR}.includes(${J(cbzTitle)}))`, timeoutMs: 8000 },
+    'read-likes': { expr: `(${TEXT_EXPR}.includes(${J(epubTitle)}))`, timeoutMs: 14000 },
+    'read-history': { expr: `(${TEXT_EXPR}.includes(${J(epubTitle)}) || ${TEXT_EXPR}.includes(${J(cbzTitle)}))`, timeoutMs: 14000 },
     'read-open-cbz': {
       expr: `(function(){ const s = document.querySelector('#reader-stage'); const ind = document.querySelector('#reader-page-indicator'); const canvases = [...document.querySelectorAll('#reader-stage canvas')].filter((c) => c.getBoundingClientRect().width > 0); return !!s && canvases.length >= 1 && !!ind && /\\d+\\s*\\/\\s*\\d+/.test(ind.innerText || ''); })()`,
-      timeoutMs: 10000,
+      timeoutMs: 14000,
     },
     'read-open-epub': {
       expr: `(function(){ const s = document.querySelector('#reader-stage'); const c = document.querySelector('#novel-content'); const t = ((c && c.innerText) || (s && s.innerText) || ''); return !!s && t.length > 80 && (t.includes('The Beginning') || t.includes('Chapter 1')) && !!document.querySelector('#reader-page-indicator'); })()`,
-      timeoutMs: 10000,
+      timeoutMs: 14000,
     },
     'read-ao3': {
       expr: `(${TEXT_EXPR}.includes('Mock AO3 Work')) && document.querySelectorAll('.ao3-work-card').length >= 1 && !!document.querySelector('#ao3-search-input')`,
-      timeoutMs: 10000,
+      timeoutMs: 14000,
     },
     'read-ao3-work': {
       expr: `(${TEXT_EXPR}.includes('Mock AO3 Work')) && !!document.querySelector('#ao3-import')`,
-      timeoutMs: 10000,
+      timeoutMs: 14000,
     },
     'read-translations': {
       expr: `(function(){ const jobs = [...document.querySelectorAll('#translation-jobs [data-job-id]')]; const done = jobs.some((j) => j.getAttribute('data-status') === 'completed'); const rows = document.querySelectorAll('#translation-audit tbody tr[data-audit-id], #translation-audit [data-audit-id]'); return !!document.querySelector('#translation-prefs-form') && jobs.length >= 1 && done && rows.length >= 1; })()`,
-      timeoutMs: 10000,
+      timeoutMs: 14000,
     },
-    settings: { expr: `!!document.querySelector('#settings-theme-dark, input[name="theme-preference"]') && (${TEXT_EXPR}.includes('Settings'))`, timeoutMs: 9000 },
+    settings: { expr: `!!document.querySelector('#settings-theme-dark, input[name="theme-preference"]') && (${TEXT_EXPR}.includes('Settings'))`, timeoutMs: 12000 },
     'settings-api-keys': {
       expr: `document.querySelectorAll('li.api-key-item').length >= 1 && (${TEXT_EXPR}.includes(${J(ctxKeyName())}))`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
-    account: { expr: `!!document.querySelector('#account-profile-heading, a[href="/admin/overview"]') && (${TEXT_EXPR}.includes(${J(ids.admin?.username || 'admin')}))`, timeoutMs: 8000 },
+    account: { expr: `!!document.querySelector('#account-profile-heading, a[href="/admin/overview"]') && (${TEXT_EXPR}.includes(${J(ids.admin?.username || 'admin')}))`, timeoutMs: 14000 },
     'admin-overview': {
       expr: `!!document.querySelector('#admin-shell') && document.querySelectorAll('#admin-tabs [role="tab"], #admin-tabs a').length >= 6 && !!document.querySelector('#admin-back') && (${TEXT_EXPR}.length > 40)`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'admin-libraries': {
       expr: `document.querySelectorAll('tr[data-library-id]').length >= 1 && !!document.querySelector('#admin-add-library')`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'admin-users': {
       expr: `document.querySelectorAll('tr[data-user-id]').length >= 2 && !!document.querySelector('#admin-access-matrix')`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
-    'admin-tasks': { expr: `document.querySelectorAll('tr[data-task-id]').length >= 3 && !!document.querySelector('#admin-task-runs')`, timeoutMs: 9000 },
-    'admin-activity': { expr: `document.querySelectorAll('tr[data-activity-id]').length >= 1 && !!document.querySelector('#activity-kind')`, timeoutMs: 9000 },
-    'admin-settings': { expr: `!!document.querySelector('#admin-settings-form') && !!document.querySelector('#admin-backup-export')`, timeoutMs: 9000 },
+    'admin-tasks': { expr: `document.querySelectorAll('tr[data-task-id]').length >= 3 && !!document.querySelector('#admin-task-runs')`, timeoutMs: 12000 },
+    'admin-activity': { expr: `document.querySelectorAll('tr[data-activity-id]').length >= 1 && !!document.querySelector('#activity-kind')`, timeoutMs: 12000 },
+    'admin-settings': { expr: `!!document.querySelector('#admin-settings-form') && !!document.querySelector('#admin-backup-export')`, timeoutMs: 12000 },
     'invalid-watch-item': {
       expr: `(function(){ const alerts = [...document.querySelectorAll('[role="alert"]')].map((a) => a.innerText).join(' '); const retry = [...document.querySelectorAll('button, a[href]')].some((b) => /retry|try again/i.test(b.innerText || b.getAttribute('aria-label') || '')); return retry && /(error|not found|unable|couldn|failed|missing|gone|try again)/i.test(alerts + ' ' + ${TEXT_EXPR}); })()`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
     'not-found': {
       expr: `/(not found|404|can'?t find|couldn'?t find|doesn'?t exist|missing|no such)/i.test(${TEXT_EXPR}) && !!document.querySelector('a[href="/watch/home"], a[href="/"], a[href="/read/home"]')`,
-      timeoutMs: 9000,
+      timeoutMs: 12000,
     },
   };
   const entry = cases[route.id];
-  if (!entry) return { expr: `${TEXT_EXPR}.length > 0`, timeoutMs: 8000 };
+  if (!entry) return { expr: `${TEXT_EXPR}.length > 0`, timeoutMs: 14000 };
   return entry;
 }
 

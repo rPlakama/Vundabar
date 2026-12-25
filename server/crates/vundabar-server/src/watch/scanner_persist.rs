@@ -254,7 +254,11 @@ async fn upsert_series(
     Ok(row.try_get("id")?)
 }
 
-async fn upsert_season(state: &Arc<AppState>, series_id: i64, season_number: i32) -> AppResult<i64> {
+async fn upsert_season(
+    state: &Arc<AppState>,
+    series_id: i64,
+    season_number: i32,
+) -> AppResult<i64> {
     let title = if season_number == 0 {
         "Specials".to_owned()
     } else {
@@ -273,7 +277,6 @@ async fn upsert_season(state: &Arc<AppState>, series_id: i64, season_number: i32
     .await?;
     Ok(row.try_get("id")?)
 }
-
 
 async fn write_streams(
     state: &Arc<AppState>,
@@ -315,13 +318,7 @@ async fn write_streams(
     }
     // External subtitle sidecars: sibling files named after the video stem or
     // the bare episode prefix (`Show.S01E01.en.srt`, `Test Film (2020).srt`).
-    let mut next_index = probe
-        .streams
-        .iter()
-        .map(|s| s.index)
-        .max()
-        .unwrap_or(-1)
-        + 1;
+    let mut next_index = probe.streams.iter().map(|s| s.index).max().unwrap_or(-1) + 1;
     let subtitles = collect_external_subtitles(root, media_dir, video_stem).await;
     for sub in subtitles {
         sqlx::query(
@@ -343,7 +340,6 @@ async fn write_streams(
     Ok(())
 }
 
-
 pub fn classify_chapter_title(title: &str) -> Option<&'static str> {
     let lower = title.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -353,10 +349,22 @@ pub fn classify_chapter_title(title: &str) -> Option<&'static str> {
     if has("recap") || has("previously") {
         return Some("recap");
     }
-    if has("opening") || has("intro") || lower == "op" || lower.starts_with("op ") || lower.starts_with("op.") {
+    if has("opening")
+        || has("intro")
+        || lower == "op"
+        || lower.starts_with("op ")
+        || lower.starts_with("op.")
+    {
         return Some("intro");
     }
-    if has("ending") || has("closing") || has("outro") || has("end credits") || has("credits") || lower == "ed" || lower.starts_with("ed ") {
+    if has("ending")
+        || has("closing")
+        || has("outro")
+        || has("end credits")
+        || has("credits")
+        || lower == "ed"
+        || lower.starts_with("ed ")
+    {
         return Some("outro");
     }
     if has("preview") || has("next episode") || has("next time") {
@@ -364,7 +372,6 @@ pub fn classify_chapter_title(title: &str) -> Option<&'static str> {
     }
     None
 }
-
 
 async fn write_chapters_and_segments(
     state: &Arc<AppState>,
@@ -420,7 +427,11 @@ async fn write_attachments(
     media_file_id: i64,
 ) -> AppResult<()> {
     let pool = state.db.library();
-    let attachments: Vec<_> = probe.streams.iter().filter(|s| s.kind == StreamKind::Attachment).collect();
+    let attachments: Vec<_> = probe
+        .streams
+        .iter()
+        .filter(|s| s.kind == StreamKind::Attachment)
+        .collect();
     for (index, stream) in attachments.iter().enumerate() {
         let file_name = stream
             .file_name
@@ -446,7 +457,6 @@ async fn write_attachments(
     }
     Ok(())
 }
-
 
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 #[cfg(test)]

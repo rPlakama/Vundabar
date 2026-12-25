@@ -6,7 +6,7 @@
 // provides the authoritative dual-page spread placement; a pure JS fallback
 // mirrors its documented semantics so the reader still works without WASM.
 
-import { el, openDialog, showSnackbar } from '../../core/components.js';
+import { el, openDialog, openMenu, showSnackbar } from '../core/components.js';
 import * as wasm from '../core/wasm.js';
 import * as apiRead from '../spaces/read/api_read.js';
 
@@ -327,4 +327,19 @@ export async function addMangaBookmark({ workId, page = 0, pageCount = 1 } = {})
     showSnackbar(apiRead.errorMessage(err, 'Could not save bookmark.'), { variant: 'error' });
     return null;
   }
+}
+
+/** Mode menu for the fixed-page reader: single / dual / webtoon + RTL toggle. */
+export function openMangaModeMenu(anchor, { mode = 'single', rtl = false, onMode, onRtl } = {}) {
+  const check = (active) => (active ? '✓ ' : '');
+  openMenu(
+    anchor,
+    [
+      { label: `${check(mode === 'single')}Single page`, icon: 'book', onSelect: () => typeof onMode === 'function' && onMode('single') },
+      { label: `${check(mode === 'dual')}Dual-page spread`, icon: 'grid', onSelect: () => typeof onMode === 'function' && onMode('dual') },
+      { label: `${check(mode === 'webtoon')}Continuous webtoon`, icon: 'list', onSelect: () => typeof onMode === 'function' && onMode('webtoon') },
+      { label: `${check(rtl)}Right-to-left reading`, icon: 'refresh', onSelect: () => typeof onRtl === 'function' && onRtl(!rtl) },
+    ],
+    { align: 'end', label: 'Reader mode' },
+  );
 }

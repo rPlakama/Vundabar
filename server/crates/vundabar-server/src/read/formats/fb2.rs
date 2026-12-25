@@ -127,10 +127,8 @@ fn flush_meta(state: &mut Fb2State, tag: &str, value: &str) {
                 state.language = Some(value.to_owned());
             }
         }
-        "date" => {
-            if state.year.is_none() {
-                state.year = parse_year(value).or_else(|| parse_year(&state.date_attr));
-            }
+        "date" if state.year.is_none() => {
+            state.year = parse_year(value).or_else(|| parse_year(&state.date_attr));
         }
         _ => {}
     }
@@ -343,13 +341,11 @@ fn handle_body_end(state: &mut Fb2State, name: &str) {
             match state.title_scope.take() {
                 Some(0) => {}
                 Some(1) => state.builder.set_title(&title),
-                Some(2) => {
-                    if !title.is_empty() {
-                        state.builder.push_html(&format!(
-                            "<h3>{}</h3>",
-                            super::sanitize::html_escape(&title)
-                        ));
-                    }
+                Some(2) if !title.is_empty() => {
+                    state.builder.push_html(&format!(
+                        "<h3>{}</h3>",
+                        super::sanitize::html_escape(&title)
+                    ));
                 }
                 _ => {}
             }

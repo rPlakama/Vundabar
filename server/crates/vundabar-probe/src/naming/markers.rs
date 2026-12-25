@@ -12,7 +12,6 @@ pub struct EpisodeMarker {
     pub episode_end: Option<i32>,
 }
 
-
 #[must_use]
 pub fn parse_episode_marker(stem: &str) -> Option<EpisodeMarker> {
     let lower = stem.to_ascii_lowercase();
@@ -107,10 +106,7 @@ fn season_episode_at(bytes: &[u8], start: usize) -> Option<EpisodeMarker> {
                 end = p;
                 continue;
             }
-        } else if sep == b'-'
-            && n < len
-            && bytes[n].is_ascii_digit()
-        {
+        } else if sep == b'-' && n < len && bytes[n].is_ascii_digit() {
             let mut p = n;
             let s = p;
             while p < len && bytes[p].is_ascii_digit() {
@@ -156,10 +152,8 @@ fn find_nxm(bytes: &[u8]) -> Option<EpisodeMarker> {
                 }
                 if (1..=3).contains(&(k - ep_start))
                     && boundary_after(bytes, k)
-                    && let (Some(season), Some(episode)) = (
-                        parse_digits(bytes, i, j),
-                        parse_digits(bytes, ep_start, k),
-                    )
+                    && let (Some(season), Some(episode)) =
+                        (parse_digits(bytes, i, j), parse_digits(bytes, ep_start, k))
                 {
                     return Some(EpisodeMarker {
                         start: i,
@@ -290,4 +284,3 @@ fn find_absolute_number(bytes: &[u8]) -> Option<EpisodeMarker> {
     }
     None
 }
-

@@ -132,11 +132,43 @@ pub fn push_html_event(event: &Event<'_>, out: &mut String) -> bool {
     }
 }
 
-/// Decode arbitrary text bytes: strict UTF-8 first, then charset detection
-/// (`chardetng`) + `encoding_rs`. A UTF-8 BOM is stripped.
+/// Decode arbitrary text bytes: UTF-16 BOMs / NUL-pattern heuristic first,
+/// then strict UTF-8, then charset detection (`chardetng`) + `encoding_rs`. A
+/// UTF-8 BOM is stripped.
 #[must_use]
 pub fn decode_text(bytes: &[u8]) -> String {
+    // Explicit UTF-16 BOMs first: chardetng's statistical guess is unreliable
+    // for short UTF-16 inputs. (UTF-32 is not supported by `encoding_rs`.)
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (decoded, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        return decoded.into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (decoded, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        return decoded.into_owned();
+    }
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    // BOM-less UTF-16 heuristic: ASCII-heavy text has NUL bytes in every
+    // second position (LE: odd indices, BE: even indices). Checked before the
+    // UTF-8 validity test because NUL bytes are technically valid UTF-8.
+    if bytes.len() >= 4 {
+        let pairs = bytes.len() / 2;
+        let even_nuls = bytes.iter().step_by(2).filter(|&&byte| byte == 0).count();
+        let odd_nuls = bytes
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|&&byte| byte == 0)
+            .count();
+        if odd_nuls * 4 >= pairs * 3 && even_nuls * 4 <= pairs {
+            let (decoded, _, _) = encoding_rs::UTF_16LE.decode(bytes);
+            return decoded.into_owned();
+        }
+        if even_nuls * 4 >= pairs * 3 && odd_nuls * 4 <= pairs {
+            let (decoded, _, _) = encoding_rs::UTF_16BE.decode(bytes);
+            return decoded.into_owned();
+        }
+    }
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_owned();
     }

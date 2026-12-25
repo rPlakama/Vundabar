@@ -9,7 +9,7 @@
 //   #reader-pct, #reader-notice, #reader-offline-chip, #reader-announcer.
 // The edge-pull overlay (#reader-edge) is created by `reader_edge_surface.js`.
 
-import { el, icon } from '../../core/components.js';
+import { el, icon } from '../core/components.js';
 
 /** True when the document has a non-collapsed selection (text highlighted). */
 export function hasActiveSelection() {

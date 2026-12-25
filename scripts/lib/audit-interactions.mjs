@@ -541,23 +541,34 @@ export async function runReaderAudit(page, ctx) {
     const ready = await page.waitForExpression(readinessFor(cbzRoute, ctx.ids).expr, { timeoutMs: 10000, label: 'cbz reader ready' });
     await sleep(500);
     if (ready.ok) {
+      const parsePage = (text) => {
+        const m = String(text || '').match(/(\d+)\s*\/\s*(\d+)/);
+        return m ? { page: Number(m[1]), total: Number(m[2]) } : null;
+      };
+      // Progress was seeded on page_idx 1, so the reader may resume at page 2
+      // of 3; assertions are relative to the actual starting page.
       const first = await indicatorText(page);
+      const p0 = parsePage(first);
       const nextClick = await page.clickSelector('#reader-next');
-      await sleep(550);
+      await sleep(600);
       const second = await indicatorText(page);
+      const p1 = parsePage(second);
       const prevClick = await page.clickSelector('#reader-prev');
-      await sleep(550);
+      await sleep(600);
       const third = await indicatorText(page);
-      checks.push(chk('cbz-next-button-advances', nextClick.ok && second !== first && /2\s*\/\s*3/.test(second), `indicator "${first}" → clickNext=${nextClick.ok} → "${second}"`));
-      checks.push(chk('cbz-prev-button-returns', prevClick.ok && third === first, `indicator "${second}" → clickPrev=${prevClick.ok} → "${third}"`));
+      const p2 = parsePage(third);
+      checks.push(chk('cbz-next-button-advances', nextClick.ok && p0 && p1 && p1.page === p0.page + 1 && p1.total === 3, `indicator "${first}" → clickNext=${nextClick.ok} → "${second}"`));
+      checks.push(chk('cbz-prev-button-returns', prevClick.ok && p2 && p2.page === p0.page, `indicator "${second}" → clickPrev=${prevClick.ok} → "${third}"`));
       await page.pressKey('BracketRight');
-      await sleep(600);
+      await sleep(650);
       const afterKeyNext = await indicatorText(page);
-      checks.push(chk('cbz-keyboard-bracket-next', afterKeyNext !== first && /2\s*\/\s*3/.test(afterKeyNext), `pressed ] → "${afterKeyNext}"`));
+      const p3 = parsePage(afterKeyNext);
+      checks.push(chk('cbz-keyboard-bracket-next', p3 && p3.page === p0.page + 1, `pressed ] → "${afterKeyNext}"`));
       await page.pressKey('BracketLeft');
-      await sleep(600);
+      await sleep(650);
       const afterKeyPrev = await indicatorText(page);
-      checks.push(chk('cbz-keyboard-bracket-prev', afterKeyPrev === first, `pressed [ → "${afterKeyPrev}"`));
+      const p4 = parsePage(afterKeyPrev);
+      checks.push(chk('cbz-keyboard-bracket-prev', p4 && p4.page === p0.page, `pressed [ → "${afterKeyPrev}"`));
     } else {
       checks.push(chk('cbz-reader-interactions', false, 'CBZ reader did not become ready for page turns'));
     }

@@ -51,6 +51,7 @@ Options:
   --no-screenshots      Skip PNG capture (faster iteration).
   --only-routes LIST    Comma-separated route ids (or substrings) to audit.
   --only-interactions   Run only the interaction/auth/offline phase.
+  --only-groups LIST    Restrict interaction groups (e.g. reader,offline,reduced-motion).
   --no-interactions     Skip the interaction/auth/offline phase.
   --viewports LIST      Comma-separated viewport ids (e.g. 1280x800,360x800).
   --themes LIST         Comma-separated themes (dark,light).
@@ -75,6 +76,7 @@ export function parseArgs(argv) {
     onlyRoutes: [],
     onlyInteractions: false,
     noInteractions: false,
+    groups: [],
     viewports: [],
     themes: [],
     workers: 0,
@@ -119,6 +121,10 @@ export function parseArgs(argv) {
         break;
       case '--only-interactions':
         opts.onlyInteractions = true;
+        break;
+      case '--only-groups':
+        opts.groups = need(i, arg).split(',').map((s) => s.trim()).filter(Boolean);
+        i += 1;
         break;
       case '--no-interactions':
         opts.noInteractions = true;
@@ -188,6 +194,8 @@ export function parseArgs(argv) {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean);
+        } else if (arg.startsWith('--only-groups=')) {
+          opts.groups = arg.slice('--only-groups='.length).split(',').map((s) => s.trim()).filter(Boolean);
         } else if (arg.startsWith('--artifact-dir=')) {
           opts.artifactDir = arg.slice('--artifact-dir='.length);
         } else if (arg.startsWith('--workers=')) {

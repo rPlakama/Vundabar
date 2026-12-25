@@ -232,6 +232,27 @@ def extract_ring():
                 break
     if out["default_max_bytes"] is not None:
         out["status"] = "pass" if out["default_max_bytes"] < RING_BUDGET else "fail"
+    # Worker-enforced cap unit test (run by bench.sh via `node --test`).
+    unit = {"rc": None, "tests": None, "passed": None, "failed": None, "output_tail": []}
+    try:
+        unit["rc"] = int(fact("RING_TEST_RC", "127"))
+    except ValueError:
+        unit["rc"] = 127
+    log = read_text(FACTS.get("RING_TEST_LOG", "")) or ""
+    m = re.search(r"(?:\u2139|#)\s*tests\s+(\d+)", log)
+    if m:
+        unit["tests"] = int(m.group(1))
+    m = re.search(r"(?:\u2139|#)\s*pass\s+(\d+)", log)
+    if m:
+        unit["passed"] = int(m.group(1))
+    m = re.search(r"(?:\u2139|#)\s*fail\s+(\d+)", log)
+    if m:
+        unit["failed"] = int(m.group(1))
+    if log.strip():
+        unit["output_tail"] = [ln for ln in log.strip().splitlines() if ln.strip()][-6:]
+    out["unit_test"] = unit
+    if unit["rc"] not in (None, 0, 127) and out["status"] == "pass":
+        out["status"] = "fail"
     return out
 
 
@@ -450,9 +471,22 @@ def extract_visual():
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
     except OSError:
         pass
-    for key in ("generated_at", "base_url", "totals", "browser", "perf"):
+    for key in ("generated_at", "base_url", "duration_ms", "server_version", "git_rev", "totals", "browser", "browser_info"):
         if key in data:
             out[key] = data[key]
+    # Keep the audit perf compact: timings + route-load summary, not the full
+    # per-route/per-viewport map.
+    perf = data.get("perf")
+    if isinstance(perf, dict):
+        compact_perf = {}
+        if isinstance(perf.get("timings"), dict):
+            compact_perf["timings"] = perf["timings"]
+        rl = perf.get("routeLoadMs")
+        if isinstance(rl, dict):
+            compact_perf["routeLoadMs"] = {
+                k: rl[k] for k in ("avg", "min", "max", "slowest") if k in rl
+            }
+        out["perf"] = compact_perf
     inter = data.get("interactions")
     if isinstance(inter, dict):
         compact = {}
@@ -464,14 +498,27 @@ def extract_visual():
             else:
                 compact[key] = "present"
         out["interactions"] = compact
+    elif isinstance(inter, list):
+        out["interactions"] = {
+            "count": len(inter),
+            "passed": sum(1 for item in inter if isinstance(item, dict) and item.get("ok")),
+            "failed": sum(1 for item in inter if isinstance(item, dict) and item.get("ok") is False),
+        }
     if isinstance(data.get("failures"), list):
         out["failure_count"] = len(data["failures"])
+        out["failures_preview"] = [
+            {k: f.get(k) for k in ("route", "viewport", "theme", "check", "detail") if k in f}
+            for f in data["failures"][:5]
+            if isinstance(f, dict)
+        ]
     if "screenshots" in data:
         shot = data["screenshots"]
         if isinstance(shot, dict):
             out["screenshots"] = {k: shot[k] for k in ("count", "bytes") if k in shot}
         elif isinstance(shot, (int, float)):
             out["screenshots"] = {"count": shot}
+        elif isinstance(shot, list):
+            out["screenshots"] = {"count": len(shot)}
     return out
 
 

@@ -352,15 +352,22 @@ async fn poster_and_cover_urls_only_for_existing_artwork() {
     let watch = search(&fx.bob, "watch", "frieren").await;
     assert_eq!(poster(&watch, 1), Some("/api/v1/watch/artwork/1/poster"));
     assert_eq!(poster(&watch, 2), None);
-    assert_eq!(poster(&watch, 10), Some("/api/v1/watch/artwork/10/poster"));
-    // Episode 11 has no own poster -> series fallback; episode 12 has its own.
-    assert_eq!(poster(&watch, 11), Some("/api/v1/watch/artwork/10/poster"));
+    assert_eq!(
+        poster(&watch, 10),
+        Some("/api/v1/watch/artwork/series/10/poster")
+    );
+    // Episode 11 has no own poster -> item route falls back to the series poster;
+    // episode 12 has its own poster.
+    assert_eq!(poster(&watch, 11), Some("/api/v1/watch/artwork/11/poster"));
     assert_eq!(poster(&watch, 12), Some("/api/v1/watch/artwork/12/poster"));
 
     let read = search(&fx.bob, "read", "frieren").await;
     assert_eq!(poster(&read, 1), Some("/api/v1/read/artwork/1/cover"));
     assert_eq!(poster(&read, 2), None);
-    assert_eq!(poster(&read, 10), Some("/api/v1/read/artwork/10/cover"));
+    assert_eq!(
+        poster(&read, 10),
+        Some("/api/v1/read/artwork/series/10/cover")
+    );
     assert_eq!(poster(&read, 40), None);
 
     // Admin-only hidden entries have no artwork rows -> no URLs.
@@ -368,6 +375,71 @@ async fn poster_and_cover_urls_only_for_existing_artwork() {
     for id in [20, 30, 31] {
         assert_eq!(poster(&admin, id), None);
     }
+}
+
+/// Every `poster_url` emitted by search must resolve to cached artwork bytes.
+/// In particular a series hit must use the explicit `/artwork/series/{id}/…`
+/// route (a collision item with the same numeric id exists) and an episode
+/// without its own poster must use the item route, which falls back to the
+/// series poster inside the artwork endpoint.
+#[tokio::test]
+async fn emitted_artwork_urls_resolve_to_cached_bytes() {
+    let fx = Fixture::normal().await;
+    let cache_root = fx.app.state.config.cache_dir.join("artwork");
+    std::fs::create_dir_all(&cache_root).unwrap();
+    let cached = cache_root.join("search-poster.png");
+    std::fs::write(&cached, PNG_BYTES).unwrap();
+    // An item and a work sharing id 10 with the series exercise the collision
+    // that makes the ambiguous `/artwork/{series_id}/…` route unsafe.
+    let collisions = format!(
+        "INSERT INTO watch_items (id, library_id, kind, title, sort_title, added_at, updated_at) \
+         VALUES (10, {}, 'film', 'Collision Film', 'collision film', {T0}, {T0});
+         INSERT INTO read_works (id, library_id, kind, format, title, sort_title, author, fs_path, source, added_at, updated_at) \
+         VALUES (10, {}, 'novel', 'txt', 'Collision Work', 'collision work', 'Collision Author', 'fixture-10.txt', 'local', {T0}, {T0});",
+        fx.watch_a, fx.read_a
+    );
+    run_sql(&fx.app, collisions).await;
+    let cache_path = cached.to_string_lossy().replace('\'', "''");
+    run_media_sql(
+        &fx.app,
+        format!(
+            "UPDATE artwork_cache SET cache_path = '{cache_path}', mime_type = 'image/png' WHERE space IN ('watch', 'read');"
+        ),
+    )
+    .await;
+
+    for (space, expected_hits, expected_urls) in [
+        ("watch", vec![1, 2, 10, 11, 12], 4usize),
+        ("read", vec![1, 2, 10, 40], 2usize),
+    ] {
+        let v = search(&fx.bob, space, "frieren").await;
+        assert_hit_set(&v, &expected_hits);
+        let mut checked = 0usize;
+        for h in v["results"].as_array().unwrap() {
+            let Some(url) = h["poster_url"].as_str() else {
+                continue;
+            };
+            let r = fx.bob.get(url).await;
+            assert_eq!(
+                r.status,
+                StatusCode::OK,
+                "{space} poster {url} did not resolve"
+            );
+            assert_eq!(r.header("content-type").as_deref(), Some("image/png"));
+            checked += 1;
+        }
+        assert_eq!(checked, expected_urls, "{space}: artwork URL count");
+    }
+
+    // The ambiguous collision URL resolves the film item first (no poster,
+    // no series fallback) and would 404 if search had emitted it for series 10.
+    let ambiguous = fx.bob.get("/api/v1/watch/artwork/10/poster").await;
+    assert_eq!(ambiguous.status, StatusCode::NOT_FOUND);
+    let watch = search(&fx.bob, "watch", "frieren").await;
+    assert_eq!(
+        poster(&watch, 10),
+        Some("/api/v1/watch/artwork/series/10/poster")
+    );
 }
 
 #[tokio::test]
@@ -461,8 +533,14 @@ async fn over_budget_index_falls_back_to_fts_for_both_spaces() {
         poster(&watch, 100),
         Some("/api/v1/watch/artwork/100/poster")
     );
-    assert_eq!(poster(&watch, 101), Some("/api/v1/watch/artwork/10/poster"));
-    assert_eq!(poster(&watch, 10), Some("/api/v1/watch/artwork/10/poster"));
+    assert_eq!(
+        poster(&watch, 101),
+        Some("/api/v1/watch/artwork/101/poster")
+    );
+    assert_eq!(
+        poster(&watch, 10),
+        Some("/api/v1/watch/artwork/series/10/poster")
+    );
 
     let tagged = search(bob, "watch", "beacon @signal").await;
     assert_eq!(tagged["mode"], "fts");
@@ -492,7 +570,10 @@ async fn over_budget_index_falls_back_to_fts_for_both_spaces() {
     assert_eq!(hit(&read, 40)["library_id"], 0);
     assert_eq!(hit(&read, 40)["library_name"], "AO3");
     assert_eq!(poster(&read, 40), None);
-    assert_eq!(poster(&read, 10), Some("/api/v1/read/artwork/10/cover"));
+    assert_eq!(
+        poster(&read, 10),
+        Some("/api/v1/read/artwork/series/10/cover")
+    );
 
     // Author column is indexed by read_works_fts.
     assert_hits(bob, "read", "scribe", &[100]).await;
@@ -518,7 +599,7 @@ async fn over_budget_index_falls_back_to_fts_for_both_spaces() {
 
     // Robustness: when the FTS table is missing, the LIKE retry still serves
     // the same hits and tag filters (exercises the FTS-error fallback path).
-    run_sql(&fx._app, "DROP TABLE watch_items_fts".to_owned()).await;
+    run_sql(&fx.app, "DROP TABLE watch_items_fts".to_owned()).await;
     let like_watch = search(bob, "watch", "beacon").await;
     assert_eq!(like_watch["mode"], "fts");
     assert_eq!(like_watch["fallback"], true);

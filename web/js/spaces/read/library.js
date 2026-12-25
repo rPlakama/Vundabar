@@ -219,7 +219,6 @@ export async function mount(root, ctx) {
   function renderTabs() {
     tabsHost.replaceChildren(
       tabs({
-        id: 'read-library-tabs',
         items: LIBRARY_TABS,
         active: state.tab,
         label: 'Library sections',

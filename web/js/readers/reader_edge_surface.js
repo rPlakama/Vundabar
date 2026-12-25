@@ -19,7 +19,7 @@
 //     isBoundary(dir): boolean, canGo(dir): boolean,
 //     labelFor(dir): string, onCommit(dir): void }
 
-import { el } from '../../core/components.js';
+import { el } from '../core/components.js';
 import { createEdgePullState, springStep, EDGE_DWELL_MS } from './reader_edge_pull.js';
 import { hasActiveSelection } from './reader_hud.js';
 

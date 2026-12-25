@@ -31,10 +31,9 @@ pub fn people_from_nfo(nfo: &NfoData) -> Vec<ResolvedPerson> {
         if name.is_empty() {
             return;
         }
-        if out
-            .iter()
-            .any(|p| p.name.eq_ignore_ascii_case(name) && p.role == role && p.character == character)
-        {
+        if out.iter().any(|p| {
+            p.name.eq_ignore_ascii_case(name) && p.role == role && p.character == character
+        }) {
             return;
         }
         let ordering = out.len() as i64;
@@ -46,11 +45,7 @@ pub fn people_from_nfo(nfo: &NfoData) -> Vec<ResolvedPerson> {
         });
     };
     for actor in &nfo.actors {
-        push(
-            &actor.name,
-            "actor",
-            actor.role.clone().unwrap_or_default(),
-        );
+        push(&actor.name, "actor", actor.role.clone().unwrap_or_default());
     }
     for director in &nfo.directors {
         push(director, "director", String::new());
@@ -64,8 +59,15 @@ pub fn people_from_nfo(nfo: &NfoData) -> Vec<ResolvedPerson> {
 /// Merge people lists: episode NFO people win; series NFO people are the
 /// fallback when the episode NFO has none.
 #[must_use]
-pub fn prefer_people(primary: Vec<ResolvedPerson>, fallback: Vec<ResolvedPerson>) -> Vec<ResolvedPerson> {
-    if primary.is_empty() { fallback } else { primary }
+pub fn prefer_people(
+    primary: Vec<ResolvedPerson>,
+    fallback: Vec<ResolvedPerson>,
+) -> Vec<ResolvedPerson> {
+    if primary.is_empty() {
+        fallback
+    } else {
+        primary
+    }
 }
 
 fn normalize_names(names: &[String]) -> Vec<String> {
@@ -75,7 +77,10 @@ fn normalize_names(names: &[String]) -> Vec<String> {
         if name.is_empty() {
             continue;
         }
-        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
             out.push(name.to_owned());
         }
     }

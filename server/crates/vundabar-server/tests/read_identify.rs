@@ -217,25 +217,27 @@ async fn identify_search_ranks_mock_provider_candidates() {
     assert!(messiah.score > 0.8 && messiah.score < top.score);
 
     // Both providers were actually queried over loopback.
-    let ol_requests = openlibrary.requests.lock().unwrap();
-    assert_eq!(ol_requests.len(), 1);
-    assert!(
-        ol_requests[0].path.contains("/search.json?q=Dune&limit=10"),
-        "path: {}",
-        ol_requests[0].path
-    );
-    drop(ol_requests);
-    let al_requests = anilist.requests.lock().unwrap();
-    assert_eq!(al_requests.len(), 1);
-    assert_eq!(al_requests[0].method, "POST");
-    assert_eq!(al_requests[0].json()["variables"]["search"], "Dune");
-    assert!(
-        al_requests[0].json()["query"]
-            .as_str()
-            .unwrap()
-            .contains("Page")
-    );
-    drop(al_requests);
+    {
+        let ol_requests = openlibrary.requests.lock().unwrap();
+        assert_eq!(ol_requests.len(), 1);
+        assert!(
+            ol_requests[0].path.contains("/search.json?q=Dune&limit=10"),
+            "path: {}",
+            ol_requests[0].path
+        );
+    }
+    {
+        let al_requests = anilist.requests.lock().unwrap();
+        assert_eq!(al_requests.len(), 1);
+        assert_eq!(al_requests[0].method, "POST");
+        assert_eq!(al_requests[0].json()["variables"]["search"], "Dune");
+        assert!(
+            al_requests[0].json()["query"]
+                .as_str()
+                .unwrap()
+                .contains("Page")
+        );
+    }
 
     // Explicit query: "Dune Messiah" ranks the sequel first.
     let r = bob

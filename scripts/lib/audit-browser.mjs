@@ -617,7 +617,13 @@ export async function launchBrowser({ config, artifactDir = '', log, runDir = ''
     `--window-size=${width},${height}`,
     'about:blank',
   ];
-  const noSandboxForced = process.env.VUNDABAR_AUDIT_NO_SANDBOX === '1' || (typeof process.getuid === 'function' && process.getuid() === 0);
+  // nixpkgs Chromium is not setuid-root, so the SUID sandbox always aborts;
+  // default to --no-sandbox there (and for root / explicit env). A failed
+  // launch still retries the other mode below.
+  const preferNoSandbox =
+    process.env.VUNDABAR_AUDIT_NO_SANDBOX === '1' ||
+    (typeof process.getuid === 'function' && process.getuid() === 0) ||
+    binary.includes('/nix/store/');
 
   const attempt = async ({ noSandbox, timeoutMs }) => {
     const args = noSandbox ? ['--no-sandbox', '--disable-setuid-sandbox', ...baseArgs] : baseArgs;
@@ -649,7 +655,7 @@ export async function launchBrowser({ config, artifactDir = '', log, runDir = ''
   };
 
   let launched = null;
-  const first = await attempt({ noSandbox: noSandboxForced, timeoutMs: config.browser.launchTimeoutMs });
+  const first = await attempt({ noSandbox: preferNoSandbox, timeoutMs: config.browser.launchTimeoutMs });
   if (first.port) {
     launched = first;
   } else {
@@ -658,12 +664,13 @@ export async function launchBrowser({ config, artifactDir = '', log, runDir = ''
       logStream.end();
       throw new AuditSkip(`Chromium could not be launched (${binary}): ${first.spawnError.message}`);
     }
-    if (!sandboxHint && !first.exited) {
+    if (!sandboxHint && !first.exited && !preferNoSandbox) {
       logStream.end();
       throw new AuditSkip(`Chromium did not expose a DevTools port within ${config.browser.launchTimeoutMs}ms (${binary})`);
     }
-    log?.debug(`chromium launch without --no-sandbox failed (${first.exited ? 'exited' : 'no port'}); retrying with --no-sandbox`);
-    const second = await attempt({ noSandbox: true, timeoutMs: config.browser.launchTimeoutMs });
+    const otherMode = !preferNoSandbox;
+    log?.debug(`chromium launch with noSandbox=${preferNoSandbox} failed (${first.exited ? 'exited' : 'no port'}); retrying with noSandbox=${otherMode}`);
+    const second = await attempt({ noSandbox: otherMode, timeoutMs: Math.min(config.browser.launchTimeoutMs, 10000) });
     if (!second.port) {
       logStream.end();
       throw new AuditSkip(`Chromium could not be launched (${binary}): ${truncate(second.stderr().split('\n').filter(Boolean).slice(-3).join(' | '), 400)}`);
@@ -749,11 +756,21 @@ export async function launchBrowser({ config, artifactDir = '', log, runDir = ''
     }
   };
 
+  const closePage = async (page) => {
+    if (!page || !page.targetId) return;
+    try {
+      await cdp.send('Target.closeTarget', { targetId: page.targetId }, undefined, { timeoutMs: 4000 });
+    } catch {
+      /* already closed */
+    }
+  };
+
   return {
     binary,
     version,
     cdp,
     createPage,
+    closePage,
     close,
     logPath,
     browser: version.Browser || 'Chromium',

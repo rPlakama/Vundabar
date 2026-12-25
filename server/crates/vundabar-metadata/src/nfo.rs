@@ -7,9 +7,9 @@
 //! error and ignores unknown elements. No filesystem or network access happens
 //! here; callers read the file through `spawn_blocking` and pass the text.
 
-use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
+use quick_xml::events::{BytesEnd, BytesStart, Event};
 
 /// Root element kind of an NFO document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -322,7 +322,10 @@ fn push_unique(list: &mut Vec<String>, value: &str) {
     if value.is_empty() {
         return;
     }
-    if !list.iter().any(|existing| existing.eq_ignore_ascii_case(value)) {
+    if !list
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(value))
+    {
         list.push(value.to_owned());
     }
 }
@@ -348,7 +351,9 @@ mod tests {
         assert_eq!(data.year, Some(2020));
         assert_eq!(
             data.overview(),
-            Some("A tiny deterministic film used to exercise Vundabar's Watch pipeline: scanning, probing, NFO parsing, artwork and playback.")
+            Some(
+                "A tiny deterministic film used to exercise Vundabar's Watch pipeline: scanning, probing, NFO parsing, artwork and playback."
+            )
         );
         assert_eq!(data.genres, vec!["Drama", "Sci-Fi"]);
         assert_eq!(data.tags, vec!["fixture", "sci-fi"]);

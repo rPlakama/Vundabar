@@ -225,10 +225,9 @@ async fn task_runs_execute_library_scan_and_cache_cleanup() {
     assert_eq!(task["last_status"], "completed");
     assert_eq!(task["last_message"], run["message"]);
 
-    // library_scan with a real library: spawns + polls the scan to a terminal
-    // phase, then records the aggregated outcome.
-    let watch_id =
-        create_library(&admin, "Films", "watch", "films", &fixture("watch-library")).await;
+    // library_scan with a real library: spawns the scanner for every library,
+    // polls until the scan finishes, then records the aggregated outcome.
+    create_library(&admin, "Films", "watch", "films", &fixture("watch-library")).await;
     let r = admin
         .post(&format!("/api/v1/admin/tasks/{scan_id}/run"), None)
         .await;
@@ -236,34 +235,30 @@ async fn task_runs_execute_library_scan_and_cache_cleanup() {
     let accepted: Value = r.json();
     let run_id = accepted["run_id"].as_i64().expect("run_id");
     let run = wait_for_run(&admin, scan_id, run_id).await;
-    assert!(
-        matches!(run["status"].as_str(), Some("completed" | "failed")),
-        "scan run terminal status: {run}"
+    assert_eq!(
+        run["status"], "completed",
+        "fixture scan run should complete: {run}"
     );
     let message = run["message"].as_str().unwrap_or("");
     assert!(message.contains("scan(s) finished"), "message: {message}");
+    assert!(message.contains("1 scan(s) finished"), "message: {message}");
     let job = app
         .state
         .jobs
         .job(&format!("task-{run_id}"))
         .expect("scan run job");
     assert!(job.done);
-    assert_eq!(
-        job.status,
-        if run["status"] == "completed" {
-            vundabar_types::events::JobStatus::Completed
-        } else {
-            vundabar_types::events::JobStatus::Failed
-        }
-    );
+    assert_eq!(job.status, vundabar_types::events::JobStatus::Completed);
+    assert_eq!(job.pct, Some(100));
     let task = task_by_kind(&admin, "library_scan").await;
-    assert_eq!(task["last_status"], run["status"]);
+    assert_eq!(task["last_status"], "completed");
+    assert_eq!(task["last_message"], run["message"]);
     let overview: Value = admin.get("/api/v1/admin/overview").await.json();
     assert_eq!(overview["watch_libraries"], 1);
-    let _ = watch_id;
-    if run["status"] == "completed" {
-        assert!(overview["watch_items"].as_i64().unwrap_or(0) >= 1);
-    }
+    assert!(
+        overview["watch_items"].as_i64().unwrap_or(0) >= 1,
+        "task scan indexed watch items: {overview}"
+    );
 
     // Run history: newest first, task filter works, limit clamps to 1..=100.
     let all: Vec<Value> = admin.get("/api/v1/admin/tasks/runs").await.json();

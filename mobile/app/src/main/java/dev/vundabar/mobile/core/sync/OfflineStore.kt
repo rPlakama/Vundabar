@@ -114,6 +114,13 @@ class OfflineStore @Inject constructor(
     /** Offline page image file for fixed-page readers, or null when not downloaded. */
     suspend fun pageFile(workId: Long, pageIndex: Long): File? = withContext(Dispatchers.IO) { db.pageFile(workId, pageIndex) }
 
+    /** All downloaded page files for a fixed-page work, keyed by page index. */
+    suspend fun pageFileMap(workId: Long): Map<Long, String> = withContext(Dispatchers.IO) {
+        db.pageFiles(workId).mapNotNull { file ->
+            file.nameWithoutExtension.toLongOrNull()?.let { index -> index to file.absolutePath }
+        }.toMap()
+    }
+
     suspend fun isDownloaded(workId: Long): Boolean = withContext(Dispatchers.IO) { db.isDownloaded(workId) }
 
     suspend fun downloadedWorks(): List<DownloadedWork> = withContext(Dispatchers.IO) { db.downloadedWorks() }

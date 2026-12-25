@@ -294,6 +294,8 @@ file mode `0600` when it contains secrets.
 | `ao3.flaresolverr_url` | `VUNDABAR_AO3_FLARESOLVERR_URL` | unset | Optional FlareSolverr-compatible endpoint for AO3 challenges. |
 | — | `VUNDABAR_STARTUP_TRACE` | unset | `1` prints `vundabar-startup: <phase> <cumulative ms>ms` lines to stderr (cold-start benchmarks). Zero cost when unset. |
 | — | `VUNDABAR_LOG` | `info` | `tracing_subscriber::EnvFilter` (e.g. `info`, `warn`, `vundabar_server=debug`); logs go to stderr. |
+| — | `VUNDABAR_PROBE_CONCURRENCY` | `min(16, cores)` | Watch scanner `ffprobe` concurrency, clamped `1–64`; raise for latency-bound network mounts, lower to reduce load/IO contention. |
+| — | `VUNDABAR_FFPROBE` | `ffprobe` | Override the `ffprobe` binary path (Nix/deploy wrapper). |
 
 Boot validation (`config.rs`) fails fast with a clear message when:
 
@@ -574,7 +576,8 @@ running and WAL-batched.
   present in the current state but absent from the backup are **left
   untouched**, so the acting admin stays signed in and current data is not
   silently dropped. A restore that would leave zero active admins is rejected
-  (`409`). Sessions/API keys are not restored from backups. Restoring bumps
+  with `422 validation_failed` (`details.reason: no_active_admin`). Sessions
+  and API keys are not restored from backups. Restoring bumps
   `library_rev`/`search_rev` so catalogs and search refresh.
 - **Operational advice:** run `export` before upgrades or risky admin changes;
   copy backups plus `data_dir/ao3.key` off-host (encrypted at rest, mode 0600 —
@@ -611,8 +614,8 @@ disabled at first migration; enable and tune them as needed:
   running. Run progress streams as `job_progress` with `job_id = "task-<run_id>"`.
 - **History:** `GET /api/v1/admin/tasks/runs?task_id=&limit=` → `Vec<TaskRunDto>`
   (`status` queued/running/completed/failed/cancelled, `triggered_by` =
-  username for manual runs, `scheduler` or `null` for scheduled runs; default
-  limit 20, max 100).
+  username for manual runs, `scheduler` for scheduled runs; default limit 20,
+  max 100).
 - Tasks run as the server (no user session); they log activity entries without
   an actor. Scheduled scans are recorded with trigger `"scheduled"` internally.
 
@@ -997,7 +1000,10 @@ Sizing notes:
   in the browser (128 MiB default, < 150 MiB hard budget) and spills nothing to
   the server beyond cached page images.
 - **CPU:** scans are discovery/stat-bound with probe work on bounded worker
-  pools (Watch: 4 concurrent `ffprobe` workers; Read: format extraction in
+  pools (Watch: up to `min(16, cores)` concurrent `ffprobe` workers in a
+  continuous pool with persistence overlapped as results land; override with
+  `VUNDABAR_PROBE_CONCURRENCY=1..64` — a wide pool matters on latency-bound
+  network filesystems such as sshfs/SMB/NFS. Read: format extraction in
   `spawn_blocking`); HLS transcode is the heavy path (bounded to 4 concurrent
   stream-copy/audio-remux or 2 concurrent video-encode sessions, 45 s idle
   reap; hardware via `hwTranscode` + `renderDevice`, otherwise software).
@@ -1061,7 +1067,7 @@ Sizing notes:
 | `root_path is not an absolute path` / `not_found` / `not_readable` | Admin path validation or boot validation | Use an absolute path to an existing readable directory; ensure the service user can traverse parents (NixOS: `ReadOnlyPaths`/`BindPaths` cover roots; check `ProtectHome`). |
 | `storage_overlap` / `root_overlap` on save | Storage dir inside a library root, or root equals/contains/is inside another library root | Move `data_dir`/`cache_dir`/`transcode_dir` outside all media roots; use non-overlapping library roots (or a parent library instead of nested ones). |
 | Scan fails immediately or shows `failed` | Root disappeared/unmounted, permissions, or scanner error | Check `GET /api/v1/admin/scans` + activity log; ensure the mount is up and readable; re-run. Cancelled scans end `cancelled`. |
-| Scan appears to hang on a large/sshfs library | Network/FUSE latency, `ffprobe` per file, many files | Let it run; watch `scan_progress` (`files_done/files_total`); cancel via Admin/`POST /api/v1/admin/scan/cancel`; re-run — incremental scans skip unchanged files. `scripts/bench.sh` time-boxes and cancels over-budget scans. |
+| Scan appears to hang on a large/sshfs library | Network/FUSE latency, `ffprobe` per file, many files | Let it run; watch `scan_progress` (`files_done/files_total`); cancel via Admin/`POST /api/v1/admin/scan/cancel`; re-run — incremental scans skip unchanged files. Raise `VUNDABAR_PROBE_CONCURRENCY` (e.g. 16–32) for sshfs/SMB/NFS. `scripts/bench.sh` time-boxes and cancels over-budget scans. |
 | Playback falls back or fails with 503 | `ffmpeg` not on `PATH` for the server (`HLS`/remux/subtitles/trickplay) | Use the Nix package (wraps `runtimeDeps`) or install ffmpeg; `which ffmpeg` as the service user; check journald for `transcode` errors. Direct-play of browser-friendly MP4/WebM does not need ffmpeg. |
 | `WASM`/`/wasm/*` 404 or UI degrades | `vundabar-wasm/pkg` was not built when the server binary was compiled | `bash scripts/build-wasm.sh` then `cargo build -p vundabar-server` (assets are embedded at compile time via `build.rs`); for the Nix package `nix build .#server` builds WASM as a dependency. |
 | `permission denied` writing `data_dir`/`cache_dir`/`transcode_dir` | Service user cannot write the directory | NixOS module creates them (`0700`/`0750` owned by `vundabar`). Manual: `chown -R vundabar:vundabar` or run as the owning user. `/tmp` files created by another user are not reused. |

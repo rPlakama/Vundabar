@@ -64,17 +64,17 @@ export async function runOfflineAudit(page, ctx) {
   try {
     if (homeReady.ok) {
       await page.setOffline(true);
-      const chipSeen = await page.waitForExpression(`(() => { const chip = document.querySelector('#offline-chip'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && ${VIS_FN}(chip); const marker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return visChip && marker; })()`, { timeoutMs: ctx.config.thresholds.offlineChipTimeoutMs, label: 'home offline chip' });
+      const chipSeen = await page.waitForExpression(`(() => { const chip = document.querySelector('#offline-chip'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && (${VIS_FN})(chip); const marker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return visChip && marker; })()`, { timeoutMs: ctx.config.thresholds.offlineChipTimeoutMs, label: 'home offline chip' });
       homeOffline = chipSeen;
       await sleep(1200);
-      const offlineState = await page.evaluate(`(() => { const chip = document.querySelector('#offline-chip'); const shell = document.querySelector('#app-shell'); const cards = [...document.querySelectorAll('a.media-card, a.watch-library-tile')].filter(${VIS_FN}).length; const text = (document.querySelector('#main-content')?.innerText || '').replace(/\\s+/g, ' ').trim(); return { chipVisible: !!chip && ${VIS_FN}(chip), chipText: chip ? (chip.innerText || '').trim() : '', marker: !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'), cards, textLen: text.length }; })()`);
+      const offlineState = await page.evaluate(`(() => { const chip = document.querySelector('#offline-chip'); const shell = document.querySelector('#app-shell'); const cards = [...document.querySelectorAll('a.media-card, a.watch-library-tile')].filter(${VIS_FN}).length; const text = (document.querySelector('#main-content')?.innerText || '').replace(/\\s+/g, ' ').trim(); return { chipVisible: !!chip && (${VIS_FN})(chip), chipText: chip ? (chip.innerText || '').trim() : '', marker: !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'), cards, textLen: text.length }; })()`);
       const toastsOffline = await toastCount(page);
       checks.push(chk('offline-home-chip', homeOffline.ok && offlineState.chipVisible && offlineState.marker, `chipVisible=${offlineState.chipVisible} text="${offlineState.chipText}" shellMarker=${offlineState.marker} waited=${homeOffline.elapsedMs}ms`));
       checks.push(chk('offline-home-content-retained', offlineState.cards >= 1 || offlineState.textLen > 40, `cards=${offlineState.cards} mainText=${offlineState.textLen}`));
       checks.push(chk('offline-home-toast-budget', toastsOffline.count <= ctx.config.thresholds.toastBudgetPerTransition, `${toastsOffline.count} toast(s) while going offline [${toastsOffline.texts.join(' | ')}]`));
 
       await page.setOffline(false);
-      const recovered = await page.waitForExpression(`(() => { const chip = document.querySelector('#offline-chip'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && ${VIS_FN}(chip); const marker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return !visChip && !marker; })()`, { timeoutMs: ctx.config.thresholds.reconnectTimeoutMs, label: 'home reconnect' });
+      const recovered = await page.waitForExpression(`(() => { const chip = document.querySelector('#offline-chip'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && (${VIS_FN})(chip); const marker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return !visChip && !marker; })()`, { timeoutMs: ctx.config.thresholds.reconnectTimeoutMs, label: 'home reconnect' });
       await sleep(1400);
       const toastsAfter = await toastCount(page);
       const delta = toastsAfter.count - toastsOffline.count;
@@ -109,7 +109,7 @@ export async function runOfflineAudit(page, ctx) {
   try {
     if (ready.ok) {
       await page.setOffline(true);
-      const chipWait = await page.waitForExpression(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && ${VIS_FN}(chip); const stageMarker = !!stage && stage.getAttribute('data-offline') === 'true'; const shellMarker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return visChip || stageMarker || shellMarker; })()`, { timeoutMs: ctx.config.thresholds.offlineChipTimeoutMs, label: 'reader offline chip' });
+      const chipWait = await page.waitForExpression(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && (${VIS_FN})(chip); const stageMarker = !!stage && stage.getAttribute('data-offline') === 'true'; const shellMarker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return visChip || stageMarker || shellMarker; })()`, { timeoutMs: ctx.config.thresholds.offlineChipTimeoutMs, label: 'reader offline chip' });
       await sleep(700);
       const offlineState = await page.evaluate(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const vis = ${VIS_FN}; return { chipVisible: !!chip && vis(chip), chipText: chip ? (chip.innerText || '').replace(/\\s+/g, ' ').trim() : '', stageOffline: !!stage && stage.getAttribute('data-offline') === 'true', shellOffline: !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'), indicator: (document.querySelector('#reader-page-indicator')?.innerText || '').replace(/\\s+/g, ' ').trim(), text: ((document.querySelector('#novel-content')?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200)) }; })()`);
       checks.push(chk('offline-reader-chip', chipWait.ok && (offlineState.chipVisible || offlineState.stageOffline || offlineState.shellOffline), `waited=${chipWait.elapsedMs}ms #reader-offline-chip visible=${offlineState.chipVisible} text="${offlineState.chipText}" stageOffline=${offlineState.stageOffline} shellOffline=${offlineState.shellOffline} prefetchedCh1=${prefetched.ok}`));
@@ -131,7 +131,7 @@ export async function runOfflineAudit(page, ctx) {
         indicator: (document.querySelector('#reader-page-indicator')?.innerText || '').replace(/\\s+/g, ' ').trim(),
         text: ((document.querySelector('#novel-content')?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200)),
         notice: (document.querySelector('#reader-notice')?.innerText || '').replace(/\\s+/g, ' ').trim(),
-        noticeVisible: (() => { const n = document.querySelector('#reader-notice'); return !!n && ${VIS_FN}(n); })(),
+        noticeVisible: (() => { const n = document.querySelector('#reader-notice'); return !!n && (${VIS_FN})(n); })(),
         pending: ${JSON.stringify([])},
       }))()`);
       const changed = afterState.indicator !== offlineState.indicator || afterState.text !== offlineState.text;
@@ -146,7 +146,7 @@ export async function runOfflineAudit(page, ctx) {
 
       // Reconnect: chip hidden, queue replayed, server-side progress updated, no toast spam.
       await page.setOffline(false);
-      const recovered = await page.waitForExpression(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && ${VIS_FN}(chip); const stageMarker = !!stage && stage.getAttribute('data-offline') === 'true'; const shellMarker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return !visChip && !stageMarker && !shellMarker; })()`, { timeoutMs: ctx.config.thresholds.reconnectTimeoutMs, label: 'reader reconnect chip hidden' });
+      const recovered = await page.waitForExpression(`(() => { const chip = document.querySelector('#reader-offline-chip'); const stage = document.querySelector('#reader-stage'); const shell = document.querySelector('#app-shell'); const visChip = !!chip && (${VIS_FN})(chip); const stageMarker = !!stage && stage.getAttribute('data-offline') === 'true'; const shellMarker = !!shell && (shell.classList.contains('is-offline') || shell.getAttribute('data-offline') === 'true' || shell.getAttribute('data-connection') === 'offline'); return !visChip && !stageMarker && !shellMarker; })()`, { timeoutMs: ctx.config.thresholds.reconnectTimeoutMs, label: 'reader reconnect chip hidden' });
       let pendingEmpty = false;
       const replayStart = Date.now();
       while (Date.now() - replayStart < 12000) {
@@ -390,6 +390,7 @@ export async function runMemberAudit(browser, ctx) {
     const adminProblems = page.collectProblems({ expect404: ['/api/v1/admin/'] });
     checks.push(chk('member-admin-redirect', redirected.ok && after.pathname === '/watch/home' && !after.adminShell && !after.adminView && after.adminTabs === 0, `redirected=${redirected.ok} pathname=${after.pathname} adminShell=${after.adminShell} adminTabs=${after.adminTabs} text="${after.text}"`));
     checks.push(chk('member-admin-redirect-no-js-errors', adminProblems.length === 0, adminProblems.length ? adminProblems.map((p) => p.text || p.kind).slice(0, 4).join(' || ') : 'only expected admin 403/404 if any'));
+    await browser.closePage(page);
     runs.push({ route: 'member-bob', viewport: '1280x800', theme: 'dark', checks, screenshot, failed: checks.filter((c) => !c.ok).map((c) => ({ id: c.id, detail: c.detail })) });
   }
 
@@ -457,6 +458,7 @@ export async function runMemberAudit(browser, ctx) {
       checks.push(chk('carol-read-work-denied', !denied.leaked && denied.textLen > 0 && denied.alerts.length > 0 && denied.retries >= 1 && /(access|permission|forbidden|not found|unavailable|couldn|denied|error)/i.test(denied.alerts.join(' ') + ' ' + denied.text), `alerts=${J(denied.alerts)} retries=${denied.retries} leakedChapter=${denied.leaked} text="${denied.text.slice(0, 120)}"`));
       checks.push(chk('carol-read-work-no-js-errors', deniedProblems.length === 0, deniedProblems.length ? deniedProblems.map((p) => p.text || p.kind).slice(0, 4).join(' || ') : 'only the expected 403/404 response'));
     }
+    await browser.closePage(page);
     runs.push({ route: 'member-carol', viewport: '1280x800', theme: 'dark', checks, screenshot, failed: checks.filter((c) => !c.ok).map((c) => ({ id: c.id, detail: c.detail })) });
   }
   return { runs };

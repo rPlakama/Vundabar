@@ -26,7 +26,7 @@ mod security_support;
 use axum::http::StatusCode;
 use security_support::common::{TestApp, TestClient, TestResponse};
 use security_support::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 struct ReadFixture {
     admin: TestClient,
@@ -595,10 +595,18 @@ async fn read_chapters_resources_and_artwork_enforce_acl_and_headers() {
         sanitized_html.contains("morning fog lifted slowly"),
         "sanitized chapter must keep its paragraphs: {sanitized_html}"
     );
+    let sanitized_lower = sanitized_html.to_ascii_lowercase();
     assert!(!sanitized_html.contains("<script"), "HTML chapter must strip <script>: {sanitized_html}");
     assert!(!sanitized_html.contains("alert("), "HTML chapter must strip script/handler payloads: {sanitized_html}");
     assert!(!sanitized_html.contains("onclick"), "HTML chapter must strip onclick: {sanitized_html}");
-    assert!(!sanitized_html.contains("javascript:"), "HTML chapter must strip javascript: URLs: {sanitized_html}");
+    // The fixture prose mentions "javascript: URL" as text; the executable URL
+    // in the link href must be gone.
+    assert!(
+        !sanitized_lower.contains("javascript:alert")
+            && !sanitized_lower.contains("href=\"javascript")
+            && !sanitized_lower.contains("href='javascript"),
+        "HTML chapter must strip javascript: URLs: {sanitized_html}"
+    );
     assert_eq!(html_chapter["translated"], false);
 
     // Non-existent chapter indexes → 404; legacy CBZ chapter read → 404.

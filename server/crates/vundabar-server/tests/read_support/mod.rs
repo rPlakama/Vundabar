@@ -63,9 +63,9 @@ pub async fn insert_work(
     };
     let source = if kind == "ao3" { "ao3" } else { "local" };
     let external_id = (kind == "ao3").then_some("999");
-    let metadata_json = (kind == "ao3").then(|| {
-        r#"{"ao3_id":"999","title":"AO3 Cached Work","authors":["AO3 Author"],"fandoms":["Test Fandom"],"tags":["Fluff"],"summary":"An AO3 summary","words":1234,"chapters":1,"kudos":7,"rating":"General Audiences","warnings":[],"category":null,"updated_at":null,"local_work_id":null}"#
-    });
+    let metadata_json = (kind == "ao3").then_some(
+        r#"{"ao3_id":"999","title":"AO3 Cached Work","authors":["AO3 Author"],"fandoms":["Test Fandom"],"tags":["Fluff"],"summary":"An AO3 summary","words":1234,"chapters":1,"kudos":7,"rating":"General Audiences","warnings":[],"category":null,"updated_at":null,"local_work_id":null}"#,
+    );
     sqlx::query(
         "INSERT INTO read_works (library_id, series_id, kind, format, title, sort_title, author, year, overview, language, page_count, chapter_count, word_count, source, external_id, metadata_json, fs_path, added_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'en', 3, 1, 1000, ?10, ?11, ?12, ?13, ?14, ?14)",

@@ -22,7 +22,7 @@
 //! * Cancellation is polled between probe batches and files; a cancelled scan
 //!   returns `Ok(())` and never prunes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -41,10 +41,25 @@ use crate::watch::scanner_fs::{
 };
 use crate::watch::scanner_persist::persist_probed_file;
 
-/// Bounded ffprobe concurrency (`spawn_blocking` fan-out).
-const PROBE_CONCURRENCY: usize = 4;
-/// Progress publish cadence during persistence.
-const PERSIST_PUBLISH_EVERY: usize = 8;
+/// Default probe concurrency cap: network filesystems (sshfs/SMB/NFS) are
+/// latency-bound, so a wide pool keeps many `ffprobe` processes in flight.
+const MAX_PROBE_CONCURRENCY: usize = 16;
+/// Hard upper bound for `VUNDABAR_PROBE_CONCURRENCY`.
+const HARD_PROBE_CONCURRENCY: usize = 64;
+
+/// Effective ffprobe concurrency: `VUNDABAR_PROBE_CONCURRENCY` (1..=64)
+/// override, else `min(16, available_parallelism)`.
+fn probe_concurrency() -> usize {
+    if let Ok(raw) = std::env::var("VUNDABAR_PROBE_CONCURRENCY")
+        && let Ok(value) = raw.trim().parse::<usize>()
+    {
+        return value.clamp(1, HARD_PROBE_CONCURRENCY);
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, MAX_PROBE_CONCURRENCY)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FilePlan {
@@ -72,11 +87,7 @@ fn abs_path_text(file: &DiscoveredFile) -> &str {
 }
 
 /// Scan one Watch library, emitting `ScanProgress` snapshots as it goes.
-pub async fn run_scan(
-    state: &Arc<AppState>,
-    library: &LibraryRow,
-    scan_id: &str,
-) -> AppResult<()> {
+pub async fn run_scan(state: &Arc<AppState>, library: &LibraryRow, scan_id: &str) -> AppResult<()> {
     if library.space != MediaSpace::Watch {
         return Err(AppError::bad_request("not a watch library"));
     }
@@ -134,13 +145,14 @@ pub async fn run_scan(
 
     // --- Existing state + stat-gate ---------------------------------------
     let existing = load_existing(&state.db, library.id).await?;
-    let mut item_series: HashMap<i64, Option<i64>> = load_item_series(&state.db, library.id).await?;
+    let mut item_series: HashMap<i64, Option<i64>> =
+        load_item_series(&state.db, library.id).await?;
     let mut plans: Vec<FilePlan> = Vec::with_capacity(files.len());
     let mut skipped_count = 0u64;
     for file in &files {
-        let unchanged = existing.get(abs_path_text(file)).is_some_and(|row| {
-            row.fs_size == file.size && row.fs_mtime_ns == file.mtime_ns
-        });
+        let unchanged = existing
+            .get(abs_path_text(file))
+            .is_some_and(|row| row.fs_size == file.size && row.fs_mtime_ns == file.mtime_ns);
         if unchanged {
             skipped_count += 1;
             plans.push(FilePlan::Skipped);
@@ -153,93 +165,135 @@ pub async fn run_scan(
     snapshot.items_skipped = skipped_count;
     publish(state, &snapshot);
 
-    // --- Probing -----------------------------------------------------------
-    let mut probe_results: Vec<Option<Result<ProbeOutput, String>>> =
-        (0..files.len()).map(|_| None).collect();
-    let probe_indices: Vec<usize> = plans
-        .iter()
-        .enumerate()
-        .filter_map(|(index, plan)| (*plan == FilePlan::Probe).then_some(index))
-        .collect();
-    for chunk in probe_indices.chunks(PROBE_CONCURRENCY) {
-        if state.jobs.is_scan_cancelled(scan_id) {
-            return Ok(());
-        }
-        let mut handles = Vec::with_capacity(chunk.len());
-        for &index in chunk {
-            let path = files[index].abs_path.clone();
-            handles.push(tokio::task::spawn_blocking(move || probe_path(&path)));
-        }
-        for (offset, handle) in handles.into_iter().enumerate() {
-            let index = chunk[offset];
-            let outcome = match handle.await {
-                Ok(Ok(probe)) => Ok(probe),
-                Ok(Err(err)) => Err(err.to_string()),
-                Err(_) => Err("probe worker failed".to_owned()),
-            };
-            if let Err(message) = &outcome {
-                snapshot.errors = snapshot.errors.saturating_add(1);
-                tracing::warn!(
-                    library = %library.name,
-                    rel_path = %files[index].rel_key,
-                    error = %message,
-                    "watch probe failed"
-                );
-            }
-            probe_results[index] = Some(outcome);
-        }
-        snapshot.files_done = snapshot.files_done.saturating_add(chunk.len() as u64);
-        publish(state, &snapshot);
-    }
-    if state.jobs.is_scan_cancelled(scan_id) {
-        return Ok(());
-    }
-
-    // --- Persisting --------------------------------------------------------
-    snapshot.phase = ScanPhase::Persisting;
-    publish(state, &snapshot);
+    // --- Probing + Persisting (streaming, overlapped) -----------------------
+    // A continuous bounded pool keeps up to `probe_concurrency()` ffprobes in
+    // flight with no chunk barrier; each completed result is persisted as soon
+    // as it and every earlier file are ready. Item ids therefore stay in
+    // discovery order while DB writes overlap with network-bound probes, and
+    // `ScanProgress` advances on every completion.
+    snapshot.phase = ScanPhase::Probing;
+    let concurrency = probe_concurrency();
     let scan_ts = now_ms();
+    let total_files = files.len();
     let mut file_items: HashMap<String, i64> = existing
         .iter()
         .map(|(path, row)| (path.clone(), row.item_id))
         .collect();
-    let mut persisted = 0usize;
-    for (index, file) in files.iter().enumerate() {
+    let mut pending: VecDeque<usize> = plans
+        .iter()
+        .enumerate()
+        .filter_map(|(index, plan)| (*plan == FilePlan::Probe).then_some(index))
+        .collect();
+    let mut in_flight = 0usize;
+    let mut probes_done = 0u64;
+    let mut next_persist = 0usize;
+    let mut results: HashMap<usize, Result<ProbeOutput, String>> = HashMap::new();
+    let mut set: tokio::task::JoinSet<(usize, Result<ProbeOutput, String>)> =
+        tokio::task::JoinSet::new();
+    while !pending.is_empty() || !set.is_empty() {
+        while in_flight < concurrency {
+            let Some(index) = pending.pop_front() else {
+                break;
+            };
+            let path = files[index].abs_path.clone();
+            set.spawn(async move {
+                let outcome = match tokio::task::spawn_blocking(move || probe_path(&path)).await {
+                    Ok(Ok(probe)) => Ok(probe),
+                    Ok(Err(err)) => Err(err.to_string()),
+                    Err(_) => Err("probe worker failed".to_owned()),
+                };
+                (index, outcome)
+            });
+            in_flight += 1;
+        }
+        let Some(joined) = set.join_next().await else {
+            break;
+        };
+        in_flight = in_flight.saturating_sub(1);
         if state.jobs.is_scan_cancelled(scan_id) {
             return Ok(());
         }
-        if plans[index] == FilePlan::Skipped {
-            continue;
-        }
-        let Some(Ok(probe)) = probe_results[index].take() else {
-            continue;
-        };
-        let existing_row = existing.get(abs_path_text(file));
-        match persist_probed_file(state, &root, library.id, existing_row, file, &probe, scan_ts).await {
-            Ok(result) => {
-                if result.created {
-                    snapshot.items_created = snapshot.items_created.saturating_add(1);
-                } else {
-                    snapshot.items_updated = snapshot.items_updated.saturating_add(1);
+        match joined {
+            Ok((index, outcome)) => {
+                probes_done = probes_done.saturating_add(1);
+                if let Err(message) = &outcome {
+                    snapshot.errors = snapshot.errors.saturating_add(1);
+                    tracing::warn!(
+                        library = %library.name,
+                        rel_path = %files[index].rel_key,
+                        error = %message,
+                        "watch probe failed"
+                    );
                 }
-                file_items.insert(file.abs_key.clone(), result.item_id);
-                item_series.insert(result.item_id, result.series_id);
-                persisted += 1;
-                if persisted % PERSIST_PUBLISH_EVERY == 0 {
-                    publish(state, &snapshot);
-                }
+                results.insert(index, outcome);
             }
-            Err(err) => {
+            Err(_) => {
+                probes_done = probes_done.saturating_add(1);
                 snapshot.errors = snapshot.errors.saturating_add(1);
-                tracing::warn!(
-                    library = %library.name,
-                    rel_path = %file.rel_key,
-                    error = %err,
-                    "watch persist failed"
-                );
+                tracing::warn!(library = %library.name, "watch probe worker failed");
             }
         }
+        snapshot.files_done = skipped_count.saturating_add(probes_done);
+
+        // Persist every ready result in discovery order.
+        while next_persist < total_files {
+            if plans[next_persist] == FilePlan::Skipped {
+                next_persist += 1;
+                continue;
+            }
+            let Some(outcome) = results.remove(&next_persist) else {
+                break;
+            };
+            let index = next_persist;
+            next_persist += 1;
+            let Ok(probe) = outcome else {
+                continue;
+            };
+            let file = &files[index];
+            let existing_row = existing.get(abs_path_text(file));
+            match persist_probed_file(
+                state,
+                &root,
+                library.id,
+                existing_row,
+                file,
+                &probe,
+                scan_ts,
+            )
+            .await
+            {
+                Ok(result) => {
+                    if result.created {
+                        snapshot.items_created = snapshot.items_created.saturating_add(1);
+                    } else {
+                        snapshot.items_updated = snapshot.items_updated.saturating_add(1);
+                    }
+                    file_items.insert(file.abs_key.clone(), result.item_id);
+                    item_series.insert(result.item_id, result.series_id);
+                }
+                Err(err) => {
+                    snapshot.errors = snapshot.errors.saturating_add(1);
+                    tracing::warn!(
+                        library = %library.name,
+                        rel_path = %file.rel_key,
+                        error = %err,
+                        "watch persist failed"
+                    );
+                }
+            }
+            if state.jobs.is_scan_cancelled(scan_id) {
+                return Ok(());
+            }
+        }
+        snapshot.phase = if snapshot.items_created + snapshot.items_updated > 0 {
+            ScanPhase::Persisting
+        } else {
+            ScanPhase::Probing
+        };
+        publish(state, &snapshot);
     }
+    snapshot.phase = ScanPhase::Persisting;
+    snapshot.files_done = total_files as u64;
     state.db.bump_write_epoch();
     publish(state, &snapshot);
     if state.jobs.is_scan_cancelled(scan_id) {

@@ -7,13 +7,10 @@
 mod common;
 mod read_test_support;
 
-use std::path::PathBuf;
-
 use axum::http::StatusCode;
 use common::TestApp;
 use read_test_support::*;
 use serde_json::Value;
-use vundabar_types::events::ScanPhase;
 
 // ---------------------------------------------------------------------------
 // Reflowable: manifest, chapters, resources
@@ -203,6 +200,7 @@ async fn reflowable_chapters_resources_and_sanitization() {
     let cached = get_with_headers(
         &app,
         &format!("/api/v1/read/works/{epub}/resources/styles/book.css"),
+        &admin.cookies,
         &[("if-none-match", &etag)],
     )
     .await;
@@ -242,7 +240,11 @@ async fn reflowable_chapters_resources_and_sanitization() {
     assert!(html_html.contains("Unsafe link"), "{html_html}");
     assert!(!html_html.contains("<script"), "{html_html}");
     assert!(!html_html.contains("onclick"), "{html_html}");
-    assert!(!html_html.contains("javascript:"), "{html_html}");
+    assert!(!html_html.contains("javascript:alert"), "{html_html}");
+    assert!(
+        html_html.contains("<a rel=\"noopener noreferrer\">Unsafe link</a>"),
+        "{html_html}"
+    );
     assert_eq!(html_ch["resources_base"], Value::Null);
 
     let fb2_ch: Value = admin

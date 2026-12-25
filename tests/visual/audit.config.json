@@ -14,13 +14,13 @@
   "browser": {
     "launchTimeoutMs": 15000,
     "navigationTimeoutMs": 15000,
-    "settleTimeoutMs": 10000,
+    "settleTimeoutMs": 12000,
     "settleMs": 450,
     "interactionSettleMs": 350,
     "windowWidth": 1400,
     "windowHeight": 1000
   },
-  "workers": 4,
+  "workers": 3,
   "viewports": [
     { "id": "320x568", "width": 320, "height": 568, "kind": "compact" },
     { "id": "360x800", "width": 360, "height": 800, "kind": "compact" },

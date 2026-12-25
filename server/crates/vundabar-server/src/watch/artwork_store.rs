@@ -52,10 +52,7 @@ pub fn watch_artwork_url(id: i64, kind: ArtworkKind) -> String {
 /// (`/artwork/series/{series_id}/{kind}`), never shadowed by an item id.
 #[must_use]
 pub fn watch_series_artwork_url(series_id: i64, kind: ArtworkKind) -> String {
-    format!(
-        "/api/v1/watch/artwork/series/{series_id}/{}",
-        kind.as_str()
-    )
+    format!("/api/v1/watch/artwork/series/{series_id}/{}", kind.as_str())
 }
 
 /// Stored palette row for an entry.
@@ -108,10 +105,10 @@ pub async fn ensure_entry_artwork(
     dir: &Path,
 ) -> AppResult<Option<EntryPalette>> {
     let dir_owned = dir.to_path_buf();
-    let discovered = match tokio::task::spawn_blocking(move || discover_artwork(&dir_owned)).await {
-        Ok(found) => found,
-        Err(_) => Vec::new(),
-    };
+    let discovered: Vec<vundabar_metadata::artwork::DiscoveredArtwork> =
+        tokio::task::spawn_blocking(move || discover_artwork(&dir_owned))
+            .await
+            .unwrap_or_default();
 
     let existing_rows = sqlx::query(
         "SELECT kind, content_hash, cache_path FROM artwork_cache
@@ -135,7 +132,10 @@ pub async fn ensure_entry_artwork(
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let cache_root = state.config.cache_dir.join("artwork");
     let cache_allowed = !crate::paths::path_within(&canonical_root, &cache_root);
-    let cache_dir = cache_root.join(SPACE).join(entry_kind).join(entry_id.to_string());
+    let cache_dir = cache_root
+        .join(SPACE)
+        .join(entry_kind)
+        .join(entry_id.to_string());
 
     let mut prepared = Vec::new();
     let mut present_kinds: Vec<ArtworkKind> = Vec::new();
@@ -147,7 +147,14 @@ pub async fn ensure_entry_artwork(
         let entry_dir = cache_dir.clone();
         let root_probe = canonical_root.clone();
         let prepared_one = tokio::task::spawn_blocking(move || {
-            prepare_artwork(kind, &source, &root_probe, &entry_dir, cache_allowed, existing_row)
+            prepare_artwork(
+                kind,
+                &source,
+                &root_probe,
+                &entry_dir,
+                cache_allowed,
+                existing_row,
+            )
         })
         .await;
         match prepared_one {

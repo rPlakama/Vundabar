@@ -8,11 +8,11 @@
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
-use axum::Router;
 use sqlx::Row;
 use vundabar_metadata::artwork::ArtworkKind;
 use vundabar_metadata::http_safe::{is_raster_image_mime, sniff_image_mime};
@@ -21,9 +21,7 @@ use vundabar_types::ErrorCode;
 use crate::auth::extractors::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::watch::access::{
-    load_item, load_series, require_watch_library_access,
-};
+use crate::watch::access::{load_item, load_series, require_watch_library_access};
 use crate::watch::artwork_store::{ITEM_KIND, SERIES_KIND};
 
 /// Artwork routes (mounted under `/api/v1`).
@@ -36,7 +34,10 @@ use crate::watch::artwork_store::{ITEM_KIND, SERIES_KIND};
 ///   item that happens to share its numeric id.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/v1/watch/artwork/series/{id}/{kind}", get(get_series_artwork))
+        .route(
+            "/api/v1/watch/artwork/series/{id}/{kind}",
+            get(get_series_artwork),
+        )
         .route("/api/v1/watch/artwork/{id}/{kind}", get(get_artwork))
 }
 
@@ -115,7 +116,10 @@ async fn read_artwork_bytes(
 }
 
 fn etag_matches(headers: &HeaderMap, hash: &str) -> bool {
-    let Some(value) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+    let Some(value) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     for candidate in value.split(',') {
@@ -164,7 +168,8 @@ pub async fn get_artwork(
     };
     // Resolve the entry: item first, then series. Access checks happen before
     // any artwork row is read so a missing vs. forbidden resource cannot leak.
-    let (entry_kind, entry_id, series_fallback, library_root) = match load_item(&state.db, id).await {
+    let (entry_kind, entry_id, series_fallback, library_root) = match load_item(&state.db, id).await
+    {
         Ok(item) => {
             let library = require_watch_library_access(&state.db, &auth, item.library_id).await?;
             (
@@ -223,7 +228,10 @@ pub async fn get_series_artwork(
     .await
 }
 
-#[allow(clippy::too_many_arguments, reason = "shared artwork response assembly")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared artwork response assembly"
+)]
 async fn respond_with_artwork(
     state: &Arc<AppState>,
     entry_kind: &'static str,
@@ -253,7 +261,12 @@ async fn respond_with_artwork(
     };
     let hash = vundabar_metadata::artwork::sha256_hex(&bytes);
     if etag_matches(headers, &hash) {
-        return Ok(artwork_response(StatusCode::NOT_MODIFIED, None, mime, &hash));
+        return Ok(artwork_response(
+            StatusCode::NOT_MODIFIED,
+            None,
+            mime,
+            &hash,
+        ));
     }
     Ok(artwork_response(StatusCode::OK, Some(bytes), mime, &hash))
 }

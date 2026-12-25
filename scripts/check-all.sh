@@ -253,8 +253,11 @@ if in_only js; then
       done < <(find scripts -maxdepth 2 -type f -name "*.mjs" -print0 | sort -z)
       echo "node --check: $count module(s) OK"
       # Pure-JS unit tests (edge-pull state machine, bitmap ring, ...).
-      if compgen -G "tests/web/*.test.mjs" >/dev/null; then
-        node --test tests/web/*.test.mjs
+      # NOTE: Nixpkgs bash is built without programmable completion, so
+      # `compgen` is unavailable here; expand the glob with `set --` instead.
+      set -- tests/web/*.test.mjs
+      if [ -e "$1" ]; then
+        node --test "$@"
       else
         echo "node --test: no tests/web/*.test.mjs yet"
       fi

@@ -151,7 +151,7 @@ origins.
 
 ## Tests & verification
 
-* `tests/waydroid/run-tests.sh` (181 assertions, ~10 s) drives the real runner
+* `tests/waydroid/run-tests.sh` (181 assertions, ~9.5 s) drives the real runner
   scripts with fake `waydroid`/`adb`/`systemctl`/`sudo`. It runs in
   `nix flake check` as `checks.x86_64-linux.waydroid-runners-test` using the
   runners built with a stub mobile package and stub waydroid CLI, so the check
@@ -159,12 +159,21 @@ origins.
   and never touches binder, LXC, adb devices or the Gradle build. Its closure
   only needs `pkgs.aapt` + `pkgs.android-tools` (plus `bash`, `coreutils` and
   `gnugrep` for the harness), all available from the binary cache.
+* The **real** runner derivations do carry the pinned `pkgs.waydroid` 1.6.3
+  fallback closure (measured 712 MiB for `vundabar-waydroid`; 810 MiB for the
+  mobile/TV runners with `pkgs.aapt` + `pkgs.android-tools`). That is the
+  price of `nix run .#waydroid*` working without a host Waydroid CLI; on NixOS
+  the module's own `pkgs.waydroid`/`waydroid-nftables` package is already in
+  the system closure and wins on PATH. The runner check uses a stub CLI so
+  `nix flake check` never fetches the real Waydroid closure.
 * `checks.x86_64-linux.waydroid-module-eval` evaluates
   `nixosModules.waydroid` with nixpkgs' `virtualisation.waydroid` (pure eval,
   no system build, no kernel-config assertions triggered) and asserts the
   enable/disable/no-runners/custom-mobilePackage branches.
-* `nix flake check` evaluates all outputs; with caches warm it takes ~5 s
-  (baseline before the Waydroid outputs: ~3 s), including the two checks.
+* `nix flake check` evaluates all outputs; on the committed tree with warm
+  caches it took 4.9 s (baseline before the Waydroid outputs: 3.0 s),
+  including the two checks; the cold run (first `bash`-interactive fetch and a
+  `writeShellApplication` shellcheck rebuild) took 16–19 s.
 * On a real Waydroid host, verify beyond this: container/session start, APK
   install + launch, UI rendering, HTTP reachability, the Leanback intent
   resolving, D-pad focus and the 960x540 dp layout. These cannot be verified on

@@ -751,30 +751,57 @@ adb -s <container-ip>:5555 shell pidof dev.vundabar.mobile.debug
 Ran on the development workstation (2026-12-24, `x86_64-linux`, Nix/Lix
 2.95.4, not NixOS, no binder/Waydroid container). Commands used
 `XDG_CACHE_HOME=$PWD/.nix-cache XDG_STATE_HOME=$PWD/.nix-state
-NIX_CONFIG='eval-cache = false'`; flake checks/builds were run against a
-clean-source copy of the tree (`path:/tmp/vb-waydroid-flake`, ~8 MiB, no
-reference clones, build outputs or untracked core files) before the files were
-committed, because flakes only see tracked files.
+NIX_CONFIG='eval-cache = false'`. Before the files were committed, flake
+checks/builds ran against a clean-source copy of the tree
+(`path:/tmp/vb-waydroid-flake`, ~8 MiB, no reference clones, build outputs or
+untracked core files), because flakes only see tracked files. The first block
+of rows is that pre-commit validation; the second block repeats the key checks
+on the **committed repository** at HEAD `a9eaaea` (`waydroid: flake runners,
+NixOS module and TV/Mobile test workflow`; `mobile` was committed in `d74be96`).
 
 | Check | Command | Result |
 | :--- | :--- | :--- |
 | Flake evaluation (all outputs, no build) | `nix flake check --no-build path:/tmp/vb-waydroid-flake` | **rc 0**; evaluates `packages.waydroid{,-mobile,-tv}` (`vundabar-waydroid*` derivations), `apps.waydroid*`, `nixosModules.waydroid`; baseline outputs (`server`, `wasm-assets`, `mobile`, `mobile-release`, `localLibTest`, `publish-mobile*`, devShell) unchanged |
-| Full flake check (cold-ish) | `nix flake check path:/tmp/vb-waydroid-flake` | **rc 0**, 3 checks: `module-hardening-contract`, `waydroid-module-eval`, `waydroid-runners-test` → `waydroid runner tests: 181 passed, 0 failed` (16 s incl. first fetch of `bash`-interactive dev output) |
-| Full flake check (warm) | `nix flake check path:/tmp/vb-waydroid-flake` | **rc 0**, 4.8 s (baseline before this work: 3.0 s) |
+| Full flake check (cold) | `nix flake check path:/tmp/vb-waydroid-flake` | **rc 0**, 3 checks: `module-hardening-contract`, `waydroid-module-eval`, `waydroid-runners-test` → `waydroid runner tests: 181 passed, 0 failed` (16–19 s: first fetch of `bash`-interactive dev output and a `writeShellApplication` shellcheck rebuild; one-time) |
+| Full flake check (warm) | `nix flake check path:/tmp/vb-waydroid-flake` | **rc 0**, 4.9 s (baseline before this work: 3.0 s) |
 | Module contract | `checks.x86_64-linux.waydroid-module-eval` | asserts: `virtualisation.waydroid.enable = true`; `waydroid-container.service` ExecStart contains `waydroid container start`; `gbinder.d/waydroid.conf` present; `psi=1`; `virtualisation.lxc.enable`; `waydroid0` in trusted interfaces; `CONFIG_ANDROID_BINDER_IPC` / `BINDERFS` / `MEMFD_CREATE` in `requiredKernelConfig`; runners + `android-tools` + waydroid CLI installed; `mobilePackage` default; disabled branch (`vundabar.waydroid.enable = false`) removes everything; `installRunners = false` keeps Waydroid but no runners/adb; `mobilePackage = pkgs.hello` override accepted |
 | Module eval (direct impure) | `nix eval --impure --json --file /tmp/vb-waydroid-module-eval.nix` | matches the contract; `defaultRunners = [vundabar-waydroid, vundabar-waydroid-mobile, vundabar-waydroid-tv, android-tools]`, `defaultTrustedIfaces = [waydroid0, lo]`, `containerExecStart = .../waydroid-1.6.3/bin/waydroid container start`; no kernel assertion triggered (eval only) |
-| Real runner builds | `nix build --no-link --print-out-paths path:/tmp/vb-waydroid-flake#waydroid path:/tmp/vb-waydroid-flake#waydroid-mobile path:/tmp/vb-waydroid-flake#waydroid-tv` | **SUCCESS** → `/nix/store/aq92…-vundabar-waydroid`, `/nix/store/8n2i…-vundabar-waydroid-mobile`, `/nix/store/fyl7…-vundabar-waydroid-tv` (shellcheck passes in `writeShellApplication`; Android APK reused from the clean-source `mobile` build `/nix/store/vz19…-vundabar-mobile-0.1.0`) |
+| Real runner builds (pre-commit copy) | `nix build --no-link --print-out-paths path:/tmp/vb-waydroid-flake#waydroid path:/tmp/vb-waydroid-flake#waydroid-mobile path:/tmp/vb-waydroid-flake#waydroid-tv` | **SUCCESS** → `/nix/store/aq92…-vundabar-waydroid`, `/nix/store/8n2i…-vundabar-waydroid-mobile`, `/nix/store/fyl7…-vundabar-waydroid-tv` (first build before the TV `policy_control` addition; shellcheck passes in `writeShellApplication`; Android APK reused from the clean-source `mobile` build `/nix/store/vz19…-vundabar-mobile-0.1.0`) |
 | Runner `--help` | each Nix-built runner `--help` | rc 0, usage printed |
 | Runner `--status` (no Waydroid on host) | `/nix/store/aq92…/bin/vundabar-waydroid --status` | prints `Waydroid is not initialized, run "waydroid init"`, rc 1 (uninitialized handling) |
 | Runner `--dry-run` (Nix-built, default APK) | `vundabar-waydroid-mobile --dry-run`, `vundabar-waydroid-tv --dry-run`, `vundabar-waydroid --dry-run` | prints APK `/nix/store/vz19…/vundabar-mobile.apk`, package `dev.vundabar.mobile.debug`, activity `dev.vundabar.mobile.MainActivity`; mobile: LAUNCHER + LEANBACK activities detected; TV: `persist.waydroid.width 1920`, `height 1080`, padding `0`, `GRID_UNIT_PX=16`, `logical viewport 960x540 dp`, `LEANBACK_LAUNCHER -p dev.vundabar.mobile.debug`, explicit fallback, `waydroid app launch`; session: `waydroid status`, `session start`, `show-full-ui`; no Waydroid invocation |
 | Fake-CLI runner suite (raw scripts and Nix-built) | `bash tests/waydroid/run-tests.sh <session> <mobile> <tv>` | **181 passed, 0 failed** (~9.6 s) with fake `waydroid`/`adb`/`systemctl`/`sudo`; covers help/dry-run, status/stop, session start/stop/start-failure, install verification + failure detection, `--reinstall` ordering, `--no-launch`, `--package`/`--activity` overrides, mobile launch verification + monkey/total fallback, no-shell-channel path, TV display props/restart, `--no-restart`, `--restore` (props unset + density reset), implicit Leanback resolve, explicit fallback when LEANBACK is missing, total launch failure, `--dpi`/`--width` validation |
 | APK manifest (aapt2) | `aapt2 dump badging /nix/store/vz19…/vundabar-mobile.apk` | `package: name='dev.vundabar.mobile.debug'`; `application: ... banner='res/drawable-xhdpi-v4/tv_banner.png'`; `launchable-activity: name='dev.vundabar.mobile.MainActivity'`; `leanback-launchable-activity: name='dev.vundabar.mobile.MainActivity' ... banner='res/drawable-xhdpi-v4/tv_banner.png'` (banner + Leanback filter are in the Nix-built APK) |
-| Modularity | `bash scripts/check-modularity.sh --quiet` (on the committed tree; see `nix/waydroid/README.md`) | new shell/Nix files are `< 800` LOC (`run-tests.sh` ~600, `fake-waydroid` ~230, `fake-adb` ~210, scripts 75–330, Nix files 60–290) |
+| Modularity | `bash scripts/check-modularity.sh --quiet` on the committed tree | Waydroid files are all `< 800` LOC (`run-tests.sh` 617, `fake-waydroid` 247, `fake-adb` 197, scripts 15–504, Nix files 106–138); the gate reported 3 failures in **other tracks' in-progress files** (`server/crates/vundabar-metadata/src/matcher.rs`, `server/crates/vundabar-types/src/read.rs`, `server/crates/vundabar-server/src/read/formats/work_meta.rs`), none in `nix/waydroid`, `tests/waydroid` or `flake.nix` |
 
-Not run here (environment constraints): `nix flake check` from the repository
-itself before the commit (the lead commits the new files; flakes only see
-tracked files), `nix build .#mobile` inside the repo flake, and anything that
-needs a running container (see [§11](#11-what-is-not-verified-yet)).
+### 10.1 Committed repository (`HEAD a9eaaea`)
+
+The working tree was dirty from other tracks' in-progress edits when these were
+run; `nix flake check` only builds the `checks` (module hardening + Waydroid
+module eval + Waydroid runner tests), none of which compile `server/` or `web/`
+or rebuild the APK, so the dirty files do not affect the results. `nix build
+.#server` / `.#wasm-assets` would pick up their working-tree content and are
+not part of this record.
+
+| Check | Command | Result |
+| :--- | :--- | :--- |
+| Flake evaluation (all outputs, no build) | `nix flake check --no-build` | **rc 0**, 3.8 s; evaluates `packages.waydroid{,-mobile,-tv}`, `apps.waydroid*`, `nixosModules.waydroid`, and all pre-existing outputs; `nixosModules.waydroid` appears in `checking NixOS module ...` |
+| Full flake check (warm) | `nix flake check` | **rc 0**, 4.9 s; `running 3 flake checks...`; `waydroid-runners-test` → `181 passed, 0 failed`; `waydroid-module-eval` passes; `module-hardening-contract` still passes |
+| Waydroid checks directly | `nix build --no-link --print-out-paths .#checks.x86_64-linux.waydroid-runners-test .#checks.x86_64-linux.waydroid-module-eval` | **SUCCESS** → `/nix/store/wyyl…-vundabar-waydroid-runners-test`, `/nix/store/h26r…-vundabar-waydroid-module-eval` |
+| Real runner builds | `nix build --no-link --print-out-paths .#waydroid .#waydroid-mobile .#waydroid-tv` | **SUCCESS** → `/nix/store/aq92…-vundabar-waydroid`, `/nix/store/8n2i…-vundabar-waydroid-mobile`, `/nix/store/gqgi…-vundabar-waydroid-tv`; the Android APK resolved to the already-built `/nix/store/vz19…-vundabar-mobile-0.1.0` (clean-source `mobile` build from `d74be96`), so no Gradle rebuild was needed |
+| `nix eval` module output | `nix eval .#nixosModules.waydroid`; `nix eval --raw .#nixosModules.waydroid --apply 'm: builtins.typeOf m'` | plain `nix eval` prints `«lambda @ …/nix/waydroid/module.nix:22:1»` **rc 0**; `--apply` → `lambda`; the module contract itself is exercised by the `waydroid-module-eval` check |
+| Flake output inventory | `nix flake show --json` | `apps.x86_64-linux`: `waydroid`, `waydroid-mobile`, `waydroid-tv`; `packages.x86_64-linux`: same three; `nixosModules`: `default`, `waydroid`; `checks.x86_64-linux`: `module-hardening-contract`, `waydroid-module-eval`, `waydroid-runners-test` |
+| `nix run` entry points | `nix run .#waydroid-mobile -- --dry-run`, `nix run .#waydroid-tv -- --dry-run`, `nix run .#waydroid -- --dry-run`, `nix run .#waydroid -- --help`, `nix run .#waydroid -- --status` | dry-run/help **rc 0** (no Waydroid invocation; outputs as in the pre-commit rows); `--status` **rc 1** with `Waydroid is not initialized, run "waydroid init"` (correct on this host) |
+| Fake-CLI runner suite (repo-built runners) | `bash tests/waydroid/run-tests.sh <session> <mobile> <tv>` with the Nix-built binaries under `/nix/store/aq92…`, `8n2i…`, `gqgi…` | **181 passed, 0 failed** (~9.3 s) |
+| `aapt2` on the default APK | `aapt2 dump badging /nix/store/vz19…/vundabar-mobile.apk` | package `dev.vundabar.mobile.debug`; `leanback-launchable-activity` + `application` banner `res/drawable-xhdpi-v4/tv_banner.png`; mobile/TV dry-runs auto-detect `LAUNCHER + LEANBACK_LAUNCHER` and the Leanback activity |
+
+Not run here (environment constraints): anything that needs a running
+Waydroid container/binder (see [§11](#11-what-is-not-verified-yet)),
+`nix build .#mobile` / `.#mobile-release` for the current tree (the APK output
+was reused from the shared store; the lead separately verified `nix build
+.#mobile` → `/nix/store/vz19…`), and `nix build .#server` / `.#wasm-assets`
+on the dirty tree (other tracks' work in progress; unrelated to this
+integration).
 
 ---
 
@@ -831,25 +858,35 @@ and `tests/waydroid/run-tests.sh` together.
   no build) and `waydroid-runners-test` (real runner scripts with stub
   APK/CLI, fake `waydroid`/`adb`/`systemctl`/`sudo`; **does not build the
   Android APK or the real Waydroid CLI**, does not touch binder/containers).
-  Warm `nix flake check` went from ~3.0 s to ~4.8 s on this workstation; the
-  check itself (cold, including the first fetch of `bash`-interactive) took
-  ~16 s.
+  Warm `nix flake check` went from ~3.0 s to ~4.9 s on this workstation; the
+  check itself (cold, including the first fetch of `bash`-interactive and a
+  `writeShellApplication` rebuild) took 16–19 s, one-time.
 * `nix build .#server`, `.#wasm-assets`, `.#mobile`, `.#mobile-release`,
   `.#localLibTest`, `nix run .#publish-mobile*` and `devShells.default` are
   unchanged; the new `packages.waydroid{,-mobile,-tv}` are additive and the
   mobile/TV runners depend on `packages.mobile` (so `nix run .#waydroid-mobile`
   builds the APK if it is not already in the store).
 * `nix build .#waydroid` / `.#waydroid-mobile` / `.#waydroid-tv` build the
-  runner derivations (`vundabar-waydroid*`); the real Waydroid CLI is not a
-  runtimeInput — it comes from the host PATH / NixOS module, with the pinned
-  `pkgs.waydroid` only as a fallback path, so the runners do not pull
-  Waydroid's Python/GTK closure into `nix flake check`, and the runner check
-  can use a stub CLI.
+  runner derivations (`vundabar-waydroid*`). The `waydroid` CLI is **not** in
+  `runtimeInputs`: the runners resolve `$VUNDABAR_WAYDROID_BIN` → `waydroid` on
+  PATH (the host/NixOS module package) → the pinned `pkgs.waydroid` fallback
+  path baked into the script. Because that fallback is a store reference, the
+  **real** runner derivations carry the pinned `pkgs.waydroid` 1.6.3 closure as
+  a build dependency (measured: 712 MiB for `vundabar-waydroid`; 810 MiB for
+  the mobile/TV runners with `pkgs.aapt` + `pkgs.android-tools`), so `nix run
+  .#waydroid*` works on hosts without a Waydroid CLI; on NixOS the host
+  package is already in the system closure and is what PATH resolves first.
+  `nix flake check`'s `waydroid-runners-test` builds the runners with a **stub**
+  `waydroidPackage`, so the check does not pull the real Waydroid closure
+  (only `bash`, `coreutils`, `gnugrep` for the harness and `pkgs.aapt` +
+  `pkgs.android-tools` for the mobile/TV runtimeInputs — both already
+  substitutable from the binary cache and required by the real runners too).
 * Flakes only see tracked files: commit the new `nix/waydroid/**`,
   `tests/waydroid/**`, `docs/waydroid.md` and the `flake.nix` edits before
   running `nix flake check` / `nix build .#waydroid*` from the repository
-  flake. (The results in §10 were produced from an equivalent clean-source
-  copy.)
+  flake. The pre-commit results in §10 were produced from an equivalent
+  clean-source copy; §10.1 repeats them on the committed repository (HEAD
+  `a9eaaea`).
 * `scripts/check-all.sh` runs fmt/clippy/tests/JS/modularity/WASM/visual
   gates; it does not drive Waydroid. The Waydroid integration adds no Rust,
   JS, Kotlin or CSS changes and no Gradle dependencies; the mobile manifest /

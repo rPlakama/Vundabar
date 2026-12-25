@@ -36,13 +36,11 @@ pub const CSP: &str = vundabar_server::http::headers::CONTENT_SECURITY_POLICY;
 // ---------------------------------------------------------------------------
 
 /// Absolute path to the committed `tests/fixtures` root.
-#[must_use]
 pub fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures")
 }
 
 /// `tests/fixtures/watch-library` (one film + one two-season series).
-#[must_use]
 pub fn watch_library_root() -> String {
     fixtures_root()
         .join("watch-library")
@@ -51,7 +49,6 @@ pub fn watch_library_root() -> String {
 }
 
 /// `tests/fixtures/read-library/manga` (CBZ volumes + sibling cover).
-#[must_use]
 pub fn read_manga_root() -> String {
     fixtures_root()
         .join("read-library/manga")
@@ -60,7 +57,6 @@ pub fn read_manga_root() -> String {
 }
 
 /// `tests/fixtures/read-library/novels` (EPUB/FB2/HTML/TXT/DOCX/RTF/PDF).
-#[must_use]
 pub fn read_novels_root() -> String {
     fixtures_root()
         .join("read-library/novels")
@@ -335,7 +331,6 @@ pub async fn account_bearer(
 }
 
 /// `(session_token, csrf_token)` parsed out of a `Cookie` header string.
-#[must_use]
 pub fn cookie_values(cookies: &str) -> (String, String) {
     let mut session = String::new();
     let mut csrf = String::new();

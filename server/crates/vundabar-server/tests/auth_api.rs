@@ -72,7 +72,10 @@ async fn health_meta_security_headers_and_spa_fallback() {
     );
     let html = root.text();
     assert!(html.contains("<!doctype html") || html.contains("<!DOCTYPE html"));
-    assert_eq!(root.header("cache-control").as_deref(), Some("no-cache"));
+    // The SPA document is `no-store` (keeps it out of the bfcache so frozen
+    // pages never hold an SSE connection open); it still carries an ETag for
+    // explicit conditional requests.
+    assert_eq!(root.header("cache-control").as_deref(), Some("no-store"));
     assert!(root.header("etag").is_some());
     let deep = client.get("/watch/home").await;
     assert_eq!(deep.status, StatusCode::OK);

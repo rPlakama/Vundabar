@@ -100,9 +100,12 @@ async fn security_headers_on_every_route_class() {
             content_type.starts_with("text/html"),
             "{label}: expected text/html, got `{content_type}`"
         );
+        // The shell must never be cached stale: `no-store` (current) or a
+        // revalidating `no-cache`/short `max-age` are acceptable; a long-lived
+        // immutable cache on HTML would serve old CSP/asset references.
         let cache = response.header("cache-control").unwrap_or_default();
         assert!(
-            cache == "no-cache" || cache.contains("max-age"),
+            cache == "no-store" || cache == "no-cache" || cache.contains("max-age"),
             "{label}: unexpected Cache-Control `{cache}`"
         );
         let body = response.text();

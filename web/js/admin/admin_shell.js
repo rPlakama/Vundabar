@@ -314,9 +314,16 @@ export async function mountAdmin(root, ctx = {}) {
     }
   }
 
+  // Keep the active tab in view when the viewport (or shell) resizes; on a
+  // direct narrow load revealActiveTab() already ran inside applyHeader().
+  let tabResizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => revealActiveTab()) : null;
+  if (tabResizeObserver) tabResizeObserver.observe(tabsHost);
+
   const cleanup = () => {
     alive = false;
     renderSeq += 1;
+    if (tabResizeObserver) tabResizeObserver.disconnect();
+    tabResizeObserver = null;
     disposeActive();
   };
 

@@ -62,13 +62,6 @@ async fn seed_spaces(app: &TestApp) -> SpaceFixture {
     }
 }
 
-async fn count0(app: &TestApp, sql: &str) -> i64 {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
-        .fetch_one(app.state.db.library())
-        .await
-        .unwrap_or_else(|err| panic!("count `{sql}`: {err}"))
-}
-
 async fn count1(app: &TestApp, sql: &str, a: i64) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .bind(a)

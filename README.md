@@ -71,7 +71,9 @@ node scripts/visual-audit.mjs      # headless Chromium matrix (6 viewports, dark
 bash scripts/bench.sh              # startup trace, moontier read-only scan, WASM size, DB sizes
 ```
 
-The audit matrix covers 320×568 (WCAG reflow), 360×800 (Compact), 640×360 (Compact height), 768×1024 (Medium), 1280×800 and 1600×900 (Expanded) across Auth, Watch, Read (manga fixed-page + novel reflowable + AO3 + translations), Player, Readers, Settings and Admin routes, checking console/CSP errors, horizontal overflow, landmarks, contrast, 200% text zoom, `:focus-visible`, `<dialog>` focus trap/restore, `/` search shortcut, `prefers-reduced-motion`, and offline → online recovery. Screenshots and `summary.json` land in `.nix-state/visual-audit/`.
+The audit matrix covers 320×568 (WCAG reflow), 360×800 (Compact), 640×360 (Compact height), 768×1024 (Medium), 1280×800 and 1600×900 (Expanded) across Auth, Watch, Read (manga fixed-page + novel reflowable + AO3 + translations), Player, Readers, Settings and Admin routes, checking console/CSP errors, horizontal overflow, landmarks, contrast, 200% text zoom, `:focus-visible`, `<dialog>` focus trap/restore, `/` search shortcut, `prefers-reduced-motion`, and offline → online recovery. Screenshots and `summary.json` land in `.nix-state/visual-audit/` (final run: 284 matrix route runs across 39 routes, 166 interaction runs, 10,252/10,252 checks passed, 296 PNG screenshots; gate logs in `.nix-state/gate-logs/`).
+
+Manual desktop verification (niri/Wayland Chromium on the Nix-built server, screenshots in `.nix-state/niri-evidence/`): login, Watch Home, direct-MP4 player, Read Home, reflowable novel/PDF reader and Admin overview are archived alongside the automated audit. `scripts/bench.sh` records startup/scan/WASM/DB/read-only-guard measurements in `.nix-state/benchmarks/` and `docs/benchmarks.md` — note the `moontier` sshfs scan measured **353.3 s** over the 120 s target on this workstation (all 2,032 files indexed, 0 errors, 0 writes); see [docs/benchmarks.md](docs/benchmarks.md) for the honest caveat.
 
 ## Security Model (summary)
 

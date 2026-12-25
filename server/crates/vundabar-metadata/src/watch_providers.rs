@@ -317,6 +317,116 @@ impl WatchProviderClient {
         }
     }
 
+    /// Direct external-ID lookup (short-circuits fuzzy title search when an
+    /// embedded or chained provider ID is available).
+    pub async fn lookup_by_ids(
+        &self,
+        ids: &crate::watch_hygiene::EmbeddedProviderIds,
+        is_series: bool,
+    ) -> Result<Vec<ProviderCandidate>, ProviderError> {
+        if !self.config.enabled {
+            return Err(ProviderError::Disabled);
+        }
+        match self.config.provider {
+            WatchProvider::Tmdb => {
+                if let Some(tmdb_id) = ids.tmdb.as_deref() {
+                    return self.fetch_tmdb_by_id(tmdb_id, is_series).await;
+                }
+                if let Some(imdb_id) = ids.imdb.as_deref() {
+                    return self.find_tmdb_by_imdb(imdb_id, is_series).await;
+                }
+                Ok(Vec::new())
+            }
+            WatchProvider::Omdb => {
+                if let Some(imdb_id) = ids.imdb.as_deref() {
+                    return crate::watch_providers_extra::lookup_omdb_by_imdb(
+                        &self.http,
+                        &self.config.base_url,
+                        self.config.api_key.as_deref(),
+                        imdb_id,
+                    )
+                    .await;
+                }
+                Ok(Vec::new())
+            }
+            WatchProvider::TvMaze => {
+                if let Some(imdb_id) = ids.imdb.as_deref() {
+                    return crate::watch_providers_extra::lookup_tvmaze_by_imdb(
+                        &self.http,
+                        &self.config.base_url,
+                        imdb_id,
+                    )
+                    .await;
+                }
+                Ok(Vec::new())
+            }
+            WatchProvider::AniList | WatchProvider::Imdb | WatchProvider::Jikan => Ok(Vec::new()),
+        }
+    }
+
+    async fn fetch_tmdb_by_id(
+        &self,
+        tmdb_id: &str,
+        is_series: bool,
+    ) -> Result<Vec<ProviderCandidate>, ProviderError> {
+        let kind = if is_series { "tv" } else { "movie" };
+        let mut url = Url::parse(&format!("{}/{kind}/{tmdb_id}", self.config.base_url))
+            .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
+        if let Some(key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
+            url.query_pairs_mut().append_pair("api_key", key);
+        }
+        let response = self
+            .http
+            .get(url.as_str(), &[("accept", "application/json")])
+            .await
+            .map_err(|err| sanitize_http_error(&err))?;
+        if !response.is_success() {
+            return Err(ProviderError::Status(response.status));
+        }
+        let root: Value = serde_json::from_str(&response.text())
+            .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
+        Ok(parse_tmdb_item(&root).into_iter().collect())
+    }
+
+    async fn find_tmdb_by_imdb(
+        &self,
+        imdb_id: &str,
+        is_series: bool,
+    ) -> Result<Vec<ProviderCandidate>, ProviderError> {
+        let mut url = Url::parse(&format!("{}/find/{imdb_id}", self.config.base_url))
+            .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            if let Some(key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
+                pairs.append_pair("api_key", key);
+            }
+            pairs.append_pair("external_source", "imdb_id");
+        }
+        let response = self
+            .http
+            .get(url.as_str(), &[("accept", "application/json")])
+            .await
+            .map_err(|err| sanitize_http_error(&err))?;
+        if !response.is_success() {
+            return Err(ProviderError::Status(response.status));
+        }
+        let root: Value = serde_json::from_str(&response.text())
+            .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
+        let key = if is_series {
+            "tv_results"
+        } else {
+            "movie_results"
+        };
+        let Some(arr) = root.get(key).and_then(Value::as_array) else {
+            return Ok(Vec::new());
+        };
+        Ok(arr
+            .iter()
+            .take(MAX_RESULTS)
+            .filter_map(parse_tmdb_item)
+            .collect())
+    }
+
     async fn search_anilist(&self, query: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
         let body = serde_json::json!({
             "query": ANILIST_SEARCH_QUERY,
@@ -464,73 +574,72 @@ pub fn parse_tmdb_search(json: &str) -> Result<Vec<ProviderCandidate>, ProviderE
     let Some(results) = root.get("results").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
-    let mut out = Vec::new();
-    for item in results.iter().take(MAX_RESULTS) {
-        let Some(external_id) = json_id(item.get("id")) else {
-            continue;
-        };
-        let title = item
-            .get("title")
-            .or_else(|| item.get("name"))
-            .and_then(Value::as_str)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty());
-        let Some(title) = title else {
-            continue;
-        };
-        let original_title = item
-            .get("original_title")
-            .or_else(|| item.get("original_name"))
-            .and_then(Value::as_str)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&title));
-        let date = item
-            .get("release_date")
-            .or_else(|| item.get("first_air_date"))
-            .and_then(Value::as_str);
-        let year = date
-            .and_then(|d| d.get(..4))
-            .and_then(|y| y.parse::<i32>().ok())
-            .filter(|y| (1880..=2100).contains(y));
-        let overview = item
-            .get("overview")
-            .and_then(Value::as_str)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty());
-        let poster_url = tmdb_image_url(item.get("poster_path"), "w500");
-        let backdrop_url = tmdb_image_url(item.get("backdrop_path"), "w1280");
-        let rating = item
-            .get("vote_average")
-            .and_then(Value::as_f64)
-            .filter(|v| *v > 0.0)
-            .map(|v| v.clamp(0.0, 10.0) as f32);
-        let genres = item
-            .get("genres")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|g| g.get("name").and_then(Value::as_str))
-                    .map(|name| name.trim().to_owned())
-                    .filter(|name| !name.is_empty())
-                    .take(16)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        out.push(ProviderCandidate {
-            provider: WatchProvider::Tmdb.as_str().to_owned(),
-            external_id,
-            title,
-            original_title,
-            year,
-            overview,
-            poster_url,
-            backdrop_url,
-            rating,
-            genres,
-        });
-    }
-    Ok(out)
+    Ok(results
+        .iter()
+        .take(MAX_RESULTS)
+        .filter_map(parse_tmdb_item)
+        .collect())
+}
+
+fn parse_tmdb_item(item: &Value) -> Option<ProviderCandidate> {
+    let external_id = json_id(item.get("id"))?;
+    let title = item
+        .get("title")
+        .or_else(|| item.get("name"))
+        .and_then(Value::as_str)
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())?;
+    let original_title = item
+        .get("original_title")
+        .or_else(|| item.get("original_name"))
+        .and_then(Value::as_str)
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&title));
+    let date = item
+        .get("release_date")
+        .or_else(|| item.get("first_air_date"))
+        .and_then(Value::as_str);
+    let year = date
+        .and_then(|d| d.get(..4))
+        .and_then(|y| y.parse::<i32>().ok())
+        .filter(|y| (1880..=2100).contains(y));
+    let overview = item
+        .get("overview")
+        .and_then(Value::as_str)
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    let poster_url = tmdb_image_url(item.get("poster_path"), "w500");
+    let backdrop_url = tmdb_image_url(item.get("backdrop_path"), "w1280");
+    let rating = item
+        .get("vote_average")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0)
+        .map(|v| v.clamp(0.0, 10.0) as f32);
+    let genres = item
+        .get("genres")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|g| g.get("name").and_then(Value::as_str))
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .take(16)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(ProviderCandidate {
+        provider: WatchProvider::Tmdb.as_str().to_owned(),
+        external_id,
+        title,
+        original_title,
+        year,
+        overview,
+        poster_url,
+        backdrop_url,
+        rating,
+        genres,
+    })
 }
 
 /// Map a provider candidate onto NFO-shaped metadata (precedence: manual

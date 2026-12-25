@@ -17,6 +17,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use sqlx::Row;
+use vundabar_metadata::watch_hygiene::{
+    clean_watch_query, extract_embedded_ids, is_valid_imdb_id, rank_and_merge_watch_candidates,
+    score_watch_candidate,
+};
 use vundabar_metadata::watch_providers::{
     ProviderError, WatchProvider, WatchProviderClient, WatchProviderConfig, fetch_cover,
 };
@@ -68,14 +72,28 @@ async fn identify_item(
 ) -> AppResult<Json<WatchIdentifySearchResponse>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     let (item, library) = require_item_access(&state.db, &auth, item_id).await?;
-    let q = query
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&item.title);
+    let path_hint: Option<String> = sqlx::query_scalar(
+        "SELECT fs_path FROM watch_media_files WHERE item_id = ?1 ORDER BY id ASC LIMIT 1",
+    )
+    .bind(item_id)
+    .fetch_optional(state.db.library())
+    .await?;
+    let user_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let q = user_q.unwrap_or(&item.title);
     let is_series = item.series_id.is_some();
-    let res = run_watch_search(&state, library.kind.as_str(), q, item.year, is_series).await?;
+    let res = run_watch_search(
+        &state,
+        library.kind.as_str(),
+        q,
+        item.year,
+        is_series,
+        if user_q.is_some() {
+            None
+        } else {
+            path_hint.as_deref()
+        },
+    )
+    .await?;
     Ok(Json(res))
 }
 
@@ -87,13 +105,29 @@ async fn identify_series(
 ) -> AppResult<Json<WatchIdentifySearchResponse>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     let (series, library) = require_series_access(&state.db, &auth, series_id).await?;
-    let q = query
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&series.title);
-    let res = run_watch_search(&state, library.kind.as_str(), q, series.year, true).await?;
+    let path_hint: Option<String> = sqlx::query_scalar(
+        "SELECT mf.fs_path FROM watch_media_files mf
+         JOIN watch_items wi ON wi.id = mf.item_id
+         WHERE wi.series_id = ?1 ORDER BY wi.id ASC LIMIT 1",
+    )
+    .bind(series_id)
+    .fetch_optional(state.db.library())
+    .await?;
+    let user_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let q = user_q.unwrap_or(&series.title);
+    let res = run_watch_search(
+        &state,
+        library.kind.as_str(),
+        q,
+        series.year,
+        true,
+        if user_q.is_some() {
+            None
+        } else {
+            path_hint.as_deref()
+        },
+    )
+    .await?;
     Ok(Json(res))
 }
 
@@ -103,8 +137,21 @@ async fn run_watch_search(
     query: &str,
     year: Option<i32>,
     is_series: bool,
+    path_hint: Option<&str>,
 ) -> AppResult<WatchIdentifySearchResponse> {
     let settings = load_settings(&state.db, &state.config).await?;
+    let mut cleaned = clean_watch_query(query);
+    if let Some(hint) = path_hint {
+        cleaned.embedded_ids.merge_from(&extract_embedded_ids(hint));
+    }
+    let effective_query = if cleaned.search_query.is_empty() {
+        query.trim().to_owned()
+    } else {
+        cleaned.search_query.clone()
+    };
+    let effective_year = year.or(cleaned.year);
+    let mut chained_ids = cleaned.embedded_ids.clone();
+
     let mut candidates = Vec::new();
     let mut providers = Vec::new();
 
@@ -154,7 +201,24 @@ async fn run_watch_search(
                 continue;
             }
         };
-        match client.search_kind(query, year, is_series).await {
+
+        // Direct external-ID shortcut when an embedded or chained ID exists.
+        let result = if !chained_ids.is_empty() {
+            match client.lookup_by_ids(&chained_ids, is_series).await {
+                Ok(list) if !list.is_empty() => Ok(list),
+                _ => {
+                    client
+                        .search_kind(&effective_query, effective_year, is_series)
+                        .await
+                }
+            }
+        } else {
+            client
+                .search_kind(&effective_query, effective_year, is_series)
+                .await
+        };
+
+        match result {
             Ok(list) => {
                 let count = u32::try_from(list.len()).unwrap_or(u32::MAX);
                 providers.push(IdentifyProviderStatus {
@@ -165,6 +229,21 @@ async fn run_watch_search(
                 });
                 for item in list {
                     let pid = MetadataProviderId::parse(&item.provider).unwrap_or(cfg.id);
+                    // Chain valid external IDs from high-scoring hits to downstream providers.
+                    let hit_score = score_watch_candidate(
+                        &cleaned.comparable,
+                        effective_year,
+                        &item.title,
+                        item.original_title.as_deref(),
+                        item.year,
+                    );
+                    if hit_score >= 8 || !chained_ids.is_empty() {
+                        if chained_ids.imdb.is_none() && is_valid_imdb_id(&item.external_id) {
+                            chained_ids.imdb = Some(item.external_id.to_ascii_lowercase());
+                        } else if pid == MetadataProviderId::Tmdb && chained_ids.tmdb.is_none() {
+                            chained_ids.tmdb = Some(item.external_id.clone());
+                        }
+                    }
                     candidates.push(WatchIdentifyCandidate {
                         provider: pid,
                         provider_id: item.external_id,
@@ -190,9 +269,11 @@ async fn run_watch_search(
         }
     }
 
+    let ranked = rank_and_merge_watch_candidates(candidates, &cleaned.comparable, effective_year);
+
     Ok(WatchIdentifySearchResponse {
-        query: query.to_owned(),
-        candidates,
+        query: effective_query,
+        candidates: ranked,
         providers,
     })
 }
@@ -412,6 +493,7 @@ struct WatchBatchTarget {
     title: String,
     year: Option<i32>,
     is_series: bool,
+    path_hint: Option<String>,
 }
 
 async fn apply_watch_candidate(
@@ -504,9 +586,17 @@ pub async fn batch_match_watch_library(
     let series_first = matches!(library_kind, "series" | "anime");
     if series_first {
         let sql = if rematch {
-            "SELECT id, title, year FROM watch_series WHERE library_id = ?1 ORDER BY id ASC LIMIT ?2"
+            "SELECT s.id, s.title, s.year,
+                    (SELECT mf.fs_path FROM watch_media_files mf
+                     JOIN watch_items wi ON wi.id = mf.item_id
+                     WHERE wi.series_id = s.id ORDER BY wi.id ASC LIMIT 1) AS path_hint
+             FROM watch_series s WHERE s.library_id = ?1 ORDER BY s.id ASC LIMIT ?2"
         } else {
-            "SELECT id, title, year FROM watch_series WHERE library_id = ?1 AND (overview IS NULL OR trim(overview) = '') ORDER BY id ASC LIMIT ?2"
+            "SELECT s.id, s.title, s.year,
+                    (SELECT mf.fs_path FROM watch_media_files mf
+                     JOIN watch_items wi ON wi.id = mf.item_id
+                     WHERE wi.series_id = s.id ORDER BY wi.id ASC LIMIT 1) AS path_hint
+             FROM watch_series s WHERE s.library_id = ?1 AND (s.overview IS NULL OR trim(s.overview) = '') ORDER BY s.id ASC LIMIT ?2"
         };
         let rows = sqlx::query(sql)
             .bind(library_id)
@@ -519,14 +609,19 @@ pub async fn batch_match_watch_library(
                 title: row.try_get("title")?,
                 year: row.try_get("year")?,
                 is_series: true,
+                path_hint: row.try_get("path_hint")?,
             });
         }
     }
     if targets.is_empty() {
         let sql = if rematch {
-            "SELECT id, title, year FROM watch_items WHERE library_id = ?1 AND series_id IS NULL ORDER BY id ASC LIMIT ?2"
+            "SELECT wi.id, wi.title, wi.year,
+                    (SELECT mf.fs_path FROM watch_media_files mf WHERE mf.item_id = wi.id ORDER BY mf.id ASC LIMIT 1) AS path_hint
+             FROM watch_items wi WHERE wi.library_id = ?1 AND wi.series_id IS NULL ORDER BY wi.id ASC LIMIT ?2"
         } else {
-            "SELECT id, title, year FROM watch_items WHERE library_id = ?1 AND series_id IS NULL AND (overview IS NULL OR trim(overview) = '') ORDER BY id ASC LIMIT ?2"
+            "SELECT wi.id, wi.title, wi.year,
+                    (SELECT mf.fs_path FROM watch_media_files mf WHERE mf.item_id = wi.id ORDER BY mf.id ASC LIMIT 1) AS path_hint
+             FROM watch_items wi WHERE wi.library_id = ?1 AND wi.series_id IS NULL AND (wi.overview IS NULL OR trim(wi.overview) = '') ORDER BY wi.id ASC LIMIT ?2"
         };
         let rows = sqlx::query(sql)
             .bind(library_id)
@@ -539,6 +634,7 @@ pub async fn batch_match_watch_library(
                 title: row.try_get("title")?,
                 year: row.try_get("year")?,
                 is_series: false,
+                path_hint: row.try_get("path_hint")?,
             });
         }
     }
@@ -574,6 +670,7 @@ pub async fn batch_match_watch_library(
                 &target.title,
                 target.year,
                 target.is_series,
+                target.path_hint.as_deref(),
             )
             .await
                 && let Some(best) = search.candidates.first()

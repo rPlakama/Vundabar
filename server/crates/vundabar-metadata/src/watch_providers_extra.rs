@@ -122,6 +122,58 @@ pub fn parse_imdb_search(
     Ok(out)
 }
 
+pub(crate) async fn lookup_tvmaze_by_imdb(
+    http: &SafeHttpClient,
+    base_url: &str,
+    imdb_id: &str,
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let mut url = Url::parse(&format!("{base_url}/lookup/shows"))
+        .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
+    url.query_pairs_mut().append_pair("imdb", imdb_id);
+    let response = http
+        .get(url.as_str(), &[("accept", "application/json")])
+        .await
+        .map_err(|err| sanitize_http_error(&err))?;
+    if response.status == 404 {
+        return Ok(Vec::new());
+    }
+    if !response.is_success() {
+        return Err(ProviderError::Status(response.status));
+    }
+    let show: Value = serde_json::from_str(&response.text())
+        .map_err(|err| ProviderError::Parse(format!("invalid TVMaze JSON: {err}")))?;
+    let wrapped = serde_json::json!([{ "show": show }]);
+    parse_tvmaze_search(&wrapped.to_string())
+}
+
+pub(crate) async fn lookup_omdb_by_imdb(
+    http: &SafeHttpClient,
+    base_url: &str,
+    api_key: Option<&str>,
+    imdb_id: &str,
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let key = api_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| ProviderError::InvalidConfig("missing_api_key".to_owned()))?;
+    let mut url = Url::parse(base_url)
+        .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("apikey", key);
+        pairs.append_pair("i", imdb_id);
+        pairs.append_pair("plot", "full");
+    }
+    let response = http
+        .get(url.as_str(), &[("accept", "application/json")])
+        .await
+        .map_err(|err| sanitize_http_error(&err))?;
+    if !response.is_success() {
+        return Err(ProviderError::Status(response.status));
+    }
+    parse_omdb_title(&response.text())
+}
+
 pub(crate) async fn search_tvmaze(
     http: &SafeHttpClient,
     base_url: &str,

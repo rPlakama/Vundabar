@@ -10,6 +10,7 @@ pub mod http_safe;
 pub mod matcher;
 pub mod nfo;
 pub mod read_providers;
+pub mod watch_hygiene;
 pub mod watch_providers;
 pub mod watch_providers_extra;
 

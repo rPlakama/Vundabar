@@ -29,6 +29,27 @@ let
   svc = sampleCfg.systemd.services.vundabar.serviceConfig;
   fwPorts = sampleCfg.networking.firewall.allowedTCPPorts;
   generated = svc.ExecStartPre;
+
+  customCfg = evalModule {
+    enable = true;
+    host = "0.0.0.0";
+    port = 9091;
+    openFirewall = true;
+    extraGroups = [ "media" ];
+    allowPrivateProviderEndpoints = true;
+    logLevel = "vundabar_server=debug";
+    probeConcurrency = 8;
+    startupTrace = true;
+    ao3 = {
+      baseUrl = "https://ao3.example.test";
+      rateLimitRpm = 10;
+      flaresolverrUrl = "http://127.0.0.1:8191/v1";
+    };
+    extraEnvironment.VUNDABAR_FFPROBE = "/usr/bin/ffprobe";
+  };
+  customSvc = customCfg.systemd.services.vundabar;
+  customFwPorts = customCfg.networking.firewall.allowedTCPPorts;
+  customUserGroups = customCfg.users.users.vundabar.extraGroups;
 in
 {
   module-hardening-contract = pkgs.runCommand "vundabar-module-contract" { } ''
@@ -43,9 +64,22 @@ in
       *"install -m 0600"*) ;;
       *) echo "ExecStartPre must install env.yaml with mode 0600" >&2; exit 1 ;;
     esac
-    # The generated YAML must carry declarative libraries and read-only roots.
-    cfg="$(cat ${svc.ExecStartPre} 2>/dev/null || true)"
-    echo "$cfg" >/dev/null
+
+    # Custom host/port, firewall, groups, and environment options.
+    test "${lib.concatStringsSep "," (map toString customFwPorts)}" = "9091"
+    test "${lib.concatStringsSep "," customUserGroups}" = "media"
+    test "${customSvc.environment.VUNDABAR_LOG}" = "vundabar_server=debug"
+    test "${customSvc.environment.VUNDABAR_PROBE_CONCURRENCY}" = "8"
+    test "${customSvc.environment.VUNDABAR_STARTUP_TRACE}" = "1"
+    test "${customSvc.environment.VUNDABAR_FFPROBE}" = "/usr/bin/ffprobe"
+
+    # Extract generated YAML store path from ExecStartPre and verify contents.
+    yaml_path="$(printf '%s' ${lib.escapeShellArg customSvc.serviceConfig.ExecStartPre} | awk '{print $(NF-1)}')"
+    grep -Eq "bind_addr: [\"']?0\.0\.0\.0:9091[\"']?" "$yaml_path"
+    grep -Eq "allow_private_provider_endpoints: true" "$yaml_path"
+    grep -Eq "base_url: [\"']?https://ao3\.example\.test[\"']?" "$yaml_path"
+    grep -Eq "rate_limit_rpm: 10" "$yaml_path"
+    grep -Eq "flaresolverr_url: [\"']?http://127\.0\.0\.1:8191/v1[\"']?" "$yaml_path"
     touch "$out"
   '';
 }

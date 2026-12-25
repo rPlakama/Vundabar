@@ -15,15 +15,39 @@ let
   cfg = config.services.vundabar;
   yamlFormat = pkgs.formats.yaml { };
 
-  generatedConfig = yamlFormat.generate "vundabar-env.yaml" {
-    server.bind_addr = cfg.bind;
+  formattedHost =
+    if lib.hasInfix ":" cfg.host && !(lib.hasPrefix "[" cfg.host) then
+      "[${cfg.host}]"
+    else
+      cfg.host;
+  effectiveBind =
+    if cfg.bind != null then cfg.bind else "${formattedHost}:${toString cfg.port}";
+  effectivePort =
+    if cfg.bind != null then
+      lib.toInt (lib.last (lib.splitString ":" cfg.bind))
+    else
+      cfg.port;
+
+  ao3Config = {
+    base_url = cfg.ao3.baseUrl;
+    rate_limit_rpm = cfg.ao3.rateLimitRpm;
+  }
+  // lib.optionalAttrs (cfg.ao3.flaresolverrUrl != null) {
+    flaresolverr_url = cfg.ao3.flaresolverrUrl;
+  };
+
+  baseConfig = {
+    server.bind_addr = effectiveBind;
     storage = {
       data_dir = cfg.dataDir;
       cache_dir = cfg.cacheDir;
       transcode_dir = cfg.transcodeDir;
       fsync_interval_secs = cfg.fsyncIntervalSecs;
     };
-    security.secure_cookies = cfg.secureCookies;
+    security = {
+      secure_cookies = cfg.secureCookies;
+      allow_private_provider_endpoints = cfg.allowPrivateProviderEndpoints;
+    };
     search_index_budget_mib = cfg.searchIndexBudgetMib;
     hw_transcode = cfg.hwTranscode;
     declarative_libraries = map (l: {
@@ -34,11 +58,30 @@ let
       options = l.options;
     }) cfg.libraries;
     imperative_libraries = cfg.imperativeLibraries;
+    ao3 = ao3Config;
   };
+
+  generatedConfig = yamlFormat.generate "vundabar-env.yaml" (
+    lib.recursiveUpdate baseConfig cfg.extraSettings
+  );
 
   allReadOnlyRoots = lib.unique (cfg.libraryRoots ++ map (l: l.rootPath) cfg.libraries);
   needsDri = cfg.hwTranscode == "vaapi" || cfg.hwTranscode == "qsv";
-  bindPort = lib.toInt (lib.last (lib.splitString ":" cfg.bind));
+  watchKinds = [
+    "films"
+    "series"
+    "anime"
+  ];
+  readKinds = [
+    "manga"
+    "novels"
+    "books"
+  ];
+  invalidLibraryKinds = builtins.filter (
+    l:
+    (l.space == "watch" && !(builtins.elem l.kind watchKinds))
+    || (l.space == "read" && !(builtins.elem l.kind readKinds))
+  ) cfg.libraries;
 in
 {
   options.services.vundabar = {
@@ -47,13 +90,60 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.vundabar-server;
+      defaultText = lib.literalExpression "self.packages.\${pkgs.stdenv.hostPlatform.system}.vundabar-server";
       description = "Vundabar server package.";
     };
 
-    bind = lib.mkOption {
+    user = lib.mkOption {
       type = lib.types.str;
-      default = "127.0.0.1:8097";
-      description = "TCP address the server listens on.";
+      default = "vundabar";
+      description = "System user under which the Vundabar service runs.";
+    };
+
+    group = lib.mkOption {
+      type = lib.types.str;
+      default = "vundabar";
+      description = "Primary group under which the Vundabar service runs.";
+    };
+
+    extraGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "media" ];
+      description = ''
+        Additional groups for the Vundabar service user (for example to grant
+        read-only access to shared media directories). `render` and `video` are
+        added automatically when `hwTranscode` is `"vaapi"` or `"qsv"`.
+      '';
+    };
+
+    host = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1";
+      example = "0.0.0.0";
+      description = ''
+        IP address or host interface the Vundabar server binds to. Ignored when
+        `bind` is explicitly set.
+      '';
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8097;
+      description = ''
+        TCP port the Vundabar server listens on. Ignored when `bind` is
+        explicitly set.
+      '';
+    };
+
+    bind = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "127.0.0.1:8097";
+      description = ''
+        Optional explicit `host:port` bind address override. When unset (`null`),
+        the bind address is constructed from `host` and `port`.
+      '';
     };
 
     openFirewall = lib.mkOption {
@@ -65,28 +155,31 @@ in
     dataDir = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/vundabar";
+      description = "Directory storing `library.db`, `media.db`, `env.yaml`, `ao3.key`, and backups.";
     };
 
     cacheDir = lib.mkOption {
       type = lib.types.str;
       default = "/var/cache/vundabar";
+      description = "Directory storing artwork, pages, chapters, subtitles, fonts, trickplay, and translation caches.";
     };
 
     transcodeDir = lib.mkOption {
       type = lib.types.str;
       default = "/var/cache/vundabar/transcode";
+      description = "Directory storing per-session temporary HLS transcode segments.";
     };
 
     fsyncIntervalSecs = lib.mkOption {
-      type = lib.types.ints.unsigned;
+      type = lib.types.ints.between 0 3600;
       default = 20;
-      description = "Batched SQLite WAL fsync interval (seconds).";
+      description = "Batched SQLite WAL fsync interval in seconds (0–3600).";
     };
 
     searchIndexBudgetMib = lib.mkOption {
-      type = lib.types.ints.positive;
+      type = lib.types.ints.between 8 1024;
       default = 64;
-      description = "In-memory nucleo fuzzy search index budget.";
+      description = "In-memory nucleo fuzzy search index budget in MiB (8–1024).";
     };
 
     hwTranscode = lib.mkOption {
@@ -104,12 +197,81 @@ in
     renderDevice = lib.mkOption {
       type = lib.types.str;
       default = "/dev/dri/renderD128";
+      description = "DRI render device exposed to the service when `hwTranscode` is `vaapi` or `qsv`.";
     };
 
     secureCookies = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Mark session cookies Secure (enable behind HTTPS).";
+      description = "Mark session cookies Secure (keep enabled behind HTTPS).";
+    };
+
+    allowPrivateProviderEndpoints = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Allow explicitly configured provider endpoints (such as a local Ollama,
+        LibreTranslate, or AO3 instance) to resolve to private/loopback
+        addresses. Untrusted metadata/artwork URLs always remain strict.
+      '';
+    };
+
+    ao3 = {
+      baseUrl = lib.mkOption {
+        type = lib.types.str;
+        default = "https://archiveofourown.org";
+        description = "Base URL for the passive, rate-governed AO3 client.";
+      };
+
+      rateLimitRpm = lib.mkOption {
+        type = lib.types.ints.between 1 120;
+        default = 20;
+        description = "Maximum AO3 requests per minute (1–120).";
+      };
+
+      flaresolverrUrl = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "http://127.0.0.1:8191/v1";
+        description = "Optional FlareSolverr-compatible endpoint for AO3 challenge solving.";
+      };
+    };
+
+    logLevel = lib.mkOption {
+      type = lib.types.str;
+      default = "info";
+      example = "vundabar_server=debug,info";
+      description = "`tracing_subscriber::EnvFilter` directive passed via `VUNDABAR_LOG`.";
+    };
+
+    probeConcurrency = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 64);
+      default = null;
+      description = "Optional Watch scanner `ffprobe` concurrency override (`VUNDABAR_PROBE_CONCURRENCY`, 1–64).";
+    };
+
+    startupTrace = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Emit cold-start phase timings to stderr (`VUNDABAR_STARTUP_TRACE=1`).";
+    };
+
+    environmentFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Optional systemd `EnvironmentFile` for secret `VUNDABAR_*` overrides (e.g. sops-nix or agenix).";
+    };
+
+    extraEnvironment = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Additional environment variables passed to `vundabar-server`.";
+    };
+
+    extraSettings = lib.mkOption {
+      type = lib.types.attrsOf lib.types.anything;
+      default = { };
+      description = "Additional YAML settings recursively merged into the generated `env.yaml`.";
     };
 
     imperativeLibraries = lib.mkOption {
@@ -159,22 +321,34 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ bindPort ];
+    assertions = [
+      {
+        assertion = invalidLibraryKinds == [ ];
+        message = "services.vundabar.libraries: kind must match space (watch: films|series|anime; read: manga|novels|books). Invalid: ${
+          lib.concatMapStringsSep ", " (l: "${l.name} (${l.space}/${l.kind})") invalidLibraryKinds
+        }";
+      }
+    ];
 
-    users.users.vundabar = {
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ effectivePort ];
+
+    users.users.${cfg.user} = lib.mkIf (cfg.user == "vundabar") {
       isSystemUser = true;
-      group = "vundabar";
-      extraGroups = lib.optionals needsDri [
-        "render"
-        "video"
-      ];
+      group = cfg.group;
+      extraGroups = lib.unique (
+        cfg.extraGroups
+        ++ lib.optionals needsDri [
+          "render"
+          "video"
+        ]
+      );
     };
-    users.groups.vundabar = { };
+    users.groups.${cfg.group} = lib.mkIf (cfg.group == "vundabar") { };
 
     systemd.tmpfiles.rules = [
-      "d '${cfg.dataDir}' 0700 vundabar vundabar -"
-      "d '${cfg.cacheDir}' 0750 vundabar vundabar -"
-      "d '${cfg.transcodeDir}' 0750 vundabar vundabar -"
+      "d '${cfg.dataDir}' 0700 ${cfg.user} ${cfg.group} -"
+      "d '${cfg.cacheDir}' 0750 ${cfg.user} ${cfg.group} -"
+      "d '${cfg.transcodeDir}' 0750 ${cfg.user} ${cfg.group} -"
     ];
 
     systemd.services.vundabar = {
@@ -183,15 +357,24 @@ in
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
 
+      environment = {
+        VUNDABAR_CONFIG = "${cfg.dataDir}/env.yaml";
+        VUNDABAR_LOG = cfg.logLevel;
+      }
+      // lib.optionalAttrs (cfg.probeConcurrency != null) {
+        VUNDABAR_PROBE_CONCURRENCY = toString cfg.probeConcurrency;
+      }
+      // lib.optionalAttrs cfg.startupTrace {
+        VUNDABAR_STARTUP_TRACE = "1";
+      }
+      // cfg.extraEnvironment;
+
       serviceConfig = {
-        User = "vundabar";
-        Group = "vundabar";
+        User = cfg.user;
+        Group = cfg.group;
         UMask = "0077";
-        ExecStartPre = "${pkgs.coreutils}/bin/install -m 0600 -o vundabar -g vundabar ${generatedConfig} ${cfg.dataDir}/env.yaml";
+        ExecStartPre = "${pkgs.coreutils}/bin/install -m 0600 -o ${cfg.user} -g ${cfg.group} ${generatedConfig} ${cfg.dataDir}/env.yaml";
         ExecStart = "${lib.getExe cfg.package}";
-        Environment = [
-          "VUNDABAR_CONFIG=${cfg.dataDir}/env.yaml"
-        ];
         Restart = "on-failure";
         RestartSec = "5s";
         TimeoutStopSec = "30";
@@ -220,6 +403,9 @@ in
         # Library roots are strictly read-only; the service may only write
         # under its state/cache/transcode directories.
         BindPaths = lib.optionals (allReadOnlyRoots != [ ]) (map (p: "${p}:${p}:ro") allReadOnlyRoots);
+      }
+      // lib.optionalAttrs (cfg.environmentFile != null) {
+        EnvironmentFile = cfg.environmentFile;
       };
     };
   };

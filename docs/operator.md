@@ -148,16 +148,31 @@ to `/setup` while no account exists.
 | :--- | :--- | :--- | :--- |
 | `enable` | bool | `false` | Enable the service, user, directories and unit. |
 | `package` | package | `self.packages.<system>.vundabar-server` | Server package (embeds Web Shell + WASM). |
-| `bind` | string | `"127.0.0.1:8097"` | `host:port` the Axum server listens on. The firewall port is the last colon-separated segment. |
-| `openFirewall` | bool | `false` | Open the bind port in `networking.firewall.allowedTCPPorts`. |
+| `user` | string | `"vundabar"` | System user under which the service runs (auto-created when `"vundabar"`). |
+| `group` | string | `"vundabar"` | Primary group under which the service runs (auto-created when `"vundabar"`). |
+| `extraGroups` | list of strings | `[]` | Additional groups for the service user (e.g. `["media"]`). `render`/`video` are added automatically for `vaapi`/`qsv`. |
+| `host` | string | `"127.0.0.1"` | Host/IP interface the Axum server binds to (IPv6 bracketed automatically). Ignored if `bind` is set. |
+| `port` | port | `8097` | TCP port the Axum server listens on. Ignored if `bind` is set. |
+| `bind` | null or string | `null` | Optional explicit `host:port` override. When `null`, uses `host` + `port`. |
+| `openFirewall` | bool | `false` | Open the configured TCP port in `networking.firewall.allowedTCPPorts`. |
 | `dataDir` | string | `"/var/lib/vundabar"` | `library.db`, `media.db`, `env.yaml` (0600), `ao3.key`, `backups/`. Mode `0700`. |
 | `cacheDir` | string | `"/var/cache/vundabar"` | Artwork, pages, chapters, subtitles, fonts, trickplay, translation caches. Mode `0750`. |
 | `transcodeDir` | string | `"/var/cache/vundabar/transcode"` | Per-session HLS temp dirs (mode `0700`, stale dirs cleaned by the cache-cleanup task). Mode `0750`. |
-| `fsyncIntervalSecs` | unsigned int | `20` | Batched SQLite WAL fsync window (0–3600). |
-| `searchIndexBudgetMib` | positive int | `64` | In-memory fuzzy search index budget; beyond it search falls back to SQLite FTS5 (8–1024). |
+| `fsyncIntervalSecs` | int (0–3600) | `20` | Batched SQLite WAL fsync window (0–3600). |
+| `searchIndexBudgetMib` | int (8–1024) | `64` | In-memory fuzzy search index budget; beyond it search falls back to SQLite FTS5 (8–1024). |
 | `hwTranscode` | enum `auto\|none\|vaapi\|qsv\|nvenc` | `"none"` | Hardware transcode hint; a hint, not a guarantee — the planner probes supported encoders. |
 | `renderDevice` | string | `"/dev/dri/renderD128"` | Render node passed through when `hwTranscode` is `vaapi` or `qsv`. |
 | `secureCookies` | bool | `true` | `Secure` attribute on session/CSRF cookies. Keep `true` behind HTTPS; set `false` only for plain-HTTP loopback testing. |
+| `allowPrivateProviderEndpoints` | bool | `false` | Allow explicitly configured provider endpoints (local Ollama/LibreTranslate/AO3) to resolve to private/loopback addresses. |
+| `ao3.baseUrl` | string | `"https://archiveofourown.org"` | Base URL for the passive AO3 client (`ao3.base_url`). |
+| `ao3.rateLimitRpm` | int (1–120) | `20` | Maximum AO3 requests per minute (`ao3.rate_limit_rpm`). |
+| `ao3.flaresolverrUrl` | null or string | `null` | Optional FlareSolverr-compatible URL (`ao3.flaresolverr_url`). |
+| `logLevel` | string | `"info"` | `tracing_subscriber::EnvFilter` passed via `VUNDABAR_LOG`. |
+| `probeConcurrency` | null or int (1–64) | `null` | Optional Watch scanner `ffprobe` concurrency (`VUNDABAR_PROBE_CONCURRENCY`). |
+| `startupTrace` | bool | `false` | Emit cold-start phase timings to stderr (`VUNDABAR_STARTUP_TRACE=1`). |
+| `environmentFile` | null or path | `null` | Optional systemd `EnvironmentFile` for secret `VUNDABAR_*` overrides. |
+| `extraEnvironment` | attrs of strings | `{}` | Additional environment variables passed to `vundabar-server`. |
+| `extraSettings` | attrs | `{}` | Additional YAML keys recursively merged into the generated `env.yaml`. |
 | `imperativeLibraries` | bool | `true` | Allow admins to create/edit/delete libraries from the UI/API. When `false`, only declarative libraries exist and CRUD returns `403`. |
 | `libraryRoots` | list of paths | `[]` | Extra directories exposed read-only to the service (not libraries by themselves). |
 | `libraries` | list of submodule | `[]` | Declarative libraries upserted at boot (see below). |

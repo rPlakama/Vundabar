@@ -280,9 +280,9 @@ export async function mount(container, ctx = {}) {
         : el('span', { class: 'muted' }, 'Admin managed')),
     el('td', { class: 'admin-cell-actions' }, el('div', { class: 'admin-row-actions' },
       splitButton({
-        label: 'Match unmatched', icon: 'search', variant: 'tonal',
+        label: '', icon: 'search', variant: 'tonal',
         ariaLabel: `Match unmatched metadata for ${name}`,
-        title: `Run metadata auto-match for unmatched items in ${name}`,
+        title: `Match unmatched metadata for ${name}`,
         onClick: (ev) => { void matchUnmatched(lib, ev.currentTarget, false); },
         menuLabel: `More metadata match actions for ${name}`,
         menuItems: [
@@ -294,18 +294,18 @@ export async function mount(container, ctx = {}) {
         ],
       }),
       adminButton({
-        action: 'scan', label: 'Scan', iconName: 'refresh', variant: 'tonal',
-        dataset: { libraryId: key }, ariaLabel: `Scan ${name}`, title: `Scan ${name} now`,
+        action: 'scan', label: '', iconName: 'refresh', variant: 'tonal',
+        dataset: { libraryId: key }, ariaLabel: `Scan ${name}`, title: `Scan ${name}`,
         onClick: () => scanOne(lib),
       }),
       adminButton({
-        action: 'edit', label: 'Edit', iconName: 'edit', variant: 'outlined',
+        action: 'edit', label: '', iconName: 'edit', variant: 'outlined',
         disabled: declarative, dataset: { libraryId: key }, ariaLabel: `Edit ${name}`,
         title: declarative ? 'Declarative libraries are read-only in Admin; edit the server configuration instead.' : `Edit ${name}`,
         onClick: () => openLibraryDialog(lib),
       }),
       adminButton({
-        action: 'delete', label: 'Delete', iconName: 'trash', variant: 'outlined',
+        action: 'delete', label: '', iconName: 'trash', variant: 'outlined',
         className: 'admin-btn-danger', disabled: declarative, dataset: { libraryId: key },
         ariaLabel: `Delete ${name}`,
         title: declarative ? 'Declarative libraries cannot be deleted from Admin.' : `Delete ${name}`,

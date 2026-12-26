@@ -524,12 +524,12 @@ export async function mount(container, ctx = {}) {
         el('td', { class: 'admin-cell-when' }, fmtDateTime(user.created_at)),
         el('td', { class: 'admin-cell-actions' }, el('div', { class: 'admin-row-actions' },
           adminButton({
-            id: `users-edit-${key}`, action: 'edit', label: 'Edit', iconName: 'edit', variant: 'outlined',
+            id: `users-edit-${key}`, action: 'edit', label: '', iconName: 'edit', variant: 'outlined',
             disabled: busy, dataset: { userId: key }, ariaLabel: `Edit ${user.username}`,
             title: `Edit ${user.username}`, onClick: () => openUserEditDialog(user),
           }),
           adminButton({
-            id: `users-delete-${key}`, action: 'delete', label: 'Delete', iconName: 'trash', variant: 'outlined',
+            id: `users-delete-${key}`, action: 'delete', label: '', iconName: 'trash', variant: 'outlined',
             className: 'admin-btn-danger', disabled: isSelf || busy, dataset: { userId: key },
             ariaLabel: `Delete ${user.username}`,
             title: isSelf ? 'You cannot delete your own account.' : `Delete ${user.username}`,

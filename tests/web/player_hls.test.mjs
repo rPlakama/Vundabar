@@ -40,7 +40,18 @@ test('growing playlists report no ENDLIST yet and ignore malformed comments', ()
   assert.equal(playlist.ended, false);
   assert.equal(playlist.segments.length, 1);
   assert.equal(playlist.segments[0].duration, 1.5);
-  assert.deepEqual(parseHlsPlaylist('', 'https://v.test/x.m3u8'), { mapUrl: null, segments: [], ended: false });
+  assert.deepEqual(parseHlsPlaylist('', 'https://v.test/x.m3u8'), {
+    mapUrl: null,
+    segments: [],
+    ended: false,
+    mediaSequence: 0,
+  });
+  const sequenced = parseHlsPlaylist(
+    '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:12\n#EXTINF:4.0,\nseg_00012.m4s\n#EXTINF:4.0,\nseg_00013.m4s\n',
+    'https://v.test/s/stream.m3u8',
+  );
+  assert.equal(sequenced.mediaSequence, 12);
+  assert.deepEqual(sequenced.segments.map((s) => s.seq), [12, 13]);
   assert.equal(resolveUrl('seg.m4s', 'https://v.test/a/b.m3u8'), 'https://v.test/a/seg.m4s');
 });
 

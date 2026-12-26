@@ -17,7 +17,8 @@
 // policy in `player_recovery.js`.
 
 import { playbackError } from './player_recovery.js';
-import { bufferedContiguousEndSec } from './player_media_clock.js';
+import { getMediaSourceCtor } from './player_capabilities.js';
+import { bufferedAheadSec, readBufferedStart } from './player_media_clock.js';
 
 export const HLS_AHEAD_MS = 30_000;
 export const HLS_AHEAD_MIN_MS = 6_000;
@@ -27,7 +28,8 @@ export const HLS_BUFFER_BUDGET_BYTES = 48 * 1024 * 1024;
 export const HLS_POLL_MS = 800;
 export const HLS_REQUEST_TIMEOUT_MS = 15_000;
 export const HLS_STARTUP_TIMEOUT_MS = 45_000;
-const TRIM_BEHIND_SEC = 15;
+const TRIM_BEHIND_SEC = 30;
+const QUOTA_TRIM_BEHIND_SEC = 20;
 const TRIM_EVERY_APPENDS = 4;
 const MAX_FETCH_ATTEMPTS = 5;
 
@@ -90,23 +92,31 @@ export function parseHlsPlaylist(text, playlistUrl) {
     .filter(Boolean);
   let mapUrl = null;
   let ended = false;
+  let mediaSequence = 0;
   let pendingDuration = null;
   const segments = [];
   for (const line of lines) {
     if (line.startsWith('#EXT-X-MAP:')) {
       const match = /URI="([^"]+)"/.exec(line);
       if (match) mapUrl = resolveUrl(match[1], playlistUrl);
+    } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+      const parsed = Number.parseInt(line.slice('#EXT-X-MEDIA-SEQUENCE:'.length), 10);
+      if (Number.isFinite(parsed) && parsed >= 0) mediaSequence = parsed;
     } else if (line.startsWith('#EXT-X-ENDLIST')) {
       ended = true;
     } else if (line.startsWith('#EXTINF:')) {
       const parsed = Number.parseFloat(line.slice('#EXTINF:'.length));
       pendingDuration = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
     } else if (!line.startsWith('#') && pendingDuration !== null) {
-      segments.push({ url: resolveUrl(line, playlistUrl), duration: pendingDuration });
+      segments.push({
+        url: resolveUrl(line, playlistUrl),
+        duration: pendingDuration,
+        seq: mediaSequence + segments.length,
+      });
       pendingDuration = null;
     }
   }
-  return { mapUrl, segments, ended };
+  return { mapUrl, segments, ended, mediaSequence };
 }
 
 /**
@@ -132,6 +142,7 @@ export class MseLoader {
     baseMs = 0,
     getPositionMs,
     isPlaying,
+    isSeeking,
     onBuffer,
     onError,
     startupTimeoutMs = HLS_STARTUP_TIMEOUT_MS,
@@ -146,6 +157,7 @@ export class MseLoader {
     this.baseMs = Number(baseMs) || 0;
     this.getPositionMs = typeof getPositionMs === 'function' ? getPositionMs : () => 0;
     this.isPlaying = typeof isPlaying === 'function' ? isPlaying : () => false;
+    this.isSeeking = typeof isSeeking === 'function' ? isSeeking : () => false;
     this.onBuffer = typeof onBuffer === 'function' ? onBuffer : () => {};
     this.onError = typeof onError === 'function' ? onError : () => {};
     this.stopped = false;
@@ -221,14 +233,15 @@ export class MseLoader {
     if (format !== 'fmp4') {
       throw playbackError('unsupported', `This stream uses ${format} segments, which this browser cannot play inline.`);
     }
-    if (typeof MediaSource === 'undefined') {
+    const MediaSourceCtor = getMediaSourceCtor();
+    if (!MediaSourceCtor) {
       throw playbackError('unsupported', 'This browser cannot play adaptive streams (MediaSource Extensions unavailable).');
     }
     const codecs = String(this.codecs || '');
     const mime = `video/mp4; codecs="${codecs}"`;
     let supported = false;
     try {
-      supported = !!codecs && MediaSource.isTypeSupported(mime);
+      supported = !!codecs && MediaSourceCtor.isTypeSupported(mime);
     } catch {
       supported = false;
     }
@@ -239,7 +252,7 @@ export class MseLoader {
       );
     }
     this._abort = new AbortController();
-    const ms = new MediaSource();
+    const ms = new MediaSourceCtor();
     this.mediaSource = ms;
     const openPromise = new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -393,7 +406,8 @@ export class MseLoader {
     let playlist = await this._fetchPlaylist();
     this._playlistEnded = !!playlist.ended;
     let initAppended = false;
-    let segIndex = 0;
+    let nextSeq = -1;
+    let appendedCount = 0;
     let appendedEndSec = 0;
     while (!this.stopped) {
       if (!initAppended && playlist.segments.length > 0) {
@@ -403,33 +417,37 @@ export class MseLoader {
         initAppended = true;
         this.onBuffer();
       }
-      while (segIndex < playlist.segments.length) {
-        if (this.stopped) return;
-        if (this._initialReady && this._isTabHidden() && !this.isPlaying()) {
-          await this._waitUntilVisible(signal);
-          continue;
+      for (const segment of playlist.segments) {
+        if (segment.seq <= nextSeq) continue;
+        while (!this.stopped) {
+          if (this._initialReady && this._isTabHidden() && !this.isPlaying()) {
+            await this._waitUntilVisible(signal);
+            continue;
+          }
+          const aheadSec = this._bufferedAheadSec(appendedEndSec);
+          const targetMs = bufferTargetMs(this._bytesPerSec);
+          if (this._initialReady && aheadSec * 1000 >= targetMs) {
+            // Real backpressure: do not fetch the next segment until playback
+            // consumes enough buffer to get below the time/byte budget.
+            await sleep(this.isPlaying() ? 500 : 1200, signal);
+            continue;
+          }
+          break;
         }
-        const bufferedAheadSec = this._bufferedAheadSec(appendedEndSec);
-        const targetMs = bufferTargetMs(this._bytesPerSec);
-        if (this._initialReady && bufferedAheadSec * 1000 >= targetMs) {
-          // Real backpressure: do not fetch the next segment until playback
-          // consumes enough buffer to get below the time/byte budget.
-          await sleep(this.isPlaying() ? 500 : 1200, signal);
-          continue;
-        }
         if (this.stopped) return;
-        const segment = playlist.segments[segIndex];
         const bytes = await this._fetchBytes(segment.url);
         this._noteSegmentBytes(bytes.byteLength, segment.duration);
         await this._appendWithRetry(this.sourceBuffer, bytes);
         appendedEndSec += segment.duration;
-        if (segIndex === 0) {
-          this.initialOffsetSec = this._readBufferedStart(this.sourceBuffer);
+        nextSeq = segment.seq;
+        appendedCount += 1;
+        if (!this._initialReady || this.initialOffsetSec === 0) {
+          const detectedStart = readBufferedStart(this.sourceBuffer);
+          if (detectedStart > 0) this.initialOffsetSec = detectedStart;
         }
-        segIndex += 1;
         if (!this._initialReady) {
           const runwaySec = this._startupBufferedSec(appendedEndSec);
-          if (runwaySec >= HLS_START_BUFFER_SEC || playlist.ended || segIndex >= 4) {
+          if (runwaySec >= HLS_START_BUFFER_SEC || playlist.ended || appendedCount >= 4) {
             this._settleReady(null);
           }
         }
@@ -566,15 +584,18 @@ export class MseLoader {
   async _appendWithRetry(sb, bytes) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        await this._waitForUpdateEnd(sb, 5000);
+        await this._waitForUpdateEnd(sb, 10_000);
         if (this.stopped) throw abortError();
-        await this._appendBuffer(sb, bytes);
+        if (sb.updating) {
+          throw playbackError('timeout', 'The media buffer took too long to update.');
+        }
+        await this._runSourceBufferOp(sb, () => sb.appendBuffer(bytes));
         return;
       } catch (error) {
         if (this.stopped || isAbortName(error)) throw error;
         if (error && error.name === 'QuotaExceededError' && attempt === 0) {
-          await this._trimSourceBuffer(sb, 8);
-          continue;
+          const trimmed = await this._trimSourceBuffer(sb, QUOTA_TRIM_BEHIND_SEC);
+          if (trimmed) continue;
         }
         if (error && (error.name === 'InvalidStateError' || this.isClosed())) {
           throw playbackError('session', 'The media buffer was closed and needs to reconnect.');
@@ -586,7 +607,7 @@ export class MseLoader {
     throw playbackError('quota', 'The browser ran out of buffer space for this video.', { name: 'QuotaExceededError' });
   }
 
-  _appendBuffer(sb, bytes) {
+  _runSourceBufferOp(sb, startOp) {
     return new Promise((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
@@ -611,36 +632,23 @@ export class MseLoader {
       sb.addEventListener('updateend', onEnd, { once: true });
       sb.addEventListener('error', onError, { once: true });
       try {
-        sb.appendBuffer(bytes);
+        startOp();
       } catch (error) {
         if (error && error.name === 'QuotaExceededError') {
-            finish(Object.assign(new Error('buffer quota exceeded'), { name: 'QuotaExceededError' }));
+          finish(Object.assign(new Error('buffer quota exceeded'), { name: 'QuotaExceededError' }));
         } else {
-          finish(error instanceof Error ? error : playbackError('media', 'Failed to append video data.'));
+          finish(error instanceof Error ? error : playbackError('media', 'Failed to update media buffer.'));
         }
       }
     });
-  }
-
-  _readBufferedStart(sb) {
-    try {
-      if (sb && sb.buffered && sb.buffered.length > 0) {
-        const start = sb.buffered.start(0);
-        if (Number.isFinite(start) && start >= 0) return start;
-      }
-    } catch {
-      /* ignore */
-    }
-    return 0;
   }
 
   _startupBufferedSec(fallbackEndSec) {
     try {
       const ranges = this.sourceBuffer ? this.sourceBuffer.buffered : this.video.buffered;
       if (ranges && ranges.length > 0) {
-        const origin = this.initialOffsetSec;
-        const end = bufferedContiguousEndSec(ranges, origin, 0.5);
-        return Math.max(0, end - origin);
+        const origin = this.initialOffsetSec > 0 ? this.initialOffsetSec : readBufferedStart(ranges);
+        return bufferedAheadSec(ranges, origin, { gapToleranceSec: 0.05 });
       }
     } catch {
       /* ignore */
@@ -654,10 +662,7 @@ export class MseLoader {
       if (ranges && ranges.length > 0) {
         const now = Number.isFinite(this.video.currentTime) ? this.video.currentTime : this.initialOffsetSec;
         const anchor = Math.max(this.initialOffsetSec, now);
-        const end = bufferedContiguousEndSec(ranges, anchor, 0.5);
-        if (end > anchor) return Math.max(0, end - anchor);
-        const maxEnd = ranges.end(ranges.length - 1);
-        return Math.max(0, maxEnd - anchor);
+        return bufferedAheadSec(ranges, anchor, { gapToleranceSec: 0.05 });
       }
     } catch {
       /* ignore */
@@ -666,7 +671,7 @@ export class MseLoader {
     return Math.max(0, fallbackEndSec - posRelSec);
   }
 
-  _waitForUpdateEnd(sb, timeoutMs = 5000) {
+  _waitForUpdateEnd(sb, timeoutMs = 10_000) {
     if (!sb || !sb.updating) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
@@ -677,50 +682,38 @@ export class MseLoader {
         clearTimeout(timer);
         sb.removeEventListener('updateend', done);
         sb.removeEventListener('error', done);
+        this._cancelAppend = null;
         resolve();
       };
+      this._cancelAppend = done;
       sb.addEventListener('updateend', done, { once: true });
       sb.addEventListener('error', done, { once: true });
       timer = setTimeout(done, timeoutMs);
     });
   }
 
-  /** Drop already-played media so the SourceBuffer quota is freed (best effort). */
+  /**
+   * Drop already-played media well behind the active GOP so `sb.remove()`
+   * never evicts keyframe dependencies of the current playhead.
+   */
   async _trimSourceBuffer(sb, keepBehindSec = TRIM_BEHIND_SEC) {
-    if (!sb || this.stopped) return;
+    if (!sb || this.stopped || this.isSeeking()) return false;
     await this._waitForUpdateEnd(sb);
     try {
-      if (this.stopped || !sb.buffered || sb.buffered.length === 0) return;
+      if (this.stopped || this.isSeeking() || sb.updating || !sb.buffered || sb.buffered.length === 0) return false;
+      const cur = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
       const start = sb.buffered.start(0);
-      const keepFrom = Math.max(start + 0.5, (this.video.currentTime || 0) - keepBehindSec);
-      if (keepFrom <= start + 1) return;
-      await new Promise((resolve) => {
-        let settled = false;
-        let timer = 0;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          sb.removeEventListener('updateend', done);
-          sb.removeEventListener('error', done);
-          resolve();
-        };
-        sb.addEventListener('updateend', done, { once: true });
-        sb.addEventListener('error', done, { once: true });
-        timer = setTimeout(done, 5000);
-        try {
-          sb.remove(start, keepFrom);
-        } catch {
-          done();
-        }
-      });
+      const keepFrom = cur - keepBehindSec;
+      if (keepFrom <= start + 2) return false;
+      await this._runSourceBufferOp(sb, () => sb.remove(start, keepFrom));
+      return true;
     } catch {
-      /* trimming is best effort */
+      return false;
     }
   }
 
   async _maybeTrim(signal) {
-    if (this.stopped || signal.aborted || !this._initialReady) return;
+    if (this.stopped || signal.aborted || !this._initialReady || this.isSeeking()) return;
     this._appendCount += 1;
     if (this._appendCount < TRIM_EVERY_APPENDS) return;
     this._appendCount = 0;
@@ -729,7 +722,7 @@ export class MseLoader {
       if (!sb || sb.updating || !sb.buffered || sb.buffered.length === 0) return;
       if (this.video.readyState < 2) return;
       const start = sb.buffered.start(0);
-      if ((this.video.currentTime || 0) - start <= TRIM_BEHIND_SEC + 8) return;
+      if ((this.video.currentTime || 0) - start <= TRIM_BEHIND_SEC + 10) return;
       await this._trimSourceBuffer(sb, TRIM_BEHIND_SEC);
     } catch {
       /* best effort */

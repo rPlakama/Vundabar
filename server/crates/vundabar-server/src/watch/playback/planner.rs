@@ -281,6 +281,7 @@ pub async fn plan_playback(
             video: video_mode,
             audio: audio_mode,
             source_video_codec: video.codec.clone(),
+            source_audio_codec: selected_audio.map(|stream| stream.codec.clone()),
             scale_height,
             width: out_width,
             height: out_height,

@@ -31,7 +31,12 @@ import {
   needsSourceReconnect,
 } from './player_recovery_runner.js';
 import { negotiateSource } from './player_negotiation.js';
-import { bindVideoEvents, handleMediaWaiting, maybeResumeFromRebuffer } from './player_video_events.js';
+import {
+  bindVideoEvents,
+  clearGapBridgeTimer,
+  handleMediaWaiting,
+  maybeResumeFromRebuffer,
+} from './player_video_events.js';
 import {
   clamp,
   isBufferedMediaSec,
@@ -77,6 +82,9 @@ export class PlaybackEngine {
     this._seeking = false;
     this._rebuffering = false;
     this._lastObservedMediaSec = -1;
+    this._gapBridgeTimer = 0;
+    this._lastGapBridgeAt = 0;
+    this._lastGapBridgeTargetSec = -1;
     this._hiddenAtMs = 0;
     this._returnedFromHiddenAt = 0;
     this._deferredRecovery = null;
@@ -204,6 +212,7 @@ export class PlaybackEngine {
   pause() {
     this.playIntent = false;
     this._rebuffering = false;
+    clearGapBridgeTimer(this);
     if (this.state === 'error') return;
     try {
       this.video.pause();
@@ -288,6 +297,7 @@ export class PlaybackEngine {
     target = clamp(Math.round(target), 0, duration > 0 ? duration : Math.max(0, Math.round(target)));
 
     this._clearSeekDebounce();
+    clearGapBridgeTimer(this);
     this._rebuffering = false;
     this._lastObservedMediaSec = -1;
     this.completed = false;
@@ -542,6 +552,7 @@ export class PlaybackEngine {
     this._seeking = false;
     this._loading = false;
     this._rebuffering = false;
+    clearGapBridgeTimer(this);
     this._lastObservedMediaSec = -1;
     this._hiddenAtMs = 0;
     this._returnedFromHiddenAt = 0;
@@ -560,9 +571,11 @@ export class PlaybackEngine {
   }
 
   async _tryPlay() {
+    const token = this._token;
+    const epoch = this._seekEpoch;
     try {
       await this.video.play();
-      if (this.destroyed) return;
+      if (this.destroyed || token !== this._token || epoch !== this._seekEpoch) return;
       if (!this.playIntent) {
         this._pauseInternal();
         this._setState('paused');
@@ -574,6 +587,7 @@ export class PlaybackEngine {
         this._emit('time', this._timePayload());
       }
     } catch (error) {
+      if (this.destroyed || token !== this._token || epoch !== this._seekEpoch) return;
       if (isAbortName(error)) {
         // Pause during the brief window where startup has completed but the
         // media element's play() promise is still pending: pause() cannot move
@@ -584,9 +598,9 @@ export class PlaybackEngine {
         }
         return;
       }
-      // A concurrent failure/recovery owns the state transition; do not clear
-      // the play intent the recovery timer will resume with.
-      if (this._recoveryTimer || this._loading || this.state === 'error') return;
+      // A concurrent failure/recovery or seek owns the state transition; do not
+      // clear the play intent it will resume with.
+      if (this._recoveryTimer || this._loading || this._seeking || this.state === 'error') return;
       this.playIntent = false;
       if (this.state !== 'error') this._setState('paused');
     }
@@ -618,6 +632,9 @@ export class PlaybackEngine {
     this._mediaStartSec = 0;
     this._rebuffering = false;
     this._lastObservedMediaSec = -1;
+    clearGapBridgeTimer(this);
+    this._lastGapBridgeAt = 0;
+    this._lastGapBridgeTargetSec = -1;
     this._deferredRecovery = null;
     this._needsReconnectOnPlay = false;
     this._sessionExpired = false;

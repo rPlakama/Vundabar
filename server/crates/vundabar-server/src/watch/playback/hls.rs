@@ -32,7 +32,7 @@ use super::sessions::{ProcessState, Session, log_transcode_failure, transcode_fa
 
 /// How long a playlist/segment request waits for ffmpeg to produce its first
 /// output before returning a retryable 503.
-const START_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HLS_CONTENT_TYPE: &str = "application/vnd.apple.mpegurl";
 

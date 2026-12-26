@@ -19,6 +19,7 @@ pub mod codec;
 pub mod direct;
 pub mod download;
 pub mod external;
+pub mod ffmpeg;
 pub mod hls;
 pub mod language;
 pub mod media;

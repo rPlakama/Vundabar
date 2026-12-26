@@ -143,6 +143,7 @@
 .admin-interval-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
 .admin-row-actions { gap: 0.375rem; flex-wrap: nowrap; }
 .admin-row-actions .admin-action-btn { padding: 0.375rem 0.5rem; }
+.admin-row-actions .admin-action-btn.btn--icon { width: 44px; min-width: 44px; padding: 0; }
 
 /* --- Alerts / inline states ------------------------------------------------ */
 

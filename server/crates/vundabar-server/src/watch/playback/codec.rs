@@ -102,13 +102,23 @@ pub fn direct_content_type(raw: &str) -> &'static str {
     "application/octet-stream"
 }
 
+/// Normalize a video codec name to its canonical short identifier (`h264`,
+/// `hevc`, `vp9`, `av1`).
+#[must_use]
+pub fn normalize_video_codec(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "h264" | "avc" | "avc1" => Some("h264"),
+        "hevc" | "h265" | "hvc1" | "hev1" => Some("hevc"),
+        "vp9" | "vp09" => Some("vp9"),
+        "av1" | "av01" => Some("av1"),
+        _ => None,
+    }
+}
+
 /// Video codecs that can be copied into fMP4 and decoded by browsers.
 #[must_use]
 pub fn is_browser_video_codec(codec: &str) -> bool {
-    matches!(
-        codec.trim().to_ascii_lowercase().as_str(),
-        "h264" | "avc" | "avc1" | "hevc" | "h265" | "vp9" | "av1" | "av01"
-    )
+    normalize_video_codec(codec).is_some()
 }
 
 /// Check whether the client can natively decode `(codec, profile)`.
@@ -122,12 +132,8 @@ pub fn is_client_video_codec_supported(
     profile: Option<&str>,
     supported: Option<&[String]>,
 ) -> bool {
-    let norm = match codec.trim().to_ascii_lowercase().as_str() {
-        "h264" | "avc" | "avc1" => "h264",
-        "hevc" | "h265" | "hvc1" | "hev1" => "hevc",
-        "vp9" | "vp09" => "vp9",
-        "av1" | "av01" => "av1",
-        _ => return false,
+    let Some(norm) = normalize_video_codec(codec) else {
+        return false;
     };
     let is_h264_10bit =
         norm == "h264" && profile.is_some_and(|p| p.to_ascii_lowercase().contains("10"));
@@ -253,10 +259,9 @@ pub fn video_codec_string(
     profile: Option<&str>,
     level: Option<i32>,
 ) -> Option<String> {
-    let codec = codec.trim().to_ascii_lowercase();
     let profile = profile.unwrap_or_default().trim().to_ascii_lowercase();
-    match codec.as_str() {
-        "h264" | "avc" | "avc1" => {
+    match normalize_video_codec(codec) {
+        Some("h264") => {
             // RFC 6381: avc1.<profile byte><constraint byte><level byte>.
             // Unknown profiles fall back to Main; a missing/invalid level
             // falls back to a conservative candidate (Baseline 3.0 / Main 4.0).
@@ -273,7 +278,7 @@ pub fn video_codec_string(
                 .unwrap_or(fallback);
             Some(format!("avc1.{tag}{level:02X}"))
         }
-        "hevc" | "h265" => {
+        Some("hevc") => {
             // hvc1.<profile>.<compat>.L<level>.B0; candidate fallbacks: Main
             // (or Main 10 when the profile says so) at level 3.1.
             let level = level.filter(|value| *value > 0).unwrap_or(93);
@@ -283,8 +288,8 @@ pub fn video_codec_string(
                 Some(format!("hvc1.1.6.L{level}.B0"))
             }
         }
-        "vp9" => Some("vp09.00.10.08".to_owned()),
-        "av1" | "av01" => Some("av01.0.04M.08".to_owned()),
+        Some("vp9") => Some("vp09.00.10.08".to_owned()),
+        Some("av1") => Some("av01.0.04M.08".to_owned()),
         _ => None,
     }
 }
@@ -365,7 +370,7 @@ async fn probe_encoders() -> HashSet<String> {
     let mut names = HashSet::new();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::process::Command::new("ffmpeg")
+        tokio::process::Command::new(super::ffmpeg::ffmpeg_bin())
             .args(["-hide_banner", "-encoders"])
             .output(),
     )
@@ -397,7 +402,7 @@ async fn probe_encoders() -> HashSet<String> {
 /// Whether the hardware encoder for `kind` is listed by the local `ffmpeg`
 /// (and for VAAPI, `/dev/dri/renderD128` is accessible).
 pub async fn hw_encoder_available(kind: HwKind) -> bool {
-    if kind == HwKind::Vaapi && !std::path::Path::new("/dev/dri/renderD128").exists() {
+    if kind == HwKind::Vaapi && !std::path::Path::new(super::ffmpeg::VAAPI_DEVICE).exists() {
         return false;
     }
     ENCODERS

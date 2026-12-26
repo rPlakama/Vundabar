@@ -454,13 +454,14 @@ export function adminButton({
   pressed = null,
   type = 'button',
 } = {}) {
+  const iconOnly = !label && Boolean(iconName);
   const attrs = {
-    class: `btn btn--${variant} admin-action-btn${className ? ` ${className}` : ''}`,
+    class: `btn btn--${variant} admin-action-btn${iconOnly ? ' btn--icon' : ''}${className ? ` ${className}` : ''}`,
     type,
   };
   if (id) attrs.id = id;
   if (title) attrs.title = title;
-  if (ariaLabel) attrs['aria-label'] = ariaLabel;
+  if (ariaLabel || iconOnly) attrs['aria-label'] = ariaLabel || title || action || iconName;
   if (disabled) attrs.disabled = true;
   if (pressed !== null && pressed !== undefined) attrs['aria-pressed'] = pressed ? 'true' : 'false';
   const data = { ...dataset };

@@ -60,7 +60,7 @@ async fn remove_tmp(path: &FsPath) {
 /// Run ffmpeg with bounded time and no stdin; maps a missing binary to a typed
 /// 503 and never leaks stderr to clients.
 async fn run_ffmpeg(args: &[String]) -> AppResult<FfmpegOutcome> {
-    let mut command = tokio::process::Command::new("ffmpeg");
+    let mut command = tokio::process::Command::new(super::ffmpeg::ffmpeg_bin());
     command
         .args(args)
         .stdin(Stdio::null())

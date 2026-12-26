@@ -28,8 +28,9 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::watch::access::require_item_access;
 
-use super::codec::{self, HwKind, direct_content_type};
+use super::codec::{self, direct_content_type};
 use super::direct::serve_media_file;
+use super::ffmpeg;
 use super::media::{self, load_streams, parse_id_i64};
 use super::selection;
 
@@ -147,9 +148,7 @@ async fn download_media(
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
         .map(str::to_owned)
         .into();
-    if matches!(hw_kind, Some(HwKind::Vaapi)) {
-        args.extend(["-vaapi_device", "/dev/dri/renderD128"].map(str::to_owned));
-    }
+    ffmpeg::push_vaapi_device(&mut args, hw_kind);
     args.extend([
         "-i".to_owned(),
         media.fs_path.clone(),
@@ -159,55 +158,10 @@ async fn download_media(
     if let Some(pos) = audio_pos {
         args.extend(["-map".to_owned(), format!("0:a:{pos}")]);
     }
-    args.extend(["-sn", "-dn"].map(str::to_owned));
-    match hw_kind {
-        Some(HwKind::Vaapi) => args.extend([
-            "-vf".to_owned(),
-            format!("scale=-2:{target_height},format=nv12,hwupload"),
-            "-c:v".to_owned(),
-            "h264_vaapi".to_owned(),
-            "-qp".to_owned(),
-            "23".to_owned(),
-        ]),
-        Some(HwKind::Qsv) => args.extend([
-            "-vf".to_owned(),
-            format!("scale=-2:{target_height}"),
-            "-c:v".to_owned(),
-            "h264_qsv".to_owned(),
-            "-pix_fmt".to_owned(),
-            "nv12".to_owned(),
-            "-preset".to_owned(),
-            "veryfast".to_owned(),
-            "-global_quality".to_owned(),
-            "23".to_owned(),
-        ]),
-        Some(HwKind::Nvenc) => args.extend([
-            "-vf".to_owned(),
-            format!("scale=-2:{target_height}"),
-            "-c:v".to_owned(),
-            "h264_nvenc".to_owned(),
-            "-pix_fmt".to_owned(),
-            "yuv420p".to_owned(),
-            "-preset".to_owned(),
-            "p4".to_owned(),
-            "-cq".to_owned(),
-            "23".to_owned(),
-        ]),
-        None => args.extend([
-            "-vf".to_owned(),
-            format!("scale=-2:{target_height}"),
-            "-c:v".to_owned(),
-            "libx264".to_owned(),
-            "-preset".to_owned(),
-            "veryfast".to_owned(),
-            "-crf".to_owned(),
-            "23".to_owned(),
-            "-pix_fmt".to_owned(),
-            "yuv420p".to_owned(),
-        ]),
-    }
+    args.extend(["-sn", "-dn", "-map_chapters", "-1"].map(str::to_owned));
+    ffmpeg::push_video_encode_args(&mut args, hw_kind, Some(target_height), false);
     if audio_pos.is_some() {
-        args.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"].map(str::to_owned));
+        ffmpeg::push_aac_audio_args(&mut args);
     } else {
         args.push("-an".to_owned());
     }
@@ -222,7 +176,7 @@ async fn download_media(
         .map(str::to_owned),
     );
 
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(ffmpeg::ffmpeg_bin());
     command
         .args(&args)
         .stdin(Stdio::null())

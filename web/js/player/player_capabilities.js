@@ -5,9 +5,17 @@
 // `PlaybackInfoRequest`; never assume H.264/AAC support (Chromium builds
 // without proprietary codecs exist).
 
+export function getMediaSourceCtor() {
+  if (typeof window !== 'undefined') {
+    return window.MediaSource || window.ManagedMediaSource || null;
+  }
+  if (typeof MediaSource !== 'undefined') return MediaSource;
+  if (typeof ManagedMediaSource !== 'undefined') return ManagedMediaSource;
+  return null;
+}
+
 function mediaSourceProbe() {
-  if (typeof window === 'undefined') return null;
-  return window.MediaSource || window.ManagedMediaSource || null;
+  return getMediaSourceCtor();
 }
 
 function probeMse(mime) {

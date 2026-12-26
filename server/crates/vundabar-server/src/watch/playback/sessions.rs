@@ -64,6 +64,8 @@ pub struct SessionPlan {
     pub audio: AudioMode,
     /// Source video codec (drives `-tag:v hvc1` for HEVC stream copy).
     pub source_video_codec: String,
+    /// Selected source audio codec (e.g. `opus` -> `-strict -2` on fMP4 copy).
+    pub source_audio_codec: Option<String>,
     /// Output height when transcoding downscales the video.
     pub scale_height: Option<i32>,
     /// Advertised output resolution and bitrate for the master playlist.
@@ -479,8 +481,9 @@ impl ManagerInner {
             }
         };
 
-        let args = ffmpeg_args(session);
-        let mut command = Command::new("ffmpeg");
+        let dir = session.dir.to_string_lossy().into_owned();
+        let args = super::ffmpeg::build_hls_ffmpeg_args(&session.plan, &dir);
+        let mut command = Command::new(super::ffmpeg::ffmpeg_bin());
         command
             .args(&args)
             .stdin(Stdio::null())
@@ -578,17 +581,17 @@ pub async fn log_transcode_failure(session: &Session) {
     tracing::error!(session = %session.id, log = %tail, "watch HLS transcode process failed");
 }
 
-/// Kill the session's ffmpeg process (if any), wait for it, then remove the
-/// session directory. Idempotent.
+/// Kill the session's ffmpeg process (if any), wait for it, then release the
+/// concurrency permit and remove the session directory. Idempotent.
 async fn shutdown_session(session: &Session) {
-    let child = {
+    let (child, _permit) = {
         let mut state = session.state.lock().await;
-        state.permit = None;
+        let permit = state.permit.take();
         let child = state.child.take();
         if child.is_none() && state.started {
             state.exited = true;
         }
-        child
+        (child, permit)
     };
     if let Some(mut child) = child {
         if let Err(err) = child.start_kill() {
@@ -604,6 +607,7 @@ async fn shutdown_session(session: &Session) {
             }
         }
     }
+    drop(_permit);
     match tokio::fs::remove_dir_all(&session.dir).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -611,180 +615,4 @@ async fn shutdown_session(session: &Session) {
             tracing::warn!(error = %err, session = %session.id, "remove transcode session directory");
         }
     }
-}
-
-/// Build the ffmpeg argument vector for a session's plan (everything after
-/// `ffmpeg`).
-fn ffmpeg_args(session: &Session) -> Vec<String> {
-    let plan = &session.plan;
-    let dir = session.dir.to_string_lossy().into_owned();
-    let mut args: Vec<String> = Vec::new();
-    args.extend(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"].map(str::to_owned));
-    if matches!(plan.video, VideoMode::Hw(HwKind::Vaapi)) {
-        args.extend(["-vaapi_device", "/dev/dri/renderD128"].map(str::to_owned));
-    }
-    args.extend(["-fflags", "+genpts"].map(str::to_owned));
-    if plan.start_ms > 0 {
-        args.extend([
-            "-ss".to_owned(),
-            format!("{}.{:03}", plan.start_ms / 1000, plan.start_ms % 1000),
-        ]);
-    }
-    args.push("-i".to_owned());
-    args.push(plan.source_path.to_string_lossy().into_owned());
-    args.extend(["-map", "0:V:0"].map(str::to_owned));
-    if let Some(ordinal) = plan.audio_ordinal {
-        args.push("-map".to_owned());
-        args.push(format!("0:a:{ordinal}"));
-    }
-    args.extend(["-sn", "-dn", "-map_chapters", "-1"].map(str::to_owned));
-
-    match plan.video {
-        VideoMode::Copy => {
-            args.extend(["-c:v", "copy"].map(str::to_owned));
-            if matches!(
-                plan.source_video_codec.to_ascii_lowercase().as_str(),
-                "hevc" | "h265"
-            ) {
-                args.extend(["-tag:v", "hvc1"].map(str::to_owned));
-            }
-        }
-        VideoMode::Sw => {
-            args.extend(
-                [
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    "23",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-g",
-                    "48",
-                    "-keyint_min",
-                    "48",
-                    "-sc_threshold",
-                    "0",
-                ]
-                .map(str::to_owned),
-            );
-            if let Some(height) = plan.scale_height {
-                args.extend(["-vf".to_owned(), format!("scale=-2:{height}")]);
-            }
-        }
-        VideoMode::Hw(kind) => {
-            let scale = plan.scale_height.map(|height| format!("scale=-2:{height}"));
-            match kind {
-                HwKind::Vaapi => {
-                    let filter = match scale {
-                        Some(scale) => format!("{scale},format=nv12,hwupload"),
-                        None => "format=nv12,hwupload".to_owned(),
-                    };
-                    args.extend([
-                        "-vf".to_owned(),
-                        filter,
-                        "-c:v".to_owned(),
-                        "h264_vaapi".to_owned(),
-                        "-qp".to_owned(),
-                        "23".to_owned(),
-                    ]);
-                }
-                HwKind::Qsv => {
-                    if let Some(scale) = scale {
-                        args.extend(["-vf".to_owned(), scale]);
-                    }
-                    args.extend(
-                        [
-                            "-c:v",
-                            "h264_qsv",
-                            "-pix_fmt",
-                            "nv12",
-                            "-preset",
-                            "veryfast",
-                            "-global_quality",
-                            "23",
-                        ]
-                        .map(str::to_owned),
-                    );
-                }
-                HwKind::Nvenc => {
-                    if let Some(scale) = scale {
-                        args.extend(["-vf".to_owned(), scale]);
-                    }
-                    args.extend(
-                        [
-                            "-c:v",
-                            "h264_nvenc",
-                            "-pix_fmt",
-                            "yuv420p",
-                            "-preset",
-                            "p4",
-                            "-cq",
-                            "23",
-                            "-b:v",
-                            "0",
-                        ]
-                        .map(str::to_owned),
-                    );
-                }
-            }
-        }
-    }
-    if matches!(plan.video, VideoMode::Hw(_)) {
-        args.extend(["-g", "48"].map(str::to_owned));
-    }
-    if !matches!(plan.video, VideoMode::Copy) {
-        args.extend(["-force_key_frames", "expr:gte(t,n_forced*2)"].map(str::to_owned));
-    }
-
-    match plan.audio_ordinal {
-        Some(_) => match plan.audio {
-            AudioMode::Copy => args.extend(["-c:a", "copy"].map(str::to_owned)),
-            AudioMode::Aac => {
-                args.extend(
-                    [
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "192k",
-                        "-ac",
-                        "2",
-                        "-af",
-                        "aresample=async=1:min_hard_comp=0.100000",
-                    ]
-                    .map(str::to_owned),
-                );
-            }
-        },
-        None => args.push("-an".to_owned()),
-    }
-
-    let segment_pattern = format!("{dir}/seg_%05d.m4s");
-    let playlist = format!("{dir}/stream.m3u8");
-    args.extend(
-        [
-            "-avoid_negative_ts",
-            "make_zero",
-            "-f",
-            "hls",
-            "-hls_time",
-            "2",
-            "-hls_playlist_type",
-            "event",
-            "-hls_list_size",
-            "0",
-            "-hls_segment_type",
-            "fmp4",
-            "-hls_flags",
-            "independent_segments+temp_file",
-            "-hls_fmp4_init_filename",
-            "init.mp4",
-        ]
-        .map(str::to_owned),
-    );
-    args.push("-hls_segment_filename".to_owned());
-    args.push(segment_pattern);
-    args.push(playlist);
-    args
 }

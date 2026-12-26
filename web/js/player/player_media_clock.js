@@ -20,7 +20,7 @@ export function mediaPositionMs(video, { mode, baseMs = 0, mediaStartSec = 0, du
   return clamp(position, 0, duration > 0 ? duration : Math.max(0, position));
 }
 
-export function bufferedContiguousEndSec(ranges, atSec, gapToleranceSec = 0.5) {
+export function bufferedContiguousEndSec(ranges, atSec, gapToleranceSec = 0.05) {
   try {
     if (!ranges || ranges.length === 0) return atSec;
     const now = Number.isFinite(atSec) ? atSec : 0;
@@ -44,7 +44,18 @@ export function bufferedContiguousEndSec(ranges, atSec, gapToleranceSec = 0.5) {
   }
 }
 
-export function findSmallBufferGapTargetSec(ranges, currentSec, { maxGapSec = 0.75, minAdvanceSec = 0.04 } = {}) {
+/** Contiguous buffered runway (seconds) starting at `atSec`; returns 0 inside gaps. */
+export function bufferedAheadSec(ranges, atSec, { gapToleranceSec = 0.05 } = {}) {
+  const anchor = Number.isFinite(atSec) ? atSec : 0;
+  const end = bufferedContiguousEndSec(ranges, anchor, gapToleranceSec);
+  return Math.max(0, end - anchor);
+}
+
+export function findSmallBufferGapTargetSec(
+  ranges,
+  currentSec,
+  { maxGapSec = 0.5, minAdvanceSec = 0.04, endEdgeSec = 0.04 } = {},
+) {
   try {
     if (!ranges || ranges.length === 0 || !Number.isFinite(currentSec)) return null;
     const firstStart = ranges.start(0);
@@ -60,13 +71,14 @@ export function findSmallBufferGapTargetSec(ranges, currentSec, { maxGapSec = 0.
         }
         return null;
       }
-      if (currentSec >= end - 0.15 && i + 1 < ranges.length) {
+      if (currentSec >= end - endEdgeSec && i + 1 < ranges.length) {
         const nextStart = ranges.start(i + 1);
         const nextEnd = ranges.end(i + 1);
         if (nextStart > currentSec + minAdvanceSec && nextStart - currentSec <= maxGapSec) {
           return Math.min(nextEnd, nextStart + 0.01);
         }
       }
+      if (currentSec <= end) return null;
     }
   } catch {
     /* ignore */
@@ -75,17 +87,12 @@ export function findSmallBufferGapTargetSec(ranges, currentSec, { maxGapSec = 0.
 }
 
 export function mediaBufferedEndMs(video, { mode, baseMs = 0, mediaStartSec = 0, durationMs = 0 } = {}) {
-  let end = 0;
+  const now = Number.isFinite(video && video.currentTime) ? video.currentTime : mediaStartSec;
+  let end = now;
   try {
     const ranges = video && video.buffered;
-    const now = Number.isFinite(video && video.currentTime) ? video.currentTime : mediaStartSec;
     if (ranges && ranges.length > 0) {
-      const contiguous = bufferedContiguousEndSec(ranges, now, 0.5);
-      if (contiguous > now || (now >= ranges.start(0) - 0.5 && now <= ranges.end(ranges.length - 1) + 0.5)) {
-        end = contiguous;
-      } else {
-        for (let i = 0; i < ranges.length; i += 1) end = Math.max(end, ranges.end(i));
-      }
+      end = bufferedContiguousEndSec(ranges, now, 0.05);
     }
   } catch {
     /* ignore */
@@ -96,9 +103,10 @@ export function mediaBufferedEndMs(video, { mode, baseMs = 0, mediaStartSec = 0,
   return duration > 0 ? Math.min(absolute, duration) : Math.max(0, absolute);
 }
 
-export function readBufferedStart(video) {
+/** Earliest buffered timestamp (seconds) from a `<video>`, `SourceBuffer`, or `TimeRanges`. */
+export function readBufferedStart(source) {
   try {
-    const ranges = video && video.buffered;
+    const ranges = source && typeof source.start === 'function' ? source : source && source.buffered;
     if (ranges && ranges.length > 0) {
       const start = ranges.start(0);
       if (Number.isFinite(start) && start >= 0) return start;
@@ -113,7 +121,7 @@ export function isBufferedMediaSec(video, seconds) {
   try {
     const ranges = video && video.buffered;
     for (let i = 0; i < ranges.length; i += 1) {
-      if (seconds >= ranges.start(i) - 0.05 && seconds <= ranges.end(i) - 0.15) return true;
+      if (seconds >= ranges.start(i) && seconds <= ranges.end(i) - 0.15) return true;
     }
   } catch {
     /* ignore */

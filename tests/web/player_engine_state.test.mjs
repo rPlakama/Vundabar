@@ -4,12 +4,16 @@ import assert from 'node:assert/strict';
 import { PlaybackEngine } from '../../web/js/player/playback_engine.js';
 import {
   bindVideoEvents,
+  clearGapBridgeTimer,
   handleMediaWaiting,
   maybeResumeFromRebuffer,
 } from '../../web/js/player/player_video_events.js';
 import {
+  bufferedAheadSec,
   bufferedContiguousEndSec,
   findSmallBufferGapTargetSec,
+  isBufferedMediaSec,
+  mediaBufferedEndMs,
 } from '../../web/js/player/player_media_clock.js';
 
 function fakeRanges(pairs) {
@@ -251,20 +255,71 @@ test('MSE rebuffer pauses playback until 3s runway is refilled and ignores healt
   assert.equal(tryPlayCalls, 2);
 });
 
-test('MSE gap helpers bridge tiny inter-segment gaps but never jump large holes', () => {
+test('MSE gap helpers bridge tiny inter-segment gaps but never jump early or over large holes', () => {
   const smallGap = fakeRanges([
     [0.083, 6.0],
     [6.18, 12.0],
   ]);
   assert.equal(bufferedContiguousEndSec(smallGap, 1.0, 0.5), 12.0);
+  // Tight default tolerance exposes real inter-segment gaps instead of masking them.
+  assert.equal(bufferedAheadSec(smallGap, 1.0), 5.0);
+  // Must NOT jump 100ms before the current range ends (prevents premature skips).
+  assert.equal(findSmallBufferGapTargetSec(smallGap, 5.9), null);
+  // Within 40ms of the end edge, a small <=0.5s gap is eligible.
   const target = findSmallBufferGapTargetSec(smallGap, 5.98);
   assert.ok(target !== null && target >= 6.18 && target <= 6.2);
 
-  // Large hole (>0.75s) must never be jumped over.
+  // Large hole (>0.5s) must never be jumped over.
   const largeHole = fakeRanges([
     [0, 6.0],
     [9.5, 14.0],
   ]);
   assert.equal(bufferedContiguousEndSec(largeHole, 1.0, 0.5), 6.0);
-  assert.equal(findSmallBufferGapTargetSec(largeHole, 5.95), null);
+  assert.equal(findSmallBufferGapTargetSec(largeHole, 5.98), null);
+
+  // Playhead inside an unbuffered hole must report 0 ahead (never ranges.end(last)).
+  assert.equal(bufferedAheadSec(largeHole, 7.5), 0);
+  const videoInGap = { currentTime: 7.5, duration: 20, buffered: largeHole };
+  assert.equal(
+    mediaBufferedEndMs(videoInGap, { mode: 'hls-mse', baseMs: 0, mediaStartSec: 0, durationMs: 20_000 }),
+    7500,
+  );
+  // Lower bound of isBufferedMediaSec must not accept timestamps before range start.
+  assert.equal(isBufferedMediaSec({ buffered: smallGap }, 0.05), false);
+  assert.equal(isBufferedMediaSec({ buffered: smallGap }, 0.1), true);
+});
+
+test('transient waiting near a small gap does not jump immediately when playhead advances', () => {
+  const video = fakeVideo({
+    currentTime: 5.98,
+    readyState: 2,
+    buffered: fakeRanges([
+      [0, 6.0],
+      [6.18, 12.0],
+    ]),
+  });
+  const engine = {
+    destroyed: false,
+    mode: 'hls-mse',
+    state: 'playing',
+    playIntent: true,
+    video,
+    _rebuffering: false,
+    _seeking: false,
+    _seekEpoch: 1,
+    _gapBridgeTimer: 0,
+    _lastGapBridgeAt: 0,
+    _lastGapBridgeTargetSec: -1,
+    _mseLoader: { isEnded: () => false },
+    _isSeekingOrLoading: () => false,
+    getBufferedAheadMs: () => 20,
+    _pauseInternal() { video.paused = true; },
+    _setState(next) { this.state = next; },
+  };
+  handleMediaWaiting(engine, false);
+  // Must NOT synchronously jump currentTime on a single waiting event.
+  assert.equal(video.currentTime, 5.98);
+  assert.ok(engine._gapBridgeTimer !== 0, 'gap bridge should be deferred for stall confirmation');
+  clearGapBridgeTimer(engine);
+  assert.equal(engine._gapBridgeTimer, 0);
 });

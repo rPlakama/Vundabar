@@ -8,6 +8,10 @@
 
 import { HLS_REBUFFER_RESUME_SEC } from './hls_mse.js';
 import { findSmallBufferGapTargetSec } from './player_media_clock.js';
+import { seekMediaElement } from './player_media_waiters.js';
+
+const GAP_STALL_CONFIRM_MS = 300;
+const GAP_BRIDGE_COOLDOWN_MS = 1500;
 
 export const PLAYER_VIDEO_EVENTS = [
   'timeupdate', 'durationchange', 'loadedmetadata', 'progress',
@@ -32,6 +36,7 @@ export function bindVideoEvents(engine, video) {
         const lastSec = Number.isFinite(engine._lastObservedMediaSec) ? engine._lastObservedMediaSec : -1;
         const advanced = lastSec >= 0 && mediaSec > lastSec + 0.02;
         engine._lastObservedMediaSec = mediaSec;
+        if (advanced) clearGapBridgeTimer(engine);
         if (
           !video.paused &&
           !video.seeking &&
@@ -151,20 +156,83 @@ export function bindVideoEvents(engine, video) {
   };
 }
 
+export function clearGapBridgeTimer(engine) {
+  if (engine && engine._gapBridgeTimer) {
+    clearTimeout(engine._gapBridgeTimer);
+    engine._gapBridgeTimer = 0;
+  }
+}
+
+async function applyControlledGapBridge(engine, targetSec) {
+  if (
+    !engine ||
+    engine.destroyed ||
+    !engine.playIntent ||
+    engine._isSeekingOrLoading() ||
+    engine.video.seeking
+  ) {
+    return;
+  }
+  const epoch = engine._seekEpoch;
+  engine._lastGapBridgeAt = Date.now();
+  engine._lastGapBridgeTargetSec = targetSec;
+  engine._seeking = true;
+  engine._lastObservedMediaSec = -1;
+  try {
+    await seekMediaElement(engine, targetSec, epoch);
+  } catch {
+    /* ignore */
+  } finally {
+    if (!engine.destroyed && epoch === engine._seekEpoch) {
+      engine._seeking = false;
+    }
+  }
+  if (!engine.destroyed && epoch === engine._seekEpoch && engine.playIntent && engine.video.paused && !engine._rebuffering) {
+    void engine._tryPlay();
+  }
+}
+
+function scheduleBufferGapBridge(engine) {
+  if (!engine || engine._gapBridgeTimer || engine._isSeekingOrLoading() || engine.video.seeking) return false;
+  const nowSec = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
+  const candidate = findSmallBufferGapTargetSec(engine.video.buffered, nowSec);
+  if (candidate === null) return false;
+  const nowMs = Date.now();
+  if (
+    engine._lastGapBridgeAt > 0 &&
+    nowMs - engine._lastGapBridgeAt < GAP_BRIDGE_COOLDOWN_MS &&
+    Math.abs(candidate - (engine._lastGapBridgeTargetSec || 0)) < 0.75
+  ) {
+    return false;
+  }
+  const anchorSec = nowSec;
+  engine._gapBridgeTimer = setTimeout(() => {
+    engine._gapBridgeTimer = 0;
+    if (
+      engine.destroyed ||
+      !engine.playIntent ||
+      engine._isSeekingOrLoading() ||
+      engine.video.seeking ||
+      engine.video.readyState >= 3
+    ) {
+      return;
+    }
+    const curSec = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
+    // Playhead advanced on its own; do not jump.
+    if (curSec > anchorSec + 0.015) return;
+    const confirmed = findSmallBufferGapTargetSec(engine.video.buffered, curSec);
+    if (confirmed !== null) void applyControlledGapBridge(engine, confirmed);
+  }, GAP_STALL_CONFIRM_MS);
+  return true;
+}
+
 export function handleMediaWaiting(engine, isStalled) {
-  if (engine.destroyed || !engine.playIntent || engine._isSeekingOrLoading()) return;
+  if (engine.destroyed || !engine.playIntent || engine._isSeekingOrLoading() || engine.video.seeking) return;
   const aheadMs = engine.getBufferedAheadMs();
   if (isStalled && (engine.video.readyState >= 3 || aheadMs >= 1000)) return;
   if (engine.mode === 'hls-mse') {
-    const gapTarget = findSmallBufferGapTargetSec(engine.video.buffered, engine.video.currentTime);
-    if (gapTarget !== null) {
-      try {
-        engine.video.currentTime = gapTarget;
-      } catch {
-        /* ignore */
-      }
-      return;
-    }
+    if (engine._rebuffering) return;
+    if (scheduleBufferGapBridge(engine)) return;
     const ended = !!(engine._mseLoader && engine._mseLoader.isEnded());
     if (!ended && aheadMs < 1000) {
       engine._rebuffering = true;
@@ -181,13 +249,11 @@ export function maybeResumeFromRebuffer(engine) {
   const ended = !!(engine._mseLoader && engine._mseLoader.isEnded());
   if (!ended && engine.getBufferedAheadMs() < HLS_REBUFFER_RESUME_SEC * 1000) return;
   engine._rebuffering = false;
-  const gapTarget = findSmallBufferGapTargetSec(engine.video.buffered, engine.video.currentTime);
+  const nowSec = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
+  const gapTarget = findSmallBufferGapTargetSec(engine.video.buffered, nowSec);
   if (gapTarget !== null) {
-    try {
-      engine.video.currentTime = gapTarget;
-    } catch {
-      /* ignore */
-    }
+    void applyControlledGapBridge(engine, gapTarget);
+    return;
   }
   void engine._tryPlay();
 }

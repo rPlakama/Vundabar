@@ -133,6 +133,27 @@ export function waitForCanPlay(video, registry, isStale, timeoutMs = CANPLAY_FAL
   });
 }
 
+/** Set `video.currentTime = targetSec` and wait for `seeked` when needed. */
+export async function seekMediaElement(engine, targetSec, epoch) {
+  const video = engine.video;
+  const seeked = waitForMediaEvent(
+    video,
+    'seeked',
+    engine._seekWaiters,
+    () => engine._isSeekStale(epoch),
+    { timeoutMs: SEEKED_TIMEOUT_MS, errorFactory: () => mediaErrorFromVideo(video) },
+  );
+  try {
+    video.currentTime = targetSec;
+  } catch {
+    cancelWaiters(engine._seekWaiters);
+    return false;
+  }
+  if (video.seeking) await seeked;
+  else cancelWaiters(engine._seekWaiters);
+  return true;
+}
+
 export async function startDirectSource(engine, startMs, token, epoch) {
   const video = engine.video;
   if (!engine.info.direct_url) throw new Error('No direct stream URL was returned.');
@@ -152,21 +173,7 @@ export async function startDirectSource(engine, startMs, token, epoch) {
   if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
 
   if (startMs > 0) {
-    const targetSec = startMs / 1000;
-    const seeked = waitForMediaEvent(
-      video,
-      'seeked',
-      engine._seekWaiters,
-      () => engine._isSeekStale(epoch),
-      { timeoutMs: SEEKED_TIMEOUT_MS, errorFactory: () => mediaErrorFromVideo(video) },
-    );
-    try {
-      video.currentTime = targetSec;
-    } catch {
-      cancelWaiters(engine._seekWaiters);
-    }
-    if (video.seeking) await seeked;
-    else cancelWaiters(engine._seekWaiters);
+    await seekMediaElement(engine, startMs / 1000, epoch);
     if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
   }
 
@@ -194,6 +201,10 @@ export async function startNativeHlsSource(engine, token, epoch) {
   await waitForCanPlay(video, engine._seekWaiters, () => engine._isSeekStale(epoch));
   if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
   engine._mediaStartSec = engine._readVideoBufferedStart();
+  const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  if (engine._mediaStartSec > 0.001 && cur < engine._mediaStartSec - 0.001) {
+    await seekMediaElement(engine, engine._mediaStartSec, epoch);
+  }
 }
 
 export async function startMseSource(engine, token, epoch) {
@@ -208,6 +219,7 @@ export async function startMseSource(engine, token, epoch) {
     baseMs: engine.baseMs,
     getPositionMs: () => engine.getPositionMs(),
     isPlaying: () => engine.state === 'playing' || engine.state === 'buffering',
+    isSeeking: () => engine._isSeekingOrLoading(),
     onBuffer: () => {
       if (!engine._isStale(token)) engine._onMseBuffer();
     },
@@ -230,26 +242,13 @@ export async function startMseSource(engine, token, epoch) {
   }
   if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
   engine._mseUsesBlob = !!loader.usesBlob;
-  engine._mediaStartSec = loader.getInitialOffsetSec();
+  engine._mediaStartSec = Math.max(loader.getInitialOffsetSec(), engine._readVideoBufferedStart());
 
   // Align video.currentTime with the actual first buffered frame so non-zero
   // fMP4 tfdt / B-frame offsets (even 42ms) never leave the decoder stalled at 0.
   const cur = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
   if (engine._mediaStartSec > 0.001 && cur < engine._mediaStartSec - 0.001) {
-    const seeked = waitForMediaEvent(
-      engine.video,
-      'seeked',
-      engine._seekWaiters,
-      () => engine._isSeekStale(epoch),
-      { timeoutMs: SEEKED_TIMEOUT_MS, errorFactory: () => mediaErrorFromVideo(engine.video) },
-    );
-    try {
-      engine.video.currentTime = engine._mediaStartSec;
-    } catch {
-      cancelWaiters(engine._seekWaiters);
-    }
-    if (engine.video.seeking) await seeked;
-    else cancelWaiters(engine._seekWaiters);
+    await seekMediaElement(engine, engine._mediaStartSec, epoch);
     if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
   }
 
@@ -265,21 +264,8 @@ export async function seekWithinCurrentSource(engine, targetMs, mediaSec, epoch)
     const targetSec = Math.max(0, mediaSec);
     const curSec = Number.isFinite(engine.video.currentTime) ? engine.video.currentTime : 0;
     if (Math.abs(curSec - targetSec) > 0.05) {
-      const seeked = waitForMediaEvent(
-        engine.video,
-        'seeked',
-        engine._seekWaiters,
-        () => engine._isSeekStale(epoch),
-        { timeoutMs: SEEKED_TIMEOUT_MS, errorFactory: () => mediaErrorFromVideo(engine.video) },
-      );
-      try {
-        engine.video.currentTime = targetSec;
-      } catch {
-        cancelWaiters(engine._seekWaiters);
-        throw abortError();
-      }
-      if (engine.video.seeking) await seeked;
-      else cancelWaiters(engine._seekWaiters);
+      const ok = await seekMediaElement(engine, targetSec, epoch);
+      if (!ok) throw abortError();
     }
     if (engine._isSeekStale(epoch)) return;
 

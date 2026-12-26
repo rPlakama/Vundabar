@@ -175,10 +175,18 @@ data class ReadSeriesSummary(
     val paletteSeed: Long? = null,
     @SerialName("work_count")
     val workCount: Long = 0,
+    @SerialName("progress_pct")
+    val progressPct: Double = 0.0,
     @SerialName("added_at")
     val addedAt: Long = 0,
     @SerialName("updated_at")
     val updatedAt: Long = 0,
+)
+
+@Serializable
+data class ReadSeriesPage(
+    val library: LibraryDto? = null,
+    val series: List<ReadSeriesSummary> = emptyList(),
 )
 
 @Serializable

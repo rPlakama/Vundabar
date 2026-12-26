@@ -15,6 +15,7 @@ import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.MediaSpace
 import dev.vundabar.mobile.core.network.dto.ReadFacetsDto
 import dev.vundabar.mobile.core.network.dto.ReadHomeDto
+import dev.vundabar.mobile.core.network.dto.ReadSeriesSummary
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorksPage
 import dev.vundabar.mobile.core.network.dto.ReadWorksQuery
@@ -83,8 +84,16 @@ class ReadLibrariesViewModel @Inject constructor(
     }
 }
 
+enum class ReadLibraryTab(val label: String) {
+    Works("Works"),
+    Series("Series"),
+    Filters("Tags & Filters"),
+    Unread("Unread"),
+}
+
 data class ReadLibraryUiState(
     val library: LibraryDto? = null,
+    val tab: ReadLibraryTab = ReadLibraryTab.Works,
     val facets: ReadFacetsDto = ReadFacetsDto(),
     val sort: String = "title",
     val order: String = "asc",
@@ -94,9 +103,12 @@ data class ReadLibraryUiState(
     val kind: String? = null,
     val queryText: String = "",
     val page: PagedUiState<ReadWorkCard> = PagedUiState(),
+    val series: List<ReadSeriesSummary> = emptyList(),
+    val seriesLoading: Boolean = false,
+    val seriesError: String? = null,
 ) {
     val hasActiveFilters: Boolean
-        get() = unread || tag != null || author != null || kind != null || queryText.isNotBlank()
+        get() = tag != null || author != null || kind != null || queryText.isNotBlank()
 }
 
 /**
@@ -127,7 +139,57 @@ class ReadLibraryViewModel @Inject constructor(
 
     fun reload() {
         loadFacets()
-        load(reset = true)
+        if (_state.value.tab == ReadLibraryTab.Series) {
+            loadSeries()
+        } else {
+            load(reset = true)
+        }
+    }
+
+    fun selectTab(tab: ReadLibraryTab) {
+        val current = _state.value
+        if (current.tab == tab) return
+        when (tab) {
+            ReadLibraryTab.Works -> {
+                val unreadChanged = current.unread
+                _state.value = current.copy(tab = tab, unread = false)
+                if (unreadChanged || current.page.items.isEmpty()) load(reset = true)
+            }
+            ReadLibraryTab.Unread -> {
+                val unreadChanged = !current.unread
+                _state.value = current.copy(tab = tab, unread = true)
+                if (unreadChanged || current.page.items.isEmpty()) load(reset = true)
+            }
+            ReadLibraryTab.Series -> {
+                _state.value = current.copy(tab = tab)
+                loadSeries()
+            }
+            ReadLibraryTab.Filters -> {
+                _state.value = current.copy(tab = tab)
+            }
+        }
+    }
+
+    fun loadSeries() {
+        val s = _state.value
+        _state.value = s.copy(seriesLoading = true, seriesError = null)
+        viewModelScope.launch {
+            try {
+                val params = buildMap {
+                    s.tag?.let { put("tag", it) }
+                    s.queryText.trim().takeIf { it.isNotBlank() }?.let { put("q", it) }
+                }
+                val resp = api.readLibrarySeries(libraryId, params)
+                _state.value = _state.value.copy(
+                    library = resp.library ?: _state.value.library,
+                    series = resp.series,
+                    seriesLoading = false,
+                    seriesError = null,
+                )
+            } catch (e: ApiException) {
+                _state.value = _state.value.copy(seriesLoading = false, seriesError = e.userMessage())
+            }
+        }
     }
 
     fun loadMore() {
@@ -177,14 +239,18 @@ class ReadLibraryViewModel @Inject constructor(
     }
 
     fun clearFilters() {
-        _state.value = _state.value.copy(
-            unread = false,
+        val current = _state.value
+        _state.value = current.copy(
             tag = null,
             author = null,
             kind = null,
             queryText = "",
         )
-        load(reset = true)
+        if (current.tab == ReadLibraryTab.Series) {
+            loadSeries()
+        } else {
+            load(reset = true)
+        }
     }
 
     private fun load(reset: Boolean) {

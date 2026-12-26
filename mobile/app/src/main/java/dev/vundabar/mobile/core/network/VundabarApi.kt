@@ -47,6 +47,7 @@ import dev.vundabar.mobile.core.network.dto.ReadListDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
 import dev.vundabar.mobile.core.network.dto.ReadSeriesDetail
+import dev.vundabar.mobile.core.network.dto.ReadSeriesPage
 import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
 import dev.vundabar.mobile.core.network.dto.ReadWorksPage
 import dev.vundabar.mobile.core.network.dto.SearchResponse
@@ -227,6 +228,12 @@ interface VundabarApi {
         @Path("id") id: Long,
         @QueryMap params: Map<String, String>,
     ): ReadWorksPage
+
+    @GET("api/v1/read/libraries/{id}/series")
+    suspend fun readLibrarySeries(
+        @Path("id") id: Long,
+        @QueryMap params: Map<String, String> = emptyMap(),
+    ): ReadSeriesPage
 
     @GET("api/v1/read/libraries/{id}/facets")
     suspend fun readFacets(@Path("id") id: Long): ReadFacetsDto

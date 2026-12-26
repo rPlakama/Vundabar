@@ -290,6 +290,7 @@ internal fun ShellNavHost(
         composable(Routes.READ_LIBRARY_PATTERN, arguments = longArg) {
             ReadLibraryScreen(
                 onOpenWork = { navController.navigate(Routes.readWork(it)) },
+                onOpenSeries = { navController.navigate(Routes.readSeries(it)) },
                 onBack = { navController.popBackStack() },
             )
         }

@@ -167,6 +167,7 @@ export async function applySourceInfo(engine, info, { startPositionMs = 0, token
       }
     }
     engine._lastPositionMs = Math.round(Number(engine.getPositionMs()) || startMs);
+    if (engine._tracks && typeof engine._tracks.sync === 'function') engine._tracks.sync();
 
     const softwareIgnored = engine._forceSoftware && info.tier === 'hw_transcode';
     engine._recoveryAttempts = createRecoveryAttempts();

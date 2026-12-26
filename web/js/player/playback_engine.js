@@ -442,8 +442,15 @@ export class PlaybackEngine {
     const selected = this._tracks && typeof this._tracks.select === 'function' ? this._tracks.select(index) : index;
     this.selectedSubtitle = selected === null || selected === undefined ? null : Number(selected);
     if (this.selectedSubtitle === null) this._burnInIndex = null;
+    else this.syncSubtitles();
     this._emit('tracks', this._tracksPayload());
     return this.selectedSubtitle;
+  }
+
+  /** Synchronize the active subtitle renderer/track to the video's current time. */
+  syncSubtitles() {
+    if (this.destroyed) return false;
+    return !!(this._tracks && typeof this._tracks.sync === 'function' && this._tracks.sync());
   }
 
   /** Retry after an error, resuming at the exact last known position. */

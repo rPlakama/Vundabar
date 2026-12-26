@@ -364,6 +364,12 @@ export function createPlayerActions({
         if (player) player.selectSubtitle(index);
       },
       onSubtitleOffset: (deltaMs) => adjustSubtitleOffset(deltaMs),
+      onSubtitleSync: () => {
+        const player = engine();
+        if (player && typeof player.syncSubtitles === 'function' && player.syncSubtitles()) {
+          osd('Subtitles synced');
+        }
+      },
       onSubtitleStyle: (style) => setSubtitleStyle(style),
       onClose: () => {
         trackPicker = null;

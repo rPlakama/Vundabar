@@ -319,21 +319,22 @@ test('setOffset updates JASSUB timeOffset with the right sign and repaints at th
 
   assert.equal(renderer.setOffset(500), -0.5);
   assert.equal(instance.timeOffset, -0.5);
-  assert.equal(instance.manualRenderCalls.length, 1);
-  assert.equal(instance.manualRenderCalls[0].repaint, true);
-  assert.equal(instance.manualRenderCalls[0].data.mediaTime, 12.5);
-  assert.equal(instance.manualRenderCalls[0].data.width, 1920);
-  assert.equal(instance.manualRenderCalls[0].data.height, 1080);
-  assert.equal(instance.manualRenderCalls[0].data.expectedDisplayTime, 12);
+  // load() performs an initial sync repaint; setOffset() triggers the second repaint.
+  assert.equal(instance.manualRenderCalls.length, 2);
+  assert.equal(instance.manualRenderCalls[1].repaint, true);
+  assert.equal(instance.manualRenderCalls[1].data.mediaTime, 12.5);
+  assert.equal(instance.manualRenderCalls[1].data.width, 1920);
+  assert.equal(instance.manualRenderCalls[1].data.height, 1080);
+  assert.equal(instance.manualRenderCalls[1].data.expectedDisplayTime, 12);
 
   assert.equal(renderer.setOffset(-200), 0.2);
   assert.equal(instance.timeOffset, 0.2);
-  assert.equal(instance.manualRenderCalls[1].data.mediaTime, 12.5);
+  assert.equal(instance.manualRenderCalls[2].data.mediaTime, 12.5);
   assert.equal(renderer.offsetMs, -200);
 
   assert.equal(renderer.setOffset(0), 0);
   assert.ok(Object.is(instance.timeOffset, 0));
-  assert.equal(instance.manualRenderCalls.length, 3);
+  assert.equal(instance.manualRenderCalls.length, 4);
 
   assert.equal(renderer.setOffset('bad'), 0);
   assert.equal(renderer.offsetMs, 0);
@@ -347,7 +348,10 @@ test('setOffset uses setCurrentTime when a compatible renderer exposes it (and s
   const instance = instances[0];
   assert.equal(renderer.setOffset(500), -0.5);
   assert.equal(instance.timeOffset, -0.5);
-  assert.deepEqual(instance.setCurrentTimeCalls, [[true, 9.5, 2]]);
+  assert.deepEqual(instance.setCurrentTimeCalls, [
+    [true, 10, 2],
+    [true, 9.5, 2],
+  ]);
   assert.equal(instance.manualRenderCalls.length, 0);
   await tick(5); // rejected setCurrentTime promise must be swallowed
   assert.equal(renderer.isActive, true);
@@ -367,6 +371,7 @@ test('destroy terminates the renderer once, tolerates rejecting async destroy, a
   const renderer = new AssRenderer({ loadModule: async () => module });
   await renderer.load({ video, subContent: 'first', offsetMs: 0 });
   const first = instances[0];
+  const beforeDestroyCalls = first.manualRenderCalls.length;
   renderer.destroy();
   assert.equal(renderer.isActive, false);
   assert.equal(first.destroyed, 1);
@@ -376,7 +381,7 @@ test('destroy terminates the renderer once, tolerates rejecting async destroy, a
   // setOffset after destroy must not touch the old renderer.
   assert.equal(renderer.setOffset(500), -0.5);
   assert.equal(first.timeOffset, 0);
-  assert.equal(first.manualRenderCalls.length, 0);
+  assert.equal(first.manualRenderCalls.length, beforeDestroyCalls);
 
   await renderer.load({ video, subContent: 'second', offsetMs: 0 });
   assert.equal(instances.length, 2);

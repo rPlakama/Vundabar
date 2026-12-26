@@ -377,7 +377,60 @@ export class AssRenderer {
       throw makeAssError('aborted', 'ASS renderer was cancelled.');
     }
     this._ready = true;
+    this.syncToMedia();
     return this;
+  }
+
+  /**
+   * Synchronize the JASSUB canvas immediately to the video's current playback
+   * timestamp and offset so newly applied/switched tracks match the content
+   * even while paused or before the next `requestVideoFrameCallback`.
+   */
+  syncToMedia() {
+    const renderer = this._renderer;
+    if (!renderer) return false;
+    const safe = Number.isFinite(this._offsetMs) ? this._offsetMs : 0;
+    const timeOffset = safe === 0 ? 0 : -safe / 1000;
+    try {
+      renderer.timeOffset = timeOffset;
+    } catch {
+      /* ignore */
+    }
+    const video = this._video;
+    const current = Number(video && video.currentTime);
+    const time = Number.isFinite(current) && current >= 0 ? current : 0;
+    const paused = !!(video && video.paused);
+    const rate = Number(video && video.playbackRate);
+    try {
+      // 1.x / compatible builds: push a time update immediately.
+      if (typeof renderer.setCurrentTime === 'function') {
+        swallow(renderer.setCurrentTime(paused, time + timeOffset, Number.isFinite(rate) && rate > 0 ? rate : 1));
+        return true;
+      }
+      // 2.x: force an immediate repaint at the live mediaTime even when
+      // `_lastDemandTime` has not been populated by RVFC yet.
+      if (typeof renderer.manualRender === 'function') {
+        const last = renderer._lastDemandTime && typeof renderer._lastDemandTime === 'object' ? renderer._lastDemandTime : null;
+        const width =
+          (last && Number(last.width) > 0 && Number(last.width)) ||
+          (video && Number(video.videoWidth) > 0 && Number(video.videoWidth)) ||
+          (video && Number(video.clientWidth) > 0 && Number(video.clientWidth)) ||
+          0;
+        const height =
+          (last && Number(last.height) > 0 && Number(last.height)) ||
+          (video && Number(video.videoHeight) > 0 && Number(video.videoHeight)) ||
+          (video && Number(video.clientHeight) > 0 && Number(video.clientHeight)) ||
+          0;
+        const frameData = last ? { ...last, mediaTime: time } : { mediaTime: time, width, height };
+        if (width > 0 && !frameData.width) frameData.width = width;
+        if (height > 0 && !frameData.height) frameData.height = height;
+        swallow(renderer.manualRender(frameData, true));
+        return true;
+      }
+    } catch {
+      /* ignore: offset is still updated for the next frame */
+    }
+    return false;
   }
 
   /**
@@ -414,33 +467,7 @@ export class AssRenderer {
     const safe = Number.isFinite(raw) ? raw : 0;
     const timeOffset = safe === 0 ? 0 : -safe / 1000;
     this._offsetMs = safe;
-    const renderer = this._renderer;
-    if (!renderer) return timeOffset;
-    try {
-      renderer.timeOffset = timeOffset;
-    } catch {
-      /* ignore */
-    }
-    const video = this._video;
-    const current = Number(video && video.currentTime);
-    const time = Number.isFinite(current) ? current : 0;
-    const paused = !!(video && video.paused);
-    const rate = Number(video && video.playbackRate);
-    try {
-      // 1.x / compatible builds: push a time update immediately.
-      if (typeof renderer.setCurrentTime === 'function') {
-        swallow(renderer.setCurrentTime(paused, time + timeOffset, Number.isFinite(rate) && rate > 0 ? rate : 1));
-        return timeOffset;
-      }
-      // 2.x: request a repaint of the last presented frame at the current
-      // media time (next RVFC frame would otherwise only pick up the offset
-      // when the video advances).
-      if (typeof renderer.manualRender === 'function' && renderer._lastDemandTime && typeof renderer._lastDemandTime === 'object') {
-        swallow(renderer.manualRender({ ...renderer._lastDemandTime, mediaTime: time }, true));
-      }
-    } catch {
-      /* ignore: offset is still updated for the next frame */
-    }
+    this.syncToMedia();
     return timeOffset;
   }
 

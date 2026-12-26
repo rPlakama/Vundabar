@@ -201,6 +201,7 @@ export function bindVideoEvents(engine, video) {
       case 'seeked': {
         if (engine._internalPause) break;
         settlePending(engine, video);
+        if (engine._tracks && typeof engine._tracks.sync === 'function') engine._tracks.sync();
         if (!engine._loading && !engine._seeking) {
           syncLastPosition(engine, video);
           engine._emit('time', engine._timePayload());

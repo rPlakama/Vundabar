@@ -409,6 +409,33 @@ export class TrackController {
     return next;
   }
 
+  /**
+   * Synchronize the currently rendered subtitle track (ASS or WebVTT) to the
+   * video's live playback position so newly applied tracks match the content
+   * immediately (even while paused or right after a seek).
+   */
+  sync() {
+    if (this._destroyed) return false;
+    if (this._activeAss) {
+      if (typeof this._activeAss.syncToMedia === 'function') {
+        return !!this._activeAss.syncToMedia();
+      }
+      this._applyAssOffset(this._activeAss, this.cueOffsetMs);
+      return true;
+    }
+    if (this._activeVtt) {
+      const entry = this._textTracks.get(this._activeVtt.index);
+      if (entry && entry.track) {
+        // Flipping hidden -> showing forces browsers to re-evaluate cues that
+        // span the current `video.currentTime` without waiting for a seek.
+        setTrackMode(entry.track, 'hidden');
+        setTrackMode(entry.track, 'showing');
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Stop everything and release tracks/errors/loading; callbacks are muted. */
   destroy() {
     if (this._destroyed) return;
@@ -491,6 +518,7 @@ export class TrackController {
           if (epoch !== this._epoch || this._destroyed) return;
           this._activeAssIndex = index;
           if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(this._activeAss, this.cueOffsetMs);
+          else this.sync();
           this._finishLoading(index, epoch);
           return;
         } catch (reuseError) {
@@ -520,6 +548,7 @@ export class TrackController {
       this._activeAss = renderer;
       this._activeAssIndex = index;
       if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(renderer, this.cueOffsetMs);
+      else this.sync();
       this._finishLoading(index, epoch);
       return;
     } catch (error) {
@@ -584,6 +613,7 @@ export class TrackController {
     this._replaceCues(textTrack, parsed, cues);
     this._activeVtt = { index, parsed };
     this._applyTextModes();
+    this.sync();
   }
 
   _replaceCues(textTrack, parsed, cues) {

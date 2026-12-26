@@ -162,6 +162,7 @@ export function openTrackPicker({
   onSelectSubtitle,
   getSubtitleSettings,
   onSubtitleOffset,
+  onSubtitleSync,
   onSubtitleStyle,
   onClose,
 } = {}) {
@@ -340,7 +341,22 @@ export function openTrackPicker({
           },
           '+100 ms',
         ),
-      ];
+        typeof onSubtitleSync === 'function'
+          ? el(
+              'button',
+              {
+                id: 'track-picker-subtitle-sync',
+                type: 'button',
+                class: 'btn btn--outlined track-picker-offset-btn',
+                disabled: !subtitleOn || burnInSelected,
+                onClick: () => {
+                  onSubtitleSync();
+                },
+              },
+              'Sync',
+            )
+          : null,
+      ].filter(Boolean);
       const styleSelectId = 'track-picker-subtitle-style';
       let styleSelect = null;
       if (typeof onSubtitleStyle === 'function') {

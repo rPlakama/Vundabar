@@ -135,16 +135,16 @@ All routes are managed by a History API router (`js/core/router.js`) with module
 - `/watch/library/:id` — Typed video grid with sort, genre/year/studio/person/tag facets, unwatched toggle
 - `/watch/item/:id` — Film detail (hero, dynamic HCT palette, media streams, chapters, play/resume, favorite)
 - `/watch/series/:id` — Series/Anime detail (seasons tab/selector, episode list, Next Up CTA)
-- `/watch/search` — Video-scoped hybrid search
+- `/watch/search` — Video-scoped hybrid search (`@Library`, `@tag`, `!@Library`, `!@tag`, quoted multi-word names, chips synced to `?q=`)
 - `/watch/collections`, `/watch/likes`, `/watch/history` — Video-scoped user lists
 - `/watch/play/:id` — **Immersive Full-Viewport Video Player**
 
 ### 4.3 Read Space (`/read/*`)
 - `/read/home` — Isolated Book/Manga Home: Library Tiles, **Continue Reading**, Recently Added shelves
 - `/read/library/:id` — Typed book/manga/novel grid with virtualized layout (`vundabar-wasm`), `@tag` / `!@tag` filtering
-- `/read/work/:id` — Work detail (hero, dynamic HCT palette, chapters/volumes, Like, Translate action, Read/Resume CTA)
+- `/read/work/:id` — Work detail (hero, dynamic HCT palette, chapters/volumes, Read/Resume split CTA, Actions split menu for Like/Translate/Download for offline/Add to collection)
 - `/read/series/:id` — Series detail & ordered reading sequence
-- `/read/search` — Book/Manga-scoped hybrid search (`@tag`, `!@tag`, quoted tags)
+- `/read/search` — Book/Manga-scoped hybrid search (`@Library`, `@AO3`, `@tag`, `!@Library`, `!@tag`, quoted multi-word names, chips synced to `?q=`)
 - `/read/collections`, `/read/likes`, `/read/history` — Read-scoped user lists
 - `/read/ao3`, `/read/ao3/work/:id` — Passive rate-governed AO3 hub, filters, session manager, and work detail
 - `/read/translations` — Translation preferences, active job status, and audit log
@@ -159,7 +159,38 @@ All routes are managed by a History API router (`js/core/router.js`) with module
 - `/admin/activity` — Activity log, diagnostics, SSE event monitor
 - `/admin/settings` — Server configuration, branding, metadata/translation providers
 
-### 4.5 Future Extension Hook (`/listen/*`)
+### 4.5 Search Query Syntax (Watch & Read)
+
+Both `/watch/search` and `/read/search` send the raw input to
+`GET /api/v1/search` (see [docs/api.md](api.md#5-search)); the server parses
+the directives and echoes the normalized `include_tags` / `exclude_tags`, which
+the views render as removable chips using the shared
+`web/js/core/search_query.js` helpers (`formatTagToken`, `stripTagToken`,
+`normalizeQuery`).
+
+- `@tag` includes a content tag (multiple includes are ANDed); `!@tag` excludes
+  it.
+- `@<LibraryName>` filters to that library and `!@<LibraryName>` excludes it
+  (exact name match after trim + case folding). In Read space `@AO3` selects
+  AO3-cached works and an accessible Read library named `AO3`, if present;
+  `!@AO3` excludes both. In Watch space `@AO3` has no special meaning (a Watch
+  library named `AO3` first, otherwise a content tag). A query can combine
+  libraries, `@AO3` and `@tag`; `@Library` alone browses every entry in that
+  scope (items/works plus series).
+- Quote multi-word names: `@"Watch A"`, `!@"slow burn"`, `@AO3 @"science
+  fiction"`. Quotes are stripped from the stored value; an unclosed quote
+  consumes the rest of the query.
+- Free text is everything else; `?`/`#` stay in the echoed text and `foo@bar`,
+  `email@example.com`, `!important` stay free text. Bare `@`/`!@` are empty
+  directives and are ignored.
+- Accessible library names take priority over a content tag of the same name
+  (the token filters the library only). Names of libraries the caller cannot
+  access are never resolved as libraries — they stay content tags, so a member
+  cannot distinguish a hidden library from a nonexistent name or probe for its
+  entries. Exclude-only queries (`!@tag`, `!@Library`, `!@AO3` alone) return no
+  results.
+
+### 4.6 Future Extension Hook (`/listen/*`)
 - Registered through `js/core/space_registry.js` so adding an Audio/Music space (`Listen`) later requires only registering a space descriptor (`id`, `label`, `icon`, `rootRoute`, `routes`, `searchEndpoint`) without rewriting shell chrome or routing.
 
 ---

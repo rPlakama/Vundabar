@@ -453,6 +453,14 @@ boot validation (declarative roots are checked at boot).
   Admins are exempt. For ungranted libraries a member receives `403 forbidden`
   (library known) or `404 not_found` (resource not visible/does not exist) —
   access checks run before existence is disclosed for media resources.
+- **Search filters and ACLs:** `@<LibraryName>` / `!@<LibraryName>` resolve
+  only against the caller's accessible libraries; an accessible library name
+  wins over a same-named content tag. Inaccessible library names are treated as
+  content tags, so a member's results are the same whether a hidden library
+  with that name exists or not (no existence oracle, no entry leakage). In Read
+  space `@AO3` covers AO3-cached works and, if present, an accessible Read
+  library named `AO3`; `!@AO3` excludes both. Exclude-only queries return no
+  results. Full grammar: [docs/api.md](api.md#5-search).
 - **Spaces are isolated:** Watch endpoints never return Read entries and vice
   versa, and the scopes are split (`read:watch` vs `read:read`).
 - **Disabled accounts** cannot sign in (`account_disabled`, 403) and their

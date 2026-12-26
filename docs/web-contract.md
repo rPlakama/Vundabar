@@ -347,7 +347,8 @@ Exports `SPACES`, `SPACE_NAV` (destination lists incl. Read `ao3`/`translations`
   library page with contextual tabs (`Items | Series | Genres & Filters |
   Unwatched`), filter chips, sort menu, virtualized grid via `virtualGrid`;
   detail hero with `theme.applyCoverPalette`; series page with season selector +
-  episode list; search page with `@tag`/`!@tag` chips synced to `?q=` and input
+  episode list; search page with `@Library`/`@tag`/`!@Library`/`!@tag` chips
+  (multi-word names quoted as `@"..."` / `!@"..."`) synced to `?q=` and input
   `#search-input`; lists pages. All mutations (`progress`, `played`, `favorite`,
   collections) send CSRF via `api`; optimistic UI okay; duplicate-submit guards.
   Player: never set native `controls` on `<video>`; `#player-stage` fullscreen
@@ -387,8 +388,11 @@ Exports `SPACES`, `SPACE_NAV` (destination lists incl. Read `ao3`/`translations`
   `available:false` skip preview gracefully.
 - **Read** (`spaces/read/*`, `readers/*`): home shelves, library with
   `Works | Series | Tags & Filters | Unread` tabs + `@tag`/`!@tag` chips +
-  virtual grid; detail hero + palette + Read/Resume + Like + Translate +
-  Collections + chapter/volume list; AO3 hub (`Local | AO3 | Translations`
+  virtual grid; `/read/search` supports `@Library`, `@AO3`, `@tag`/`!@tag` and
+  quoted multi-word chips (`@"Read A"`, `!@"science fiction"`); detail hero +
+  palette + Read/Resume split CTA + an Actions split menu (Like/Liked,
+  Translate, Download for offline/Remove download, Add to collection) +
+  chapter/volume list; AO3 hub (`Local | AO3 | Translations`
   contextual tabs in Read extended views) + session handoff status + search +
   work detail/import; translations page (provider prefs, job list with live SSE
   progress, cancel/retry, audit table). Fixed-page reader (`/read/open/:id`):

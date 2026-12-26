@@ -346,22 +346,55 @@ space-scoped search.
 
 - `space` default `watch`; invalid → `422 validation_failed`. Scope:
   `read:watch` for `watch`, `read:read` for `read` (missing → `403`).
-- `q` supports free text plus tag filters: `@tag` includes, `!@tag` excludes,
-  quoting (`@"science fiction"`, `!@"slow burn"`) keeps spaces; tag matching is
-  case-insensitive. `limit` default 24, clamped `1–50`.
+- `q` grammar (shared with the Web and Mobile clients; directives start at a
+  token boundary):
+  - Everything that is not a directive is free text; `?` and `#` stay in the
+    echoed text while matching uses its alphanumeric tokens (`foo@bar`,
+    `email@example.com`, `!important` stay free text). Quoted spans group words
+    (`"science fiction"`) with the quotes stripped from the stored text; an
+    unclosed quote consumes the rest of the query.
+  - `@tag` includes a content tag (multiple includes are ANDed) and `!@tag`
+    excludes it. Names are trimmed, lowercased and deduped per list; a tag may
+    appear in both lists (`@tag !@tag`), in which case exclusion wins.
+  - `@<LibraryName>` filters to that library and `!@<LibraryName>` excludes it;
+    matching is exact against accessible library names after trim + case
+    folding (`@"Watch A"`, `!@"slow burn"` for multi-word names). Library-only
+    browse (`@"Watch A"`, `@AO3`) returns every entry in that scope (items/works
+    plus series, ordered by `sort_title` then id).
+  - `@AO3` is Read-only: it selects AO3-cached works (`library_id IS NULL`) and,
+    when one exists, an accessible Read library literally named `AO3`; `!@AO3`
+    excludes both. In Watch space `@AO3` has no special meaning: it resolves
+    like any other `@` directive (a Watch library named `AO3` first, otherwise
+    a content tag).
+  - Bare `@`/`!@` and empty quoted names (`@""`) are empty directives: dropped
+    from both tags and text. Exclude-only queries (`!@tag`, `!@Library`,
+    `!@AO3` with no text or include) return no results.
+- **ACL & precedence:** indices cover the whole space; every request filters by
+  the caller's `accessible_library_ids`, so ungranted libraries never appear.
+  AO3-cached works (`library_id IS NULL`) are visible with `read:read`. An
+  accessible library whose name equals a content tag wins: the token filters
+  the library and is not also applied as a tag (for `!@` it excludes the
+  library, not the tag). Names of libraries the caller cannot access are never
+  resolved as libraries — they stay content tags, so a member's results are
+  identical whether a hidden library with that name exists or not (no existence
+  oracle, no entry leakage). A directive that resolves to no accessible library
+  and no `@AO3` therefore matches only content tagged with that literal value.
+- `limit` default 24, clamped `1–50`.
 - Engine: an in-memory `nucleo` fuzzy index per space (built lazily from
   batched SQL queries, invalidated by `search_rev`/`library_rev` counter bumps
   on scans/catalog+ACL changes) with a SQLite FTS5 fallback (`mode: "fts"`,
   `fallback: true`, `warning: "search index over memory budget; using FTS5"`)
   when the estimated index footprint exceeds `search_index_budget_mib`.
-- **ACL:** indices cover the whole space; every request filters by the
-  caller's `accessible_library_ids`, so ungranted libraries never appear.
-  AO3-cached works (`library_id IS NULL`) are visible with `read:read`.
 - Response `SearchResponse`: `{ space, query, mode: "nucleo"|"fts",
   include_tags, exclude_tags, results: [SearchHit], total, fallback, warning? }`.
   `SearchHit` = `{ space, entry_id, kind, title, subtitle?, year?, overview?,
   poster_url?, palette_seed?, library_id, library_name, route, score,
-  matched_tags }`; `kind` is `film|episode|series|manga|comic|novel|book|ao3`;
+  matched_tags }`; `kind` is `film|episode|series|manga|comic|novel|book|ao3`.
+  `include_tags` / `exclude_tags` echo the normalized directives parsed from
+  `q` (including `@<Library>` and Read `@AO3`, lowercased) so clients can render
+  removable chips; `matched_tags` contains only content-tag includes (library
+  and AO3 directives are omitted); `total` is the number of hits returned
+  after `limit` truncation, not the total match count.
   `poster_url` is set only when artwork exists in `artwork_cache`, using
   collision-safe explicit routes: Watch series →
   `/api/v1/watch/artwork/series/{series_id}/poster`; Watch items/episodes →
@@ -376,6 +409,10 @@ space-scoped search.
 ```sh
 curl -sS -b jar -G 'http://127.0.0.1:8097/api/v1/search' \
   --data-urlencode 'space=read' --data-urlencode 'q=frieren @fantasy !@harem' --data-urlencode 'limit=10'
+
+# Library scope + quoted multi-word tag; `@AO3` also works in Read space.
+curl -sS -b jar -G 'http://127.0.0.1:8097/api/v1/search' \
+  --data-urlencode 'space=watch' --data-urlencode 'q=@"Watch A" @fantasy !@"slow burn"' --data-urlencode 'limit=10'
 ```
 
 ---

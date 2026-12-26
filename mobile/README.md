@@ -31,12 +31,12 @@ Release signing (never committed, never in `/nix/store`): `VUNDABAR_RELEASE_STOR
 
 | Check | Command | Result |
 | :--- | :--- | :--- |
-| JVM unit tests | `gradle :app:testDebugUnitTest` (jdk17, Gradle 9.8.0) | **111 tests, 0 failures** (95 prior + 16 `TvSupportTest`) |
-| Debug APK (local Gradle) | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (25,124,011 bytes) |
+| JVM unit tests | `gradle :app:testDebugUnitTest` (jdk17, Gradle 9.8.0) | **167 tests, 0 failures** (15 test classes; see Tests) |
+| Debug APK (local Gradle) | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (25,038,664 bytes) |
 | APK manifest/banner check | `aapt2 dump badging app-debug.apk` | package `dev.vundabar.mobile.debug`; `launchable-activity` **and** `leanback-launchable-activity` = `dev.vundabar.mobile.MainActivity`; both `application` and `leanback-launchable-activity` carry `banner='res/drawable-xhdpi-v4/tv_banner.png'`; `uses-feature-not-required` = leanback, touchscreen, gamepad |
 | Offline Nix debug APK | `nix build .#mobile` (validated via `path:` clean-source copy of the final tree) | **SUCCESS** — exit 0; 24,441,730-byte APK at `/nix/store/2526r8lr7azbj19wl33rrky479mrwsvl-vundabar-mobile-0.1.0/vundabar-mobile.apk`; offline Gradle 48 tasks, 1m55s; same FOD reused (no new dependencies) — see Nix note below |
 | Offline Nix release APK | `nix build .#mobile-release` | not attempted (debug path only; R8/lintVital not verified) |
-| Modularity gate | `bash scripts/check-modularity.sh --quiet` | **PASS** (0 failures, 0 warnings; largest `.kt` 729 LOC; `NovelReaderScreen` split into 580 + `NovelPageRender` 323) |
+| Modularity gate | `bash scripts/check-modularity.sh --quiet` | **PASS** (0 failures, 0 warnings; largest `.kt` 773 LOC; `ReadDetailScreens` 699 + `ReadDetailActions` 152; reader HUD/image modules all <800) |
 
 Nix build status: **passing (this round)** — `nix build path:/tmp/vb-mobile-flake2#mobile --no-link --print-build-logs` (exit 0) against a clean source-only copy of the final working tree (all tracked + new files, no `.git`/build dirs). The existing `luthesca-mobile-deps` FOD was reused unchanged: this round introduced **no new Gradle dependencies** (only existing Compose/foundation/UI APIs; `deps.json`, `libs.versions.toml` and `app/build.gradle.kts` untouched), so no new artifacts had to be fetched. Gradle compiled the whole app offline inside the sandbox (48 tasks, `BUILD SUCCESSFUL`, 1m55s) and installed `$out/vundabar-mobile.apk` (24,441,730 bytes). `aapt2 dump badging` on that Nix-built APK confirms the Leanback activity and `tv_banner` resource; once the working tree is committed, `nix build .#mobile` from the repo flake reuses the same FOD and produces the same result.
 
@@ -52,7 +52,7 @@ Scope: reviewed every screen/component against the M3 type scale (body 14–16sp
 | Novel reader HUD (`NovelReaderScreen`) | TOC/Bookmark/Translate 40dp, Add-bookmark 36dp; page counter crowded the bottom pill; page body padding (84+104dp) was smaller than the chrome, risking text under the HUD | 48dp icon targets; page counter moved into the top title pill; HUD pill centered; geometry/content insets rebalanced (`height − 212dp`, chrome 88dp top / 124dp bottom); render helpers split into `NovelPageRender.kt` |
 | Section headers (`States.kt`) | `titleLarge` 22sp — nearly the page heading size | `titleMedium` 16sp semibold (20sp on TV); `PageHeading` stays the single `headlineSmall` 24sp (32sp on TV) page heading |
 | Empty / Error states | 32dp padding | 24dp padding (fits compact-height viewports) |
-| Search tag chips | Single `Row` (overflowed/clipped with several `@tag`/`!@tag` chips) | `FlowRow` wraps chips |
+| Search filter chips (`@Library`/`@tag`, `!@Library`/`!@tag`, multi-word names quoted as `@"..."` / `!@"..."`) | Single `Row` (overflowed/clipped with several `@tag`/`!@tag` chips) | `FlowRow` wraps chips; label formatting shared with `SearchQueryParser.formatTag` |
 | Detail action rows (Watch/Read) | Fixed `Row` with `weight(1f)` primary button; long "Resume · …" labels / 200% font clipped siblings | `FlowRow` wraps buttons without truncating labels; 18dp button icons |
 | Watch/Read libraries grid | `Adaptive(180dp)` → one oversized column on 360dp phones | `Adaptive(150dp)` → 2 columns on 360dp (4–5 on tablets; 4 on TV 960dp) |
 | Detail heroes | Fixed 232dp at every height | 168dp on compact-height (<480dp, e.g. 640×360 landscape), 232dp otherwise |
@@ -110,14 +110,20 @@ mobile/
 │       │   │   ├── settings/       # Appearance, sync, downloads, API keys, sessions, password, sign-out
 │       │   │   ├── watch/          # Home, library index/grid, item detail, series, lists, view models
 │       │   │   │   └── player/     # PlayerViewModel, PlayerMediaFactory, PlayerScreen (ExoPlayer)
-│       │   │   ├── read/           # Home, library, work detail, series, lists, view models
+│       │   │   ├── read/           # Home, library, work detail (Resume + Actions split), series,
+│       │   │   │                   # lists, view models, ReadDetailActions
 │       │   │   ├── reader/         # ReaderViewModel, ReaderHostScreen
 │       │   │   │   ├── shared/     # ChapterEdgePullState (pure), ChapterEdgePullController,
-│       │   │   │   │               # ChapterEdgeNestedScroll, StretchyChapterEdgeOverlay, ReducedMotion
-│       │   │   │   ├── manga/      # MangaReaderScreen (pager/RTL/Webtoon/zoom/offline pages)
-│       │   │   │   └── novel/      # NovelBlocks, ChapterHtmlParser, NovelPaginator, NovelReaderScreen
-│       │   │   │                   # (HUD/geometry) + NovelPageRender (page/scroll render, TOC row)
-│       │   │   ├── search/         # Shared Watch/Read hybrid search with @tag/!@tag chips
+│       │   │   │   │               # ChapterEdgeNestedScroll, StretchyChapterEdgeOverlay, ReducedMotion,
+│       │   │   │   │               # ReaderHud (shared floating-pill tokens/pill/icon/bar)
+│       │   │   │   ├── manga/      # MangaReaderScreen (pager/RTL/Webtoon/zoom/offline pages),
+│       │   │   │   │               # MangaReaderHud (floating pill + Reading layout sheet), MangaHudLogic (pure)
+│       │   │   │   └── novel/      # NovelBlocks, ChapterHtmlParser, NovelPaginator, NovelReaderScreen,
+│       │   │   │                   # NovelLayout (shared geometry), NovelPageRender (page/scroll render, TOC row),
+│       │   │   │                   # NovelImageView (full-page/inline illustrations), NovelReaderHud,
+│       │   │   │                   # NovelHudLogic (pure)
+│       │   │   ├── search/         # Shared Watch/Read hybrid search: @Library/@tag + !@Library/!@tag
+│       │   │   │                   # chips, @AO3 (Read), quoted multi-word names
 │       │   │   ├── ao3/            # AO3 hub (cookie handoff, status, search), work detail/import
 │       │   │   └── translations/   # Provider prefs (write-only key), job queue, cancel/retry, audit
 │       │   └── ui/
@@ -185,16 +191,17 @@ mobile/
 ### W6-M4 — Read Space, readers, shared stretchy edge-pull, AO3 & translations
 - [x] Isolated Read Home: Library tiles, Continue Reading, Recently Added.
 - [x] Read library index + works grid: tags/authors/kinds facet chips, unread filter, sort/order, `@tag` / `!@tag` search query forwarded as `q`, keyset pagination with auto load-more.
-- [x] Work detail: dynamic HCT hero, Read/Resume, Like, Translate (creates a translation job using account prefs, then opens Translations), Download for offline with progress, add to collection, series link, chapter list (reflowable) with translation-cache badges, neighbors prev/next, collections chips.
+- [x] Work detail: dynamic HCT hero, Read/Resume split, an **Actions** split menu holding Like/Liked, Translate (creates a translation job using account prefs, then opens Translations), Download for offline (with progress) and Collection; series link, chapter list (reflowable) with translation-cache badges, neighbors prev/next, collections chips.
 - [x] Series detail: resume, ordered works.
 - [x] Read Likes, History, Collections, Collection detail.
-- [x] Shared Search screen for Watch/Read: `@tag` include / `!@tag` exclude chips kept in sync with input, hybrid results with matched tags/library/kind badges, route resolution to item/series/work.
+- [x] Shared Search screen for Watch/Read: `@Library` / `@tag` include and `!@Library` / `!@tag` exclude chips kept in sync with the input, Read-only `@AO3`, quoted multi-word names (`@"Watch A"`, `!@"slow burn"`) parsed/rendered consistently with the server (`@tag !@tag` keeps both lists; toggles edit only their own list), hybrid results with matched tags/library/kind badges, route resolution to item/series/work.
 - [x] AO3 Hub: session status, cookie-header paste → cookie handoff, clear session, search (query/fandom/tag, pagination page 1), result rows with imported badge, work detail with chapter titles and Import for offline reading, open imported work in reader.
 - [x] Translations: prefs (provider among 6, source/target language, model, endpoint, write-only API key + clear), start job (work/chapter/target), job list with live SSE `job_progress` + 4s polling fallback, progress bar, cancel, retry, audit trail.
 - [x] Shared `ChapterEdgePullState` (pure Kotlin): IDLE/PULLING/ARMED/COMMITTING/CANCELLING, 0..0.12 deadzone, rubber-band, commit ≥1.0, hysteresis disarm <0.85, muted boundary cap 0.62 + 2.4× resistance, RTL inversion, reduced-motion offset suppression/reset, settle — **20 JVM tests**.
 - [x] `StretchyChapterEdgeOverlay` (M3 Expressive motion specs, tonal surface/primaryContainer/muted states, label reveal, armed/commit haptics, reduced motion fade, live-region semantics) + `ChapterEdgeNestedScroll` used by both manga (horizontal pager / vertical Webtoon) and novel (horizontal pager / vertical scroll).
 - [x] Fixed-page manga viewer: HorizontalPager LTR/RTL, Webtoon continuous LazyColumn, double-tap 2× zoom + pan/pinch when zoomed, offline page files, page indicator.
-- [x] Reflowable novel reader: pure `NovelPaginator` (line/char budget from `PageGeometry`, word-boundary slicing, headings/quotes/pre/lists/images/dividers) + Compose page rendering; continuous scroll mode; offline cached chapters; Original/Translated toggle when translated content is available; TOC sheet; bookmarks (add/delete/jump, content-anchored); progress anchored by chapter/block/char + page.
+- [x] Reflowable novel reader: pure `NovelPaginator` (line/char budget from `PageGeometry`, word-boundary slicing, headings/quotes/pre/lists/dividers; each illustration is its own page) + Compose page rendering with full-page `ContentScale.Fit` illustrations and full-width scroll illustrations at their real aspect ratio (theme-role loading/error/alt cards); shared 22/88/124dp `NovelLayout` geometry; continuous scroll mode; offline cached chapters; Original/Translated toggle when translated content is available; TOC sheet; bookmarks (add/delete/jump, content-anchored); progress anchored by chapter/block/char + page; theme-adaptive foregrounds (M3 `Surface` root + paired `onSurface`/`onSurfaceVariant`/`container` roles, no hardcoded black text).
+- [x] Floating reader HUDs (Luthesca parity): shared `ReaderHud` primitives (`surfaceContainerHigh` 64dp full pill, 48dp targets, M3 level-2 elevation, TV focus ring). Manga: `[prev][scrubber][x / y][next][layout]` pill + "Reading layout" sheet (Paged/Webtoon, RTL/LTR, 2-Page, Cover 1p, Taps), RTL-aware transport/scrubber, top-bar counter removed, webtoon end reserve so the last strip clears the pill. Novel: `[prev][mode][TOC][bookmarks][translate?][next]` pill with page/screen stepping + chapter/work edge chaining and disabled states; page counter only in the top bar; Translated state shown once as a top-subtitle prefix.
 - [x] Multi-chapter & multi-volume chaining via `neighbors`: prev edge opens previous chapter or previous work at its end (`atEnd=true`); next edge opens next chapter or next work at its start; muted boundary pill when neither exists; all restored through `ReaderViewModel` (pending offline progress overrides stale server progress).
 - [ ] Reader typography controls (font size/family/margins): fixed 18sp/1.6 line height; `PageGeometry` is parameterized and unit-tested but no preferences UI.
 - [ ] Manual identify UI (server `identify`/`identify-apply` endpoints are in the API client; no mobile screen), annotation-creation UI (annotations API client present; bookmarks UI implemented).
@@ -211,18 +218,25 @@ mobile/
 
 ## Tests (pure JVM, no Robolectric/Android framework)
 
-`nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest'` (or the bare `gradle` command with jdk17 + Android SDK env). Result: **111 tests, 0 failures**.
+`nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest'` (or the bare `gradle` command with jdk17 + Android SDK env). Result: **167 tests, 0 failures**.
 
 | Test class | Tests | Covers |
 | :--- | ---: | :--- |
 | `ChapterEdgePullStateTest` | 20 | arming at threshold, hysteresis disarm, muted boundary cap/resistance, RTL inversion (edge→target, mid-gesture change), reduced motion, deadzone/rubber band, cancel/settle/reset, vertical edges, nested-scroll delta mapping |
 | `CredentialStoreTest` | 15 | credential JSON round-trip/tolerance, secret redaction in `toString`/`redacted`/`redactRaw`, auth-mode credential checks, server URL normalization/rejection, `SameOriginPath`, API/artwork URL resolution with path prefixes |
 | `DtoJsonTest` | 13 | snake_case wire DTOs for watch card/detail/home, playback direct/HLS/codec-missing, trickplay preview math, read work/chapter/progress, auth/error envelope, search/AO3/translation, SSE discriminator union, base URL rewriting, cookie capture |
-| `SseAndQueryTest` | 13 | SSE frame parsing (blank-line framing, comments, control fields, multi-line data, CRLF, reset), unknown event ignore, `@tag`/`!@tag` parser (include wins, dedupe, round-trip), `ApiException` mapping/messages |
+| `SseAndQueryTest` | 18 | SSE frame parsing (blank-line framing, comments, control fields, multi-line data, CRLF, reset), unknown event ignore, `@Library`/`@tag` parser (quoted multi-word directives, free-text quotes, unclosed quotes, bare-marker drop, both-lists dedupe, `format()` round-trip, chip labels and toggles), `ApiException` mapping/messages |
 | `ProgressReconcilerTest` | 13 | queued vs server timestamp decisions, 2s skew boundary, invalid timestamps, ordered plan, no-overwrite of newer server timestamps, dedupe newest-per-entry, watch/read payload codecs |
-| `NovelPaginatorTest` | 10 | exact slice partition of every character, word-boundary splits, viewport shrink monotonicity, image/divider budget, empty/divider-only chapters, anchor↔page round-trip, progress mapping |
-| `ChapterHtmlParserTest` | 11 | headings/paragraphs/quotes/lists/pre/tables, script/style/iframe stripping, image resource resolution + data-URL drop, bare divs/loose text, heading levels, whitespace collapse |
+| `NovelPaginatorTest` | 16 | exact slice partition of every character, word-boundary splits, viewport shrink monotonicity, image/divider budget (divider before an image does not leak into following text), image-only pages between text pages/consecutive images, image page anchors and progress round-trip, viewport-independent image pages, empty/divider-only chapters, anchor↔page round-trip, progress mapping |
+| `ChapterHtmlParserTest` | 13 | headings/paragraphs/quotes/lists/pre/tables, script/style/iframe stripping, image resource resolution + data-URL drop, image-only `<p>` does not emit a stray alt paragraph while `<figure>`/list alt text is preserved, bare divs/loose text, heading levels, whitespace collapse |
 | `TvSupportTest` | 16 | TV detection (`UI_MODE_TYPE_TELEVISION`, Leanback feature, night/mask bits, 960×540dp Waydroid viewport vs phone/tablet/desktop sizes); player D-pad (seek ±, play/pause, unmapped up/down/back); reader paged LTR/RTL inversion; Center advances in both directions; scroll-mode Up/Down/Center and direction independence; Back ignored |
+| `Ao3FilterAndSessionTest` | 3 | AO3 cookie handoff header-prefix/multiline parsing, AO3 search query serialization (rating/sort/page), AO3 session and library-shelf decoding |
+| `MangaPageLayoutTest` | 6 | manga portrait/landscape layouts, single-page slots, two-page spreads with/without cover and landscape spread, RTL visual order, tap zones, zoomed pan clamp |
+| `MangaHudLogicTest` | 10 | manga HUD transport direction (RTL left=Next / LTR, Webtoon always LTR), paged slot targets and edge chaining, enabled flags, Webtoon scroll delta and volume chaining, 360/320dp pill width/scrubber budgets, Webtoon end reserve clearing the pill + offline notice |
+| `NovelHudLogicTest` | 8 | novel HUD page targets and chapter/work edge chaining, paged/scroll disabled states, mode-aware enabled flags, 620px scroll step, 360/320dp six-slot width budgets, bottom-inset sync (`12 + 64 + 48 = 124dp = NovelLayout.CONTENT_BOTTOM_DP`) |
+| `NovelLayoutTest` | 6 | novel content-inset page geometry, tiny-viewport clamp, decoded image aspect ratio and scroll illustration height (no legacy 320dp cap), memory/tiny-constraint decode width clamp |
+| `ReaderPaletteContrastTest` | 4 | WCAG 2.2 AA contrast for the mobile reader M3 role pairings on the light/dark schemes: body/title on surfaces (incl. manga `surfaceContainerLowest`), secondary/quote/metadata roles, container pairs (+ TOC 86% metadata and manga empty-state error), primary accent roles on reader chrome |
+| `PlayerFallbackAndClockTest` | 6 | player fallback ladder (online/offline), HLS absolute position offset, zero-wipe progress reporting guard, Rust open request shape, native container MIME coverage |
 
 ## Platform-justified divergences & current limitations
 

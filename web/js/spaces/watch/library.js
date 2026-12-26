@@ -1,6 +1,8 @@
 // Vundabar Web Shell — Watch library page (`/watch/library/:id`).
 //
-// Contextual M3 Primary Tabs: Items | Series | Genres & Filters | Unwatched.
+// Contextual M3 Primary Tabs:
+//   - Films/default: Items | Series | Genres & Filters | Unwatched
+//   - Series/Anime:  Series | Genres & Filters | Unwatched | Items
 // Items/Unwatched share a toolbar (sort menu `#watch-sort`, facet chips
 // `#watch-filters`, result count, `#watch-load-more` on keyset pagination) and
 // a WASM-virtualized grid (`virtualGrid` + `mediaCard`). Genres & Filters shows
@@ -47,12 +49,28 @@ import {
 
 export { mountLibrariesIndex as mountIndex } from './home.js';
 
-const TABS = [
+const DEFAULT_TABS = [
   { id: 'items', label: 'Items' },
   { id: 'series', label: 'Series' },
   { id: 'filters', label: 'Genres & Filters' },
   { id: 'unwatched', label: 'Unwatched' },
 ];
+
+const SERIES_TABS = [
+  { id: 'series', label: 'Series' },
+  { id: 'filters', label: 'Genres & Filters' },
+  { id: 'unwatched', label: 'Unwatched' },
+  { id: 'items', label: 'Items' },
+];
+
+function isSeriesLibrary(library) {
+  const kind = String((library && library.kind) || '').toLowerCase();
+  return kind === 'series' || kind === 'anime';
+}
+
+function tabsForLibrary(library) {
+  return isSeriesLibrary(library) ? SERIES_TABS : DEFAULT_TABS;
+}
 
 const SORTS = [
   { key: 'title', order: 'asc', label: 'Title (A–Z)' },
@@ -75,21 +93,21 @@ function tabStorageKey(libraryId) {
   return `vundabar.watch.library.${libraryId}.tab`;
 }
 
-function initialTab(ctx, libraryId) {
+function readExplicitTab(ctx, libraryId) {
   let fromQuery = '';
   try {
     fromQuery = ctx.query && typeof ctx.query.get === 'function' ? ctx.query.get('tab') || '' : '';
   } catch {
     fromQuery = '';
   }
-  if (TABS.some((tab) => tab.id === fromQuery)) return fromQuery;
+  if (DEFAULT_TABS.some((tab) => tab.id === fromQuery)) return fromQuery;
   try {
     const saved = window.sessionStorage.getItem(tabStorageKey(libraryId));
-    if (TABS.some((tab) => tab.id === saved)) return saved;
+    if (DEFAULT_TABS.some((tab) => tab.id === saved)) return saved;
   } catch {
     /* storage unavailable */
   }
-  return 'items';
+  return null;
 }
 
 /**
@@ -102,8 +120,11 @@ export async function mount(root, ctx = {}) {
   const validId = Number.isInteger(libraryId) && libraryId > 0;
   ctx.setTitle?.('Library');
 
+  const explicitTab = validId ? readExplicitTab(ctx, libraryId) : null;
+  let appliedSeriesDefault = false;
+
   const state = {
-    tab: validId ? initialTab(ctx, libraryId) : 'items',
+    tab: explicitTab || 'items',
     sort: 'title',
     order: 'asc',
     filters: { ...EMPTY_FILTERS },
@@ -203,7 +224,7 @@ export async function mount(root, ctx = {}) {
       tabs({
         id: 'watch-library-tabs',
         label: 'Library sections',
-        items: TABS,
+        items: tabsForLibrary(state.library),
         active: state.tab,
         onSelect: (value) => {
           const id = typeof value === 'string' ? value : value && value.id;
@@ -218,7 +239,8 @@ export async function mount(root, ctx = {}) {
   }
 
   function switchTab(id) {
-    if (!TABS.some((tab) => tab.id === id)) return;
+    if (!DEFAULT_TABS.some((tab) => tab.id === id)) return;
+    appliedSeriesDefault = true;
     const changed = state.tab !== id;
     state.tab = id;
     try {
@@ -447,6 +469,13 @@ export async function mount(root, ctx = {}) {
         if (cursor) query.cursor = cursor;
         const page = await getLibraryItems(libraryId, query);
         if (disposed) return;
+        if (pages === 0) {
+          if (page && page.library) state.library = page.library;
+          if (page && page.page && page.page.total !== null && page.page.total !== undefined) state.total = Number(page.page.total);
+          renderHeader();
+          renderTabs();
+          if (!state.facets && !state.facetsLoading && !state.facetsFailed) void loadFacets();
+        }
         pages += 1;
         mergeSeriesCards(map, page && page.items);
         cursor = (page && page.next_cursor) || (page && page.page && page.page.next_cursor) || null;
@@ -674,8 +703,16 @@ export async function mount(root, ctx = {}) {
         state.items = incoming;
         state.nextCursor = nextCursor;
         renderHeader();
-        renderContent();
         if (!state.facets && !state.facetsLoading && !state.facetsFailed) void loadFacets();
+        if (!explicitTab && !appliedSeriesDefault && isSeriesLibrary(state.library)) {
+          appliedSeriesDefault = true;
+          state.tab = 'series';
+          renderTabs();
+          void loadSeries();
+          return;
+        }
+        renderTabs();
+        renderContent();
       }
     } catch (error) {
       if (disposed || seq !== requestSeq) return;
@@ -699,7 +736,11 @@ export async function mount(root, ctx = {}) {
     return;
   }
   renderTabs();
-  await loadItems();
+  if (state.tab === 'series') {
+    await loadSeries();
+  } else {
+    await loadItems();
+  }
 }
 
 export default { mount };

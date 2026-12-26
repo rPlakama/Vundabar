@@ -2,7 +2,8 @@
 //! its memory budget (or would be). Uses `watch_items_fts` / `read_works_fts`
 //! with a sanitized `MATCH` expression (every free-text token is quoted and
 //! ANDed), combined with `@tag` / `!@tag` SQL `EXISTS` filters and the
-//! caller's accessible library ids. If the FTS query itself fails (e.g. a
+//! resolved `LibraryScope` (ACL ∩ `@<Library>` / `!@<Library>` / Read `@AO3`).
+//! If the FTS query itself fails (e.g. a
 //! corrupt/missing FTS table or unexpected syntax error) the same token
 //! filters are retried as `LIKE` predicates on title/author/overview.
 //!
@@ -30,7 +31,7 @@ use crate::error::AppResult;
 
 use super::query::text_tokens;
 use super::sql::SqlBuilder;
-use super::{AO3_LIBRARY_NAME, nucleo_index};
+use super::{AO3_LIBRARY_NAME, LibraryScope, nucleo_index};
 
 const TEXT_MATCH_SCORE: f32 = 1.0;
 const SERIES_TITLE_MATCH_SCORE: f32 = 0.8;
@@ -120,6 +121,7 @@ struct FtsHit {
     entry_id: i64,
     kind: String,
     title: String,
+    sort_key: String,
     subtitle: Option<String>,
     year: Option<i32>,
     overview: Option<String>,
@@ -137,24 +139,20 @@ pub(crate) async fn search_fts(
     db: &Db,
     space: MediaSpace,
     parsed: &ParsedQuery,
-    allowed_library_ids: &[i64],
+    scope: &LibraryScope,
     limit: usize,
 ) -> AppResult<Vec<SearchHit>> {
     let limit = limit.clamp(1, 50);
     let tokens = text_tokens(&parsed.text);
     let has_text = !tokens.is_empty();
-    let has_include = !parsed.include_tags.is_empty();
+    let has_include = !parsed.include_tags.is_empty() || scope.filtered;
     if !has_text && !has_include {
         return Ok(Vec::new());
     }
     let tags = resolve_tags(db, space, parsed).await?;
     match space {
-        MediaSpace::Watch => {
-            search_watch(db, parsed, &tokens, allowed_library_ids, &tags, limit).await
-        }
-        MediaSpace::Read => {
-            search_read(db, parsed, &tokens, allowed_library_ids, &tags, limit).await
-        }
+        MediaSpace::Watch => search_watch(db, parsed, &tokens, scope, &tags, limit).await,
+        MediaSpace::Read => search_read(db, parsed, &tokens, scope, &tags, limit).await,
     }
 }
 
@@ -162,15 +160,16 @@ async fn search_watch(
     db: &Db,
     parsed: &ParsedQuery,
     tokens: &[String],
-    allowed: &[i64],
+    scope: &LibraryScope,
     tags: &ResolvedTags,
     limit: usize,
 ) -> AppResult<Vec<SearchHit>> {
+    let allowed = &scope.ids;
     if allowed.is_empty() {
         return Ok(Vec::new());
     }
     let has_text = !tokens.is_empty();
-    let has_include = !parsed.include_tags.is_empty();
+    let has_tag_include = !parsed.include_tags.is_empty();
     let mut hits: Vec<FtsHit> = Vec::new();
     if has_text {
         match fetch_watch_items(db, allowed, tags, TextMode::Fts(tokens), limit).await {
@@ -196,20 +195,29 @@ async fn search_watch(
             }
             Err(err) => return Err(err.into()),
         }
-        if !has_include {
-            // Series have no tag rows; they only take part in pure text queries.
+        if !has_tag_include {
+            // Series have no tag rows; they only take part in queries without `@tag` includes.
             let mut series = fetch_watch_series_like(db, allowed, tokens, limit).await?;
             for row in &mut series {
                 row.score = SERIES_HIT_SCORE;
             }
             hits.extend(series);
         }
-    } else if has_include {
+    } else if has_tag_include || scope.filtered {
         let mut rows = fetch_watch_items(db, allowed, tags, TextMode::TagOnly, limit).await?;
         for row in &mut rows {
             row.score = TAG_ONLY_SCORE;
         }
         hits.extend(rows);
+        if scope.filtered && !has_tag_include {
+            let mut series = fetch_watch_series_like(db, allowed, &[], limit).await?;
+            for row in &mut series {
+                row.score = TAG_ONLY_SCORE;
+            }
+            hits.extend(series);
+        }
+        // Merge items+series in `sort_title`/id order to match the nucleo browse order.
+        hits.sort_by(|a, b| (&a.sort_key, a.entry_id).cmp(&(&b.sort_key, b.entry_id)));
     }
     finish_hits(db, MediaSpace::Watch, parsed, hits, limit).await
 }
@@ -218,15 +226,15 @@ async fn search_read(
     db: &Db,
     parsed: &ParsedQuery,
     tokens: &[String],
-    allowed: &[i64],
+    scope: &LibraryScope,
     tags: &ResolvedTags,
     limit: usize,
 ) -> AppResult<Vec<SearchHit>> {
     let has_text = !tokens.is_empty();
-    let has_include = !parsed.include_tags.is_empty();
+    let has_tag_include = !parsed.include_tags.is_empty();
     let mut hits: Vec<FtsHit> = Vec::new();
     if has_text {
-        match fetch_read_works(db, allowed, tags, TextMode::Fts(tokens), limit).await {
+        match fetch_read_works(db, scope, tags, TextMode::Fts(tokens), limit).await {
             Ok(mut rows) => {
                 for row in &mut rows {
                     row.score = TEXT_MATCH_SCORE;
@@ -236,8 +244,7 @@ async fn search_read(
             Err(err) if is_fts_query_error(&err) => {
                 let fetch_limit = like_fetch_limit(limit);
                 let mut rows =
-                    fetch_read_works(db, allowed, tags, TextMode::Like(tokens), fetch_limit)
-                        .await?;
+                    fetch_read_works(db, scope, tags, TextMode::Like(tokens), fetch_limit).await?;
                 for row in &mut rows {
                     row.score = like_score(tokens, &row.title, row.subtitle.as_deref());
                 }
@@ -245,19 +252,28 @@ async fn search_read(
             }
             Err(err) => return Err(err.into()),
         }
-        if !has_include && !allowed.is_empty() {
-            let mut series = fetch_read_series_like(db, allowed, tokens, limit).await?;
+        if !has_tag_include && !scope.ids.is_empty() {
+            let mut series = fetch_read_series_like(db, &scope.ids, tokens, limit).await?;
             for row in &mut series {
                 row.score = SERIES_HIT_SCORE;
             }
             hits.extend(series);
         }
-    } else if has_include {
-        let mut rows = fetch_read_works(db, allowed, tags, TextMode::TagOnly, limit).await?;
+    } else if has_tag_include || scope.filtered {
+        let mut rows = fetch_read_works(db, scope, tags, TextMode::TagOnly, limit).await?;
         for row in &mut rows {
             row.score = TAG_ONLY_SCORE;
         }
         hits.extend(rows);
+        if scope.filtered && !has_tag_include && !scope.ids.is_empty() {
+            let mut series = fetch_read_series_like(db, &scope.ids, &[], limit).await?;
+            for row in &mut series {
+                row.score = TAG_ONLY_SCORE;
+            }
+            hits.extend(series);
+        }
+        // Merge works+series in `sort_title`/id order to match the nucleo browse order.
+        hits.sort_by(|a, b| (&a.sort_key, a.entry_id).cmp(&(&b.sort_key, b.entry_id)));
     }
     finish_hits(db, MediaSpace::Read, parsed, hits, limit).await
 }
@@ -284,8 +300,8 @@ async fn finish_hits(
     if hits.is_empty() {
         return Ok(Vec::new());
     }
-    // Stable sort: within one relevance bucket the SQL order wins (bm25 for
-    // FTS rows, sort_title/id for LIKE and tag-only rows).
+    // Stable sort: within a relevance bucket the SQL order wins for text rows
+    // (bm25 for FTS, sort_title/id for LIKE); tag-only browse rows are pre-sorted.
     hits.sort_by(|a, b| b.score.total_cmp(&a.score));
     hits.truncate(limit);
     let artwork = nucleo_index::load_artwork_sets(db, space).await?;
@@ -411,7 +427,7 @@ async fn fetch_watch_series_like(
     tokens: &[String],
     limit: usize,
 ) -> Result<Vec<FtsHit>, sqlx::Error> {
-    if allowed.is_empty() || tokens.is_empty() {
+    if allowed.is_empty() {
         return Ok(Vec::new());
     }
     let mut sql = SqlBuilder::new();
@@ -421,12 +437,16 @@ async fn fetch_watch_series_like(
                 s.palette_seed, l.name AS library_name
          FROM watch_series s
          JOIN libraries l ON l.id = s.library_id AND l.space = 'watch'
-         WHERE s.library_id IN ({in_ph}) AND ("
+         WHERE s.library_id IN ({in_ph})"
     ));
-    push_like_all(&mut sql, tokens, &["s.title", "s.overview"]);
+    if !tokens.is_empty() {
+        sql.push(" AND (");
+        push_like_all(&mut sql, tokens, &["s.title", "s.overview"]);
+        sql.push(")");
+    }
     let limit_ph = sql.bind_int(limit_i64(limit));
     sql.push(&format!(
-        ") ORDER BY s.sort_title COLLATE NOCASE ASC, s.id ASC LIMIT {limit_ph}"
+        " ORDER BY s.sort_title COLLATE NOCASE ASC, s.id ASC LIMIT {limit_ph}"
     ));
     let rows = sql.into_query().fetch_all(db.library()).await?;
     rows.iter().map(parse_watch_series_row).collect()
@@ -449,6 +469,7 @@ fn parse_watch_item_row(row: &sqlx::sqlite::SqliteRow) -> Result<FtsHit, sqlx::E
         library_id: row.try_get("library_id")?,
         library_name: row.try_get("library_name")?,
         title: row.try_get("title")?,
+        sort_key: row.try_get::<String, _>("sort_title")?.to_lowercase(),
         year: row.try_get("year")?,
         overview: row.try_get("overview")?,
         palette_seed: row
@@ -467,6 +488,7 @@ fn parse_watch_series_row(row: &sqlx::sqlite::SqliteRow) -> Result<FtsHit, sqlx:
         entry_id: id,
         kind: "series".to_owned(),
         title: row.try_get("title")?,
+        sort_key: row.try_get::<String, _>("sort_title")?.to_lowercase(),
         subtitle: None,
         year: row.try_get("year")?,
         overview: row.try_get("overview")?,
@@ -491,7 +513,7 @@ const READ_WORK_COLUMNS: &str = "w.id, w.library_id, w.kind, w.title, w.sort_tit
 
 async fn fetch_read_works(
     db: &Db,
-    allowed: &[i64],
+    scope: &LibraryScope,
     tags: &ResolvedTags,
     mode: TextMode<'_>,
     fetch_limit: usize,
@@ -512,7 +534,7 @@ async fn fetch_read_works(
                  LEFT JOIN libraries l ON l.id = w.library_id AND l.space = 'read'
                  WHERE "
             ));
-            push_read_acl(&mut sql, allowed);
+            push_read_acl(&mut sql, scope);
             push_tag_filters(&mut sql, "w.id", &READ_TAGS, tags);
             let limit_ph = sql.bind_int(limit_i64(fetch_limit));
             sql.push(&format!(
@@ -526,7 +548,7 @@ async fn fetch_read_works(
                  LEFT JOIN libraries l ON l.id = w.library_id AND l.space = 'read'
                  WHERE "
             ));
-            push_read_acl(&mut sql, allowed);
+            push_read_acl(&mut sql, scope);
             sql.push(" AND (");
             push_like_all(&mut sql, tokens, &["w.title", "w.author", "w.overview"]);
             sql.push(")");
@@ -543,7 +565,7 @@ async fn fetch_read_works(
                  LEFT JOIN libraries l ON l.id = w.library_id AND l.space = 'read'
                  WHERE "
             ));
-            push_read_acl(&mut sql, allowed);
+            push_read_acl(&mut sql, scope);
             push_tag_filters(&mut sql, "w.id", &READ_TAGS, tags);
             let limit_ph = sql.bind_int(limit_i64(fetch_limit));
             sql.push(&format!(
@@ -561,7 +583,7 @@ async fn fetch_read_series_like(
     tokens: &[String],
     limit: usize,
 ) -> Result<Vec<FtsHit>, sqlx::Error> {
-    if allowed.is_empty() || tokens.is_empty() {
+    if allowed.is_empty() {
         return Ok(Vec::new());
     }
     let mut sql = SqlBuilder::new();
@@ -571,12 +593,16 @@ async fn fetch_read_series_like(
                 s.palette_seed, l.name AS library_name
          FROM read_series s
          JOIN libraries l ON l.id = s.library_id AND l.space = 'read'
-         WHERE s.library_id IN ({in_ph}) AND ("
+         WHERE s.library_id IN ({in_ph})"
     ));
-    push_like_all(&mut sql, tokens, &["s.title", "s.overview"]);
+    if !tokens.is_empty() {
+        sql.push(" AND (");
+        push_like_all(&mut sql, tokens, &["s.title", "s.overview"]);
+        sql.push(")");
+    }
     let limit_ph = sql.bind_int(limit_i64(limit));
     sql.push(&format!(
-        ") ORDER BY s.sort_title COLLATE NOCASE ASC, s.id ASC LIMIT {limit_ph}"
+        " ORDER BY s.sort_title COLLATE NOCASE ASC, s.id ASC LIMIT {limit_ph}"
     ));
     let rows = sql.into_query().fetch_all(db.library()).await?;
     rows.iter().map(parse_read_series_row).collect()
@@ -590,6 +616,7 @@ fn parse_read_work_row(row: &sqlx::sqlite::SqliteRow) -> Result<FtsHit, sqlx::Er
         entry_id: id,
         kind: row.try_get("kind")?,
         title: row.try_get("title")?,
+        sort_key: row.try_get::<String, _>("sort_title")?.to_lowercase(),
         subtitle: row.try_get("author")?,
         year: row.try_get("year")?,
         overview: row.try_get("overview")?,
@@ -611,6 +638,7 @@ fn parse_read_series_row(row: &sqlx::sqlite::SqliteRow) -> Result<FtsHit, sqlx::
         entry_id: id,
         kind: "series".to_owned(),
         title: row.try_get("title")?,
+        sort_key: row.try_get::<String, _>("sort_title")?.to_lowercase(),
         subtitle: None,
         year: row.try_get("year")?,
         overview: row.try_get("overview")?,
@@ -684,16 +712,21 @@ fn push_like_all(sql: &mut SqlBuilder, tokens: &[String], columns: &[&str]) {
     }
 }
 
-/// Read ACL predicate: allowed libraries OR AO3-cached works (`library_id`
-/// NULL). With no accessible libraries only AO3 works remain.
-fn push_read_acl(sql: &mut SqlBuilder, allowed: &[i64]) {
-    if allowed.is_empty() {
-        sql.push("(w.library_id IS NULL)");
-    } else {
-        let in_ph = sql.bind_int_list(allowed);
-        sql.push(&format!(
-            "(w.library_id IN ({in_ph}) OR w.library_id IS NULL)"
-        ));
+/// Read ACL + `@<Library>` predicate.
+fn push_read_acl(sql: &mut SqlBuilder, scope: &LibraryScope) {
+    match (scope.ids.is_empty(), scope.allow_ao3) {
+        (true, true) => sql.push("(w.library_id IS NULL)"),
+        (true, false) => sql.push("(0)"),
+        (false, true) => {
+            let in_ph = sql.bind_int_list(&scope.ids);
+            sql.push(&format!(
+                "(w.library_id IN ({in_ph}) OR w.library_id IS NULL)"
+            ));
+        }
+        (false, false) => {
+            let in_ph = sql.bind_int_list(&scope.ids);
+            sql.push(&format!("(w.library_id IN ({in_ph}))"));
+        }
     }
 }
 

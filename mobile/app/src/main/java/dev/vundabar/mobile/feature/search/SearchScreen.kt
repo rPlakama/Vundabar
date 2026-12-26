@@ -70,9 +70,11 @@ data class SearchUiState(
 )
 
 /**
- * Space-scoped hybrid search (`@tag` include, `!@tag` exclude, free text).
+ * Space-scoped hybrid search (`@Library` / `@tag` include, `!@Library` /
+ * `!@tag` exclude, Read-only `@AO3`, quoted multi-word names and free text).
  * The parsed chips are derived client-side for instant feedback and kept in
- * sync with the text field; the server performs the actual hybrid ranking.
+ * sync with the text field; the server performs the actual hybrid ranking and
+ * library/ACL resolution.
  */
 @HiltViewModel
 class SearchViewModel @Inject constructor(
@@ -108,37 +110,27 @@ class SearchViewModel @Inject constructor(
 
     fun onSubmit() {
         if (_state.value.query.isBlank()) {
-            _state.value = _state.value.copy(response = null, error = null, loading = false)
+            // Clearing the query (clear button, or removing the last chip) returns
+            // to the initial prompt instead of leaving a blank results area.
+            _state.value = _state.value.copy(
+                response = null,
+                error = null,
+                loading = false,
+                searchedOnce = false,
+            )
             return
         }
         execute()
     }
 
-    /** Toggle a tag chip: existing includes are removed; new tags become includes. */
+    /** Toggle an include chip; identical exclusions are kept (`@tag !@tag`). */
     fun toggleIncludeTag(tag: String) {
-        val parsed = _state.value.parsed
-        val next = if (tag.lowercase() in parsed.includeTags) {
-            parsed.copy(includeTags = parsed.includeTags - tag.lowercase())
-        } else {
-            parsed.copy(
-                includeTags = (parsed.includeTags + tag.lowercase()).distinct(),
-                excludeTags = parsed.excludeTags - tag.lowercase(),
-            )
-        }
-        applyParsed(next)
+        applyParsed(SearchQueryParser.toggleInclude(_state.value.parsed, tag))
     }
 
+    /** Toggle an exclude chip; identical inclusions are kept. */
     fun toggleExcludeTag(tag: String) {
-        val parsed = _state.value.parsed
-        val next = if (tag.lowercase() in parsed.excludeTags) {
-            parsed.copy(excludeTags = parsed.excludeTags - tag.lowercase())
-        } else {
-            parsed.copy(
-                excludeTags = (parsed.excludeTags + tag.lowercase()).distinct(),
-                includeTags = parsed.includeTags - tag.lowercase(),
-            )
-        }
-        applyParsed(next)
+        applyParsed(SearchQueryParser.toggleExclude(_state.value.parsed, tag))
     }
 
     private fun applyParsed(parsed: SearchQueryParser.Parsed) {
@@ -185,14 +177,14 @@ fun SearchScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         PageHeading(
             title = "Search ${if (space == MediaSpace.Watch) "Watch" else "Read"}",
-            subtitle = "Use @tag to include and !@tag to exclude tags",
+            subtitle = "Use @Library or @tag to filter, and !@Library / !@tag to exclude",
             onBack = onBack,
         )
         OutlinedTextField(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
             placeholder = {
-                Text(if (space == MediaSpace.Watch) "Films, series, @genre, !@tag…" else "Manga, novels, @tag, !@tag…")
+                Text(if (space == MediaSpace.Watch) "Titles, @Films, @genre, !@tag…" else "Titles, @Novels, @AO3, @tag…")
             },
             singleLine = true,
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
@@ -217,7 +209,7 @@ fun SearchScreen(
                     FilterChip(
                         selected = true,
                         onClick = { viewModel.toggleIncludeTag(tag) },
-                        label = { Text("@$tag") },
+                        label = { Text(SearchQueryParser.formatTag(tag, exclude = false)) },
                         trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Remove include tag", modifier = Modifier.size(14.dp)) },
                     )
                 }
@@ -225,7 +217,7 @@ fun SearchScreen(
                     FilterChip(
                         selected = true,
                         onClick = { viewModel.toggleExcludeTag(tag) },
-                        label = { Text("!@$tag") },
+                        label = { Text(SearchQueryParser.formatTag(tag, exclude = true)) },
                         trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Remove exclude tag", modifier = Modifier.size(14.dp)) },
                     )
                 }
@@ -236,7 +228,7 @@ fun SearchScreen(
             state.error != null -> ErrorState(message = state.error.orEmpty(), onRetry = viewModel::retry, title = "Search failed")
             state.response == null && !state.searchedOnce -> EmptyState(
                 title = "Search your ${if (space == MediaSpace.Watch) "Watch" else "Read"} library",
-                message = "Combine free text with @tag inclusions and !@tag exclusions. Search stays inside the active space.",
+                message = "Combine free text with @Library or @tag filters and !@Library / !@tag exclusions. Search stays inside the active space.",
                 icon = Icons.Rounded.Search,
             )
             state.response != null -> {
@@ -281,7 +273,10 @@ fun SearchScreen(
                                     hit.subtitle?.takeIf { it.isNotBlank() }?.let { append(it).append(" · ") }
                                     hit.year?.let { append("$it · ") }
                                     append(hit.libraryName)
-                                    if (hit.matchedTags.isNotEmpty()) append(" · @${hit.matchedTags.joinToString(" @")}")
+                                    if (hit.matchedTags.isNotEmpty()) {
+                                        append(" · ")
+                                        append(hit.matchedTags.joinToString(" ") { SearchQueryParser.formatTag(it) })
+                                    }
                                 },
                                 artworkPath = hit.posterUrl,
                                 seed = hit.paletteSeed,

@@ -1,5 +1,6 @@
 //! Integration tests for W1-S3 space-scoped hybrid search:
-//! `GET /api/v1/search?space=watch|read&q=...&limit=...`.
+//! `GET /api/v1/search?space=watch|read&q=...&limit=...`, including
+//! `@<LibraryName>` / `!@<LibraryName>` scoping and Read-space `@AO3`.
 //!
 //! Catalog rows, tags, artwork-cache rows and `meta` counters are seeded
 //! directly with SQL (no scanner dependency). The default fixture runs well
@@ -263,10 +264,15 @@ async fn tag_include_exclude_and_quoted_multi_word_tags() {
 
     // Quoted multi-word tag is an exact name, not a prefix/substring.
     assert_hits(bob, "watch", "@\"science fiction\"", &[3]).await;
+    let multi = search(bob, "watch", "@\"science fiction\"").await;
+    assert_eq!(hit(&multi, 3)["matched_tags"], json!(["science fiction"]));
     assert_no_hits(bob, "watch", "@science").await;
     assert_hits(bob, "watch", "@\"science fiction\" @space", &[3]).await;
     assert_hits(bob, "watch", "@fantasy !@\"slow burn\"", &[1, 2, 11, 12]).await;
     assert_hits(bob, "watch", "@\"slow burn\"", &[5]).await;
+    // An unclosed quote consumes the rest of the query as the multi-word name.
+    assert_hits(bob, "watch", "@\"science fiction", &[3]).await;
+    assert_hits(bob, "watch", "@\"slow burn", &[5]).await;
 
     // Read: works only (read series have no tag rows).
     assert_hits(bob, "read", "@fantasy", &[1, 2, 40]).await;
@@ -275,6 +281,7 @@ async fn tag_include_exclude_and_quoted_multi_word_tags() {
     assert_hits(bob, "read", "@\"slow burn\"", &[6, 40]).await;
     assert_hits(bob, "read", "@\"science fiction\"", &[3, 5]).await;
     assert_hits(bob, "read", "@harem", &[4]).await;
+    assert_hits(bob, "read", "frieren !@\"slow burn", &[1, 2, 10]).await;
 
     let combined = search(bob, "watch", "@Fantasy !@\"slow burn\"").await;
     assert_eq!(combined["include_tags"], json!(["fantasy"]));

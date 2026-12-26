@@ -100,20 +100,28 @@ class SseAndQueryTest {
     }
 
     @Test
-    fun searchQueryParserIncludeWinsOverExcludeAndDedupes() {
-        val parsed = SearchQueryParser.parse("@Isekai !@isekai @isekai @Slow-Burn")
-        // Include wins: the conflict with !@isekai removes the exclusion.
+    fun searchQueryParserKeepsBothListsAndDedupesWithinEach() {
+        val parsed = SearchQueryParser.parse("@Isekai !@isekai @isekai @Slow-Burn !@slow-burn")
+        // Same tag in both lists is preserved (the server excludes on conflict).
         assertEquals(listOf("isekai", "slow-burn"), parsed.includeTags)
-        assertTrue(parsed.excludeTags.isEmpty())
+        assertEquals(listOf("isekai", "slow-burn"), parsed.excludeTags)
         assertEquals("", parsed.text)
     }
 
     @Test
-    fun searchQueryParserHandlesBareAtAndBangTokensAsText() {
-        val parsed = SearchQueryParser.parse("@ !@ email@example.com plain")
-        assertEquals("@ !@ email@example.com plain", parsed.text)
+    fun searchQueryParserDropsBareMarkersAndKeepsEmbeddedAtSignsAsText() {
+        val parsed = SearchQueryParser.parse("@ !@ foo@bar !important email@example.com @")
+        // Bare `@`/`!@` are empty directives; embedded `@`/`!` stay free text.
+        assertEquals("foo@bar !important email@example.com", parsed.text)
         assertTrue(parsed.includeTags.isEmpty())
         assertTrue(parsed.excludeTags.isEmpty())
+        assertTrue(SearchQueryParser.parse("@").isEmpty)
+        assertTrue(SearchQueryParser.parse("!@").isEmpty)
+        assertTrue(SearchQueryParser.parse("@\"\" !@\"\"").isEmpty)
+        // `#`/`?` stay in the text; `@tag#1` is one directive value.
+        val punct = SearchQueryParser.parse("what? #isekai @tag#1")
+        assertEquals("what? #isekai", punct.text)
+        assertEquals(listOf("tag#1"), punct.includeTags)
     }
 
     @Test
@@ -140,6 +148,115 @@ class SseAndQueryTest {
         assertEquals(parsed.excludeTags, reparsed.excludeTags)
         // Text-only query keeps plain formatting.
         assertEquals("just words", SearchQueryParser.format(SearchQueryParser.Parsed("just words", emptyList(), emptyList())))
+    }
+
+    @Test
+    fun searchQueryParserSupportsQuotedMultiWordDirectivesAndFreeText() {
+        val parsed = SearchQueryParser.parse(
+            "dragon @\"Watch A\" !@\"Read B\" @\"science fiction\" !@\"slow burn\" tail",
+        )
+        assertEquals("dragon tail", parsed.text)
+        assertEquals(listOf("watch a", "science fiction"), parsed.includeTags)
+        assertEquals(listOf("read b", "slow burn"), parsed.excludeTags)
+        // Quoted free text groups words and strips the quotes.
+        val free = SearchQueryParser.parse("\"science fiction\" @tag")
+        assertEquals("science fiction", free.text)
+        assertEquals(listOf("tag"), free.includeTags)
+        // Quotes may cover only part of a token; surrounding characters stay.
+        val mixed = SearchQueryParser.parse("foo\" bar\" @\"  spaced  \"")
+        assertEquals("foo bar", mixed.text)
+        assertEquals(listOf("spaced"), mixed.includeTags)
+        // Unicode case folding applies to multi-word names.
+        val unicode = SearchQueryParser.parse("@\"Über Alles\" @\"ÄCTION\"")
+        assertEquals(listOf("über alles", "äction"), unicode.includeTags)
+        assertTrue(unicode.excludeTags.isEmpty())
+    }
+
+    @Test
+    fun searchQueryParserUnclosedQuotesConsumeToEnd() {
+        val tag = SearchQueryParser.parse("@\"science fiction")
+        assertEquals(listOf("science fiction"), tag.includeTags)
+        assertTrue(tag.text.isEmpty())
+        val exclude = SearchQueryParser.parse("dragon !@\"Read B")
+        assertEquals("dragon", exclude.text)
+        assertEquals(listOf("read b"), exclude.excludeTags)
+        val free = SearchQueryParser.parse("\"science fiction")
+        assertEquals("science fiction", free.text)
+        assertTrue(free.includeTags.isEmpty())
+        // A later directive inside the unclosed quote is part of the name/text.
+        val swallowed = SearchQueryParser.parse("@\"Watch A @fantasy")
+        assertEquals(listOf("watch a @fantasy"), swallowed.includeTags)
+        assertTrue(swallowed.text.isEmpty())
+        val freeSwallowed = SearchQueryParser.parse("prefix \"free @tag")
+        assertEquals("prefix free @tag", freeSwallowed.text)
+        assertTrue(freeSwallowed.includeTags.isEmpty())
+    }
+
+    @Test
+    fun searchQueryParserFormatsMultiWordTagsAndRoundTrips() {
+        val parsed = SearchQueryParser.parse(
+            "@\"Watch A\" !@\"Read B\" @\"science fiction\" dragon \"free text\"",
+        )
+        assertEquals(
+            "@\"watch a\" @\"science fiction\" !@\"read b\" dragon free text",
+            SearchQueryParser.format(parsed),
+        )
+        assertEquals(parsed, SearchQueryParser.parse(SearchQueryParser.format(parsed)))
+        // An unclosed input quote formats closed and still re-parses identically.
+        val unclosed = SearchQueryParser.parse("dragon !@\"Read B")
+        assertEquals("!@\"read b\" dragon", SearchQueryParser.format(unclosed))
+        assertEquals(unclosed, SearchQueryParser.parse(SearchQueryParser.format(unclosed)))
+        // Free text that looks like a directive (it came from a quoted span) is
+        // quoted as a whole so re-parsing keeps it as text.
+        val directiveLikeText = SearchQueryParser.parse("\"@watch\" !important \"!@foo\"")
+        assertEquals("@watch !important !@foo", directiveLikeText.text)
+        assertTrue(directiveLikeText.includeTags.isEmpty())
+        assertTrue(directiveLikeText.excludeTags.isEmpty())
+        val formatted = SearchQueryParser.format(directiveLikeText)
+        assertEquals("\"@watch !important !@foo\"", formatted)
+        assertEquals(directiveLikeText, SearchQueryParser.parse(formatted))
+        // A tag present in both lists round-trips through format unchanged.
+        val both = SearchQueryParser.parse("@tag !@tag")
+        assertEquals("@tag !@tag", SearchQueryParser.format(both))
+        assertEquals(both, SearchQueryParser.parse(SearchQueryParser.format(both)))
+    }
+
+    @Test
+    fun searchQueryParserFormatTagQuotesMultiWordNames() {
+        assertEquals("@fantasy", SearchQueryParser.formatTag("fantasy"))
+        assertEquals("@\"watch a\"", SearchQueryParser.formatTag("watch a"))
+        assertEquals("@\"science fiction\"", SearchQueryParser.formatTag("science fiction"))
+        assertEquals("!@harem", SearchQueryParser.formatTag("harem", exclude = true))
+        assertEquals("!@\"read b\"", SearchQueryParser.formatTag("read b", exclude = true))
+    }
+
+    @Test
+    fun searchQueryParserTogglesOnlyEditTheirOwnList() {
+        // `@tag !@tag` keeps both; removing the include leaves only the exclusion.
+        val both = SearchQueryParser.parse("@tag !@tag")
+        assertEquals(listOf("tag"), both.includeTags)
+        assertEquals(listOf("tag"), both.excludeTags)
+        assertEquals("!@tag", SearchQueryParser.format(SearchQueryParser.toggleInclude(both, "tag")))
+        assertEquals("@tag", SearchQueryParser.format(SearchQueryParser.toggleExclude(both, "tag")))
+        // Adding an exclusion does not drop an existing inclusion.
+        val included = SearchQueryParser.parse("dungeon @isekai")
+        val excluded = SearchQueryParser.toggleExclude(included, "Isekai")
+        assertEquals(listOf("isekai"), excluded.includeTags)
+        assertEquals(listOf("isekai"), excluded.excludeTags)
+        assertEquals("@isekai !@isekai dungeon", SearchQueryParser.format(excluded))
+        // Adding an include does not drop an existing exclusion.
+        val onlyExcluded = SearchQueryParser.parse("!@harem dungeon")
+        val withInclude = SearchQueryParser.toggleInclude(onlyExcluded, "Harem")
+        assertEquals(listOf("harem"), withInclude.includeTags)
+        assertEquals(listOf("harem"), withInclude.excludeTags)
+        // Toggling an existing entry removes it; blank tags are a no-op.
+        assertEquals("dungeon", SearchQueryParser.format(SearchQueryParser.toggleInclude(included, "isekai")))
+        assertEquals("dungeon", SearchQueryParser.format(SearchQueryParser.toggleExclude(onlyExcluded, "harem")))
+        assertEquals(included, SearchQueryParser.toggleInclude(included, "  "))
+        // Multi-word tags normalize and quote on format.
+        val multi = SearchQueryParser.toggleInclude(SearchQueryParser.parse("dungeon"), "  Watch A  ")
+        assertEquals("@\"watch a\" dungeon", SearchQueryParser.format(multi))
+        assertEquals(multi, SearchQueryParser.parse(SearchQueryParser.format(multi)))
     }
 
     @Test

@@ -2,9 +2,11 @@
 //
 // Search input `#search-input` (prefilled from `?q=`), submit/Enter or 250 ms
 // debounced live search against `GET /api/v1/search?space=watch&q=...`.
-// Queries support hybrid text plus `@tag` include and `!@tag` exclude tokens;
-// response tags render as removable chips (`#search-tags`) and removing a chip
-// strips that token from the query. The URL is kept in sync via
+// Queries support hybrid text plus `@Library` / `@tag` include and
+// `!@Library` / `!@tag` exclude directives (quoted multi-word names are parsed
+// the same way the server does); response directives render as removable chips
+// (`#search-tags`) formatted with the shared `formatTagToken` helper, and
+// removing a chip strips that token from the query. The URL is kept in sync via
 // `history.replaceState` (no remount → focus stays in the input). Results are
 // media cards routed by `SearchHit.route` with a Film/Episode/Series badge.
 // States: idle prompt (with example queries), loading, results, no-results +
@@ -20,29 +22,15 @@ import {
   mediaCard,
   renderSkeleton,
 } from '../../core/components.js';
+import { formatTagToken, normalizeQuery, stripTagToken } from '../../core/search_query.js';
 import { searchWatch } from './api_watch.js';
 import { initials, kindLabel } from './home.js';
 
 const DEBOUNCE_MS = 250;
 const SUGGESTIONS = ['@action', '@comedy', '!@horror'];
 
-function normalizeQuery(raw) {
-  return String(raw === null || raw === undefined ? '' : raw).replace(/\s+/g, ' ').trim();
-}
-
 function searchUrl(query) {
   return query ? `/watch/search?q=${encodeURIComponent(query)}` : '/watch/search';
-}
-
-function stripTagToken(rawQuery, tag, exclude) {
-  const needle = `${exclude ? '!' : ''}@${String(tag).toLowerCase()}`;
-  return normalizeQuery(
-    String(rawQuery || '')
-      .trim()
-      .split(/\s+/)
-      .filter((token) => token && token.toLowerCase() !== needle)
-      .join(' '),
-  );
 }
 
 function hitBadge(hit) {
@@ -118,7 +106,7 @@ export async function mount(root, ctx = {}) {
     class: 'watch-search-input',
     type: 'search',
     name: 'q',
-    placeholder: 'Search films, series, episodes, @tags, !@tag',
+    placeholder: 'Search titles, @Films, @tags, !@tag',
     autocomplete: 'off',
     spellcheck: 'false',
     enterkeyhint: 'search',
@@ -167,11 +155,15 @@ export async function mount(root, ctx = {}) {
       'p',
       { class: 'watch-search-hint muted' },
       'Tip: ',
+      el('code', {}, '@Library'),
+      ' or ',
       el('code', {}, '@tag'),
-      ' includes a tag, ',
+      ' filters to a library or tag; ',
+      el('code', {}, '!@Library'),
+      ' / ',
       el('code', {}, '!@tag'),
-      ' excludes it. Example: ',
-      el('code', {}, '@action !@horror Test'),
+      ' excludes. Quote multi-word names, e.g. ',
+      el('code', {}, '@Films @"Watch A" !@horror'),
       '.',
     ),
     content,
@@ -229,7 +221,7 @@ export async function mount(root, ctx = {}) {
       for (const tag of include) {
         tagsRow.append(
           chip({
-            label: `@${tag}`,
+            label: formatTagToken(tag, false),
             selected: true,
             removable: true,
             onRemove: () => removeTagToken(tag, false),
@@ -242,7 +234,7 @@ export async function mount(root, ctx = {}) {
       for (const tag of exclude) {
         tagsRow.append(
           chip({
-            label: `!@${tag}`,
+            label: formatTagToken(tag, true),
             selected: true,
             removable: true,
             onRemove: () => removeTagToken(tag, true),
@@ -291,7 +283,7 @@ export async function mount(root, ctx = {}) {
         emptyState({
           icon: 'search',
           title: 'Search your Watch library',
-          message: 'Find films, series and episodes by title. Use @tag to include a tag and !@tag to exclude one.',
+          message: 'Find films, series and episodes by title. Use @Library or @tag to filter and !@Library / !@tag to exclude.',
         }),
         suggestions,
       ),
@@ -367,10 +359,12 @@ export async function mount(root, ctx = {}) {
     }
 
     const total = response && response.total !== null && response.total !== undefined ? Number(response.total) : results.length;
+    const includeLabel = includeTags.map((tag) => formatTagToken(tag, false)).join(' ');
+    const excludeLabel = excludeTags.map((tag) => formatTagToken(tag, true)).join(' ');
     const summary = el(
       'p',
       { class: 'watch-search-summary muted', id: 'search-summary', role: 'status', 'aria-live': 'polite' },
-      `${total} ${total === 1 ? 'result' : 'results'} for “${query}”${includeTags.length ? ` · @${includeTags.join(' @')}` : ''}${excludeTags.length ? ` · without !@${excludeTags.join(' !@')}` : ''}`,
+      `${total} ${total === 1 ? 'result' : 'results'} for “${query}”${includeLabel ? ` · ${includeLabel}` : ''}${excludeLabel ? ` · without ${excludeLabel}` : ''}`,
     );
     content.append(summary);
     if (response && response.warning) {

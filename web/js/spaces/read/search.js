@@ -1,15 +1,17 @@
 // Vundabar Read Space — Search (`/read/search`).
 //
-// Hybrid Read search over `GET /api/v1/search?space=read&q=...` with `@tag`
-// include and `!@tag` exclude directives (quoted multi-word tags are parsed the
-// same way the server does). `#search-input` is prefilled from `?q=` and the
-// query auto-runs on mount. Submitting the form, removing a tag chip, the
-// no-match "Clear search" action and a short typing debounce all re-run
+// Hybrid Read search over `GET /api/v1/search?space=read&q=...` with `@Library`
+// / `@tag` include and `!@Library` / `!@tag` exclude directives (plus `@AO3`
+// for AO3-cached works; quoted multi-word names are parsed the same way the
+// server does). `#search-input` is prefilled from `?q=` and the query auto-runs
+// on mount. Submitting the form, removing a tag chip, the no-match "Clear
+// search" action and a short typing debounce all re-run
 // `read.searchRead(q, { limit: 30 })`; the URL is kept in sync with
 // `history.replaceState` (never `ctx.navigate`, so the view is not remounted and
 // focus stays in the input). Active directives render as removable
-// `#search-chips` buttons (`data-state="include|exclude"`). Results are
-// `mediaCard`s in the `#search-results` grid, routed by `hit.route`, with
+// `#search-chips` buttons (`data-state="include|exclude"`), formatted with the
+// shared `formatTagToken` helper so multi-word names show as `@"..."`. Results
+// are `mediaCard`s in the `#search-results` grid, routed by `hit.route`, with
 // `warning`/`fallback` surfaced as an inline `.alert`. Loading shows a grid
 // skeleton with `aria-busy`, empty query shows the search prompt, no matches
 // shows emptyState with Clear search, and errors show errorState with Retry
@@ -25,16 +27,11 @@ import {
   mediaCard,
   renderSkeleton,
 } from '../../core/components.js';
+import { formatTagToken, normalizeQuery, stripTagToken } from '../../core/search_query.js';
 import * as read from './api_read.js';
 
 const SEARCH_LIMIT = 30;
 const DEBOUNCE_MS = 300;
-
-function normalizeQuery(raw) {
-  return String(raw === null || raw === undefined ? '' : raw)
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 function searchUrl(query) {
   return `/read/search${query ? `?q=${encodeURIComponent(query)}` : ''}`;
@@ -49,63 +46,6 @@ function syncUrl(query) {
   } catch {
     /* history unavailable */
   }
-}
-
-/**
- * Remove one tag directive from a raw query, mirroring the server parser:
- * `@tag`, `!@tag`, `@"multi word"` and `!@"multi word"` are directives; the
- * matching directive token is dropped while free text and other directives are
- * preserved verbatim. The include/exclude flag must match so removing an
- * include never drops the same tag written as an exclude.
- */
-function stripTagToken(rawQuery, tag, exclude) {
-  const text = String(rawQuery === null || rawQuery === undefined ? '' : rawQuery);
-  const wantTag = String(tag || '').trim().toLowerCase();
-  const wantExclude = Boolean(exclude);
-  const kept = [];
-  let index = 0;
-  while (index < text.length) {
-    while (index < text.length && /\s/.test(text[index])) index += 1;
-    if (index >= text.length) break;
-    const start = index;
-    let isTag = false;
-    let isExclude = false;
-    if (text[index] === '!' && text[index + 1] === '@') {
-      isTag = true;
-      isExclude = true;
-      index += 2;
-    } else if (text[index] === '@') {
-      isTag = true;
-      index += 1;
-    }
-    if (isTag) {
-      let quoted = false;
-      let value = '';
-      while (index < text.length) {
-        const ch = text[index];
-        if (ch === '"') {
-          quoted = !quoted;
-          index += 1;
-          continue;
-        }
-        if (!quoted && /\s/.test(ch)) break;
-        value += ch;
-        index += 1;
-      }
-      if (value.trim().toLowerCase() === wantTag && isExclude === wantExclude) continue;
-      kept.push(text.slice(start, index));
-      continue;
-    }
-    let quoted = false;
-    while (index < text.length) {
-      const ch = text[index];
-      if (!quoted && /\s/.test(ch)) break;
-      if (ch === '"') quoted = !quoted;
-      index += 1;
-    }
-    kept.push(text.slice(start, index));
-  }
-  return kept.join(' ').trim();
 }
 
 function initials(label) {
@@ -130,7 +70,9 @@ function hitHref(hit) {
 
 function searchCard(hit) {
   const title = (hit && hit.title) || 'Untitled';
-  const matched = Array.isArray(hit && hit.matched_tags) ? hit.matched_tags.map((tag) => `@${tag}`) : [];
+  const matched = Array.isArray(hit && hit.matched_tags)
+    ? hit.matched_tags.map((tag) => formatTagToken(tag))
+    : [];
   const subtitle = [hit && hit.subtitle, hit && hit.library_name, ...matched].filter(Boolean).join(' · ');
   return mediaCard({
     href: hitHref(hit),
@@ -170,7 +112,7 @@ export async function mount(root, ctx = {}) {
     class: 'read-input read-search-field',
     type: 'search',
     name: 'q',
-    placeholder: 'Search titles, authors, or @tags',
+    placeholder: 'Search titles, authors, @Novels, @AO3, @tag',
     autocomplete: 'off',
     spellcheck: 'false',
     enterkeyhint: 'search',
@@ -202,11 +144,17 @@ export async function mount(root, ctx = {}) {
     'p',
     { class: 'read-search-hint', id: 'search-hint' },
     'Use ',
+    el('code', {}, '@Library'),
+    ' or ',
     el('code', {}, '@tag'),
-    ' to include a tag and ',
+    ' to filter by library or tag; ',
+    el('code', {}, '!@Library'),
+    ' / ',
     el('code', {}, '!@tag'),
-    ' to exclude it. Quote multi-word tags, for example ',
-    el('code', {}, '@"science fiction"'),
+    ' exclude. ',
+    el('code', {}, '@AO3'),
+    ' selects AO3 works. Quote multi-word names, e.g. ',
+    el('code', {}, '@Novels @"science fiction"'),
     '.',
   );
 
@@ -293,8 +241,7 @@ export async function mount(root, ctx = {}) {
 
   function tagChip(tag, exclude) {
     const raw = String(tag);
-    const display = /\s/.test(raw) ? `@"${raw}"` : `@${raw}`;
-    const label = `${exclude ? '!' : ''}${display}`;
+    const label = formatTagToken(raw, exclude);
     const chipBtn = el(
       'button',
       {
@@ -342,7 +289,7 @@ export async function mount(root, ctx = {}) {
         emptyState({
           icon: 'search',
           title: 'Search your reading room',
-          message: 'Find manga, novels, books and AO3 works by title, author, or @tag / !@tag.',
+          message: 'Find manga, novels, books and AO3 works by title or author, or filter with @Library / @tag and !@tag.',
         }),
       ),
     );
@@ -395,7 +342,7 @@ export async function mount(root, ctx = {}) {
           emptyState({
             icon: 'search',
             title: 'No matches',
-            message: 'Try a different title, author or tag.',
+            message: 'Try a different title, author, library or tag.',
             actionLabel: 'Clear search',
             onAction: clearSearch,
           }),

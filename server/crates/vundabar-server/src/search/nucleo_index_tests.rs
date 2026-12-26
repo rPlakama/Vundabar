@@ -149,14 +149,27 @@ fn fuzzy_search_ranks_title_before_subtitle_and_overview() {
         ),
     ]);
     let parsed = parse_query("frien");
-    let hits = search(&watch, &parsed, &[1], 50);
+    let hits = search(
+        &watch,
+        &parsed,
+        &LibraryScope::unfiltered(MediaSpace::Watch, &[1]),
+        50,
+    );
     assert_eq!(hits.len(), 4);
     assert_eq!(hits[0].entry_id, 1, "title match must rank first");
     assert_eq!(hits[3].entry_id, 2, "overview match must rank last");
     assert_eq!(hits[0].space, MediaSpace::Watch);
     assert!(hits.iter().all(|hit| hit.score > 0.0));
     assert!(hits[0].matched_tags.is_empty());
-    assert!(search(&watch, &parsed, &[], 50).is_empty());
+    assert!(
+        search(
+            &watch,
+            &parsed,
+            &LibraryScope::unfiltered(MediaSpace::Watch, &[]),
+            50
+        )
+        .is_empty()
+    );
 
     let read = index(vec![
         entry(
@@ -181,12 +194,22 @@ fn fuzzy_search_ranks_title_before_subtitle_and_overview() {
         ),
     ]);
     // Read ACL: AO3 work allowed with no library grants; library work hidden.
-    let read_hits = search(&read, &parsed, &[], 50);
+    let read_hits = search(
+        &read,
+        &parsed,
+        &LibraryScope::unfiltered(MediaSpace::Read, &[]),
+        50,
+    );
     assert_eq!(ids(&read_hits), vec![5]);
     assert_eq!(read_hits[0].library_id, 0);
     assert_eq!(read_hits[0].library_name, "AO3");
     assert_eq!(read_hits[0].route, "/read/work/5");
-    let read_granted = search(&read, &parsed, &[2], 50);
+    let read_granted = search(
+        &read,
+        &parsed,
+        &LibraryScope::unfiltered(MediaSpace::Read, &[2]),
+        50,
+    );
     assert_eq!(ids(&read_granted), vec![5, 6]);
 }
 
@@ -224,16 +247,17 @@ fn tag_filters_are_and_include_exclude_and_skip_series() {
             &[],
         ),
     ]);
-    let both = search(&catalog, &parse_query("@fantasy @adventure"), &[1], 50);
+    let scope = LibraryScope::unfiltered(MediaSpace::Watch, &[1]);
+    let both = search(&catalog, &parse_query("@fantasy @adventure"), &scope, 50);
     assert_eq!(ids(&both), vec![1]);
-    let exclude = search(&catalog, &parse_query("@fantasy !@harem"), &[1], 50);
+    let exclude = search(&catalog, &parse_query("@fantasy !@harem"), &scope, 50);
     assert_eq!(ids(&exclude), vec![1]);
-    let only_series = search(&catalog, &parse_query("gamma"), &[1], 50);
+    let only_series = search(&catalog, &parse_query("gamma"), &scope, 50);
     assert_eq!(ids(&only_series), vec![3]);
     // Include tags exclude untagged series; exclude-only leaves it.
-    let browse = search(&catalog, &parse_query("@fantasy"), &[1], 50);
+    let browse = search(&catalog, &parse_query("@fantasy"), &scope, 50);
     assert_eq!(ids(&browse), vec![1, 2]);
-    let untagged_exclude = search(&catalog, &parse_query("gamma !@harem"), &[1], 50);
+    let untagged_exclude = search(&catalog, &parse_query("gamma !@harem"), &scope, 50);
     assert_eq!(ids(&untagged_exclude), vec![3]);
 }
 
@@ -261,13 +285,14 @@ fn tag_only_browse_sorts_by_title_and_sets_matched_tags() {
             &["fantasy"],
         ),
     ]);
+    let scope = LibraryScope::unfiltered(MediaSpace::Watch, &[1]);
     let parsed = parse_query("@fantasy");
-    let hits = search(&catalog, &parsed, &[1], 50);
+    let hits = search(&catalog, &parsed, &scope, 50);
     assert_eq!(ids(&hits), vec![1, 2]);
     assert!(hits.iter().all(|hit| hit.score == TAG_ONLY_SCORE));
     assert!(hits.iter().all(|hit| hit.matched_tags == vec!["fantasy"]));
-    assert!(search(&catalog, &parse_query(""), &[1], 50).is_empty());
-    assert!(search(&catalog, &parse_query("!@fantasy"), &[1], 50).is_empty());
+    assert!(search(&catalog, &parse_query(""), &scope, 50).is_empty());
+    assert!(search(&catalog, &parse_query("!@fantasy"), &scope, 50).is_empty());
 }
 
 #[test]
@@ -282,11 +307,105 @@ fn unicode_matching_and_limit_clamp() {
         Some(1),
         &["Über"],
     )]);
-    let by_text = search(&catalog, &parse_query("über"), &[1], 50);
+    let scope = LibraryScope::unfiltered(MediaSpace::Watch, &[1]);
+    let by_text = search(&catalog, &parse_query("über"), &scope, 50);
     assert_eq!(ids(&by_text), vec![1]);
-    let by_tag = search(&catalog, &parse_query("@ÜBER"), &[1], 50);
+    let by_tag = search(&catalog, &parse_query("@ÜBER"), &scope, 50);
     assert_eq!(ids(&by_tag), vec![1]);
     assert_eq!(by_tag[0].matched_tags, vec!["über"]);
     // A limit of 0 still clamps to one result at most.
-    assert_eq!(search(&catalog, &parse_query("über"), &[1], 0).len(), 1);
+    assert_eq!(search(&catalog, &parse_query("über"), &scope, 0).len(), 1);
+}
+
+#[test]
+fn library_scope_browse_only_and_ao3_gate() {
+    let watch = index(vec![
+        entry(
+            MediaSpace::Watch,
+            1,
+            "film",
+            "Alpha",
+            None,
+            None,
+            Some(1),
+            &["fantasy"],
+        ),
+        entry(
+            MediaSpace::Watch,
+            2,
+            "series",
+            "Beta",
+            None,
+            None,
+            Some(2),
+            &[],
+        ),
+    ]);
+    let watch_a = LibraryScope {
+        ids: vec![1],
+        allow_ao3: false,
+        filtered: true,
+    };
+    // Library-only browse (`@<Library>` + empty parsed query) returns the scoped
+    // entries without requiring a text or content-tag include.
+    assert_eq!(
+        ids(&search(&watch, &parse_query(""), &watch_a, 50)),
+        vec![1]
+    );
+    // `!@tag` alone with an unfiltered scope still returns nothing; with an
+    // included library it browses the scope and excludes tagged entries only.
+    let unfiltered = LibraryScope::unfiltered(MediaSpace::Watch, &[1, 2]);
+    assert!(search(&watch, &parse_query("!@fantasy"), &unfiltered, 50).is_empty());
+    let watch_all = LibraryScope {
+        ids: vec![1, 2],
+        allow_ao3: false,
+        filtered: true,
+    };
+    assert_eq!(
+        ids(&search(&watch, &parse_query("!@fantasy"), &watch_all, 50)),
+        vec![2]
+    );
+
+    let read = index(vec![
+        entry(
+            MediaSpace::Read,
+            3,
+            "manga",
+            "Gamma",
+            None,
+            None,
+            Some(1),
+            &[],
+        ),
+        entry(MediaSpace::Read, 4, "ao3", "Delta", None, None, None, &[]),
+    ]);
+    // Read scope gates AO3-cached works (`allow_ao3`) independently of library
+    // ids: `@AO3` only, `@"Read A"` only, and the union.
+    let ao3_only = LibraryScope {
+        ids: vec![],
+        allow_ao3: true,
+        filtered: true,
+    };
+    assert_eq!(
+        ids(&search(&read, &parse_query(""), &ao3_only, 50)),
+        vec![4]
+    );
+    let lib_only = LibraryScope {
+        ids: vec![1],
+        allow_ao3: false,
+        filtered: true,
+    };
+    assert_eq!(
+        ids(&search(&read, &parse_query(""), &lib_only, 50)),
+        vec![3]
+    );
+    let union = LibraryScope {
+        ids: vec![1],
+        allow_ao3: true,
+        filtered: true,
+    };
+    assert_eq!(
+        ids(&search(&read, &parse_query(""), &union, 50)),
+        vec![4, 3]
+    );
 }

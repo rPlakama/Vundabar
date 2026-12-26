@@ -1,13 +1,19 @@
 //! Tag-aware search query parser (`@tag`, `!@tag`, quoted multi-word tags).
 //!
-//! Contract shared with the Web UI:
+//! Contract shared with the Web and Mobile clients:
 //! * `@isekai` includes entries tagged `isekai` (multiple includes are ANDed).
 //! * `!@harem` excludes entries tagged `harem`.
 //! * `@"science fiction"` / `!@"slow burn"` match multi-word tags.
+//! * `@<LibraryName>` / `!@<LibraryName>` and Read-space `@AO3` are parsed by
+//!   the same rules; the parent module's `resolve_library_scope` partitions
+//!   them from content tags per request (accessible library names win over
+//!   same-named tags; inaccessible names stay tags so ACL boundaries are not
+//!   disclosed).
 //! * Everything else is free text. `?` and `#` inside text are preserved.
 //! * Tags are trimmed, lowercased (Unicode-aware) and de-duplicated.
 //! * A tag at a token boundary is recognized only when the token starts with
 //!   `@` (include) or `!@` (exclude); `foo@bar` and `!important` stay text.
+//!   A bare `@` / `!@` is an empty directive and is dropped from tags and text.
 //!
 //! [`ParsedQuery::text`] keeps the free-text remainder verbatim (minus quotes),
 //! while [`text_tokens`] derives the alphanumeric search tokens used by both

@@ -26,8 +26,8 @@ use vundabar_types::{MediaSpace, ParsedQuery, SearchHit};
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 
-use super::AO3_LIBRARY_NAME;
 use super::query::text_tokens;
+use super::{AO3_LIBRARY_NAME, LibraryScope};
 
 /// Rough per-entry struct/allocator overhead (in addition to stored strings).
 const ENTRY_OVERHEAD_BYTES: usize = 192;
@@ -570,22 +570,22 @@ async fn finish_entries(entries: Vec<CatalogEntry>) -> AppResult<IndexBuild> {
 
 /// Run a fuzzy search over the in-memory catalog.
 ///
-/// `allowed_library_ids` comes from `accessible_library_ids` for the caller;
-/// AO3 entries (`library_id = None`, Read space only) are allowed for every
-/// authenticated `read:read` caller. `limit` is clamped to `1..=50`.
+/// `scope` combines ACL `accessible_library_ids` with any `@<LibraryName>` /
+/// `!@<LibraryName>` directives resolved by `SearchService`. `limit` is
+/// clamped to `1..=50`.
 #[must_use]
 pub(crate) fn search(
     index: &CatalogIndex,
     parsed: &ParsedQuery,
-    allowed_library_ids: &[i64],
+    scope: &LibraryScope,
     limit: usize,
 ) -> Vec<SearchHit> {
     let limit = limit.clamp(1, 50);
     let tokens = text_tokens(&parsed.text);
     let has_text = !tokens.is_empty();
-    let has_include = !parsed.include_tags.is_empty();
+    let has_include = !parsed.include_tags.is_empty() || scope.filtered;
     if !has_text && !has_include {
-        // Empty query (or exclude-only) returns nothing.
+        // Empty query (or exclude-only / `!@<Library>` alone) returns nothing.
         return Vec::new();
     }
     let pattern = has_text.then(|| {
@@ -606,7 +606,7 @@ pub(crate) fn search(
     let mut scored: Vec<(f32, &CatalogEntry)> = Vec::new();
     for indexed in &index.entries {
         let entry = &indexed.entry;
-        if !entry_allowed(entry, allowed_library_ids) || !tags_match(&entry.tags, parsed) {
+        if !entry_allowed(entry, scope) || !tags_match(&entry.tags, parsed) {
             continue;
         }
         let score = match &pattern {
@@ -633,12 +633,12 @@ pub(crate) fn search(
         .collect()
 }
 
-/// ACL + space isolation: entries in allowed libraries, plus AO3-cached works
-/// (no library row) which are readable by any `read:read` caller.
-fn entry_allowed(entry: &CatalogEntry, allowed_library_ids: &[i64]) -> bool {
+/// ACL + space + `@<Library>` scope isolation: entries in allowed libraries,
+/// plus AO3-cached works (no library row) when `scope.allow_ao3` is true.
+fn entry_allowed(entry: &CatalogEntry, scope: &LibraryScope) -> bool {
     match entry.library_id {
-        Some(library_id) => allowed_library_ids.contains(&library_id),
-        None => entry.space == MediaSpace::Read,
+        Some(library_id) => scope.ids.contains(&library_id),
+        None => entry.space == MediaSpace::Read && scope.allow_ao3,
     }
 }
 

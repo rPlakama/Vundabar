@@ -60,7 +60,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 data class SearchUiState(
-    val space: MediaSpace = MediaSpace.Watch,
     val query: String = "",
     val parsed: SearchQueryParser.Parsed = SearchQueryParser.Parsed("", emptyList(), emptyList()),
     val loading: Boolean = false,
@@ -70,11 +69,11 @@ data class SearchUiState(
 )
 
 /**
- * Space-scoped hybrid search (`@Library` / `@tag` include, `!@Library` /
- * `!@tag` exclude, Read-only `@AO3`, quoted multi-word names and free text).
- * The parsed chips are derived client-side for instant feedback and kept in
- * sync with the text field; the server performs the actual hybrid ranking and
- * library/ACL resolution.
+ * Universal hybrid search across Watch and Read (`@Library` / `@AO3` / `@tag`
+ * include, `!@Library` / `!@tag` exclude, quoted multi-word names and free
+ * text). The parsed chips are derived client-side for instant feedback and
+ * kept in sync with the text field; the server performs the actual hybrid
+ * ranking and library/ACL resolution.
  */
 @HiltViewModel
 class SearchViewModel @Inject constructor(
@@ -85,19 +84,17 @@ class SearchViewModel @Inject constructor(
 
     private var initializedFor: String? = null
 
-    fun init(space: MediaSpace, initialQuery: String) {
-        val key = "${space.wire}|${initialQuery.trim()}"
+    fun init(initialQuery: String) {
+        val key = initialQuery.trim()
         if (initializedFor == key) return
         initializedFor = key
-        val query = initialQuery.trim()
         _state.value = SearchUiState(
-            space = space,
-            query = query,
-            parsed = SearchQueryParser.parse(query),
-            loading = query.isNotBlank(),
+            query = key,
+            parsed = SearchQueryParser.parse(key),
+            loading = key.isNotBlank(),
             searchedOnce = false,
         )
-        if (query.isNotBlank()) execute()
+        if (key.isNotBlank()) execute()
     }
 
     fun onQueryChange(value: String) {
@@ -151,7 +148,7 @@ class SearchViewModel @Inject constructor(
         _state.value = s.copy(loading = true, error = null, searchedOnce = true)
         viewModelScope.launch {
             try {
-                val response = api.search(s.space.wire, q, limit = 40)
+                val response = api.search("all", q, limit = 40)
                 _state.value = _state.value.copy(loading = false, response = response, error = null)
             } catch (e: ApiException) {
                 _state.value = _state.value.copy(loading = false, error = e.userMessage())
@@ -160,10 +157,9 @@ class SearchViewModel @Inject constructor(
     }
 }
 
-/** Shared Watch/Read hybrid search screen (route-scoped to the active space). */
+/** Universal Watch + Read hybrid search screen (scoped by `@Library`, `@AO3`, `@tag`). */
 @Composable
 fun SearchScreen(
-    space: MediaSpace,
     initialQuery: String,
     onBack: () -> Unit,
     onOpenHit: (SearchHit) -> Unit,
@@ -171,20 +167,20 @@ fun SearchScreen(
 ) {
     BackHandler(onBack = onBack)
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(space, initialQuery) { viewModel.init(space, initialQuery) }
+    LaunchedEffect(initialQuery) { viewModel.init(initialQuery) }
 
     WideContent(maxWidth = 960.dp) {
     Column(modifier = Modifier.fillMaxSize()) {
         PageHeading(
-            title = "Search ${if (space == MediaSpace.Watch) "Watch" else "Read"}",
-            subtitle = "Use @Library or @tag to filter, and !@Library / !@tag to exclude",
+            title = "Search",
+            subtitle = "Use @Library, @AO3 or @tag to filter, and !@Library / !@tag to exclude",
             onBack = onBack,
         )
         OutlinedTextField(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
             placeholder = {
-                Text(if (space == MediaSpace.Watch) "Titles, @Films, @genre, !@tag…" else "Titles, @Novels, @AO3, @tag…")
+                Text("Titles, authors, @Library, @AO3, @tag…")
             },
             singleLine = true,
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
@@ -227,8 +223,8 @@ fun SearchScreen(
             state.loading -> LoadingState("Searching…")
             state.error != null -> ErrorState(message = state.error.orEmpty(), onRetry = viewModel::retry, title = "Search failed")
             state.response == null && !state.searchedOnce -> EmptyState(
-                title = "Search your ${if (space == MediaSpace.Watch) "Watch" else "Read"} library",
-                message = "Combine free text with @Library or @tag filters and !@Library / !@tag exclusions. Search stays inside the active space.",
+                title = "Search your library",
+                message = "Search across Watch and Read at once. Combine free text with @Library, @AO3 or @tag filters and !@exclude.",
                 icon = Icons.Rounded.Search,
             )
             state.response != null -> {
@@ -239,7 +235,7 @@ fun SearchScreen(
                 if (response.results.isEmpty()) {
                     EmptyState(
                         title = "No matches",
-                        message = "Nothing in this space matched “${response.query}”. Try fewer tags or a different phrase.",
+                        message = "Nothing matched “${response.query}”. Try fewer tags or a different phrase.",
                         icon = Icons.Rounded.Search,
                     )
                 } else {

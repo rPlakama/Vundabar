@@ -67,6 +67,17 @@ html[data-theme="dark"],
   --vnd-media-on-scrim-muted: #e6e6e6;
 }
 
+html[data-theme="dark"][data-amoled="true"] {
+  --md-sys-color-background: #000000;
+  --md-sys-color-surface: #000000;
+  --md-sys-color-surface-dim: #000000;
+  --md-sys-color-surface-container-lowest: #000000;
+  --md-sys-color-surface-container-low: #0a0a0d;
+  --md-sys-color-surface-container: #121216;
+  --md-sys-color-surface-container-high: #1a1a20;
+  --md-sys-color-surface-container-highest: #22222a;
+}
+
 html[data-theme="light"],
 [data-appearance="light"] {
   color-scheme: light;

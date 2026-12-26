@@ -4,9 +4,16 @@
 //
 // Internal to web-auth views; no DOM/global access at module load.
 
-import { el, icon, button, formatDate, openDialog, showSnackbar } from './components.js';
+import { el, icon, button, formField, formatDate, openDialog, showSnackbar } from './components.js';
 import { api } from './api.js';
-import { getAccentColor, getThemePreference, setAccentColor, setThemePreference } from './theme.js';
+import {
+  getAccentColor,
+  getAmoledDark,
+  getThemePreference,
+  setAccentColor,
+  setAmoledDark,
+  setThemePreference,
+} from './theme.js';
 
 const ACCENT_PRESETS = [
   { id: 'default', label: 'Default Violet', hex: null },
@@ -220,6 +227,18 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
     );
     group.append(label);
   }
+  const amoledField = formField({
+    id: `${idPrefix}-amoled`,
+    name: 'amoled_dark',
+    label: 'AMOLED black',
+    type: 'toggle',
+    value: getAmoledDark(),
+    hint: 'Use true black surfaces in dark mode.',
+  });
+  amoledField.input.addEventListener('change', () => {
+    const enabled = setAmoledDark(Boolean(amoledField.input.checked));
+    status.textContent = enabled ? 'AMOLED black enabled.' : 'AMOLED black disabled.';
+  });
   const currentAccent = getAccentColor();
   const accentLabelId = `${idPrefix}-accent-label`;
   const swatches = el('div', { class: 'settings-accent-swatches', role: 'group', 'aria-labelledby': accentLabelId });
@@ -288,6 +307,7 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
     el('p', { class: 'muted settings-section-desc' }, description),
     el('p', { class: 'field-label settings-theme-label', id: labelId }, 'Theme'),
     group,
+    el('div', { class: 'settings-amoled-row' }, amoledField.wrapper),
     el('p', { class: 'field-label settings-accent-label', id: accentLabelId }, 'Accent color'),
     accentRow,
     status,

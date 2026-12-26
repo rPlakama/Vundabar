@@ -220,7 +220,7 @@ private fun MainShell(
     val onOpenTranslations = { navigateTop(Routes.READ_TRANSLATIONS) }
     val onOpenSettings = { navigateTo(Routes.SETTINGS) }
     val onSearch = {
-        navigateTo(if (activeSpace == MediaSpace.Watch) Routes.watchSearch() else Routes.readSearch())
+        navigateTo(Routes.search())
     }
 
     if (immersive) {

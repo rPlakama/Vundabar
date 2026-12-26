@@ -147,6 +147,7 @@ internal fun resolvedRoute(entry: NavBackStackEntry?): String? {
         Routes.WATCH_SERIES_PATTERN -> args?.getLong("seriesId")?.let { Routes.watchSeries(it) }
         Routes.WATCH_COLLECTION_PATTERN -> args?.getLong("collectionId")?.let { Routes.watchCollection(it) }
         Routes.WATCH_PLAY_PATTERN -> args?.getLong("itemId")?.let { Routes.watchPlay(it) }
+        Routes.SEARCH -> Routes.search(args?.getString("q").orEmpty())
         Routes.WATCH_SEARCH -> Routes.watchSearch(args?.getString("q").orEmpty())
         Routes.READ_LIBRARY_PATTERN -> args?.getLong("libraryId")?.let { Routes.readLibrary(it) }
         Routes.READ_WORK_PATTERN -> args?.getLong("workId")?.let { Routes.readWork(it) }
@@ -257,7 +258,6 @@ internal fun ShellNavHost(
             arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
         ) { entry ->
             SearchScreen(
-                space = MediaSpace.Watch,
                 initialQuery = entry.arguments?.getString("q").orEmpty(),
                 onBack = { navController.popBackStack() },
                 onOpenHit = { hit -> navController.navigate(hitRoute(hit)) },
@@ -355,7 +355,6 @@ internal fun ShellNavHost(
             arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
         ) { entry ->
             SearchScreen(
-                space = MediaSpace.Read,
                 initialQuery = entry.arguments?.getString("q").orEmpty(),
                 onBack = { navController.popBackStack() },
                 onOpenHit = { hit -> navController.navigate(hitRoute(hit)) },
@@ -413,6 +412,16 @@ internal fun ShellNavHost(
         }
 
         // ---- Shared -------------------------------------------------------
+        composable(
+            Routes.SEARCH,
+            arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
+        ) { entry ->
+            SearchScreen(
+                initialQuery = entry.arguments?.getString("q").orEmpty(),
+                onBack = { navController.popBackStack() },
+                onOpenHit = { hit -> navController.navigate(hitRoute(hit)) },
+            )
+        }
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 onBack = { navController.popBackStack() },

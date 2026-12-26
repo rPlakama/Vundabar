@@ -615,3 +615,44 @@ async fn over_budget_index_falls_back_to_fts_for_both_spaces() {
     assert_hits(bob, "watch", "beacon @signal", &[100]).await;
     assert_hits(bob, "watch", "beacon !@signal", &[101, 10]).await;
 }
+
+#[tokio::test]
+async fn universal_search_merges_spaces_and_scopes_by_library_tags() {
+    let fx = Fixture::normal().await;
+    let bob = &fx.bob;
+
+    // Free-text query across both spaces returns both Watch and Read hits.
+    let all = search(bob, "all", "frieren").await;
+    let spaces: std::collections::HashSet<&str> = all["results"]
+        .as_array()
+        .expect("results array")
+        .iter()
+        .filter_map(|h| h["space"].as_str())
+        .collect();
+    assert!(
+        spaces.contains("watch"),
+        "universal search includes Watch hits"
+    );
+    assert!(
+        spaces.contains("read"),
+        "universal search includes Read hits"
+    );
+
+    // @AO3 scopes universal search exclusively to Read AO3 works.
+    let ao3_only = search(bob, "all", "@AO3").await;
+    let ao3_hits = ao3_only["results"].as_array().expect("results array");
+    assert!(!ao3_hits.is_empty());
+    assert!(
+        ao3_hits
+            .iter()
+            .all(|h| h["space"] == "read" && h["library_name"] == "AO3"),
+        "@AO3 must only return AO3 works in universal search"
+    );
+
+    // Scoped API key with only read:read still works with space=all and returns only Read hits.
+    let read_key = scoped_key(&fx.app, bob, &["read:read"]).await;
+    let scoped = search(&read_key, "all", "frieren").await;
+    let scoped_hits = scoped["results"].as_array().expect("results array");
+    assert!(!scoped_hits.is_empty());
+    assert!(scoped_hits.iter().all(|h| h["space"] == "read"));
+}

@@ -42,8 +42,11 @@ object Routes {
     const val READ_TRANSLATIONS = "read/translations"
     const val READ_OPEN_PATTERN = "read/open/{workId}?atEnd={atEnd}&chapter={chapter}"
 
+    const val SEARCH = "search?q={q}"
     const val SETTINGS = "settings"
     const val CONNECT = "connect"
+
+    fun search(query: String = "") = "search?q=${encodeQuery(query)}"
 
     fun watchLibrary(id: Long) = "watch/library/$id"
     fun watchItem(id: Long) = "watch/item/$id"

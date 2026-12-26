@@ -446,23 +446,123 @@ export async function mountSettings(root, ctx = {}) {
       }),
     ),
   );
+
+  const tabSpecs = [
+    {
+      id: 'appearance',
+      label: 'Appearance',
+      nodes: [
+        buildThemeSection({
+          idPrefix: 'settings-theme',
+          headingId: 'settings-appearance-heading',
+          title: 'Appearance',
+          description: 'Choose how Vundabar looks on this device. Your preference is saved in this browser.',
+        }),
+      ],
+    },
+    {
+      id: 'playback',
+      label: 'Playback',
+      nodes: [playbackSection.node],
+    },
+    {
+      id: 'account',
+      label: 'Account',
+      nodes: [
+        buildPasswordSection(ctx, state, () => {
+          void sessionsPanel.refresh();
+        }),
+        sessionsPanel.node,
+        shortcuts,
+      ],
+    },
+  ];
+
+  let sessionsLoaded = false;
+  const requestedTab = String(ctx?.query?.get?.('tab') || '').toLowerCase();
+  let activeTab = tabSpecs.some((t) => t.id === requestedTab) ? requestedTab : 'appearance';
+  const tabButtons = new Map();
+  const tabPanels = new Map();
+
+  function selectTab(tabId, { focus = false } = {}) {
+    activeTab = tabId;
+    for (const spec of tabSpecs) {
+      const selected = spec.id === activeTab;
+      const btn = tabButtons.get(spec.id);
+      const panel = tabPanels.get(spec.id);
+      if (btn) {
+        btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+        btn.tabIndex = selected ? 0 : -1;
+        if (selected && focus) btn.focus();
+      }
+      if (panel) panel.hidden = !selected;
+    }
+    if (activeTab === 'account' && !sessionsLoaded) {
+      sessionsLoaded = true;
+      void sessionsPanel.load({ showLoading: true });
+    }
+  }
+
+  const tablist = el('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': 'Settings sections' });
+  const panels = [];
+  for (let i = 0; i < tabSpecs.length; i += 1) {
+    const spec = tabSpecs[i];
+    const tabId = `settings-tab-${spec.id}`;
+    const panelId = `settings-panel-${spec.id}`;
+    const btn = el(
+      'button',
+      {
+        class: 'settings-tab',
+        id: tabId,
+        type: 'button',
+        role: 'tab',
+        'aria-selected': 'false',
+        'aria-controls': panelId,
+        tabindex: '-1',
+      },
+      spec.label,
+    );
+    btn.addEventListener('click', () => selectTab(spec.id));
+    btn.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        selectTab(tabSpecs[(i + 1) % tabSpecs.length].id, { focus: true });
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        selectTab(tabSpecs[(i - 1 + tabSpecs.length) % tabSpecs.length].id, { focus: true });
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        selectTab(tabSpecs[0].id, { focus: true });
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        selectTab(tabSpecs[tabSpecs.length - 1].id, { focus: true });
+      }
+    });
+    tabButtons.set(spec.id, btn);
+    tablist.append(btn);
+
+    const panel = el(
+      'div',
+      {
+        class: 'settings-tabpanel',
+        id: panelId,
+        role: 'tabpanel',
+        'aria-labelledby': tabId,
+        hidden: true,
+      },
+      ...spec.nodes,
+    );
+    tabPanels.set(spec.id, panel);
+    panels.push(panel);
+  }
+
+  selectTab(activeTab);
   root.append(
     makePage(
       'Settings',
       'Appearance, playback defaults, password, active sessions, and account shortcuts.',
-      buildThemeSection({
-        idPrefix: 'settings-theme',
-        headingId: 'settings-appearance-heading',
-        title: 'Appearance',
-        description: 'Choose how Vundabar looks on this device. Your preference is saved in this browser.',
-      }),
-      playbackSection.node,
-      buildPasswordSection(ctx, state, () => {
-        void sessionsPanel.refresh();
-      }),
-      sessionsPanel.node,
-      shortcuts,
+      tablist,
+      ...panels,
     ),
   );
-  void sessionsPanel.load({ showLoading: true });
 }

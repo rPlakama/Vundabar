@@ -52,12 +52,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,13 +108,21 @@ fun NovelReaderScreen(
     onRetry: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    // Root M3 Surface: provides `onSurface` as LocalContentColor so every text/icon
-    // without an explicit role follows the active theme (light/dark, dynamic accent
-    // or AMOLED) instead of Compose's default black foreground.
+    val context = LocalContext.current
+    var readerPrefs by remember { mutableStateOf(NovelReaderPrefsStore.load(context)) }
+    fun updateReaderPrefs(next: NovelReaderPrefs) {
+        val clean = next.clamped()
+        readerPrefs = clean
+        NovelReaderPrefsStore.save(context, clean)
+    }
+    val surfaceBg = readerPrefs.preset.backgroundArgb?.let(::Color) ?: MaterialTheme.colorScheme.surface
+    val surfaceFg = readerPrefs.preset.foregroundArgb?.let(::Color) ?: MaterialTheme.colorScheme.onSurface
+    // Root M3 Surface: provides `onSurface` (or active reading preset foreground)
+    // as LocalContentColor so every text/icon follows the active theme or preset.
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        color = surfaceBg,
+        contentColor = surfaceFg,
     ) {
         val blocks = state.blocks
         val chapters = state.chapters
@@ -137,9 +147,10 @@ fun NovelReaderScreen(
             return@Surface
         }
 
-        var scrollMode by remember { mutableStateOf(false) }
+        val scrollMode = readerPrefs.scrollMode
         var showToc by remember { mutableStateOf(false) }
         var showBookmarks by remember { mutableStateOf(false) }
+        var showSettings by remember { mutableStateOf(false) }
         val reducedMotion = rememberReducedMotion()
         val edgeController = rememberChapterEdgePullController(rtl = false)
         val listState = rememberLazyListState()
@@ -176,7 +187,9 @@ fun NovelReaderScreen(
             // Geometry derives from the same 22/88/124dp insets the paged renderer
             // applies (NovelLayout), so text slices and full-page illustrations are
             // measured against the exact content box they are drawn into.
-            val geometry = remember(widthDp, heightDp) { NovelLayout.pageGeometry(widthDp, heightDp) }
+            val geometry = remember(widthDp, heightDp, readerPrefs) {
+                NovelLayout.pageGeometry(widthDp, heightDp, readerPrefs)
+            }
             val pages = remember(blocks, geometry) { NovelPaginator.paginate(blocks, geometry).pages }
             val pagerState = rememberPagerState(pageCount = { pages.size })
 
@@ -245,7 +258,7 @@ fun NovelReaderScreen(
             // focus (rootFocused is false), the root ignores keys so D-pad focus
             // navigation and activation keep working.
             val onRemoteKey: (KeyEvent) -> Boolean = { event ->
-                if (!tv || !rootFocused || showToc || showBookmarks || event.type != KeyEventType.KeyDown) {
+                if (!tv || !rootFocused || showToc || showBookmarks || showSettings || event.type != KeyEventType.KeyDown) {
                     false
                 } else {
                     when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = scrollMode, rtl = false)) {
@@ -344,15 +357,15 @@ fun NovelReaderScreen(
                     state = listState,
                     modifier = scrollableModifier,
                     contentPadding = PaddingValues(
-                        start = NovelLayout.CONTENT_HORIZONTAL_DP.dp,
-                        end = NovelLayout.CONTENT_HORIZONTAL_DP.dp,
+                        start = readerPrefs.margin.horizontalDp.dp,
+                        end = readerPrefs.margin.horizontalDp.dp,
                         top = NovelLayout.CONTENT_TOP_DP.dp,
                         bottom = NovelLayout.CONTENT_BOTTOM_DP.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     itemsIndexed(blocks, key = { index, _ -> "blk-$index" }) { _, block ->
-                        NovelBlockView(block = block)
+                        NovelBlockView(block = block, prefs = readerPrefs)
                     }
                 }
             } else {
@@ -360,7 +373,7 @@ fun NovelReaderScreen(
                     state = pagerState,
                     modifier = scrollableModifier,
                 ) { pageIndex ->
-                    NovelPageBody(page = pages[pageIndex], blocks = blocks)
+                    NovelPageBody(page = pages[pageIndex], blocks = blocks, prefs = readerPrefs)
                 }
             }
 
@@ -464,9 +477,10 @@ fun NovelReaderScreen(
                     translationActive = state.showTranslated,
                     onPrev = ::goToPrev,
                     onNext = ::goToNext,
-                    onToggleMode = { scrollMode = !scrollMode },
+                    onToggleMode = { updateReaderPrefs(readerPrefs.copy(scrollMode = !scrollMode)) },
                     onOpenToc = { showToc = true },
                     onOpenBookmarks = { showBookmarks = true },
+                    onOpenSettings = { showSettings = true },
                     onToggleTranslation = onToggleTranslation,
                 )
             }
@@ -587,6 +601,13 @@ fun NovelReaderScreen(
                         }
                     }
                 }
+            }
+            if (showSettings) {
+                NovelSettingsSheet(
+                    prefs = readerPrefs,
+                    onChange = ::updateReaderPrefs,
+                    onDismiss = { showSettings = false },
+                )
             }
             }
         }

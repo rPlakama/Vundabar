@@ -284,7 +284,7 @@ internal fun ShellTopBar(
                     StatusChip(text = "$pendingCount sync", modifier = Modifier.padding(end = 4.dp))
                 }
                 IconButton(onClick = onSearch) {
-                    Icon(Icons.Rounded.Search, contentDescription = "Search ${activeSpace.label}")
+                    Icon(Icons.Rounded.Search, contentDescription = "Search")
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
@@ -297,7 +297,7 @@ internal fun ShellTopBar(
                             onClick = {},
                         )
                         DropdownMenuItem(
-                            text = { Text("Search ${activeSpace.label}") },
+                            text = { Text("Search") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             onClick = {
                                 menuOpen = false

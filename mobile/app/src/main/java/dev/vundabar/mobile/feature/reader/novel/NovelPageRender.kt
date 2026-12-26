@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -114,13 +115,19 @@ internal fun TocRow(
  * rendering with explicit M3 foreground roles.
  */
 @Composable
-internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
+internal fun NovelPageBody(
+    page: NovelPage,
+    blocks: List<NovelBlock>,
+    prefs: NovelReaderPrefs = NovelReaderPrefs(),
+) {
     val contentInsets = Modifier.padding(
-        start = NovelLayout.CONTENT_HORIZONTAL_DP.dp,
-        end = NovelLayout.CONTENT_HORIZONTAL_DP.dp,
+        start = prefs.margin.horizontalDp.dp,
+        end = prefs.margin.horizontalDp.dp,
         top = NovelLayout.CONTENT_TOP_DP.dp,
         bottom = NovelLayout.CONTENT_BOTTOM_DP.dp,
     )
+    val fgColor = prefs.preset.foregroundArgb?.let(::Color) ?: MaterialTheme.colorScheme.onSurface
+    val mutedColor = prefs.preset.mutedArgb?.let(::Color) ?: MaterialTheme.colorScheme.onSurfaceVariant
     val fullPageImage = page.slices.singleOrNull()?.let { slice ->
         (blocks.getOrNull(slice.blockIndex) as? NovelBlock.Image)
             ?.takeIf { slice.startChar == 0 && slice.endChar == 1 }
@@ -146,7 +153,7 @@ internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
             Text(
                 "This page is blank.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = mutedColor,
             )
         }
         page.slices.forEachIndexed { sliceIndex, slice ->
@@ -171,9 +178,9 @@ internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
                 is NovelBlock.Heading -> {
                     Text(
                         text = slice.sliceOf(block.text),
-                        style = headingStyle(block.level),
+                        style = headingStyle(block.level, prefs),
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = fgColor,
                     )
                 }
                 is NovelBlock.Quote -> {
@@ -182,8 +189,8 @@ internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
                         Spacer(Modifier.width(10.dp))
                         Text(
                             text = slice.sliceOf(block.text),
-                            style = quoteStyle(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = quoteStyle(prefs),
+                            color = mutedColor,
                         )
                     }
                 }
@@ -191,7 +198,7 @@ internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
                     Text(
                         text = slice.sliceOf(block.text),
                         style = monospaceStyle(),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = fgColor,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(8.dp))
@@ -202,15 +209,15 @@ internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
                     val rendered = listItemText(block)
                     Text(
                         text = slice.sliceOf(rendered),
-                        style = bodyStyle(),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = bodyStyle(prefs),
+                        color = fgColor,
                     )
                 }
                 is NovelBlock.Paragraph -> {
                     Text(
                         text = slice.sliceOf(block.text),
-                        style = bodyStyle(),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = bodyStyle(prefs),
+                        color = fgColor,
                     )
                 }
             }
@@ -220,32 +227,37 @@ internal fun NovelPageBody(page: NovelPage, blocks: List<NovelBlock>) {
 
 /** Render one whole block for continuous scroll mode. */
 @Composable
-internal fun NovelBlockView(block: NovelBlock) {
+internal fun NovelBlockView(
+    block: NovelBlock,
+    prefs: NovelReaderPrefs = NovelReaderPrefs(),
+) {
+    val fgColor = prefs.preset.foregroundArgb?.let(::Color) ?: MaterialTheme.colorScheme.onSurface
+    val mutedColor = prefs.preset.mutedArgb?.let(::Color) ?: MaterialTheme.colorScheme.onSurfaceVariant
     when (block) {
         is NovelBlock.Heading -> Text(
             text = block.text,
-            style = headingStyle(block.level),
+            style = headingStyle(block.level, prefs),
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = fgColor,
         )
         is NovelBlock.Paragraph -> Text(
             text = block.text,
-            style = bodyStyle(),
-            color = MaterialTheme.colorScheme.onSurface,
+            style = bodyStyle(prefs),
+            color = fgColor,
         )
         is NovelBlock.Quote -> Row(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.width(3.dp).heightIn(min = 24.dp).background(MaterialTheme.colorScheme.primary))
             Spacer(Modifier.width(10.dp))
             Text(
                 text = block.text,
-                style = quoteStyle(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = quoteStyle(prefs),
+                color = mutedColor,
             )
         }
         is NovelBlock.Preformatted -> Text(
             text = block.text,
             style = monospaceStyle(),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = fgColor,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(8.dp))
@@ -253,8 +265,8 @@ internal fun NovelBlockView(block: NovelBlock) {
         )
         is NovelBlock.ListItem -> Text(
             text = listItemText(block),
-            style = bodyStyle(),
-            color = MaterialTheme.colorScheme.onSurface,
+            style = bodyStyle(prefs),
+            color = fgColor,
         )
         is NovelBlock.Image -> NovelImageView(
             image = block,
@@ -275,18 +287,38 @@ private fun PageSlice.sliceOf(text: String): String {
 private fun listItemText(block: NovelBlock.ListItem): String =
     (if (block.ordered) "${block.number}. " else "• ") + block.text
 
-@Composable
-private fun headingStyle(level: Int): TextStyle = when (level) {
-    1 -> MaterialTheme.typography.headlineSmall
-    2 -> MaterialTheme.typography.titleLarge
-    else -> MaterialTheme.typography.titleMedium
+private fun fontFamilyFor(font: ReadingFont): FontFamily = when (font) {
+    ReadingFont.Serif, ReadingFont.Slab -> FontFamily.Serif
+    ReadingFont.Sans, ReadingFont.Humanist, ReadingFont.Dyslexic -> FontFamily.SansSerif
+    ReadingFont.Mono -> FontFamily.Monospace
 }
 
 @Composable
-private fun bodyStyle(): TextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 29.sp)
+private fun headingStyle(level: Int, prefs: NovelReaderPrefs): TextStyle {
+    val base = when (level) {
+        1 -> MaterialTheme.typography.headlineSmall
+        2 -> MaterialTheme.typography.titleLarge
+        else -> MaterialTheme.typography.titleMedium
+    }
+    return base.copy(
+        fontFamily = fontFamilyFor(prefs.font),
+        letterSpacing = prefs.font.letterSpacingSp.sp,
+    )
+}
 
 @Composable
-private fun quoteStyle(): TextStyle = bodyStyle().copy(fontStyle = FontStyle.Italic)
+private fun bodyStyle(prefs: NovelReaderPrefs): TextStyle {
+    val clean = prefs.clamped()
+    return MaterialTheme.typography.bodyLarge.copy(
+        fontFamily = fontFamilyFor(clean.font),
+        fontSize = clean.fontSizeSp.sp,
+        lineHeight = (clean.fontSizeSp * clean.lineHeightMultiplier).sp,
+        letterSpacing = clean.font.letterSpacingSp.sp,
+    )
+}
+
+@Composable
+private fun quoteStyle(prefs: NovelReaderPrefs): TextStyle = bodyStyle(prefs).copy(fontStyle = FontStyle.Italic)
 
 @Composable
 private fun monospaceStyle(): TextStyle = MaterialTheme.typography.bodyMedium.copy(

@@ -112,6 +112,7 @@ const loadRead = (file, exportName = 'mount') => () => import(`/js/spaces/read/$
 const loadAdmin = () => import(`/js/admin/admin_shell.js${REV_Q}`).then((mod) => mod.mountAdmin);
 const loadAuth = (exportName) => () => import(`/js/core/views_auth.js${REV_Q}`).then((mod) => mod[exportName]);
 const loadSettings = (exportName) => () => import(`/js/core/views_settings.js${REV_Q}`).then((mod) => mod[exportName]);
+const loadSearch = () => () => import(`/js/core/views_search.js${REV_Q}`).then((mod) => mod.mount);
 
 /**
  * Route descriptors: `{ path, load?, redirect?, space?, immersive?, public?, admin? }`.
@@ -136,7 +137,7 @@ export const routes = [
   { path: '/watch/library/:id', load: loadWatch('library.js'), space: 'watch' },
   { path: '/watch/item/:id', load: loadWatch('detail.js'), space: 'watch' },
   { path: '/watch/series/:id', load: loadWatch('series.js'), space: 'watch' },
-  { path: '/watch/search', load: loadWatch('search.js'), space: 'watch' },
+  { path: '/watch/search', load: loadSearch(), space: 'watch' },
   { path: '/watch/collections', load: loadWatch('lists.js', 'mountCollections'), space: 'watch' },
   { path: '/watch/collections/:id', load: loadWatch('lists.js', 'mountCollections'), space: 'watch' },
   { path: '/watch/likes', load: loadWatch('lists.js', 'mountLikes'), space: 'watch' },
@@ -149,7 +150,7 @@ export const routes = [
   { path: '/read/library/:id', load: loadRead('library.js'), space: 'read' },
   { path: '/read/work/:id', load: loadRead('detail.js'), space: 'read' },
   { path: '/read/series/:id', load: loadRead('series.js'), space: 'read' },
-  { path: '/read/search', load: loadRead('search.js'), space: 'read' },
+  { path: '/read/search', load: loadSearch(), space: 'read' },
   { path: '/read/collections', load: loadRead('lists.js', 'mountCollections'), space: 'read' },
   { path: '/read/collections/:id', load: loadRead('lists.js', 'mountCollections'), space: 'read' },
   { path: '/read/likes', load: loadRead('lists.js', 'mountLikes'), space: 'read' },
@@ -160,7 +161,8 @@ export const routes = [
   { path: '/read/translations', load: loadRead('translations.js'), space: 'read' },
   { path: '/read/open/:id', load: () => import(`/js/readers/reader_host.js${REV_Q}`).then((mod) => mod.mount), space: 'read', immersive: true },
 
-  // Shared account/settings (protected)
+  // Universal search & shared account/settings (protected)
+  { path: '/search', load: loadSearch() },
   { path: '/settings', load: loadSettings('mountSettings') },
   { path: '/settings/api-keys', load: loadSettings('mountApiKeys') },
   { path: '/account', load: loadSettings('mountAccount') },

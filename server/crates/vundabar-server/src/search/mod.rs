@@ -299,13 +299,202 @@ impl SearchService {
         let library_ids = accessible_library_ids(&self.db, auth, space).await?;
         let (scope, effective_parsed) =
             resolve_library_scope(&self.db, space, &parsed, &library_ids).await?;
-        let state = self.resolve_index(space).await?;
+        let (results, mode, fallback, warning) = self
+            .run_space_search(space, &effective_parsed, &scope, limit)
+            .await?;
+        let total = results.len();
+        Ok(SearchResponse {
+            space,
+            query: raw_query.to_owned(),
+            mode,
+            include_tags: parsed.include_tags,
+            exclude_tags: parsed.exclude_tags,
+            results,
+            total,
+            fallback,
+            warning,
+        })
+    }
 
+    /// Execute a universal hybrid search across every space the caller's scopes
+    /// allow (`Watch` and/or `Read`). `@<Library>` and `@AO3` directives narrow
+    /// to matching libraries across spaces without leaking library names into
+    /// content-tag matching for the other space.
+    pub async fn search_all(
+        &self,
+        auth: &AuthContext,
+        raw_query: &str,
+        limit: usize,
+    ) -> AppResult<SearchResponse> {
+        let can_watch = auth.require_scope(ApiKeyScope::ReadWatch).is_ok();
+        let can_read = auth.require_scope(ApiKeyScope::ReadRead).is_ok();
+        if !can_watch && !can_read {
+            return Err(AppError::forbidden(
+                "API key lacks required search scope (read:watch or read:read)",
+            ));
+        }
+        let limit = limit.clamp(1, MAX_SEARCH_LIMIT as usize);
+        let parsed = parse_query(raw_query);
+
+        let watch_ids = if can_watch {
+            accessible_library_ids(&self.db, auth, MediaSpace::Watch).await?
+        } else {
+            Vec::new()
+        };
+        let read_ids = if can_read {
+            accessible_library_ids(&self.db, auth, MediaSpace::Read).await?
+        } else {
+            Vec::new()
+        };
+
+        let (watch_scope, watch_parsed) = if can_watch {
+            resolve_library_scope(&self.db, MediaSpace::Watch, &parsed, &watch_ids).await?
+        } else {
+            (
+                LibraryScope {
+                    ids: Vec::new(),
+                    allow_ao3: false,
+                    filtered: false,
+                },
+                parsed.clone(),
+            )
+        };
+        let (read_scope, read_parsed) = if can_read {
+            resolve_library_scope(&self.db, MediaSpace::Read, &parsed, &read_ids).await?
+        } else {
+            (
+                LibraryScope {
+                    ids: Vec::new(),
+                    allow_ao3: false,
+                    filtered: false,
+                },
+                parsed.clone(),
+            )
+        };
+
+        // Any directive that resolved to a library (or @AO3) in either space
+        // is a library directive globally, not a content tag in the other space.
+        let any_library_filter = watch_scope.filtered || read_scope.filtered;
+        let watch_include_set: HashSet<&str> = watch_parsed
+            .include_tags
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let read_include_set: HashSet<&str> = read_parsed
+            .include_tags
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let watch_exclude_set: HashSet<&str> = watch_parsed
+            .exclude_tags
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let read_exclude_set: HashSet<&str> = read_parsed
+            .exclude_tags
+            .iter()
+            .map(String::as_str)
+            .collect();
+
+        let shared_parsed = ParsedQuery {
+            text: parsed.text.clone(),
+            include_tags: parsed
+                .include_tags
+                .iter()
+                .filter(|t| {
+                    (!can_watch || watch_include_set.contains(t.as_str()))
+                        && (!can_read || read_include_set.contains(t.as_str()))
+                })
+                .cloned()
+                .collect(),
+            exclude_tags: parsed
+                .exclude_tags
+                .iter()
+                .filter(|t| {
+                    (!can_watch || watch_exclude_set.contains(t.as_str()))
+                        && (!can_read || read_exclude_set.contains(t.as_str()))
+                })
+                .cloned()
+                .collect(),
+        };
+
+        let run_watch = can_watch && (!any_library_filter || watch_scope.filtered);
+        let run_read = can_read && (!any_library_filter || read_scope.filtered);
+
+        let mut combined = Vec::new();
+        let mut any_fallback = false;
+        let mut warning: Option<String> = None;
+
+        if run_watch {
+            let (hits, _, fb, warn) = self
+                .run_space_search(MediaSpace::Watch, &shared_parsed, &watch_scope, limit)
+                .await?;
+            combined.extend(hits);
+            any_fallback |= fb;
+            if warning.is_none() {
+                warning = warn;
+            }
+        }
+        if run_read {
+            let (hits, _, fb, warn) = self
+                .run_space_search(MediaSpace::Read, &shared_parsed, &read_scope, limit)
+                .await?;
+            combined.extend(hits);
+            any_fallback |= fb;
+            if warning.is_none() {
+                warning = warn;
+            }
+        }
+
+        combined.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                .then_with(|| a.entry_id.cmp(&b.entry_id))
+        });
+        combined.truncate(limit);
+
+        let total = combined.len();
+        let mode = if any_fallback {
+            SearchMode::Fts
+        } else {
+            SearchMode::Nucleo
+        };
+        Ok(SearchResponse {
+            space: if !can_watch && can_read {
+                MediaSpace::Read
+            } else {
+                MediaSpace::Watch
+            },
+            query: raw_query.to_owned(),
+            mode,
+            include_tags: parsed.include_tags,
+            exclude_tags: parsed.exclude_tags,
+            results: combined,
+            total,
+            fallback: any_fallback,
+            warning,
+        })
+    }
+
+    async fn run_space_search(
+        &self,
+        space: MediaSpace,
+        effective_parsed: &ParsedQuery,
+        scope: &LibraryScope,
+        limit: usize,
+    ) -> AppResult<(
+        Vec<vundabar_types::SearchHit>,
+        SearchMode,
+        bool,
+        Option<String>,
+    )> {
+        let state = self.resolve_index(space).await?;
         let results = match &state {
             IndexState::Ready(index) => {
                 let index = Arc::clone(index);
-                let parsed_for_worker = effective_parsed;
-                let scope_for_worker = scope;
+                let parsed_for_worker = effective_parsed.clone();
+                let scope_for_worker = scope.clone();
                 tokio::task::spawn_blocking(move || {
                     nucleo_index::search(
                         index.as_ref(),
@@ -318,30 +507,14 @@ impl SearchService {
                 .map_err(|err| AppError::internal(format!("search worker failed: {err}")))?
             }
             IndexState::OverBudget => {
-                fts::search_fts(&self.db, space, &effective_parsed, &scope, limit).await?
+                fts::search_fts(&self.db, space, effective_parsed, scope, limit).await?
             }
         };
-
         let (mode, fallback, warning) = match state {
             IndexState::Ready(_) => (SearchMode::Nucleo, false, None),
             IndexState::OverBudget => (SearchMode::Fts, true, Some(OVER_BUDGET_WARNING.to_owned())),
         };
-        let total = results.len();
-        // `include_tags`/`exclude_tags` echo the normalized directives parsed
-        // from `q` (library and AO3 directives included, lowercased) so clients
-        // can render removable chips; `total` counts the returned hits after
-        // `limit` truncation.
-        Ok(SearchResponse {
-            space,
-            query: raw_query.to_owned(),
-            mode,
-            include_tags: parsed.include_tags,
-            exclude_tags: parsed.exclude_tags,
-            results,
-            total,
-            fallback,
-            warning,
-        })
+        Ok((results, mode, fallback, warning))
     }
 
     fn slot(&self, space: MediaSpace) -> &SyncMutex<Option<CachedIndex>> {
@@ -406,21 +579,12 @@ impl SearchService {
     }
 }
 
-/// `GET /api/v1/search?space=watch|read&q=...&limit=...`
+/// `GET /api/v1/search?space=watch|read|all&q=...&limit=...`
 pub async fn search_handler(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     crate::http::extract::ApiQuery(query): crate::http::extract::ApiQuery<SearchQuery>,
 ) -> AppResult<Json<SearchResponse>> {
-    let space_raw = query
-        .space
-        .unwrap_or_else(|| MediaSpace::Watch.as_str().to_owned());
-    let space = MediaSpace::parse(&space_raw)
-        .ok_or_else(|| AppError::validation("space must be 'watch' or 'read'"))?;
-    auth.require_scope(match space {
-        MediaSpace::Watch => ApiKeyScope::ReadWatch,
-        MediaSpace::Read => ApiKeyScope::ReadRead,
-    })?;
     let raw = query.q.unwrap_or_default();
     let limit = usize::try_from(
         query
@@ -429,6 +593,19 @@ pub async fn search_handler(
             .clamp(1, MAX_SEARCH_LIMIT),
     )
     .unwrap_or(DEFAULT_SEARCH_LIMIT as usize);
+    let space_raw = query
+        .space
+        .unwrap_or_else(|| MediaSpace::Watch.as_str().to_owned());
+    if space_raw.eq_ignore_ascii_case("all") {
+        let response = state.search.search_all(&auth, &raw, limit).await?;
+        return Ok(Json(response));
+    }
+    let space = MediaSpace::parse(&space_raw)
+        .ok_or_else(|| AppError::validation("space must be 'watch', 'read', or 'all'"))?;
+    auth.require_scope(match space {
+        MediaSpace::Watch => ApiKeyScope::ReadWatch,
+        MediaSpace::Read => ApiKeyScope::ReadRead,
+    })?;
     let response = state.search.search(&auth, space, &raw, limit).await?;
     Ok(Json(response))
 }

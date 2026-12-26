@@ -299,18 +299,17 @@ export function initShell({ api: apiArg = api, router } = {}) {
       }
       syncSpaceIndicator(activeBtn);
     }
-    const searchSpace = getSpace(navSpace) || getSpace('watch');
-    if (els.searchForm && searchSpace) {
-      els.searchForm.setAttribute('action', searchSpace.searchRoute);
+    if (els.searchForm) {
+      els.searchForm.setAttribute('action', '/search');
     }
-    if (els.searchInput && searchSpace) {
-      const label = `Search ${searchSpace.label}`;
+    if (els.searchInput) {
+      const label = 'Search';
       els.searchInput.setAttribute('placeholder', label);
       els.searchInput.setAttribute('aria-label', label);
       if (els.searchLabel) els.searchLabel.textContent = label;
     }
-    // Sync the global search field with /<space>/search?q=...
-    const onSearchRoute = Boolean(searchSpace && pathname === searchSpace.searchRoute);
+    // Sync the global search field with /search (and legacy /<space>/search?q=...)
+    const onSearchRoute = pathname === '/search' || pathname === '/watch/search' || pathname === '/read/search';
     if (els.searchInput) {
       if (onSearchRoute) {
         const q = new URLSearchParams(search).get('q');
@@ -389,10 +388,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
     const input = els.searchInput;
     if (!input) return;
     const q = input.value.trim();
-    const navSpace = currentNavSpace(activeSpaceForPath(window.location.pathname));
-    const space = getSpace(navSpace) || getSpace('watch');
-    if (!space) return;
-    const target = q ? `${space.searchRoute}?q=${encodeURIComponent(q)}` : space.searchRoute;
+    const target = q ? `/search?q=${encodeURIComponent(q)}` : '/search';
     if (router && typeof router.navigate === 'function') router.navigate(target);
     else window.location.assign(target);
     try {

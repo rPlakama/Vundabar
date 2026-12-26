@@ -75,6 +75,20 @@ export function openTypographyDialog({ prefs, onChange } = {}) {
     if (typeof onChange === 'function') onChange(current);
   };
 
+  const preset = choiceControl({
+    id: 'novel-typo-preset',
+    label: 'Background',
+    value: current.preset,
+    options: [
+      { value: 'default', label: 'App theme' },
+      { value: 'warm-paper', label: 'Warm Paper' },
+      { value: 'sepia', label: 'Sepia' },
+      { value: 'soft-sage', label: 'Soft Sage' },
+      { value: 'deep-slate', label: 'Deep Slate' },
+      { value: 'oled-black', label: 'OLED Black' },
+    ],
+    onChange: (value) => apply({ preset: value }),
+  });
   const fontSize = rangeControl({
     id: 'novel-typo-font-size',
     label: 'Font size',
@@ -102,6 +116,10 @@ export function openTypographyDialog({ prefs, onChange } = {}) {
     options: [
       { value: 'serif', label: 'Serif (book)' },
       { value: 'sans', label: 'Sans-serif' },
+      { value: 'humanist', label: 'Humanist (high legibility)' },
+      { value: 'slab', label: 'Literary / Palatino' },
+      { value: 'mono', label: 'Monospace' },
+      { value: 'dyslexic', label: 'Dyslexia-friendly' },
     ],
     onChange: (value) => apply({ fontFamily: value }),
   });
@@ -130,16 +148,17 @@ export function openTypographyDialog({ prefs, onChange } = {}) {
   const body = el(
     'div',
     { class: 'novel-typography-form' },
+    preset.wrapper,
+    family.wrapper,
     fontSize.wrapper,
     lineHeight.wrapper,
-    family.wrapper,
     width.wrapper,
     mode.wrapper,
-    el('p', { class: 'field-hint' }, 'Typography is saved on this device and applied instantly.'),
+    el('p', { class: 'field-hint' }, 'Reader appearance and typography are saved on this device and applied instantly.'),
   );
 
   return openDialog({
-    title: 'Typography',
+    title: 'Reader settings',
     body,
     size: 'small',
     actions: [{ label: 'Done', variant: 'filled' }],

@@ -12,13 +12,29 @@ import * as wasm from '../core/wasm.js';
 
 export const NOVEL_PREFS_KEY = 'vundabar.reader.novel.prefs';
 
-export const FONT_SIZE_RANGE = Object.freeze({ min: 16, max: 28, step: 1 });
-export const LINE_HEIGHT_RANGE = Object.freeze({ min: 1.4, max: 2.0, step: 0.05 });
+export const FONT_SIZE_RANGE = Object.freeze({ min: 14, max: 28, step: 1 });
+export const LINE_HEIGHT_RANGE = Object.freeze({ min: 1.35, max: 2.0, step: 0.05 });
 export const WIDTH_PRESETS = Object.freeze({ narrow: 520, medium: 640, wide: 800 });
-export const FONT_FAMILIES = Object.freeze(['serif', 'sans']);
+export const READING_PRESETS = Object.freeze([
+  'default',
+  'warm-paper',
+  'sepia',
+  'soft-sage',
+  'deep-slate',
+  'oled-black',
+]);
+export const FONT_FAMILIES = Object.freeze([
+  'serif',
+  'sans',
+  'humanist',
+  'slab',
+  'mono',
+  'dyslexic',
+]);
 export const NOVEL_MODES = Object.freeze(['paged', 'scroll']);
 
 export const DEFAULT_NOVEL_PREFS = Object.freeze({
+  preset: 'default',
   fontSize: 18,
   lineHeight: 1.6,
   fontFamily: 'serif',
@@ -38,6 +54,7 @@ function clamp(value, min, max) {
 /** Normalise arbitrary stored/partial prefs into valid bounds. */
 export function normalizeNovelPrefs(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
+  const preset = READING_PRESETS.includes(source.preset) ? source.preset : DEFAULT_NOVEL_PREFS.preset;
   const fontSize = clamp(
     Math.round(finite(source.fontSize, DEFAULT_NOVEL_PREFS.fontSize)),
     FONT_SIZE_RANGE.min,
@@ -50,7 +67,7 @@ export function normalizeNovelPrefs(raw) {
     ? source.width
     : DEFAULT_NOVEL_PREFS.width;
   const mode = NOVEL_MODES.includes(source.mode) ? source.mode : DEFAULT_NOVEL_PREFS.mode;
-  return { fontSize, lineHeight, fontFamily, width, mode };
+  return { preset, fontSize, lineHeight, fontFamily, width, mode };
 }
 
 /** Load persisted typography prefs (`localStorage`), falling back to defaults. */
@@ -111,6 +128,7 @@ export function applyNovelVariables(viewEl, geometry, prefs) {
   style.setProperty('--novel-gap', `${Math.round(finite(geometry?.columnGap, 40))}px`);
   style.setProperty('--novel-font-size', `${normalized.fontSize}px`);
   style.setProperty('--novel-line-height', String(normalized.lineHeight));
+  viewEl.dataset.preset = normalized.preset;
   viewEl.dataset.font = normalized.fontFamily;
   viewEl.dataset.width = normalized.width;
   viewEl.dataset.mode = normalized.mode;

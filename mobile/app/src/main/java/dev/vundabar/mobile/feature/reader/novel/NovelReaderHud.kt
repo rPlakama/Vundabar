@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -52,6 +53,7 @@ internal fun NovelHudPill(
     onToggleMode: () -> Unit,
     onOpenToc: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    onOpenSettings: () -> Unit,
     onToggleTranslation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -93,6 +95,11 @@ internal fun NovelHudPill(
                     icon = Icons.Rounded.Bookmark,
                     contentDescription = "Bookmarks",
                     onClick = onOpenBookmarks,
+                )
+                ReaderHudIconButton(
+                    icon = Icons.Rounded.Tune,
+                    contentDescription = "Reader settings",
+                    onClick = onOpenSettings,
                 )
                 if (showTranslate) {
                     ReaderHudIconButton(

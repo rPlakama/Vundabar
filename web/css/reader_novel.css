@@ -19,6 +19,76 @@
   --novel-font: var(--vnd-font-sans);
 }
 
+.novel-view[data-font="humanist"] {
+  --novel-font: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", Verdana, "Segoe UI", "DejaVu Sans", sans-serif;
+  letter-spacing: 0.015em;
+}
+
+.novel-view[data-font="slab"] {
+  --novel-font: "Palatino Linotype", Palatino, "Book Antiqua", Cambria, "Liberation Serif", Georgia, serif;
+}
+
+.novel-view[data-font="mono"] {
+  --novel-font: var(--vnd-font-mono);
+}
+
+.novel-view[data-font="dyslexic"] {
+  --novel-font: "OpenDyslexic", "OpenDyslexic3", "Lexend", "Atkinson Hyperlegible", "Comic Sans MS", Verdana, sans-serif;
+  letter-spacing: 0.05em;
+  word-spacing: 0.14em;
+}
+
+/* --- Reading surface presets (Luthesca parity, >= 7:1 contrast) ----------- */
+.novel-view[data-preset="warm-paper"] {
+  --md-sys-color-surface-container-lowest: #f9f5eb;
+  --md-sys-color-surface: #f9f5eb;
+  --md-sys-color-surface-container: #f0eadc;
+  --md-sys-color-surface-container-high: #e6dfd0;
+  --md-sys-color-on-surface: #241e16;
+  --md-sys-color-on-surface-variant: #5f5547;
+  --md-sys-color-outline-variant: #d4cab8;
+}
+
+.novel-view[data-preset="sepia"] {
+  --md-sys-color-surface-container-lowest: #f1e5cd;
+  --md-sys-color-surface: #f1e5cd;
+  --md-sys-color-surface-container: #e8d9bc;
+  --md-sys-color-surface-container-high: #decba8;
+  --md-sys-color-on-surface: #352718;
+  --md-sys-color-on-surface-variant: #6b553d;
+  --md-sys-color-outline-variant: #cbb695;
+}
+
+.novel-view[data-preset="soft-sage"] {
+  --md-sys-color-surface-container-lowest: #ebf1ea;
+  --md-sys-color-surface: #ebf1ea;
+  --md-sys-color-surface-container: #dfe8de;
+  --md-sys-color-surface-container-high: #d3dfd2;
+  --md-sys-color-on-surface: #1d2a21;
+  --md-sys-color-on-surface-variant: #4a5d50;
+  --md-sys-color-outline-variant: #bfd0bf;
+}
+
+.novel-view[data-preset="deep-slate"] {
+  --md-sys-color-surface-container-lowest: #181d24;
+  --md-sys-color-surface: #181d24;
+  --md-sys-color-surface-container: #202731;
+  --md-sys-color-surface-container-high: #2a3340;
+  --md-sys-color-on-surface: #dde4ee;
+  --md-sys-color-on-surface-variant: #9aa8ba;
+  --md-sys-color-outline-variant: #384456;
+}
+
+.novel-view[data-preset="oled-black"] {
+  --md-sys-color-surface-container-lowest: #000000;
+  --md-sys-color-surface: #000000;
+  --md-sys-color-surface-container: #121216;
+  --md-sys-color-surface-container-high: #1a1a20;
+  --md-sys-color-on-surface: #e6e6e6;
+  --md-sys-color-on-surface-variant: #9e9e9e;
+  --md-sys-color-outline-variant: #2c2c34;
+}
+
 .novel-scroller {
   flex: 1 1 auto;
   min-width: 0;

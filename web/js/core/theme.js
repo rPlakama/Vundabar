@@ -10,13 +10,20 @@ import { paletteCssVars } from './wasm.js';
 
 const STORAGE_KEY = 'vundabar.theme';
 const ACCENT_STORAGE_KEY = 'vundabar.accent';
+const AMOLED_STORAGE_KEY = 'vundabar.amoled';
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const VALID_PREFERENCES = new Set(['dark', 'light', 'auto']);
 const PALETTE_ATTR = 'data-palette-scope';
 const SYSTEM_DARK = '(prefers-color-scheme: dark)';
+const AMOLED_SURFACE_DECLS =
+  '--md-sys-color-background: #000000; --md-sys-color-surface: #000000; ' +
+  '--md-sys-color-surface-dim: #000000; --md-sys-color-surface-container-lowest: #000000; ' +
+  '--md-sys-color-surface-container-low: #0a0a0d; --md-sys-color-surface-container: #121216; ' +
+  '--md-sys-color-surface-container-high: #1a1a20; --md-sys-color-surface-container-highest: #22222a;';
 
 let preference = 'auto';
 let resolved = 'dark';
+let amoledDark = false;
 let accentHex = null;
 let accentPalette = null;
 let accentSheet = null;
@@ -74,7 +81,8 @@ function mountAccentSheet() {
     accentSheet = null;
     return;
   }
-  const css = `:root, html[data-theme="dark"], html[data-theme="light"], html[data-appearance="dark"], html[data-appearance="light"] {\n  ${decls}\n}`;
+  const amoledDecls = mode === 'dark' && amoledDark ? `\n  ${AMOLED_SURFACE_DECLS}` : '';
+  const css = `:root, html[data-theme="dark"], html[data-theme="light"], html[data-appearance="dark"], html[data-appearance="light"] {\n  ${decls}${amoledDecls}\n}`;
   try {
     if (accentSheet) {
       accentSheet.replaceSync(css);
@@ -124,10 +132,11 @@ function paint() {
   const root = document.documentElement;
   root.setAttribute('data-appearance', preference);
   root.setAttribute('data-theme', resolved);
+  root.setAttribute('data-amoled', amoledDark ? 'true' : 'false');
 }
 
 function notify() {
-  const detail = { preference, resolved, theme: resolved, accent: accentHex };
+  const detail = { preference, resolved, theme: resolved, accent: accentHex, amoled: amoledDark };
   for (const handler of Array.from(changeHandlers)) {
     try {
       handler(detail);
@@ -152,6 +161,7 @@ export function initTheme() {
   const stored = safeStorageGet(STORAGE_KEY);
   preference = VALID_PREFERENCES.has(stored) ? stored : 'auto';
   resolved = resolvePreference(preference);
+  amoledDark = safeStorageGet(AMOLED_STORAGE_KEY) === 'true';
   accentHex = normalizeAccent(safeStorageGet(ACCENT_STORAGE_KEY));
 
   try {
@@ -178,6 +188,15 @@ export function initTheme() {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       storageHandler = (event) => {
         if (!event) return;
+        if (event.key === AMOLED_STORAGE_KEY) {
+          const nextAmoled = event.newValue === 'true';
+          if (nextAmoled === amoledDark) return;
+          amoledDark = nextAmoled;
+          paint();
+          mountAccentSheet();
+          notify();
+          return;
+        }
         if (event.key === ACCENT_STORAGE_KEY) {
           const nextAccent = normalizeAccent(event.newValue);
           if (nextAccent === accentHex) return;
@@ -240,6 +259,26 @@ export function setThemePreference(pref) {
   }
   if (prefChanged || resolvedChanged) notify();
   return resolved;
+}
+
+/** Whether AMOLED true-black dark mode is enabled. */
+export function getAmoledDark() {
+  return amoledDark;
+}
+
+/** Persist + apply AMOLED true-black dark mode. */
+export function setAmoledDark(enabled) {
+  if (!initialized) initTheme();
+  const next = Boolean(enabled);
+  const changed = next !== amoledDark;
+  amoledDark = next;
+  safeStorageSet(amoledDark ? 'true' : 'false', AMOLED_STORAGE_KEY);
+  paint();
+  if (changed) {
+    mountAccentSheet();
+    notify();
+  }
+  return amoledDark;
 }
 
 /** Current user accent color (`'#rrggbb'` or `null` for M3 baseline default). */
@@ -433,6 +472,8 @@ export default {
   setThemePreference,
   getAccentColor,
   setAccentColor,
+  getAmoledDark,
+  setAmoledDark,
   onChange,
   applyCoverPalette,
   clearCoverPalette,

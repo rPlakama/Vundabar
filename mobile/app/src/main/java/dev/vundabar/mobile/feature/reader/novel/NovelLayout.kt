@@ -40,13 +40,25 @@ object NovelLayout {
         (viewportHeightDp - CONTENT_HEIGHT_INSET_DP).coerceAtLeast(MIN_CONTENT_HEIGHT_DP)
 
     /** Pagination geometry matching the reader's default typography and insets. */
-    fun pageGeometry(viewportWidthDp: Float, viewportHeightDp: Float): PageGeometry = PageGeometry(
-        contentWidthDp = contentWidthDp(viewportWidthDp),
-        contentHeightDp = contentHeightDp(viewportHeightDp),
-        fontSizeSp = 18f,
-        lineHeightMultiplier = 1.6f,
-        paragraphSpacingDp = 14f,
-    )
+    fun pageGeometry(viewportWidthDp: Float, viewportHeightDp: Float): PageGeometry =
+        pageGeometry(viewportWidthDp, viewportHeightDp, NovelReaderPrefs())
+
+    /** Pagination geometry derived from active [NovelReaderPrefs]. */
+    fun pageGeometry(
+        viewportWidthDp: Float,
+        viewportHeightDp: Float,
+        prefs: NovelReaderPrefs,
+    ): PageGeometry {
+        val clean = prefs.clamped()
+        val horizInset = clean.margin.horizontalDp * 2f
+        return PageGeometry(
+            contentWidthDp = (viewportWidthDp - horizInset).coerceAtLeast(MIN_CONTENT_WIDTH_DP),
+            contentHeightDp = contentHeightDp(viewportHeightDp),
+            fontSizeSp = clean.fontSizeSp,
+            lineHeightMultiplier = clean.lineHeightMultiplier,
+            paragraphSpacingDp = 14f,
+        )
+    }
 }
 
 /**

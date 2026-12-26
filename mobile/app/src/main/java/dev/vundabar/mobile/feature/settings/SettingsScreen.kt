@@ -39,14 +39,19 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,11 +80,16 @@ import dev.vundabar.mobile.ui.theme.AppThemeMode
 import dev.vundabar.mobile.ui.theme.VundabarAccentPresets
 import dev.vundabar.mobile.ui.theme.parseHexColor
 
+private enum class SettingsTab(val label: String) {
+    Appearance("Appearance"),
+    Playback("Playback"),
+    Account("Account"),
+}
+
 /**
- * Shared Settings / Account screen: appearance, offline sync + downloads,
- * active sessions, scoped API keys (one-time token copy dialog), password
- * change, and sign-out / switch-server actions. Mirrors `/settings` +
- * `/settings/api-keys` + `/account` from the Web Shell in one mobile surface.
+ * Shared Settings / Account screen broken into Appearance, Playback, and
+ * Account tabs (offline downloads, active sessions, scoped API keys with
+ * one-time token copy dialog, password change, and sign-out / switch-server).
  */
 @Composable
 fun SettingsScreen(
@@ -90,6 +100,8 @@ fun SettingsScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val selectedTab = SettingsTab.entries[selectedTabIndex.coerceIn(0, SettingsTab.entries.lastIndex)]
 
     state.createdKeyToken?.let { token ->
         AlertDialog(
@@ -144,162 +156,180 @@ fun SettingsScreen(
         },
     ) { padding ->
         WideContent(modifier = Modifier.padding(padding), maxWidth = 840.dp) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item { BusyBar(visible = state.busy) }
-            if (state.error != null) {
-                item { ErrorBanner(message = state.error.orEmpty(), modifier = Modifier.padding(horizontal = 16.dp)) }
-            }
-            if (state.message != null) {
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    ) {
-                        Text(state.message.orEmpty(), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+            Column(modifier = Modifier.fillMaxSize()) {
+                PrimaryTabRow(selectedTabIndex = selectedTabIndex) {
+                    SettingsTab.entries.forEachIndexed { index, tab ->
+                        Tab(
+                            selected = selectedTabIndex == index,
+                            onClick = { selectedTabIndex = index },
+                            text = { Text(tab.label, maxLines = 1) },
+                        )
                     }
                 }
-            }
-
-            item { SettingsSectionTitle("Appearance") }
-            item {
-                Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Theme", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AppThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = state.appearance.themeMode == mode,
-                                onClick = { viewModel.setThemeMode(mode) },
-                                label = { Text(mode.label) },
-                                leadingIcon = if (state.appearance.themeMode == mode) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else {
-                                    null
-                                },
-                            )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item { BusyBar(visible = state.busy) }
+                    if (state.error != null) {
+                        item { ErrorBanner(message = state.error.orEmpty(), modifier = Modifier.padding(horizontal = 16.dp)) }
+                    }
+                    if (state.message != null) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            ) {
+                                Text(state.message.orEmpty(), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
-                    SwitchRow(
-                        title = "Dynamic cover palette",
-                        subtitle = "Tint detail, reader and player accents from cover artwork (HCT).",
-                        checked = state.appearance.dynamicCoverPalette,
-                        onCheckedChange = viewModel::setDynamicCoverPalette,
-                    )
-                    SwitchRow(
-                        title = "AMOLED black",
-                        subtitle = "Use true black surfaces in dark mode.",
-                        checked = state.appearance.amoledDark,
-                        onCheckedChange = viewModel::setAmoledDark,
-                    )
-                    Text("Accent color (HCT)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        VundabarAccentPresets.forEach { preset ->
-                            val selected = state.appearance.userAccentHex.equals(preset.hex, ignoreCase = true) ||
-                                (preset.hex == null && state.appearance.userAccentHex.isNullOrBlank())
-                            FilterChip(
-                                selected = selected,
-                                onClick = { viewModel.setUserAccentHex(preset.hex) },
-                                label = { Text(preset.label) },
-                                leadingIcon = {
-                                    if (preset.hex != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clip(CircleShape)
-                                                .background(parseHexColor(preset.hex)),
-                                        )
-                                    } else if (selected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+
+                    when (selectedTab) {
+                        SettingsTab.Appearance -> {
+                            item { SettingsSectionTitle("Appearance") }
+                            item {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Theme", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        AppThemeMode.entries.forEach { mode ->
+                                            FilterChip(
+                                                selected = state.appearance.themeMode == mode,
+                                                onClick = { viewModel.setThemeMode(mode) },
+                                                label = { Text(mode.label) },
+                                                leadingIcon = if (state.appearance.themeMode == mode) {
+                                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
                                     }
-                                },
-                            )
+                                    SwitchRow(
+                                        title = "Dynamic cover palette",
+                                        subtitle = "Tint detail, reader and player accents from cover artwork (HCT).",
+                                        checked = state.appearance.dynamicCoverPalette,
+                                        onCheckedChange = viewModel::setDynamicCoverPalette,
+                                    )
+                                    SwitchRow(
+                                        title = "AMOLED black",
+                                        subtitle = "Use true black surfaces in dark mode.",
+                                        checked = state.appearance.amoledDark,
+                                        onCheckedChange = viewModel::setAmoledDark,
+                                    )
+                                    Text("Accent color (HCT)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        VundabarAccentPresets.forEach { preset ->
+                                            val selected = state.appearance.userAccentHex.equals(preset.hex, ignoreCase = true) ||
+                                                (preset.hex == null && state.appearance.userAccentHex.isNullOrBlank())
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = { viewModel.setUserAccentHex(preset.hex) },
+                                                label = { Text(preset.label) },
+                                                leadingIcon = {
+                                                    if (preset.hex != null) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clip(CircleShape)
+                                                                .background(parseHexColor(preset.hex)),
+                                                        )
+                                                    } else if (selected) {
+                                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item { SettingsSectionTitle("About") }
+                            item {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Vundabar Mobile ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Native Jetpack Compose / Material 3 client — near 1:1 parity with the Web Shell.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsTab.Playback -> {
+                            item { SettingsSectionTitle("Offline downloads") }
+                            if (state.downloads.isEmpty() && state.watchDownloads.isEmpty()) {
+                                item {
+                                    Text(
+                                        "No offline downloads yet. Open any Watch item or Read work and tap Download to keep it on this device.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            } else {
+                                items(state.watchDownloads, key = { "wdl-${it.itemId}" }) { dl ->
+                                    WatchDownloadRow(dl, onDelete = { viewModel.deleteWatchDownload(dl.itemId) })
+                                }
+                                items(state.downloads, key = { "dl-${it.workId}" }) { download ->
+                                    DownloadRow(download, onDelete = { viewModel.deleteDownload(download.workId) })
+                                }
+                            }
+                        }
+
+                        SettingsTab.Account -> {
+                            item { SettingsSectionTitle("Server & account") }
+                            item { ServerAccountCard(state.credentials, state.pendingCount, viewModel, onSignOut, onSwitchServer) }
+
+                            item { SettingsSectionTitle("Change password") }
+                            item { ChangePasswordCard(state, viewModel) }
+
+                            item { SettingsSectionTitle("Active sessions") }
+                            if (state.sessions.isEmpty()) {
+                                item {
+                                    Text(
+                                        "No session information available.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            } else {
+                                items(state.sessions, key = { "sess-${it.id}" }) { session ->
+                                    SessionRow(session, onRevoke = { viewModel.revokeSession(session.id) })
+                                }
+                                item {
+                                    OutlinedButton(
+                                        onClick = viewModel::signOutAll,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        enabled = !state.busy,
+                                    ) { Text("Sign out all other sessions") }
+                                }
+                            }
+
+                            item { SettingsSectionTitle("API keys") }
+                            if (state.credentials?.authMode == AuthMode.ApiKey) {
+                                item {
+                                    Text(
+                                        "API key management requires signing in with a password session.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            } else {
+                                items(state.apiKeys, key = { "key-${it.id}" }) { key ->
+                                    ApiKeyRow(key, onRevoke = { viewModel.revokeApiKey(key.id) })
+                                }
+                                item { CreateApiKeyCard(state, viewModel) }
+                            }
                         }
                     }
                 }
             }
-
-            item { SettingsSectionTitle("Server & account") }
-            item { ServerAccountCard(state.credentials, state.pendingCount, viewModel, onSignOut, onSwitchServer) }
-
-            item { SettingsSectionTitle("Offline downloads") }
-            if (state.downloads.isEmpty() && state.watchDownloads.isEmpty()) {
-                item {
-                    Text(
-                        "No offline downloads yet. Open any Watch item or Read work and tap Download to keep it on this device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-            } else {
-                items(state.watchDownloads, key = { "wdl-${it.itemId}" }) { dl ->
-                    WatchDownloadRow(dl, onDelete = { viewModel.deleteWatchDownload(dl.itemId) })
-                }
-                items(state.downloads, key = { "dl-${it.workId}" }) { download ->
-                    DownloadRow(download, onDelete = { viewModel.deleteDownload(download.workId) })
-                }
-            }
-
-            item { SettingsSectionTitle("API keys") }
-            if (state.credentials?.authMode == AuthMode.ApiKey) {
-                item {
-                    Text(
-                        "API key management requires signing in with a password session.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-            } else {
-                items(state.apiKeys, key = { "key-${it.id}" }) { key ->
-                    ApiKeyRow(key, onRevoke = { viewModel.revokeApiKey(key.id) })
-                }
-                item { CreateApiKeyCard(state, viewModel) }
-            }
-
-            item { SettingsSectionTitle("Active sessions") }
-            if (state.sessions.isEmpty()) {
-                item {
-                    Text(
-                        "No session information available.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-            } else {
-                items(state.sessions, key = { "sess-${it.id}" }) { session ->
-                    SessionRow(session, onRevoke = { viewModel.revokeSession(session.id) })
-                }
-                item {
-                    OutlinedButton(
-                        onClick = viewModel::signOutAll,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        enabled = !state.busy,
-                    ) { Text("Sign out all other sessions") }
-                }
-            }
-
-            item { SettingsSectionTitle("Change password") }
-            item { ChangePasswordCard(state, viewModel) }
-
-            item { SettingsSectionTitle("About") }
-            item {
-                Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Vundabar Mobile ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Native Jetpack Compose / Material 3 client — near 1:1 parity with the Web Shell.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
         }
     }
 }

@@ -124,6 +124,23 @@
 /* Reader shell: stage, HUD, notice, offline chip, boot/error          */
 /* ------------------------------------------------------------------ */
 .reader-stage {
+  /* Floating bottom HUD geometry, shared by the stage's bottom band and the
+     pill itself. 64px pill + 8px clearance + 16px viewport margin + device
+     safe-area inset. Reserving the band on the stage keeps the reading
+     canvas (novel pages, manga page, webtoon strip) above the pill and lets
+     `.reader-notice` sit in-flow directly above it instead of under it. */
+  --reader-hud-height: 64px;
+  --reader-hud-gap: 8px;
+  --reader-hud-bottom-margin: 16px;
+  --reader-hud-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --reader-hud-inset: calc(
+    var(--reader-hud-height) + var(--reader-hud-gap) + var(--reader-hud-bottom-margin) + var(--reader-hud-safe-bottom)
+  );
+  /* The global elevation tokens intentionally flatten static surfaces (tonal
+     hierarchy). The floating HUD is the one reader control that sits above
+     the reading canvas, so it carries M3 elevation level 2; scoped to the
+     reader stage so no other surface gains a shadow. */
+  --md-sys-elevation-level2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.15);
   position: fixed;
   inset: 0;
   z-index: var(--md-sys-z-sticky);
@@ -131,6 +148,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  padding-block-end: var(--reader-hud-inset);
   background-color: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
 }
@@ -152,13 +170,28 @@
   min-height: 52px;
 }
 
+/* Floating bottom pill: centered over the reserved canvas band, clear of the
+   content area and above `.reader-notice`. 1px outline + 7px padding = 8px
+   inset, which keeps the 48px end buttons concentric with the 32px pill caps
+   and the pill exactly 64px tall. */
 .reader-hud--bottom {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(var(--reader-hud-bottom-margin) + var(--reader-hud-safe-bottom));
+  z-index: 6;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.25rem 0.5rem;
-  border-top: 1px solid var(--md-sys-color-outline-variant);
-  min-height: 56px;
+  width: min(640px, calc(100% - 24px));
+  max-inline-size: calc(100vw - 24px);
+  min-block-size: var(--reader-hud-height);
+  margin-inline: auto;
+  padding: 7px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--md-sys-elevation-level2);
 }
 
 .reader-icon-btn {
@@ -200,6 +233,20 @@
 
 .reader-icon-btn[hidden] {
   display: none;
+}
+
+/* Floating pill: 48px hot zones (M3 floating toolbar) and an M3 state-layer
+   hover, since the pill surface already is surface-container-high (the top
+   HUD's hover token). */
+.reader-hud--bottom .reader-icon-btn {
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.reader-hud--bottom .reader-icon-btn:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
 }
 
 .reader-heading {
@@ -329,15 +376,17 @@
 
 .reader-indicator-group {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.0625rem;
-  flex: none;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.25rem;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 46%;
 }
 
 .reader-indicator {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--md-sys-color-on-surface);
   font-size: 0.8125rem;
   font-weight: 600;
@@ -350,6 +399,7 @@
 }
 
 .reader-pct {
+  flex: none;
   color: var(--md-sys-color-on-surface-variant);
   font-size: 0.75rem;
   line-height: 1rem;
@@ -357,7 +407,7 @@
 }
 
 .reader-scrubber {
-  flex: 1 1 3rem;
+  flex: 1 1 2.5rem;
   min-width: 2.5rem;
   height: 44px;
   margin: 0;
@@ -506,20 +556,31 @@
 
   .reader-hud--bottom {
     gap: 0.25rem;
-    padding: 0.25rem;
   }
-}
 
-@media (max-width: 359px) {
+  /* Compact pill: the percentage is redundant with the scrubber, so drop it
+     to keep 48px prev/next targets, the full page indicator and a usable
+     scrubber inside a 336px pill (and to keep the pill 64px tall at 200%
+     text zoom). */
   .reader-pct {
     display: none;
   }
 
+  .reader-indicator-group {
+    max-width: 48%;
+  }
+}
+
+@media (max-width: 359px) {
   .reader-indicator {
     font-size: 0.75rem;
   }
 
   .reader-hud--bottom {
     gap: 0.125rem;
+  }
+
+  .reader-indicator-group {
+    max-width: 50%;
   }
 }

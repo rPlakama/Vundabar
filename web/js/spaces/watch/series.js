@@ -32,7 +32,7 @@ import {
 } from '../../core/components.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
-import { getSeries, setSeriesFavorite } from './api_watch.js';
+import { getSeries, setPlayed, setSeriesFavorite } from './api_watch.js';
 import { episodeLabel, initials, toggleFavorite, watchCard } from './home.js';
 
 function fmt(ms) {
@@ -99,6 +99,10 @@ export async function mount(root, ctx = {}) {
   let nextEpisode = null;
   let seasonHost = null;
   let episodesHost = null;
+  let bulkBarHost = null;
+  let episodesSubtitleEl = null;
+  const selectedIds = new Set();
+  let bulkBusy = false;
 
   function cleanup() {
     if (disposed) return;
@@ -236,16 +240,157 @@ export async function mount(root, ctx = {}) {
     }
   }
 
+  function currentSeasonEpisodes() {
+    const { group } = findSelectedGroup();
+    return group && Array.isArray(group.episodes) ? group.episodes : [];
+  }
+
+  function recomputeNextEpisode() {
+    const seasons = Array.isArray(detail && detail.seasons) ? detail.seasons : [];
+    let firstInProgress = null;
+    let firstUnwatched = null;
+    for (const group of seasons) {
+      for (const ep of Array.isArray(group && group.episodes) ? group.episodes : []) {
+        const watched = !!(ep && ep.progress && ep.progress.watched);
+        if (watched) continue;
+        if (!firstUnwatched) firstUnwatched = ep;
+        const pos = ep && ep.progress ? Number(ep.progress.position_ms) || 0 : 0;
+        const pct = Number(ep && ep.progress_pct) || 0;
+        if (!firstInProgress && (pos > 0 || pct > 0)) firstInProgress = ep;
+      }
+    }
+    nextEpisode = firstInProgress || firstUnwatched || null;
+    if (detail) detail.next_up = nextEpisode;
+    if (episodesSubtitleEl) {
+      episodesSubtitleEl.textContent = nextEpisode
+        ? `Up next: ${nextEpisode.title || 'the next episode'}.`
+        : 'All caught up — pick any episode to rewatch.';
+    }
+  }
+
+  async function markEpisodes(episodes, watched) {
+    const list = (Array.isArray(episodes) ? episodes : []).filter((ep) => ep && ep.id !== undefined && ep.id !== null);
+    if (!list.length || bulkBusy) return;
+    bulkBusy = true;
+    renderBulkBar();
+    let succeeded = 0;
+    let failed = 0;
+    const batchSize = 6;
+    try {
+      for (let i = 0; i < list.length; i += batchSize) {
+        const chunk = list.slice(i, i + batchSize);
+        const results = await Promise.allSettled(
+          chunk.map(async (ep) => {
+            const dto = await setPlayed(ep.id, watched);
+            const duration = Number(dto && dto.duration_ms) || Number(ep.duration_ms) || 0;
+            ep.progress = dto || { position_ms: watched ? duration : 0, duration_ms: duration, watched: !!watched };
+            ep.progress_pct = watched ? 100 : 0;
+          }),
+        );
+        for (const result of results) {
+          if (result.status === 'fulfilled') succeeded += 1;
+          else failed += 1;
+        }
+        if (disposed) return;
+      }
+      selectedIds.clear();
+      recomputeNextEpisode();
+      renderEpisodes();
+      renderBulkBar();
+      if (succeeded > 0 && failed === 0) {
+        const label = list.length === 1 ? episodeLabel(list[0]) || list[0].title || 'episode' : `${succeeded} episodes`;
+        showSnackbar(watched ? `Marked ${label} as watched.` : `Reset progress for ${label}.`, { variant: 'success' });
+      } else if (succeeded > 0) {
+        showSnackbar(`Updated ${succeeded} of ${list.length} episodes (${failed} failed).`, { variant: 'error' });
+      } else {
+        showSnackbar('Could not update episode progress. Please try again.', { variant: 'error' });
+      }
+    } finally {
+      bulkBusy = false;
+      if (!disposed) renderBulkBar();
+    }
+  }
+
+  function renderBulkBar() {
+    if (!bulkBarHost) return;
+    clearChildren(bulkBarHost);
+    const episodes = currentSeasonEpisodes();
+    if (!episodes.length) return;
+    const seasonIds = episodes.map((ep) => Number(ep.id));
+    const selectedInSeason = seasonIds.filter((id) => selectedIds.has(id));
+    const allSelected = selectedInSeason.length > 0 && selectedInSeason.length === seasonIds.length;
+    bulkBarHost.append(
+      button({
+        id: 'watch-episodes-select-all',
+        label: allSelected ? 'Deselect all' : 'Select all',
+        icon: 'check',
+        variant: allSelected ? 'tonal' : 'outlined',
+        disabled: bulkBusy,
+        onClick: () => {
+          if (allSelected) selectedIds.clear();
+          else {
+            selectedIds.clear();
+            for (const id of seasonIds) selectedIds.add(id);
+          }
+          renderBulkBar();
+          renderEpisodes();
+        },
+      }),
+    );
+    if (selectedInSeason.length > 0) {
+      const chosen = episodes.filter((ep) => selectedIds.has(Number(ep.id)));
+      bulkBarHost.append(
+        button({
+          id: 'watch-episodes-mark-watched',
+          label: `Mark as Watched (${selectedInSeason.length})`,
+          icon: 'check',
+          variant: 'tonal',
+          disabled: bulkBusy,
+          onClick: () => {
+            void markEpisodes(chosen, true);
+          },
+        }),
+        button({
+          id: 'watch-episodes-reset-progress',
+          label: `Reset Progress (${selectedInSeason.length})`,
+          icon: 'refresh',
+          variant: 'outlined',
+          disabled: bulkBusy,
+          onClick: () => {
+            void markEpisodes(chosen, false);
+          },
+        }),
+      );
+    }
+  }
+
   function buildEpisodeRow(card, seriesTitle, nextUpId) {
     const watched = !!(card.progress && card.progress.watched);
     const pct = watched ? 100 : Math.max(0, Math.min(100, Number(card.progress_pct) || 0));
     const isNextUp = nextUpId !== null && nextUpId !== undefined && Number(card.id) === Number(nextUpId);
+    const isSelected = selectedIds.has(Number(card.id));
     const code = episodeLabel(card);
     const row = el('article', {
-      class: `watch-episode-row${isNextUp ? ' is-next-up' : ''}${watched ? ' is-watched' : ''}`,
+      class: `watch-episode-row${isNextUp ? ' is-next-up' : ''}${watched ? ' is-watched' : ''}${isSelected ? ' is-selected' : ''}`,
       'data-episode-id': String(card.id),
       'aria-labelledby': `watch-episode-title-${card.id}`,
     });
+
+    const checkbox = el('input', {
+      type: 'checkbox',
+      class: 'watch-episode-checkbox',
+      'aria-label': `Select ${code ? `${code} ` : ''}${card.title || 'episode'}`,
+    });
+    checkbox.checked = isSelected;
+    checkbox.disabled = bulkBusy;
+    checkbox.addEventListener('change', () => {
+      const id = Number(card.id);
+      if (checkbox.checked) selectedIds.add(id);
+      else selectedIds.delete(id);
+      row.classList.toggle('is-selected', checkbox.checked);
+      renderBulkBar();
+    });
+    const selectWrap = el('label', { class: 'watch-episode-select' }, checkbox);
 
     const numberTile = el(
       'div',
@@ -281,19 +426,33 @@ export async function mount(root, ctx = {}) {
       copy.append(buildProgressBar(100, `Watch progress for ${card.title || 'episode'}`));
     }
 
-    const playLink = el(
-      'a',
-      {
-        class: 'btn btn--filled watch-episode-play',
-        href: `/watch/play/${card.id}`,
-        'aria-label': `Play ${code ? `${code} ` : ''}${card.title || 'episode'}`,
-      },
-      icon('play', { size: 18 }),
-      el('span', {}, 'Play'),
-      el('span', { class: 'visually-hidden' }, ` ${seriesTitle}${code ? ` ${code}` : ''}`),
-    );
+    const playSplit = splitLinkButton({
+      href: `/watch/play/${card.id}`,
+      label: 'Play',
+      icon: 'play',
+      variant: 'filled',
+      className: 'watch-episode-play',
+      ariaLabel: `Play ${code ? `${code} ` : ''}${card.title || 'episode'} (${seriesTitle})`,
+      menuLabel: `Actions for ${code ? `${code} ` : ''}${card.title || 'episode'}`,
+      menuItems: () => [
+        {
+          label: 'Mark as Watched',
+          icon: 'check',
+          onSelect: () => {
+            void markEpisodes([card], true);
+          },
+        },
+        {
+          label: 'Reset Progress',
+          icon: 'refresh',
+          onSelect: () => {
+            void markEpisodes([card], false);
+          },
+        },
+      ],
+    });
 
-    row.append(numberTile, el('div', { class: 'watch-episode-main' }, copy), el('div', { class: 'watch-episode-actions' }, playLink));
+    row.append(selectWrap, numberTile, el('div', { class: 'watch-episode-main' }, copy), el('div', { class: 'watch-episode-actions' }, playSplit));
     return row;
   }
 
@@ -329,7 +488,9 @@ export async function mount(root, ctx = {}) {
       return;
     }
     selectedSeason = key;
+    selectedIds.clear();
     renderSeasonTabs();
+    renderBulkBar();
     renderEpisodes();
   }
 
@@ -465,22 +626,31 @@ export async function mount(root, ctx = {}) {
     page.append(hero);
     if (detail.palette) applyCoverPalette(hero, detail.palette);
 
+    selectedIds.clear();
     seasonHost = el('div', { class: 'watch-season-tabs-host', id: 'watch-season-tabs-host' });
     episodesHost = el('div', { class: 'watch-episodes-host', id: 'watch-episodes-host' });
+    bulkBarHost = el('div', { class: 'watch-episodes-bulk', id: 'watch-episodes-bulk' });
+    episodesSubtitleEl = el('p', { class: 'muted' }, nextEpisode ? `Up next: ${nextEpisode.title || 'the next episode'}.` : 'Pick an episode to start watching.');
     const episodesSection = el(
       'section',
       { class: 'section watch-episodes-section', 'aria-label': 'Episodes' },
       el(
         'div',
-        { class: 'watch-section-intro' },
-        el('h2', { class: 'section-title' }, 'Episodes'),
-        el('p', { class: 'muted' }, nextEpisode ? `Up next: ${nextEpisode.title || 'the next episode'}.` : 'Pick an episode to start watching.'),
+        { class: 'watch-episodes-header' },
+        el(
+          'div',
+          { class: 'watch-section-intro' },
+          el('h2', { class: 'section-title' }, 'Episodes'),
+          episodesSubtitleEl,
+        ),
+        bulkBarHost,
       ),
       seasons.length ? seasonHost : null,
       episodesHost,
     );
     page.append(episodesSection);
     if (seasons.length) renderSeasonTabs();
+    renderBulkBar();
     renderEpisodes();
 
     if (Array.isArray(detail.similar) && detail.similar.length) {

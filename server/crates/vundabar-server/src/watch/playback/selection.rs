@@ -60,18 +60,31 @@ fn audio_matches(row: &StreamRow, preferred: &str) -> bool {
     language::matches(row.language.as_deref(), preferred)
 }
 
-/// Pick the subtitle track index for the plan.
-///
-/// A valid explicit index always wins, including `-1` (Off) and image-based
-/// tracks whose `requires_burn_in()` is true. Auto-selection modes
-/// (`auto`/`always`/`forced`) only consider non-burn-in text tracks, so an
-/// unset or unknown explicit index falls back to `mode` without ever selecting
-/// an image track automatically.
+/// Pick the subtitle track index for the plan without audio-language context.
 #[must_use]
 pub fn select_subtitle(
     tracks: &[SubtitleTrack],
     requested: Option<i32>,
     preferred_language: Option<&str>,
+    mode: SubtitleMode,
+) -> Option<i32> {
+    select_subtitle_for_audio(tracks, requested, preferred_language, None, mode)
+}
+
+/// Pick the subtitle track index for the plan, using `audio_language` when
+/// [`SubtitleMode::Smart`] is active.
+///
+/// A valid explicit index always wins, including `-1` (Off) and image-based
+/// tracks whose `requires_burn_in()` is true. Auto-selection modes
+/// (`auto`/`smart`/`always`/`forced`) only consider non-burn-in text tracks,
+/// so an unset or unknown explicit index falls back to `mode` without ever
+/// selecting an image track automatically.
+#[must_use]
+pub fn select_subtitle_for_audio(
+    tracks: &[SubtitleTrack],
+    requested: Option<i32>,
+    preferred_language: Option<&str>,
+    audio_language: Option<&str>,
     mode: SubtitleMode,
 ) -> Option<i32> {
     if let Some(index) = requested {
@@ -93,6 +106,22 @@ pub fn select_subtitle(
             })
             .or_else(|| selectable().find(|track| track.is_default))
             .or_else(|| selectable().find(|track| track.is_forced)),
+        SubtitleMode::Smart => {
+            let audio_matches_preferred = preferred.is_some_and(|wanted| {
+                audio_language.is_some_and(|audio| language::matches(Some(audio), wanted))
+            });
+            if audio_matches_preferred {
+                selectable()
+                    .find(|track| preferred_match(track, preferred) && track.is_forced)
+                    .or_else(|| selectable().find(|track| track.is_forced))
+            } else {
+                selectable()
+                    .find(|track| preferred_match(track, preferred) && track.is_default)
+                    .or_else(|| selectable().find(|track| preferred_match(track, preferred)))
+                    .or_else(|| selectable().find(|track| track.is_default))
+                    .or_else(|| selectable().find(|track| track.is_forced))
+            }
+        }
         SubtitleMode::Always => selectable()
             .find(|track| preferred_match(track, preferred) && track.is_default)
             .or_else(|| selectable().find(|track| preferred_match(track, preferred)))
@@ -413,6 +442,40 @@ mod tests {
                 Some(SUBTITLE_OFF_INDEX),
                 Some("en"),
                 SubtitleMode::Always
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn smart_mode_selects_subtitles_only_for_foreign_audio() {
+        let tracks = [
+            track(1, Some("eng"), "ass", true, false),
+            track(2, Some("por"), "ass", false, false),
+            track(3, Some("por"), "ass", false, true),
+        ];
+        // Foreign audio (Japanese) + preferred Portuguese -> selects full Portuguese subtitle.
+        assert_eq!(
+            select_subtitle_for_audio(&tracks, None, Some("pt"), Some("jpn"), SubtitleMode::Smart),
+            Some(2)
+        );
+        // Matching audio (Portuguese) + preferred Portuguese -> only forced Portuguese track.
+        assert_eq!(
+            select_subtitle_for_audio(&tracks, None, Some("pt"), Some("por"), SubtitleMode::Smart),
+            Some(3)
+        );
+        // Matching audio (English) + preferred English with no forced track -> None.
+        let no_forced = [
+            track(1, Some("eng"), "ass", true, false),
+            track(2, Some("por"), "ass", false, false),
+        ];
+        assert_eq!(
+            select_subtitle_for_audio(
+                &no_forced,
+                None,
+                Some("en"),
+                Some("eng"),
+                SubtitleMode::Smart
             ),
             None
         );

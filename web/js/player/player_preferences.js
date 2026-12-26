@@ -13,16 +13,66 @@ import {
 } from '../spaces/watch/api_watch.js';
 
 export const SUBTITLE_MODES = Object.freeze([
-  { value: 'auto', label: 'Automatic (default or forced tracks)' },
-  { value: 'always', label: 'Always show subtitles' },
-  { value: 'forced', label: 'Forced subtitles only' },
-  { value: 'off', label: 'Off' },
+  { value: 'auto', label: 'Default (default or forced tracks)', hint: 'Follows default and forced flags on each file, preferring your subtitle language.' },
+  { value: 'smart', label: 'Smart (only for foreign audio)', hint: 'Loads subtitles in your preferred language whenever the audio is in a different language.' },
+  { value: 'always', label: 'Always play subtitles', hint: 'Always enables a subtitle track in your preferred language (or the first available text track).' },
+  { value: 'forced', label: 'Only forced subtitles', hint: 'Only enables tracks flagged as forced (for foreign dialogue and signs).' },
+  { value: 'off', label: 'No subtitles', hint: 'Never enables subtitles automatically; you can still pick a track in the player.' },
 ]);
 
 export const SUBTITLE_STYLES = Object.freeze([
   { value: 'system', label: 'System default' },
+  { value: 'custom', label: 'Custom (appearance below)' },
   { value: 'large', label: 'Large' },
   { value: 'contrast', label: 'High contrast' },
+]);
+
+export const SUBTITLE_TEXT_SIZES = Object.freeze([
+  { value: 'smaller', label: 'Smaller' },
+  { value: 'small', label: 'Small' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'large', label: 'Large' },
+  { value: 'extra_large', label: 'Extra large' },
+]);
+
+export const SUBTITLE_TEXT_WEIGHTS = Object.freeze([
+  { value: 'normal', label: 'Normal' },
+  { value: 'bold', label: 'Bold' },
+]);
+
+export const SUBTITLE_FONT_FAMILIES = Object.freeze([
+  { value: 'default', label: 'Default (Sans-serif)' },
+  { value: 'serif', label: 'Serif' },
+  { value: 'mono', label: 'Monospace' },
+  { value: 'casual', label: 'Casual / Rounded' },
+]);
+
+export const SUBTITLE_TEXT_COLORS = Object.freeze([
+  { value: 'white', label: 'White' },
+  { value: 'yellow', label: 'Yellow' },
+  { value: 'cyan', label: 'Cyan' },
+  { value: 'silver', label: 'Light gray' },
+]);
+
+export const SUBTITLE_EDGE_STYLES = Object.freeze([
+  { value: 'drop_shadow', label: 'Drop shadow' },
+  { value: 'outline', label: 'Uniform outline' },
+  { value: 'raised', label: 'Raised' },
+  { value: 'depressed', label: 'Depressed' },
+  { value: 'none', label: 'None' },
+]);
+
+export const SUBTITLE_BACKGROUNDS = Object.freeze([
+  { value: 'none', label: 'Transparent (none)' },
+  { value: 'semi', label: 'Semi-transparent black' },
+  { value: 'black', label: 'Solid black' },
+  { value: 'gray', label: 'Dark gray' },
+]);
+
+export const SUBTITLE_POSITIONS = Object.freeze([
+  { value: 'bottom', label: 'Bottom (default)' },
+  { value: 'lower', label: 'Slightly raised' },
+  { value: 'top', label: 'Top' },
 ]);
 
 export const QUALITY_OPTIONS = Object.freeze([
@@ -47,6 +97,14 @@ export const DEFAULT_DEVICE_PREFERENCES = Object.freeze({
   qualityCap: 0,
   subtitleOffsetMs: 0,
   subtitleStyle: 'system',
+  subtitleTextSize: 'normal',
+  subtitleTextWeight: 'normal',
+  subtitleFontFamily: 'default',
+  subtitleTextColor: 'white',
+  subtitleEdgeStyle: 'drop_shadow',
+  subtitleBackground: 'semi',
+  subtitlePosition: 'bottom',
+  preferPlainSubtitles: false,
 });
 
 const ACCOUNT_CACHE_PREFIX = 'vnd.playback.preferences.v1';
@@ -228,6 +286,10 @@ export function getDevicePreferences() {
   return normalizeDevicePreferences(stored || {});
 }
 
+function pickOption(options, value, fallback) {
+  return options.some((opt) => opt.value === value) ? value : fallback;
+}
+
 export function normalizeDevicePreferences(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const volume = Number(source.volume);
@@ -238,7 +300,15 @@ export function normalizeDevicePreferences(raw) {
     muted: !!source.muted,
     qualityCap: QUALITY_OPTIONS.some((option) => option.value === quality) ? quality : 0,
     subtitleOffsetMs: Number.isFinite(offset) ? Math.min(10_000, Math.max(-10_000, Math.round(offset / 100) * 100)) : 0,
-    subtitleStyle: SUBTITLE_STYLES.some((style) => style.value === source.subtitleStyle) ? source.subtitleStyle : 'system',
+    subtitleStyle: pickOption(SUBTITLE_STYLES, source.subtitleStyle, 'system'),
+    subtitleTextSize: pickOption(SUBTITLE_TEXT_SIZES, source.subtitleTextSize, 'normal'),
+    subtitleTextWeight: pickOption(SUBTITLE_TEXT_WEIGHTS, source.subtitleTextWeight, 'normal'),
+    subtitleFontFamily: pickOption(SUBTITLE_FONT_FAMILIES, source.subtitleFontFamily, 'default'),
+    subtitleTextColor: pickOption(SUBTITLE_TEXT_COLORS, source.subtitleTextColor, 'white'),
+    subtitleEdgeStyle: pickOption(SUBTITLE_EDGE_STYLES, source.subtitleEdgeStyle, 'drop_shadow'),
+    subtitleBackground: pickOption(SUBTITLE_BACKGROUNDS, source.subtitleBackground, 'semi'),
+    subtitlePosition: pickOption(SUBTITLE_POSITIONS, source.subtitlePosition, 'bottom'),
+    preferPlainSubtitles: !!source.preferPlainSubtitles,
   };
 }
 

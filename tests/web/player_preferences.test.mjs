@@ -67,23 +67,49 @@ test('device preferences clamp, round and validate fields', () => {
     qualityCap: 0,
     subtitleOffsetMs: 0,
     subtitleStyle: 'system',
+    subtitleTextSize: 'normal',
+    subtitleTextWeight: 'normal',
+    subtitleFontFamily: 'default',
+    subtitleTextColor: 'white',
+    subtitleEdgeStyle: 'drop_shadow',
+    subtitleBackground: 'semi',
+    subtitlePosition: 'bottom',
+    preferPlainSubtitles: false,
   });
   const normalized = normalizeDevicePreferences({
     volume: 4,
     muted: 1,
     qualityCap: 720,
     subtitleOffsetMs: 149,
-    subtitleStyle: 'contrast',
+    subtitleStyle: 'custom',
+    subtitleTextSize: 'extra_large',
+    subtitleTextWeight: 'bold',
+    subtitleFontFamily: 'serif',
+    subtitleTextColor: 'yellow',
+    subtitleEdgeStyle: 'outline',
+    subtitleBackground: 'black',
+    subtitlePosition: 'top',
+    preferPlainSubtitles: 1,
   });
   assert.equal(normalized.volume, 1);
   assert.equal(normalized.muted, true);
   assert.equal(normalized.qualityCap, 720);
   assert.equal(normalized.subtitleOffsetMs, 100);
-  assert.equal(normalized.subtitleStyle, 'contrast');
+  assert.equal(normalized.subtitleStyle, 'custom');
+  assert.equal(normalized.subtitleTextSize, 'extra_large');
+  assert.equal(normalized.subtitleTextWeight, 'bold');
+  assert.equal(normalized.subtitleFontFamily, 'serif');
+  assert.equal(normalized.subtitleTextColor, 'yellow');
+  assert.equal(normalized.subtitleEdgeStyle, 'outline');
+  assert.equal(normalized.subtitleBackground, 'black');
+  assert.equal(normalized.subtitlePosition, 'top');
+  assert.equal(normalized.preferPlainSubtitles, true);
   assert.equal(normalizeDevicePreferences({ subtitleOffsetMs: 99_999 }).subtitleOffsetMs, 10_000);
   assert.equal(normalizeDevicePreferences({ subtitleOffsetMs: -99_999 }).subtitleOffsetMs, -10_000);
   assert.equal(normalizeDevicePreferences({ qualityCap: 999, subtitleStyle: 'huge' }).qualityCap, 0);
   assert.equal(normalizeDevicePreferences({ subtitleStyle: 'huge' }).subtitleStyle, 'system');
+  assert.equal(normalizeDevicePreferences({ subtitleTextColor: 'neon', subtitlePosition: 'moon' }).subtitleTextColor, 'white');
+  assert.equal(normalizeDevicePreferences({ subtitlePosition: 'moon' }).subtitlePosition, 'bottom');
 });
 
 test('device preference updates merge over the stored value', () => {

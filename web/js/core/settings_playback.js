@@ -1,23 +1,38 @@
-// Vundabar Web Shell — Settings → Playback section.
+// Vundabar Web Shell — Settings → Playback & Subtitles section.
 //
-// Account defaults for track selection and Up Next are stored server-side and
-// consumed by both the Web player and future clients. Volume, quality ceiling
-// and subtitle timing/style are device-local and live in the player itself.
+// Account defaults (preferred audio/subtitle language, 5-mode Jellyfin-style
+// subtitle selection, Up Next autoplay) are stored server-side. Subtitle
+// appearance & rendering preferences (text size, font, weight, color, drop
+// shadow, background, vertical position, ASS/SSA override) persist locally per
+// device with a live strict-CSP preview box and apply immediately in the player.
 
 import { button, el, formField, setButtonBusy } from './components.js';
 import { createFormAlert, errorMessage } from './auth_form.js';
 import {
+  DEFAULT_DEVICE_PREFERENCES,
+  SUBTITLE_BACKGROUNDS,
+  SUBTITLE_EDGE_STYLES,
+  SUBTITLE_FONT_FAMILIES,
   SUBTITLE_MODES,
+  SUBTITLE_POSITIONS,
+  SUBTITLE_STYLES,
+  SUBTITLE_TEXT_COLORS,
+  SUBTITLE_TEXT_SIZES,
+  SUBTITLE_TEXT_WEIGHTS,
+  getDevicePreferences,
   normalizeLanguage,
   normalizeSubtitleMode,
   refreshPlaybackPreferences,
   savePlaybackPreferences,
+  updateDevicePreferences,
 } from '../player/player_preferences.js';
 
 const LANGUAGE_SUGGESTIONS = [
   ['en', 'English'],
   ['ja', 'Japanese'],
+  ['pt-BR', 'Portuguese (Brazil)'],
   ['pt', 'Portuguese'],
+  ['es-419', 'Spanish (Latin America)'],
   ['es', 'Spanish'],
   ['fr', 'French'],
   ['de', 'German'],
@@ -53,6 +68,201 @@ function fieldError(field, id) {
   };
 }
 
+function modeHint(value) {
+  const entry = SUBTITLE_MODES.find((mode) => mode.value === value);
+  return (entry && entry.hint) || 'Choose how subtitles are selected automatically when playback starts.';
+}
+
+function applyPreviewAttributes(box, prefs) {
+  box.dataset.subtitleStyle = prefs.subtitleStyle;
+  box.dataset.subSize = prefs.subtitleTextSize;
+  box.dataset.subWeight = prefs.subtitleTextWeight;
+  box.dataset.subFont = prefs.subtitleFontFamily;
+  box.dataset.subColor = prefs.subtitleTextColor;
+  box.dataset.subEdge = prefs.subtitleEdgeStyle;
+  box.dataset.subBg = prefs.subtitleBackground;
+  box.dataset.subPos = prefs.subtitlePosition;
+}
+
+function buildAppearanceSubsection() {
+  let device = getDevicePreferences();
+  const status = el('p', { class: 'field-hint settings-playback-status', role: 'status', 'aria-live': 'polite' });
+
+  const previewText = el(
+    'span',
+    { class: 'subtitle-preview-cue' },
+    'The quick brown fox jumps over the lazy dog.\nSubtitle appearance preview',
+  );
+  const previewBox = el(
+    'div',
+    {
+      class: 'subtitle-preview-box',
+      id: 'settings-subtitle-preview',
+      role: 'img',
+      'aria-label': 'Live subtitle appearance preview',
+    },
+    previewText,
+  );
+
+  const presetField = formField({
+    id: 'settings-sub-preset',
+    name: 'subtitle_style',
+    label: 'Appearance mode',
+    type: 'select',
+    value: device.subtitleStyle,
+    options: SUBTITLE_STYLES,
+    hint: 'Choose Custom to apply the text size, font, color, edge and background options below.',
+  });
+  const sizeField = formField({
+    id: 'settings-sub-size',
+    name: 'subtitle_text_size',
+    label: 'Text size',
+    type: 'select',
+    value: device.subtitleTextSize,
+    options: SUBTITLE_TEXT_SIZES,
+  });
+  const fontField = formField({
+    id: 'settings-sub-font',
+    name: 'subtitle_font_family',
+    label: 'Font family',
+    type: 'select',
+    value: device.subtitleFontFamily,
+    options: SUBTITLE_FONT_FAMILIES,
+  });
+  const weightField = formField({
+    id: 'settings-sub-weight',
+    name: 'subtitle_text_weight',
+    label: 'Text weight',
+    type: 'select',
+    value: device.subtitleTextWeight,
+    options: SUBTITLE_TEXT_WEIGHTS,
+  });
+  const colorField = formField({
+    id: 'settings-sub-color',
+    name: 'subtitle_text_color',
+    label: 'Text color',
+    type: 'select',
+    value: device.subtitleTextColor,
+    options: SUBTITLE_TEXT_COLORS,
+  });
+  const edgeField = formField({
+    id: 'settings-sub-edge',
+    name: 'subtitle_edge_style',
+    label: 'Drop shadow / edge',
+    type: 'select',
+    value: device.subtitleEdgeStyle,
+    options: SUBTITLE_EDGE_STYLES,
+  });
+  const bgField = formField({
+    id: 'settings-sub-bg',
+    name: 'subtitle_background',
+    label: 'Background',
+    type: 'select',
+    value: device.subtitleBackground,
+    options: SUBTITLE_BACKGROUNDS,
+  });
+  const posField = formField({
+    id: 'settings-sub-pos',
+    name: 'subtitle_position',
+    label: 'Vertical position',
+    type: 'select',
+    value: device.subtitlePosition,
+    options: SUBTITLE_POSITIONS,
+  });
+  const plainField = formField({
+    id: 'settings-sub-plain',
+    name: 'prefer_plain_subtitles',
+    label: 'Override ASS/SSA styling (render as WebVTT)',
+    type: 'toggle',
+    value: !!device.preferPlainSubtitles,
+    hint: 'Off keeps native anime/ASS styling via JASSUB. Turn on to render ASS tracks with your custom text size and colors above.',
+  });
+
+  function syncUi(next, note = '') {
+    device = next;
+    presetField.input.value = device.subtitleStyle;
+    sizeField.input.value = device.subtitleTextSize;
+    fontField.input.value = device.subtitleFontFamily;
+    weightField.input.value = device.subtitleTextWeight;
+    colorField.input.value = device.subtitleTextColor;
+    edgeField.input.value = device.subtitleEdgeStyle;
+    bgField.input.value = device.subtitleBackground;
+    posField.input.value = device.subtitlePosition;
+    plainField.input.checked = !!device.preferPlainSubtitles;
+    applyPreviewAttributes(previewBox, device);
+    if (note) status.textContent = note;
+  }
+
+  function savePatch(patch, { promoteCustom = false } = {}) {
+    const nextPatch = promoteCustom && device.subtitleStyle !== 'custom'
+      ? { ...patch, subtitleStyle: 'custom' }
+      : patch;
+    syncUi(updateDevicePreferences(nextPatch), 'Subtitle appearance saved for this device.');
+  }
+
+  presetField.input.addEventListener('change', () => savePatch({ subtitleStyle: presetField.input.value }));
+  sizeField.input.addEventListener('change', () => savePatch({ subtitleTextSize: sizeField.input.value }, { promoteCustom: true }));
+  fontField.input.addEventListener('change', () => savePatch({ subtitleFontFamily: fontField.input.value }, { promoteCustom: true }));
+  weightField.input.addEventListener('change', () => savePatch({ subtitleTextWeight: weightField.input.value }, { promoteCustom: true }));
+  colorField.input.addEventListener('change', () => savePatch({ subtitleTextColor: colorField.input.value }, { promoteCustom: true }));
+  edgeField.input.addEventListener('change', () => savePatch({ subtitleEdgeStyle: edgeField.input.value }, { promoteCustom: true }));
+  bgField.input.addEventListener('change', () => savePatch({ subtitleBackground: bgField.input.value }, { promoteCustom: true }));
+  posField.input.addEventListener('change', () => savePatch({ subtitlePosition: posField.input.value }, { promoteCustom: true }));
+  plainField.input.addEventListener('change', () => savePatch({ preferPlainSubtitles: !!plainField.input.checked }));
+
+  const resetBtn = button({
+    id: 'settings-sub-reset',
+    label: 'Reset subtitle appearance',
+    icon: 'refresh',
+    variant: 'outlined',
+    onClick: () => {
+      syncUi(
+        updateDevicePreferences({
+          subtitleStyle: DEFAULT_DEVICE_PREFERENCES.subtitleStyle,
+          subtitleTextSize: DEFAULT_DEVICE_PREFERENCES.subtitleTextSize,
+          subtitleTextWeight: DEFAULT_DEVICE_PREFERENCES.subtitleTextWeight,
+          subtitleFontFamily: DEFAULT_DEVICE_PREFERENCES.subtitleFontFamily,
+          subtitleTextColor: DEFAULT_DEVICE_PREFERENCES.subtitleTextColor,
+          subtitleEdgeStyle: DEFAULT_DEVICE_PREFERENCES.subtitleEdgeStyle,
+          subtitleBackground: DEFAULT_DEVICE_PREFERENCES.subtitleBackground,
+          subtitlePosition: DEFAULT_DEVICE_PREFERENCES.subtitlePosition,
+          preferPlainSubtitles: DEFAULT_DEVICE_PREFERENCES.preferPlainSubtitles,
+        }),
+        'Subtitle appearance reset to defaults.',
+      );
+    },
+  });
+
+  syncUi(device);
+
+  return el(
+    'div',
+    { class: 'settings-subtitle-appearance', id: 'settings-subtitle-appearance' },
+    el('h3', { class: 'settings-subsection-title' }, 'Subtitle appearance & rendering'),
+    el(
+      'p',
+      { class: 'muted settings-section-desc' },
+      'Customize how WebVTT and text subtitles look on this device. Changes apply immediately in the player.',
+    ),
+    previewBox,
+    presetField.wrapper,
+    el(
+      'div',
+      { class: 'subtitle-settings-grid' },
+      sizeField.wrapper,
+      fontField.wrapper,
+      weightField.wrapper,
+      colorField.wrapper,
+      edgeField.wrapper,
+      bgField.wrapper,
+      posField.wrapper,
+    ),
+    plainField.wrapper,
+    el('div', { class: 'form-actions' }, resetBtn),
+    status,
+  );
+}
+
 export function buildPlaybackSection() {
   const status = el('p', { class: 'field-hint settings-playback-status', role: 'status', 'aria-live': 'polite' });
   const alert = createFormAlert('settings-playback-error');
@@ -77,20 +287,26 @@ export function buildPlaybackSection() {
     label: 'Preferred subtitle language',
     type: 'text',
     required: false,
-    placeholder: 'e.g. en',
-    hint: 'Optional language tag. Used when the subtitle mode would show a track; leave empty for no language preference.',
+    placeholder: 'e.g. pt-BR or en',
+    hint: 'Optional language tag. Used by Smart, Default, Always and Forced subtitle modes.',
     autocomplete: 'off',
   });
   const modeField = formField({
     id: 'settings-playback-subtitle-mode',
     name: 'subtitle_mode',
-    label: 'Subtitles',
+    label: 'Subtitle mode',
     type: 'select',
     required: false,
     value: 'auto',
     options: SUBTITLE_MODES.map((mode) => ({ value: mode.value, label: mode.label })),
-    hint: 'Automatic follows the default/forced flags on each title. Forced only never shows full subtitles automatically.',
+    hint: modeHint('auto'),
   });
+  const modeHintNode = modeField.wrapper.querySelector('.field-hint');
+  modeField.input.addEventListener('change', () => {
+    if (modeHintNode) modeHintNode.textContent = modeHint(modeField.input.value);
+    status.textContent = '';
+  });
+
   const autoField = formField({
     id: 'settings-playback-autoplay',
     name: 'auto_play_next',
@@ -127,21 +343,24 @@ export function buildPlaybackSection() {
   const section = el(
     'section',
     { class: 'card settings-section settings-playback', 'aria-labelledby': 'settings-playback-heading' },
-    el('h2', { class: 'section-title', id: 'settings-playback-heading' }, 'Playback'),
+    el('h2', { class: 'section-title', id: 'settings-playback-heading' }, 'Playback & Subtitles'),
     el(
       'p',
       { class: 'muted settings-section-desc' },
-      'Defaults for video playback on your account. Volume, quality ceiling, and subtitle timing/style stay on this device and can be changed from the player.',
+      'Account defaults for audio and subtitle track selection, plus device-local subtitle styling.',
     ),
     languages,
     form,
     status,
+    buildAppearanceSubsection(),
   );
 
   function applyValues(prefs) {
     audioField.input.value = prefs.audio_language || '';
     subtitleField.input.value = prefs.subtitle_language || '';
-    modeField.input.value = normalizeSubtitleMode(prefs.subtitle_mode);
+    const mode = normalizeSubtitleMode(prefs.subtitle_mode);
+    modeField.input.value = mode;
+    if (modeHintNode) modeHintNode.textContent = modeHint(mode);
     autoField.input.checked = prefs.auto_play_next !== false;
   }
 

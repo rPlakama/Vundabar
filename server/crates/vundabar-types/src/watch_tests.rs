@@ -20,6 +20,7 @@ fn subtitle_mode_wire_names_and_default() {
     assert_eq!(SubtitleMode::default(), SubtitleMode::Auto);
     for (mode, name) in [
         (SubtitleMode::Auto, "auto"),
+        (SubtitleMode::Smart, "smart"),
         (SubtitleMode::Always, "always"),
         (SubtitleMode::Forced, "forced"),
         (SubtitleMode::Off, "off"),

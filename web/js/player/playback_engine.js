@@ -17,6 +17,7 @@
 //   - Recovery reconnects at the exact current position; decode/unsupported
 //     failures escalate to transcode or software transcode.
 
+import { getDevicePreferences } from './player_preferences.js';
 import { ProgressSync } from './player_progress.js';
 import { TrackController } from './player_tracks.js';
 import { isAbortName } from './hls_adapter.js';
@@ -93,9 +94,12 @@ export class PlaybackEngine {
         this._needsReconnectOnPlay = true;
       },
     });
+    const initialDevice = getDevicePreferences();
     this._tracks = new TrackController(video, {
       onError: (index, message) => this._handleSubtitleTrackError(index, message),
       onLoading: (index, isLoading) => this._handleSubtitleLoading(index, isLoading),
+      preferPlainSubtitles: !!initialDevice.preferPlainSubtitles,
+      subtitlePosition: initialDevice.subtitlePosition || 'bottom',
     });
     this._internalPause = false;
     this._suppressVideoError = false;

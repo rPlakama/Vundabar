@@ -114,10 +114,11 @@ pub async fn plan_playback(
         .map(|track| subtitle_track_dto(media.id, track))
         .collect();
     let subtitle_mode = req.subtitle_mode.unwrap_or_default();
-    let selected_subtitle_index = selection::select_subtitle(
+    let selected_subtitle_index = selection::select_subtitle_for_audio(
         &tracks,
         req.subtitle_stream_index,
         req.preferred_subtitle_language.as_deref(),
+        selected_audio.and_then(|stream| stream.language.as_deref()),
         subtitle_mode,
     );
     // Explicitly selected image-based subtitles (PGS/VobSub/DVD/DVB) cannot be

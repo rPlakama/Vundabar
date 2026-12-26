@@ -74,7 +74,7 @@ function mountAccentSheet() {
     accentSheet = null;
     return;
   }
-  const css = `:root, html[data-theme="light"] {\n  ${decls}\n}`;
+  const css = `:root, html[data-theme="dark"], html[data-theme="light"], html[data-appearance="dark"], html[data-appearance="light"] {\n  ${decls}\n}`;
   try {
     if (accentSheet) {
       accentSheet.replaceSync(css);

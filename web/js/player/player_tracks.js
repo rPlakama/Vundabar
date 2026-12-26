@@ -288,6 +288,8 @@ export class TrackController {
       fonts,
       loadModule,
       assReadyTimeoutMs,
+      preferPlainSubtitles = false,
+      subtitlePosition = 'bottom',
     } = options || {};
     this.video = video || null;
     this.tracks = [];
@@ -295,6 +297,8 @@ export class TrackController {
     this.errors = new Map();
     this.loading = new Set();
     this.cueOffsetMs = 0;
+    this._preferPlainSubtitles = !!preferPlainSubtitles;
+    this._subtitlePosition = subtitlePosition === 'top' || subtitlePosition === 'lower' ? subtitlePosition : 'bottom';
     this._onError = typeof onError === 'function' ? onError : () => {};
     this._onLoading = typeof onLoading === 'function' ? onLoading : () => {};
     this._fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : undefined;
@@ -440,7 +444,7 @@ export class TrackController {
     this.loading.add(index);
     this._notifyLoading(index, true);
     if (epoch !== this._epoch || this._destroyed) return;
-    if (kind === 'ass') void this._loadAss(index, track, epoch);
+    if (kind === 'ass' && !this._preferPlainSubtitles) void this._loadAss(index, track, epoch);
     else void this._loadVtt(index, track, epoch);
   }
 
@@ -595,6 +599,8 @@ export class TrackController {
       const cue = createVttCue(built.startTime, built.endTime, built.text);
       const source = sourceCues[i];
       if (source && source.settings) applyCueSettings(cue, source.settings);
+      else if (this._subtitlePosition === 'top') applyCueSettings(cue, 'line:8%');
+      else if (this._subtitlePosition === 'lower') applyCueSettings(cue, 'line:78%');
       if (addCueToTrack(textTrack, cue)) added += 1;
     }
     if (cues.length > 0 && added === 0) throw new Error('Subtitle cues could not be added.');

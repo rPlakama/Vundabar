@@ -118,12 +118,18 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 /* Series detail: seasons + episodes                                    */
 /* ------------------------------------------------------------------ */
 .watch-episodes-section { gap: 0.75rem; }
+.watch-episodes-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem; min-width: 0; }
+.watch-episodes-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .watch-season-tabs-host { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
 .watch-season-tabs-host .tabs { min-width: 0; }
 .watch-episodes-host { min-width: 0; }
 .watch-episode-list { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
 .watch-episode-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem; min-width: 0; padding: 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); }
 .watch-episode-row.is-next-up { background-color: var(--md-sys-color-surface-container); border-color: var(--md-sys-color-primary); }
+.watch-episode-row.is-selected { background-color: var(--md-sys-color-surface-container-high); border-color: var(--md-sys-color-primary); }
+.watch-episode-select { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0.5rem -0.25rem 0 -0.25rem; border-radius: 50%; cursor: pointer; }
+.watch-episode-select:hover { background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+.watch-episode-checkbox { width: 1.125rem; height: 1.125rem; accent-color: var(--md-sys-color-primary); cursor: pointer; }
 .watch-episode-number { display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 0.125rem; width: 4rem; min-height: 4rem; padding: 0.25rem; border-radius: var(--md-sys-shape-corner-medium); background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); font-size: 0.8125rem; font-weight: 700; line-height: 1.125rem; font-variant-numeric: tabular-nums; text-align: center; }
 .watch-episode-row.is-next-up .watch-episode-number { background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
 .watch-episode-number-code { overflow-wrap: anywhere; }

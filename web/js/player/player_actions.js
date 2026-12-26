@@ -61,7 +61,15 @@ export function createPlayerActions({
   }
 
   function applySubtitleStyle() {
-    if (stage) stage.dataset.subtitleStyle = devicePrefs.subtitleStyle;
+    if (!stage) return;
+    stage.dataset.subtitleStyle = devicePrefs.subtitleStyle;
+    stage.dataset.subSize = devicePrefs.subtitleTextSize || 'normal';
+    stage.dataset.subWeight = devicePrefs.subtitleTextWeight || 'normal';
+    stage.dataset.subFont = devicePrefs.subtitleFontFamily || 'default';
+    stage.dataset.subColor = devicePrefs.subtitleTextColor || 'white';
+    stage.dataset.subEdge = devicePrefs.subtitleEdgeStyle || 'drop_shadow';
+    stage.dataset.subBg = devicePrefs.subtitleBackground || 'semi';
+    stage.dataset.subPos = devicePrefs.subtitlePosition || 'bottom';
   }
 
   function setAccountPreferences(prefs) {

@@ -16,6 +16,61 @@ static. */
    who rely on system caption preferences keep them. */
 .player-stage[data-subtitle-style="contrast"] .player-video::cue { color: #ffffff; background-color: #000000; font-weight: 700; text-shadow: 0 2px 0 #000000; }
 .player-stage[data-subtitle-style="large"] .player-video::cue { color: #ffffff; background-color: #000000; font-size: 1.4em; }
+/* Jellyfin-style custom subtitle appearance (`data-subtitle-style="custom"` + live settings preview). */
+.player-stage[data-subtitle-style="custom"][data-sub-size="smaller"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-size="smaller"] .subtitle-preview-cue { font-size: 0.8em; }
+.player-stage[data-subtitle-style="custom"][data-sub-size="small"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-size="small"] .subtitle-preview-cue { font-size: 0.95em; }
+.player-stage[data-subtitle-style="custom"][data-sub-size="normal"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-size="normal"] .subtitle-preview-cue { font-size: 1.1em; }
+.player-stage[data-subtitle-style="custom"][data-sub-size="large"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-size="large"] .subtitle-preview-cue { font-size: 1.35em; }
+.player-stage[data-subtitle-style="custom"][data-sub-size="extra_large"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-size="extra_large"] .subtitle-preview-cue { font-size: 1.65em; }
+.player-stage[data-subtitle-style="custom"][data-sub-weight="bold"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-weight="bold"] .subtitle-preview-cue { font-weight: 700; }
+.player-stage[data-subtitle-style="custom"][data-sub-font="serif"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-font="serif"] .subtitle-preview-cue { font-family: Georgia, "Noto Serif", serif; }
+.player-stage[data-subtitle-style="custom"][data-sub-font="mono"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-font="mono"] .subtitle-preview-cue { font-family: var(--vnd-font-mono); }
+.player-stage[data-subtitle-style="custom"][data-sub-font="casual"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-font="casual"] .subtitle-preview-cue { font-family: "Comic Neue", "Trebuchet MS", "Segoe UI", sans-serif; }
+.player-stage[data-subtitle-style="custom"][data-sub-color="white"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-color="white"] .subtitle-preview-cue { color: #ffffff; }
+.player-stage[data-subtitle-style="custom"][data-sub-color="yellow"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-color="yellow"] .subtitle-preview-cue { color: #ffd54f; }
+.player-stage[data-subtitle-style="custom"][data-sub-color="cyan"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-color="cyan"] .subtitle-preview-cue { color: #80deea; }
+.player-stage[data-subtitle-style="custom"][data-sub-color="silver"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-color="silver"] .subtitle-preview-cue { color: #e0e0e0; }
+.player-stage[data-subtitle-style="custom"][data-sub-edge="drop_shadow"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-edge="drop_shadow"] .subtitle-preview-cue { text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9); }
+.player-stage[data-subtitle-style="custom"][data-sub-edge="outline"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-edge="outline"] .subtitle-preview-cue { text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000; }
+.player-stage[data-subtitle-style="custom"][data-sub-edge="raised"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-edge="raised"] .subtitle-preview-cue { text-shadow: 0 2px 0 #000000; }
+.player-stage[data-subtitle-style="custom"][data-sub-edge="depressed"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-edge="depressed"] .subtitle-preview-cue { text-shadow: 0 -2px 0 #000000; }
+.player-stage[data-subtitle-style="custom"][data-sub-edge="none"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-edge="none"] .subtitle-preview-cue { text-shadow: none; }
+.player-stage[data-subtitle-style="custom"][data-sub-bg="none"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-bg="none"] .subtitle-preview-cue { background-color: transparent; }
+.player-stage[data-subtitle-style="custom"][data-sub-bg="semi"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-bg="semi"] .subtitle-preview-cue { background-color: rgba(0, 0, 0, 0.65); }
+.player-stage[data-subtitle-style="custom"][data-sub-bg="black"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-bg="black"] .subtitle-preview-cue { background-color: #000000; }
+.player-stage[data-subtitle-style="custom"][data-sub-bg="gray"] .player-video::cue,
+.subtitle-preview-box[data-subtitle-style="custom"][data-sub-bg="gray"] .subtitle-preview-cue { background-color: rgba(28, 28, 32, 0.85); }
+/* Settings live preview box */
+.settings-subtitle-appearance { display: flex; flex-direction: column; gap: 0.875rem; margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.settings-subsection-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--md-sys-color-on-surface); }
+.subtitle-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 0.75rem; min-width: 0; }
+.subtitle-preview-box { display: flex; align-items: flex-end; justify-content: center; min-height: 7.5rem; padding: 0.875rem 1rem; border-radius: var(--md-sys-shape-corner-medium); background-color: #121216; border: 1px solid var(--md-sys-color-outline-variant); text-align: center; }
+.subtitle-preview-box[data-sub-pos="top"] { align-items: flex-start; }
+.subtitle-preview-box[data-sub-pos="lower"] { align-items: center; }
+.subtitle-preview-cue { display: inline-block; max-width: 100%; padding: 0.25rem 0.625rem; border-radius: 4px; color: #ffffff; background-color: rgba(0, 0, 0, 0.65); white-space: pre-line; line-height: 1.35; }
+.subtitle-preview-box[data-subtitle-style="contrast"] .subtitle-preview-cue { color: #ffffff; background-color: #000000; font-weight: 700; text-shadow: 0 2px 0 #000000; }
+.subtitle-preview-box[data-subtitle-style="large"] .subtitle-preview-cue { color: #ffffff; background-color: #000000; font-size: 1.4em; }
 /* ------------------------------------------------------------------ */
 /* Overlays: top bar + bottom control bar (opaque scrim surfaces)      */
 /* ------------------------------------------------------------------ */

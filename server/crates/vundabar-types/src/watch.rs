@@ -317,6 +317,10 @@ pub enum SubtitleMode {
     /// never auto-selected.
     #[default]
     Auto,
+    /// Jellyfin-style smart selection: show preferred-language subtitles only
+    /// when the selected audio track is in a different language; when audio
+    /// already matches the preferred language, only forced tracks auto-select.
+    Smart,
     /// Preferred-language track (default first), else a default/forced track,
     /// else the first text track. Tracks requiring burn-in are never
     /// auto-selected.
@@ -328,11 +332,12 @@ pub enum SubtitleMode {
 }
 
 impl SubtitleMode {
-    /// Wire name (`auto`, `always`, `forced`, `off`).
+    /// Wire name (`auto`, `smart`, `always`, `forced`, `off`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Smart => "smart",
             Self::Always => "always",
             Self::Forced => "forced",
             Self::Off => "off",
@@ -344,6 +349,7 @@ impl SubtitleMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
+            "smart" => Some(Self::Smart),
             "always" => Some(Self::Always),
             "forced" => Some(Self::Forced),
             "off" => Some(Self::Off),

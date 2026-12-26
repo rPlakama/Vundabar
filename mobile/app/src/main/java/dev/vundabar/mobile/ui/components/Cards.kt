@@ -50,6 +50,9 @@ import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
+private val PosterArtShape = RoundedCornerShape(14.dp)
+private val PosterCardShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+
 /** Poster-style shelf card for a Watch item (film/episode). */
 @Composable
 fun WatchCard(
@@ -60,17 +63,16 @@ fun WatchCard(
 ) {
     val tv = LocalIsTelevision.current
     var focused by remember { mutableStateOf(false) }
-    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
             .width(if (tv) 160.dp else 136.dp)
             .onFocusChanged { focused = it.isFocused }
-            .clip(cardShape)
+            .clip(PosterCardShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier)
+            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PosterCardShape) else Modifier)
             .semantics { contentDescription = "Open ${item.title}" },
     ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {
             ArtworkImage(
                 path = item.posterUrl,
                 contentDescription = item.title,
@@ -138,6 +140,7 @@ fun WatchCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -151,17 +154,16 @@ fun ReadCard(
 ) {
     val tv = LocalIsTelevision.current
     var focused by remember { mutableStateOf(false) }
-    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
             .width(if (tv) 160.dp else 136.dp)
             .onFocusChanged { focused = it.isFocused }
-            .clip(cardShape)
+            .clip(PosterCardShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier)
+            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PosterCardShape) else Modifier)
             .semantics { contentDescription = "Open ${work.title}" },
     ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {
             ArtworkImage(
                 path = work.coverUrl,
                 contentDescription = work.title,
@@ -221,6 +223,7 @@ fun ReadCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        Spacer(Modifier.height(6.dp))
     }
 }
 

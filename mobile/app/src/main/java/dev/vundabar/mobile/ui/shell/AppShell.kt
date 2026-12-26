@@ -179,18 +179,28 @@ private fun MainShell(
     }
 
     fun navigateTop(target: String) {
-        val targetSpace = spaceForRoute(target) ?: activeSpace
-        if (targetSpace == activeSpace) {
-            val home = if (targetSpace == MediaSpace.Watch) Routes.WATCH_HOME else Routes.READ_HOME
-            navController.navigate(target) {
-                popUpTo(home) { inclusive = target == home }
-                launchSingleTop = true
+        val action = planTopNavigation(
+            target = target,
+            currentRoute = resolvedRoute(backStack),
+            activeSpace = activeSpace,
+            hasWatchHome = hasBackStackRoute(navController, Routes.WATCH_HOME),
+            hasReadHome = hasBackStackRoute(navController, Routes.READ_HOME),
+        )
+        when (action) {
+            TopNavAction.NoOp -> return
+            is TopNavAction.PopTo -> {
+                if (!navController.popBackStack(action.route, inclusive = false)) {
+                    navController.navigate(target) {
+                        popUpTo(Routes.WATCH_HOME) { inclusive = target == Routes.WATCH_HOME }
+                        launchSingleTop = true
+                    }
+                }
             }
-        } else {
-            navController.navigate(target) {
-                popUpTo(Routes.WATCH_HOME) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
+            is TopNavAction.Navigate -> {
+                navController.navigate(action.target) {
+                    popUpTo(action.popUpTo) { inclusive = action.inclusive }
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -202,11 +212,7 @@ private fun MainShell(
     fun onSpaceSelected(space: MediaSpace) {
         if (space == activeSpace) return
         val target = if (space == MediaSpace.Watch) lastWatchRoute else lastReadRoute
-        navController.navigate(target) {
-            popUpTo(Routes.WATCH_HOME) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
+        navigateTop(target)
     }
 
     val username = credentials.username ?: "Account"

@@ -106,6 +106,34 @@ import dev.vundabar.mobile.ui.theme.VundabarTheme
 import kotlinx.coroutines.launch
 
 /** Route table for the Vundabar NavHost, search-hit routing and space-memory route resolution. */
+internal sealed interface TopNavAction {
+    data object NoOp : TopNavAction
+    data class PopTo(val route: String) : TopNavAction
+    data class Navigate(val target: String, val popUpTo: String, val inclusive: Boolean) : TopNavAction
+}
+
+internal fun planTopNavigation(
+    target: String,
+    currentRoute: String?,
+    activeSpace: MediaSpace,
+    hasWatchHome: Boolean,
+    hasReadHome: Boolean,
+): TopNavAction {
+    if (currentRoute == target) return TopNavAction.NoOp
+    if (target == Routes.WATCH_HOME && hasWatchHome) return TopNavAction.PopTo(Routes.WATCH_HOME)
+    if (target == Routes.READ_HOME && hasReadHome) return TopNavAction.PopTo(Routes.READ_HOME)
+    val targetSpace = spaceForRoute(target) ?: activeSpace
+    val anchor = if (targetSpace == MediaSpace.Read && hasReadHome) {
+        Routes.READ_HOME
+    } else {
+        Routes.WATCH_HOME
+    }
+    return TopNavAction.Navigate(target = target, popUpTo = anchor, inclusive = target == anchor)
+}
+
+internal fun hasBackStackRoute(navController: NavHostController, route: String): Boolean =
+    runCatching { navController.getBackStackEntry(route) }.isSuccess
+
 internal fun resolvedRoute(entry: NavBackStackEntry?): String? {
     val pattern = entry?.destination?.route ?: return null
     val args = entry.arguments

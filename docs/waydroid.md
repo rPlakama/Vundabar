@@ -11,8 +11,8 @@ The integration is Nix-first:
 | Entry point | What it does |
 | :--- | :--- |
 | `nix run .#waydroid` | start the container/session if needed and open the Android full UI (`waydroid show-full-ui`); also `--status`, `--stop`, `--dry-run` |
-| `nix run .#waydroid-mobile` | ensure the session, install `vundabar-mobile.apk` (`nix build .#mobile`), verify it and launch it |
-| `nix run .#waydroid-tv` | TV mode: 1920x1080 @ 320 dpi (960x540 dp), zero padding, immersive full-screen, `LEANBACK_LAUNCHER` launch; `--restore` resets the display |
+| `nix run .#android` | ensure the session, find the highest-version `releases/vundabar-$version.apk`, install, verify and launch it |
+| `nix run .#google-tv` | TV mode: 1920x1080 @ 320 dpi (960x540 dp), zero padding, immersive full-screen, install + `LEANBACK_LAUNCHER` launch of the highest-version `releases/vundabar-google-tv-$version.apk`; `--restore` resets the display |
 | `nixosModules.waydroid` | enables nixpkgs' `virtualisation.waydroid` and installs the same three runner binaries + `android-tools` (adb) on a NixOS host |
 
 Implementation notes for maintainers live in
@@ -127,8 +127,8 @@ or a manually started `sudo waydroid container start`):
 
 ```sh
 nix run .#waydroid          # uses `waydroid` from PATH, falls back to the pinned nixpkgs CLI
-nix run .#waydroid-mobile
-nix run .#waydroid-tv
+nix run .#android           # latest releases/vundabar-$version.apk
+nix run .#google-tv         # latest releases/vundabar-google-tv-$version.apk (TV mode)
 ```
 
 The runners resolve the CLI as `$VUNDABAR_WAYDROID_BIN` → `waydroid` on PATH →
@@ -188,8 +188,8 @@ services.vundabar = {
 
 vundabar.waydroid = {
   enable = true;              # default
-  installRunners = true;      # default: vundabar-waydroid{,-mobile,-tv} + android-tools on PATH
-  # mobilePackage = self.packages.x86_64-linux.mobile;   # default debug APK
+  installRunners = true;      # default: vundabar-waydroid{,-android,-google-tv} + android-tools on PATH
+  # releasesDir = "/srv/vundabar/releases";   # optional fallback outside a repo checkout
 };
 # virtualisation.waydroid.package remains user-configurable, e.g. waydroid-nftables
 # on nftables hosts (the nixpkgs default follows networking.nftables.enable).
@@ -210,8 +210,8 @@ waydroid status
 | Option | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `enable` | bool | `true` | Turn on `virtualisation.waydroid` and install the runners (with `installRunners`). `false` disables the whole integration and leaves `virtualisation.waydroid` alone. |
-| `mobilePackage` | package | `self.packages.<system>.mobile` | APK package whose `vundabar-mobile.apk` is the default for `vundabar-waydroid-mobile` / `vundabar-waydroid-tv`. Overriding it rebuilds the runners with your nixpkgs so the baked default APK matches; with the default, the exact flake app derivations are installed. |
-| `installRunners` | bool | `true` | Add `vundabar-waydroid`, `vundabar-waydroid-mobile`, `vundabar-waydroid-tv` and `android-tools` (adb) to `environment.systemPackages`. |
+| `releasesDir` | null or str | `null` | Optional fallback directory containing `vundabar-<version>.apk` and `vundabar-google-tv-<version>.apk` when run outside a checkout without `--releases-dir` or `VUNDABAR_RELEASES_DIR`. When `null`, `<repo>/releases` is auto-discovered from `$PWD` and the exact flake app derivations are installed. |
+| `installRunners` | bool | `true` | Add `vundabar-waydroid`, `vundabar-waydroid-android`, `vundabar-waydroid-google-tv` and `android-tools` (adb) to `environment.systemPackages`. |
 
 `virtualisation.waydroid` is enabled by the module and supplies everything
 else: `waydroid-container.service` (`ExecStart = <pkg>/bin/waydroid container start`),
@@ -225,18 +225,18 @@ the runners prefer the `waydroid` CLI on PATH, so they drive what
 
 Runner **binaries** are named `vundabar-waydroid*` on purpose: a runner called
 `waydroid` would collide with the `waydroid` CLI in
-`/run/current-system/sw/bin`. The flake attribute names are still
-`waydroid`, `waydroid-mobile` and `waydroid-tv`:
+`/run/current-system/sw/bin`. The flake attribute names are
+`waydroid`, `android` and `google-tv`:
 
 ```sh
 nix run .#waydroid -- --status
-nix run .#waydroid-mobile -- --dry-run
-nix run .#waydroid-tv -- --help
-nix build .#waydroid .#waydroid-mobile .#waydroid-tv   # derivations: vundabar-waydroid*
+nix run .#android -- --dry-run
+nix run .#google-tv -- --help
+nix build .#waydroid .#android .#google-tv   # derivations: vundabar-waydroid*
 ```
 
 On NixOS with the module you can also call `vundabar-waydroid`,
-`vundabar-waydroid-mobile` and `vundabar-waydroid-tv` directly from the
+`vundabar-waydroid-android` and `vundabar-waydroid-google-tv` directly from the
 system profile.
 
 ---
@@ -319,25 +319,27 @@ The session log is the place to look when a start fails; `waydroid log` also
 follows Waydroid's own log (`/var/lib/waydroid/waydroid.log` when running as
 root, `/tmp/tools.log` otherwise).
 
-### 5.2 Mobile runner — `nix run .#waydroid-mobile`
+### 5.2 Android runner — `nix run .#android`
 
 ```sh
-nix run .#waydroid-mobile                            # install + launch the default debug APK
-nix run .#waydroid-mobile -- --reinstall             # remove first (clears app data/credentials), then install
-nix run .#waydroid-mobile -- --no-launch             # install only
-nix run .#waydroid-mobile -- --dry-run
-nix run .#waydroid-mobile -- --apk ./releases/vundabar-mobile-v0.1.0-universal-release.apk --package dev.vundabar.mobile
-nix run .#waydroid-mobile -- --help
+nix run .#android                                    # install + launch latest releases/vundabar-$version.apk
+nix run .#android -- --reinstall                     # remove first (clears app data/credentials), then install
+nix run .#android -- --no-launch                     # install only
+nix run .#android -- --dry-run
+nix run .#android -- --releases-dir /path/to/releases
+nix run .#android -- --apk ./releases/vundabar-0.1.0.apk
+nix run .#android -- --help
 ```
 
-Options: `--apk PATH`, `--package PKG`, `--activity CLASS`, `--reinstall`,
-`--no-launch`, `--dry-run`, `--help`.
+Options: `--apk PATH`, `--releases-dir DIR`, `--package PKG`, `--activity CLASS`,
+`--reinstall`, `--no-launch`, `--dry-run`, `--help`.
 
 Flow:
 
-1. Resolve the APK: `--apk` → `VUNDABAR_WAYDROID_APK` → the Nix-built debug APK
-   from `packages.mobile` (baked into the runner; `nix run` builds it
-   automatically). Missing/unreadable APKs fail before touching Waydroid.
+1. Resolve the APK: `--apk` → `VUNDABAR_WAYDROID_APK` → highest-version
+   `vundabar-<version>.apk` in `releases/` (resolved via `--releases-dir`,
+   `VUNDABAR_RELEASES_DIR`, or walking up from `$PWD` to `<repo>/releases`).
+   Missing/unreadable APKs fail before touching Waydroid.
 2. Detect the package id and activity from the APK with `aapt2 dump badging`
    (`pkgs.aapt`, bundled; see [§5.4](#54-package-id-and-apk-detection)):
    debug APK → `dev.vundabar.mobile.debug`, activity
@@ -374,21 +376,22 @@ Flow:
 (including the fallback chain) without executing `waydroid`, `aapt2` is the
 only host probe it may run; no binder/container is needed.
 
-### 5.3 Google TV / Leanback runner — `nix run .#waydroid-tv`
+### 5.3 Google TV / Leanback runner — `nix run .#google-tv`
 
 ```sh
-nix run .#waydroid-tv                                  # 1920x1080 @ 320 dpi, padding 0, Leanback launch
-nix run .#waydroid-tv -- --dry-run
-nix run .#waydroid-tv -- --dpi 240                      # 1920x1080 @ 240 dpi = 1280x720 dp
-nix run .#waydroid-tv -- --width 1280 --height 720 --dpi 240
-nix run .#waydroid-tv -- --no-restart                   # store props, keep the running session
-nix run .#waydroid-tv -- --restore                      # alias: --reset-size; unset + restart with default density
-nix run .#waydroid-tv -- --reinstall
-nix run .#waydroid-tv -- --apk PATH --package PKG
-nix run .#waydroid-tv -- --help
+nix run .#google-tv                                    # 1920x1080 @ 320 dpi, padding 0, latest releases/vundabar-google-tv-$version.apk
+nix run .#google-tv -- --dry-run
+nix run .#google-tv -- --dpi 240                       # 1920x1080 @ 240 dpi = 1280x720 dp
+nix run .#google-tv -- --width 1280 --height 720 --dpi 240
+nix run .#google-tv -- --no-restart                    # store props, keep the running session
+nix run .#google-tv -- --restore                       # alias: --reset-size; unset + restart with default density
+nix run .#google-tv -- --reinstall
+nix run .#google-tv -- --releases-dir /path/to/releases
+nix run .#google-tv -- --apk PATH --package PKG
+nix run .#google-tv -- --help
 ```
 
-Options: `--apk`, `--package`, `--activity`, `--width` (default 1920),
+Options: `--apk`, `--releases-dir`, `--package`, `--activity`, `--width` (default 1920),
 `--height` (default 1080), `--dpi` (default 320; multiple of 20 between 20 and
 960), `--reinstall`, `--no-restart`, `--restore`/`--reset-size`, `--dry-run`,
 `--help`.
@@ -463,8 +466,9 @@ message includes the installed-package list to make this obvious.
 | `VUNDABAR_WAYDROID_APP_TIMEOUT` | `240` s | `show-full-ui`, `app install/list/launch`, `prop get/set` |
 | `VUNDABAR_WAYDROID_INSTALL_WAIT` | `30` s | `app list` polling after install/remove |
 | `VUNDABAR_WAYDROID_APP_WAIT` | `8` s | process-verification polling after launch |
-| `VUNDABAR_WAYDROID_APK` | baked `mobileNix.mobile` APK | mobile, TV |
-| `VUNDABAR_WAYDROID_PACKAGE` | aapt2-detected package | mobile, TV |
+| `VUNDABAR_WAYDROID_APK` | latest matching APK in `releases/` | android, google-tv |
+| `VUNDABAR_RELEASES_DIR` | auto-discovered `<repo>/releases` | android, google-tv |
+| `VUNDABAR_WAYDROID_PACKAGE` | aapt2-detected package | android, google-tv |
 | `VUNDABAR_ADB_BIN` | `adb` from runtimeInputs/PATH | mobile, TV (tests inject the fake) |
 
 ---
@@ -898,11 +902,11 @@ and `tests/waydroid/run-tests.sh` together.
 
 | Path | Contents |
 | :--- | :--- |
-| `flake.nix` | apps/packages `waydroid`, `waydroid-mobile`, `waydroid-tv`; `nixosModules.waydroid`; `checks.waydroid-module-eval`, `checks.waydroid-runners-test`; imports `nix/waydroid/*` |
-| `nix/waydroid/runners.nix` | runner factory: assembles `scripts/*.sh`, bakes `@DEFAULT_APK@` / `@FALLBACK_WAYDROID@`, builds `writeShellApplication` derivations with minimal runtimeInputs |
-| `nix/waydroid/module.nix` | `nixosModules.waydroid`: `vundabar.waydroid.{enable,mobilePackage,installRunners}`, enables `virtualisation.waydroid`, installs runners + `android-tools` |
-| `nix/waydroid/checks.nix` | module contract check + runner fake-CLI check (stub APK/CLI) |
-| `nix/waydroid/scripts/` | shared `common.sh`, `session-stop.sh`, `apk.sh`, `android-shell.sh`, `server-hint.sh`; entrypoints `runner-session.sh`, `runner-mobile.sh`, `runner-tv.sh` |
+| `flake.nix` | apps/packages `waydroid`, `android`, `google-tv`; `nixosModules.waydroid`; `checks.waydroid-module-eval`, `checks.waydroid-runners-test`; imports `nix/waydroid/*` |
+| `nix/waydroid/runners.nix` | runner factory: assembles `scripts/*.sh`, bakes `@APK_PREFIX@` / `@DEFAULT_RELEASES_DIR@` / `@FALLBACK_WAYDROID@`, builds `writeShellApplication` derivations with minimal runtimeInputs |
+| `nix/waydroid/module.nix` | `nixosModules.waydroid`: `vundabar.waydroid.{enable,releasesDir,installRunners}`, enables `virtualisation.waydroid`, installs runners + `android-tools` |
+| `nix/waydroid/checks.nix` | module contract check + runner fake-CLI check (stub CLI) |
+| `nix/waydroid/scripts/` | shared `common.sh`, `session-stop.sh`, `apk.sh`, `android-shell.sh`, `server-hint.sh`; entrypoints `runner-session.sh`, `runner-android.sh`, `runner-google-tv.sh` |
 | `nix/waydroid/README.md` | implementation notes, Waydroid 1.6.3 behaviour table, test/verification design |
 | `tests/waydroid/run-tests.sh` + `fake-waydroid`, `fake-adb`, `fake-systemctl`, `fake-sudo` | container-free runner tests (181 assertions) |
 | `docs/waydroid.md` | this document (user guide) |

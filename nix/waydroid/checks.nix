@@ -6,22 +6,21 @@
 #    and asserts the wiring: Waydroid enabled, waydroid-container.service,
 #    gbinder config, psi=1, LXC, waydroid0 trusted interface, binder/MEMFD
 #    kernel-config entries, the runner + android-tools packages, and the
-#    disable / installRunners=false / custom-mobilePackage branches.
+#    disable / installRunners=false / custom-releasesDir branches.
 #    It only forces specific config attributes (never system.build.toplevel),
 #    so no kernel-config assertion is triggered and no system is built.
-# 2. waydroid-runners-test: builds the runners with a stub mobile package
-#    (small text file) and a stub waydroid CLI, then runs
-#    tests/waydroid/run-tests.sh against them using fake waydroid/adb/
+# 2. waydroid-runners-test: builds the runners with a stub waydroid CLI, then
+#    runs tests/waydroid/run-tests.sh against them using fake waydroid/adb/
 #    systemctl/sudo CLIs. This does NOT build the Android APK, does not fetch
 #    or drive the real Waydroid CLI and never touches binder/containers; it
-#    exercises the real runner scripts for --help/--dry-run, status/stop,
-#    installation verification, launch verification/fallbacks, TV display
-#    props + session restart, --restore and the Leanback intent ordering.
+#    exercises the real runner scripts for --help/--dry-run, latest-release
+#    APK discovery and version sorting, status/stop, installation verification,
+#    launch verification/fallbacks, TV display props + session restart,
+#    --restore and the Leanback intent ordering.
 {
   pkgs,
   lib,
   waydroidModule,
-  mobilePackage,
   testsDir,
 }:
 let
@@ -42,7 +41,7 @@ let
   defaultCfg = evalWaydroid { };
   disabledCfg = evalWaydroid { vundabar.waydroid.enable = false; };
   noRunnersCfg = evalWaydroid { vundabar.waydroid.installRunners = false; };
-  customMobileCfg = evalWaydroid { vundabar.waydroid.mobilePackage = pkgs.hello; };
+  customReleasesCfg = evalWaydroid { vundabar.waydroid.releasesDir = "/srv/vundabar/releases"; };
 
   bool = b: if b then "1" else "0";
   pkgNames = cfg: map lib.getName cfg.environment.systemPackages;
@@ -76,10 +75,10 @@ let
 
     # Runner derivations + adb are installed, and the waydroid CLI comes from
     # virtualisation.waydroid. The runners keep their `vundabar-` binary names.
-    check runners-installed "${lib.concatStringsSep "," (runnerNames defaultCfg)}" "vundabar-waydroid,vundabar-waydroid-mobile,vundabar-waydroid-tv"
+    check runners-installed "${lib.concatStringsSep "," (runnerNames defaultCfg)}" "vundabar-waydroid,vundabar-waydroid-android,vundabar-waydroid-google-tv"
     check android-tools "${bool (hasPkg defaultCfg "android-tools")}" "1"
     check waydroid-cli "${bool (hasWaydroidCli defaultCfg)}" "1"
-    check mobile-package "${bool (defaultCfg.vundabar.waydroid.mobilePackage == mobilePackage)}" "1"
+    check releases-dir-default "${bool (defaultCfg.vundabar.waydroid.releasesDir == null)}" "1"
 
     # Disabled branch: nothing from Waydroid/Vundabar is enabled or installed.
     check disabled-virtualisation "${bool disabledCfg.virtualisation.waydroid.enable}" "0"
@@ -93,28 +92,21 @@ let
     check no-runners-android-tools "${bool (hasPkg noRunnersCfg "android-tools")}" "0"
     check no-runners-waydroid-cli "${bool (hasWaydroidCli noRunnersCfg)}" "1"
 
-    # mobilePackage override is accepted and still installs the runners.
-    check custom-mobile "${lib.getName customMobileCfg.vundabar.waydroid.mobilePackage}" "hello"
-    check custom-mobile-runners "${lib.concatStringsSep "," (runnerNames customMobileCfg)}" "vundabar-waydroid,vundabar-waydroid-mobile,vundabar-waydroid-tv"
+    # releasesDir override is accepted and still installs the runners.
+    check custom-releases-dir "${customReleasesCfg.vundabar.waydroid.releasesDir}" "/srv/vundabar/releases"
+    check custom-releases-runners "${lib.concatStringsSep "," (runnerNames customReleasesCfg)}" "vundabar-waydroid,vundabar-waydroid-android,vundabar-waydroid-google-tv"
     touch "$out"
   '';
 
-  # Stubs for the runner check: a tiny placeholder APK (aapt2 cannot parse it,
-  # so the runners use the filename heuristic / --package override, exactly the
-  # fallback path) and a placeholder waydroid CLI (the tests inject
+  # Stub waydroid CLI for the runner check (the tests inject
   # tests/waydroid/fake-waydroid through VUNDABAR_WAYDROID_BIN). Neither the
   # Android client nor Waydroid itself is built for this check.
-  stubMobile = pkgs.runCommand "vundabar-mobile-stub" { } ''
-    mkdir -p "$out"
-    printf 'not a real APK (waydroid runner test stub)\n' > "$out/vundabar-mobile.apk"
-  '';
   stubWaydroid = pkgs.writeShellScriptBin "waydroid" ''
     echo "stub waydroid CLI; tests/waydroid/run-tests.sh injects VUNDABAR_WAYDROID_BIN" >&2
     exit 1
   '';
   testRunners = import ./runners.nix {
     inherit pkgs lib;
-    mobilePackage = stubMobile;
     waydroidPackage = stubWaydroid;
   };
 
@@ -127,8 +119,8 @@ let
   } ''
     bash ${testsDir}/run-tests.sh \
       ${testRunners.waydroid}/bin/vundabar-waydroid \
-      ${testRunners.waydroid-mobile}/bin/vundabar-waydroid-mobile \
-      ${testRunners.waydroid-tv}/bin/vundabar-waydroid-tv
+      ${testRunners.android}/bin/vundabar-waydroid-android \
+      ${testRunners.google-tv}/bin/vundabar-waydroid-google-tv
     touch "$out"
   '';
 in

@@ -33,8 +33,8 @@ $STATE_DIR/session.log. On NixOS with vundabar.nixosModules.waydroid, the
 waydroid-container systemd unit is enabled at boot and starts automatically.
 
 Related runners:
-  vundabar-waydroid-mobile   install + launch the Vundabar Android client
-  vundabar-waydroid-tv       install + launch it in Google TV / Leanback mode
+  vundabar-waydroid-android    install + launch the latest Vundabar Android release APK
+  vundabar-waydroid-google-tv  install + launch the latest Vundabar Google TV release APK
 EOF
 }
 

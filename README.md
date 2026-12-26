@@ -55,10 +55,10 @@ nix build .#server          # single binary embedding web/ + WASM
 nix build .#wasm-assets     # wasm-bindgen package + manifest
 nix build .#mobile          # Android APK (P3; see mobile/README.md)
 
-# Waydroid test workflow (Mobile + Google TV/Leanback; NixOS module: nixosModules.waydroid)
+# Waydroid workflow (Android & Google TV release APKs from `releases/`; NixOS module: nixosModules.waydroid)
 nix run .#waydroid -- --help              # start/inspect/stop the Waydroid session
-nix run .#waydroid-mobile -- --dry-run    # install + launch the Vundabar APK
-nix run .#waydroid-tv -- --dry-run        # 1920x1080@320dpi Leanback test mode
+nix run .#android -- --dry-run            # install + launch latest releases/vundabar-$version.apk
+nix run .#google-tv -- --dry-run          # install + launch latest releases/vundabar-google-tv-$version.apk (1920x1080@320dpi Leanback)
 ```
 
 Local test notes: declarative libraries are upserted at boot but **not auto-scanned** — complete `/setup`, then use **Admin → Libraries & Scans → Scan** (or `POST /api/v1/admin/libraries/{id}/scan`). Point local runs at the committed fixtures with `VUNDABAR_LOCAL_WATCH_PATH="$PWD/tests/fixtures/watch-library"`. Library roots are strictly read-only; caches live under `data/`, `cache/` and `transcode/`. For the Waydroid client, bind the server to `0.0.0.0:8097` (`VUNDABAR_LOCAL_BIND=0.0.0.0:8097`, `secure_cookies: false` over HTTP) and point the app at the host bridge (commonly `http://192.168.240.1:8097`) — see [docs/waydroid.md](docs/waydroid.md).

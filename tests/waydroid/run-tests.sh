@@ -21,11 +21,11 @@
 # PackageInstaller, real adb connectivity, Wayland/GPU rendering, Leanback
 # layout or D-pad focus. Those require a real Waydroid host (docs/waydroid.md).
 #
-# Usage: run-tests.sh <vundabar-waydroid> <vundabar-waydroid-mobile> <vundabar-waydroid-tv>
+# Usage: run-tests.sh <vundabar-waydroid> <vundabar-waydroid-android> <vundabar-waydroid-google-tv>
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  printf 'usage: %s <vundabar-waydroid> <vundabar-waydroid-mobile> <vundabar-waydroid-tv>\n' "$0" >&2
+  printf 'usage: %s <vundabar-waydroid> <vundabar-waydroid-android> <vundabar-waydroid-google-tv>\n' "$0" >&2
   exit 2
 fi
 
@@ -181,7 +181,7 @@ new_case() {
   export VUNDABAR_WAYDROID_STATE_DIR="$CASE/runner-state"
   export VUNDABAR_WAYDROID_BIN="$CASE/bin/waydroid"
   export VUNDABAR_ADB_BIN="$CASE/bin/adb"
-  unset VUNDABAR_WAYDROID_APK VUNDABAR_WAYDROID_PACKAGE
+  unset VUNDABAR_WAYDROID_APK VUNDABAR_WAYDROID_PACKAGE VUNDABAR_RELEASES_DIR
   unset FAKE_WD_UNINITIALIZED FAKE_WD_SESSION_FAIL FAKE_WD_INSTALL_FAIL FAKE_WD_INSTALL_PACKAGE
   unset FAKE_WD_LAUNCH_FAIL FAKE_WD_NO_IP FAKE_WD_DEFAULT_DENSITY
   unset FAKE_WD_LEANBACK_MISSING FAKE_WD_CLASS_MISSING FAKE_WD_AM_FAIL FAKE_WD_AM_NO_START
@@ -197,6 +197,17 @@ new_case() {
   copy_fake fake-sudo "$CASE/bin/sudo"
   printf 'not a real apk\n' > "$CASE/vundabar-mobile.apk"
   printf 'not a real apk\n' > "$CASE/fake.apk"
+  mkdir -p "$CASE/releases"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-0.1.0.apk"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-0.2.0-rc1.apk"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-0.2.0.apk"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-0.10.0.apk"
+  printf 'checksum\n' > "$CASE/releases/vundabar-0.10.0.apk.sha256"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-mobile-v9.9.9-universal-release.apk"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-google-tv-0.1.0.apk"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-google-tv-0.10.0.apk"
+  printf 'not a real apk\n' > "$CASE/releases/vundabar-google-tv-1.0.0.apk"
+  printf 'checksum\n' > "$CASE/releases/vundabar-google-tv-1.0.0.apk.sha256"
 }
 
 fake_running() {
@@ -340,10 +351,10 @@ test_mobile_dry_run() {
   assert_out "mobile --dry-run overrides" "waydroid app install $CASE/fake.apk"
   assert_out_not "mobile --no-launch dry-run must not plan a launch" "waydroid app launch"
 
-  run "$RUN_MOBILE" --dry-run
-  assert_rc "mobile --dry-run default APK" 0
-  assert_out "mobile --dry-run default APK" "vundabar-mobile.apk"
-  assert_out "mobile --dry-run default APK" "package: dev.vundabar.mobile.debug"
+  run "$RUN_MOBILE" --dry-run --releases-dir "$CASE/releases"
+  assert_rc "android --dry-run latest release APK" 0
+  assert_out "android --dry-run latest release APK" "$CASE/releases/vundabar-0.10.0.apk"
+  assert_out "android --dry-run latest release APK" "package: dev.vundabar.mobile"
 
   run "$RUN_MOBILE" --dry-run --apk "$CASE/missing.apk"
   assert_rc "mobile missing APK" 1
@@ -587,6 +598,82 @@ test_tv_total_launch_failure() {
   assert_file "tv total launch failure tries monkey" "$FAKE_WD_STATE/adb.log" "shell monkey -p dev.vundabar.mobile.debug"
 }
 
+test_release_discovery() {
+  new_case release-discovery
+
+  # android picks highest vundabar-<version>.apk and ignores google-tv/mobile/sha256.
+  run "$RUN_MOBILE" --dry-run --releases-dir "$CASE/releases"
+  assert_rc "release discovery android" 0
+  assert_out "release discovery android" "APK: $CASE/releases/vundabar-0.10.0.apk"
+  assert_out "release discovery android" "package: dev.vundabar.mobile"
+
+  # google-tv picks highest vundabar-google-tv-<version>.apk.
+  run "$RUN_TV" --dry-run --releases-dir "$CASE/releases"
+  assert_rc "release discovery google-tv" 0
+  assert_out "release discovery google-tv" "APK: $CASE/releases/vundabar-google-tv-1.0.0.apk"
+  assert_out "release discovery google-tv" "package: dev.vundabar.mobile"
+
+  # Pre-release sorts below final release (1.0.0 > 1.0.0-rc1), and next prerelease wins over older final.
+  mkdir -p "$CASE/rel-pre"
+  printf 'apk\n' > "$CASE/rel-pre/vundabar-1.0.0-rc1.apk"
+  printf 'apk\n' > "$CASE/rel-pre/vundabar-1.0.0.apk"
+  run "$RUN_MOBILE" --dry-run --releases-dir "$CASE/rel-pre"
+  assert_rc "release pre vs final" 0
+  assert_out "release pre vs final" "APK: $CASE/rel-pre/vundabar-1.0.0.apk"
+
+  printf 'apk\n' > "$CASE/rel-pre/vundabar-1.1.0-rc1.apk"
+  run "$RUN_MOBILE" --dry-run --releases-dir "$CASE/rel-pre"
+  assert_rc "release newer prerelease" 0
+  assert_out "release newer prerelease" "APK: $CASE/rel-pre/vundabar-1.1.0-rc1.apk"
+
+  # Leading v prefix compares cleanly against bare versions.
+  mkdir -p "$CASE/rel-v"
+  printf 'apk\n' > "$CASE/rel-v/vundabar-google-tv-0.2.0.apk"
+  printf 'apk\n' > "$CASE/rel-v/vundabar-google-tv-v0.3.0.apk"
+  run "$RUN_TV" --dry-run --releases-dir "$CASE/rel-v"
+  assert_rc "release v-prefix" 0
+  assert_out "release v-prefix" "APK: $CASE/rel-v/vundabar-google-tv-v0.3.0.apk"
+
+  # VUNDABAR_RELEASES_DIR override and auto-discovery walking up from a subdir.
+  run env VUNDABAR_RELEASES_DIR="$CASE/releases" "$RUN_TV" --dry-run
+  assert_rc "release env override" 0
+  assert_out "release env override" "APK: $CASE/releases/vundabar-google-tv-1.0.0.apk"
+
+  mkdir -p "$CASE/repo/releases" "$CASE/repo/sub/dir"
+  printf '# flake\n' > "$CASE/repo/flake.nix"
+  printf 'apk\n' > "$CASE/repo/releases/vundabar-2.0.0.apk"
+  printf 'apk\n' > "$CASE/repo/releases/vundabar-google-tv-2.1.0.apk"
+  OUT=""
+  RC=0
+  OUT="$(cd "$CASE/repo/sub/dir" && "$RUN_MOBILE" --dry-run </dev/null 2>&1)" || RC=$?
+  assert_rc "release subdir autodiscover android" 0
+  assert_out "release subdir autodiscover android" "APK: $CASE/repo/releases/vundabar-2.0.0.apk"
+  OUT=""
+  RC=0
+  OUT="$(cd "$CASE/repo/sub/dir" && "$RUN_TV" --dry-run </dev/null 2>&1)" || RC=$?
+  assert_rc "release subdir autodiscover google-tv" 0
+  assert_out "release subdir autodiscover google-tv" "APK: $CASE/repo/releases/vundabar-google-tv-2.1.0.apk"
+
+  # Missing directory and mismatched-only directory fail cleanly.
+  run "$RUN_MOBILE" --dry-run --releases-dir "$CASE/does-not-exist"
+  assert_rc "release missing dir" 1
+  assert_out "release missing dir" "releases directory not found"
+
+  mkdir -p "$CASE/tv-only"
+  printf 'apk\n' > "$CASE/tv-only/vundabar-google-tv-3.0.0.apk"
+  run "$RUN_MOBILE" --dry-run --releases-dir "$CASE/tv-only"
+  assert_rc "release android rejects tv-only dir" 1
+  assert_out "release android rejects tv-only dir" "no release APK matching 'vundabar-<version>.apk'"
+
+  # Runtime install via releases/ uses the latest release APK and dev.vundabar.mobile.
+  fake_running
+  export FAKE_WD_INSTALL_PACKAGE=dev.vundabar.mobile
+  run "$RUN_MOBILE" --releases-dir "$CASE/releases"
+  assert_rc "release runtime android" 0
+  assert_file "release runtime android install" "$FAKE_WD_STATE/calls.log" "waydroid app install $CASE/releases/vundabar-0.10.0.apk"
+  assert_out "release runtime android running" "App is running: dev.vundabar.mobile"
+}
+
 # ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
@@ -596,6 +683,7 @@ test_session_dry_run
 test_session_status
 test_session_lifecycle
 test_session_start_failure
+test_release_discovery
 test_mobile_dry_run
 test_mobile_install_launch
 test_mobile_launch_fallback

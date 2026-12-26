@@ -2,19 +2,21 @@
 # Concatenated after common.sh for the mobile and TV runners (see runners.nix).
 
 # `mobile/app/build.gradle.kts` sets `applicationIdSuffix = ".debug"` on the
-# debug build type, so `nix build .#mobile` produces the package id
-# `dev.vundabar.mobile.debug`, while the release build (`mobile-release`,
-# `publish-mobile-release`) uses `dev.vundabar.mobile`. The activity class is
-# always `dev.vundabar.mobile.MainActivity` (namespace), independent of the
+# debug build type, so debug APKs install as `dev.vundabar.mobile.debug`, while
+# release APKs (`vundabar-<version>.apk`, `vundabar-google-tv-<version>.apk`)
+# default to `dev.vundabar.mobile`. The activity class is always
+# `dev.vundabar.mobile.MainActivity` (namespace), independent of the
 # applicationId suffix. The values below are only fallbacks: the runners
 # inspect the APK with aapt2 (`aapt2 dump badging`) first and accept
 # --package / --activity overrides.
-DEFAULT_APK=@DEFAULT_APK@
+APK_PREFIX=@APK_PREFIX@
+DEFAULT_RELEASES_DIR=@DEFAULT_RELEASES_DIR@
 DEFAULT_PACKAGE="dev.vundabar.mobile.debug"
 RELEASE_PACKAGE="dev.vundabar.mobile"
 DEFAULT_ACTIVITY="dev.vundabar.mobile.MainActivity"
 INSTALL_WAIT="${VUNDABAR_WAYDROID_INSTALL_WAIT:-30}"
 
+RELEASES_DIR=""
 APK_PATH=""
 APK_PACKAGE=""
 APK_ACTIVITY=""
@@ -24,16 +26,96 @@ PKG=""
 ACTIVITY=""
 APP_LIST_OUT=""
 
-# Resolve the APK path: --apk, then VUNDABAR_WAYDROID_APK, then the Nix-built
-# debug APK baked into the runner (mobileNix.mobile).
+# Resolve the releases/ directory:
+#   1. explicit --releases-dir
+#   2. VUNDABAR_RELEASES_DIR env var
+#   3. walk upward from $PWD: pick the first existing `releases/` directory,
+#      stopping at the repository root (.git or flake.nix)
+#   4. baked DEFAULT_RELEASES_DIR (optional NixOS module setting)
+#   5. repository root's `releases/` (or $PWD/releases) for error reporting
+resolve_releases_dir() {
+  local explicit="${1:-}" dir="$PWD" repo_candidate=""
+  if [ -n "$explicit" ]; then
+    RELEASES_DIR="$explicit"
+    return 0
+  fi
+  if [ -n "${VUNDABAR_RELEASES_DIR:-}" ]; then
+    RELEASES_DIR="$VUNDABAR_RELEASES_DIR"
+    return 0
+  fi
+  while true; do
+    if [ -d "$dir/releases" ]; then
+      RELEASES_DIR="$dir/releases"
+      return 0
+    fi
+    if [ -e "$dir/.git" ] || [ -f "$dir/flake.nix" ]; then
+      repo_candidate="$dir/releases"
+      break
+    fi
+    if [ "$dir" = "/" ] || [ -z "$dir" ]; then
+      break
+    fi
+    dir="${dir%/*}"
+    [ -n "$dir" ] || dir="/"
+  done
+  if [ -n "$DEFAULT_RELEASES_DIR" ]; then
+    RELEASES_DIR="$DEFAULT_RELEASES_DIR"
+  elif [ -n "$repo_candidate" ]; then
+    RELEASES_DIR="$repo_candidate"
+  else
+    RELEASES_DIR="$PWD/releases"
+  fi
+  return 0
+}
+
+# Find the highest-version APK in $RELEASES_DIR matching
+# `${APK_PREFIX}<version>.apk` where `<version>` starts with `v?[0-9]`.
+# That prevents `vundabar-<version>.apk` from matching
+# `vundabar-google-tv-<version>.apk` or `vundabar-mobile-*.apk`.
+# Pre-release suffixes (first `-`) are mapped to `~` in the sort key so GNU
+# `sort -V` ranks `1.0.0-rc1` below `1.0.0`.
+find_latest_release_apk() {
+  local dir="$1" f="" base="" ver="" ver_key="" pattern="" sorted="" picked="" tilde="~"
+  pattern="^${APK_PREFIX}v?[0-9][0-9A-Za-z._-]*\\.apk$"
+  if [ ! -d "$dir" ]; then
+    err "releases directory not found: $dir"
+    err "Place ${APK_PREFIX}<version>.apk in $dir, pass --apk PATH, or set --releases-dir / VUNDABAR_RELEASES_DIR."
+    return 1
+  fi
+  sorted="$(
+    for f in "$dir"/"${APK_PREFIX}"*.apk; do
+      [ -f "$f" ] || continue
+      base="$(basename "$f")"
+      if [[ "$base" =~ $pattern ]]; then
+        ver="${base#"$APK_PREFIX"}"
+        ver="${ver%.apk}"
+        ver="${ver#v}"
+        ver_key="${ver/-/$tilde}"
+        printf '%s\t%s\n' "$ver_key" "$base"
+      fi
+    done | LC_ALL=C sort -t $'\t' -k1,1V | tail -n 1
+  )"
+  if [ -z "$sorted" ]; then
+    err "no release APK matching '${APK_PREFIX}<version>.apk' found in: $dir"
+    err "Place ${APK_PREFIX}<version>.apk in $dir, pass --apk PATH, or set --releases-dir / VUNDABAR_RELEASES_DIR."
+    return 1
+  fi
+  picked="${sorted#*$'\t'}"
+  APK_PATH="$dir/$picked"
+  return 0
+}
+
+# Resolve the APK path: --apk, then VUNDABAR_WAYDROID_APK, then the highest
+# version `${APK_PREFIX}<version>.apk` in the local releases/ directory.
 resolve_apk_path() {
-  local explicit="${1:-}"
+  local explicit="${1:-}" releases_arg="${2:-}"
   if [ -n "$explicit" ]; then
     APK_PATH="$explicit"
   elif [ -n "${VUNDABAR_WAYDROID_APK:-}" ]; then
     APK_PATH="$VUNDABAR_WAYDROID_APK"
   else
-    APK_PATH="$DEFAULT_APK"
+    resolve_releases_dir "$releases_arg"
+    find_latest_release_apk "$RELEASES_DIR" || return 1
   fi
   if [ ! -f "$APK_PATH" ]; then
     if [ -d "$APK_PATH" ]; then
@@ -41,7 +123,7 @@ resolve_apk_path() {
     else
       err "APK not found: $APK_PATH"
     fi
-    err "Pass --apk PATH, or build the default debug APK with: nix build .#mobile"
+    err "Pass --apk PATH, or place ${APK_PREFIX}<version>.apk in releases/."
     return 1
   fi
   if [ ! -r "$APK_PATH" ]; then

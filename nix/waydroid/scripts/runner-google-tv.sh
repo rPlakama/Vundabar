@@ -1,6 +1,7 @@
-# vundabar-waydroid-tv: Google TV / Leanback test mode for the Vundabar
-# Android client under Waydroid. Concatenated after common.sh, apk.sh,
-# android-shell.sh.
+# vundabar-waydroid-google-tv: Google TV / Leanback runner for the latest
+# Vundabar Google TV release APK (`releases/vundabar-google-tv-<version>.apk`)
+# under Waydroid. Concatenated after common.sh, session-stop.sh, apk.sh,
+# android-shell.sh, server-hint.sh.
 #
 # What "TV mode" means here (Waydroid ships no official Android TV image):
 #   * Display: 1920x1080 with `persist.waydroid.width`/`height`, zero padding
@@ -29,6 +30,7 @@ WIDTH=1920
 HEIGHT=1080
 DPI=320
 APK_ARG=""
+RELEASES_DIR_ARG=""
 PKG_ARG=""
 ACTIVITY_ARG=""
 REINSTALL=0
@@ -40,32 +42,36 @@ LEANBACK_ACTIVITY=""
 
 usage() {
   cat <<'EOF'
-Usage: vundabar-waydroid-tv [OPTIONS]
+Usage: vundabar-waydroid-google-tv [OPTIONS]
 
-Install and launch the Vundabar Android client in Google TV / Leanback test
-mode: 1920x1080 display, 320 dpi (960x540 dp), zero padding, Leanback intent.
+Install and launch the latest Vundabar Google TV release APK in Google TV /
+Leanback mode: 1920x1080 display, 320 dpi (960x540 dp), zero padding, Leanback
+intent.
 
 Options:
-  --apk PATH         APK to install (default: the Nix-built debug APK from
-                     `nix build .#mobile`; env: VUNDABAR_WAYDROID_APK)
-  --package PKG      Android package id (default: detected from the APK with
-                     aapt2; debug = dev.vundabar.mobile.debug, release =
-                     dev.vundabar.mobile)
-  --activity CLASS   Main activity class (default: detected from the APK;
-                     fallback dev.vundabar.mobile.MainActivity)
-  --width N          TV display width in pixels (default: 1920; 1-9999)
-  --height N         TV display height in pixels (default: 1080; 1-9999)
-  --dpi N            TV density in dpi, a multiple of 20 (default: 320).
-                     Applied as GRID_UNIT_PX=N/20 when the runner (re)starts
-                     the session; 1920x1080 @ 320 dpi = 960x540 dp.
-  --reinstall        Remove the installed package first (clears app data)
-  --no-restart       Store the props but do not restart the running session;
-                     the new size/density applies on the next session start
-  --restore          Restore the default Waydroid display: unset width/height/
-                     padding props and restart the session without GRID_UNIT_PX
-                     (alias: --reset-size). Does not install or launch.
-  --dry-run          Print the plan and exit; no Waydroid/binder needed
-  -h, --help         Show this help
+  --apk PATH           APK to install (default: highest-version
+                       `vundabar-google-tv-<version>.apk` in `releases/`; env:
+                       VUNDABAR_WAYDROID_APK)
+  --releases-dir DIR   Directory containing release APKs (default:
+                       `<repo>/releases`; env: VUNDABAR_RELEASES_DIR)
+  --package PKG        Android package id (default: detected from the APK with
+                       aapt2; fallback dev.vundabar.mobile for release APKs,
+                       dev.vundabar.mobile.debug for debug APKs)
+  --activity CLASS     Main activity class (default: detected from the APK;
+                       fallback dev.vundabar.mobile.MainActivity)
+  --width N            TV display width in pixels (default: 1920; 1-9999)
+  --height N           TV display height in pixels (default: 1080; 1-9999)
+  --dpi N              TV density in dpi, a multiple of 20 (default: 320).
+                       Applied as GRID_UNIT_PX=N/20 when the runner (re)starts
+                       the session; 1920x1080 @ 320 dpi = 960x540 dp.
+  --reinstall          Remove the installed package first (clears app data)
+  --no-restart         Store the props but do not restart the running session;
+                       the new size/density applies on the next session start
+  --restore            Restore the default Waydroid display: unset width/height/
+                       padding props and restart the session without GRID_UNIT_PX
+                       (alias: --reset-size). Does not install or launch.
+  --dry-run            Print the plan and exit; no Waydroid/binder needed
+  -h, --help           Show this help
 
 Launch order: implicit Leanback intent (package-scoped, proves the APK's
 MAIN+LEANBACK_LAUNCHER filter resolves) -> explicit Leanback component
@@ -79,8 +85,9 @@ forwards the host keyboard to Android). Text fields on TV need a keyboard/IME.
 
 Environment:
   VUNDABAR_WAYDROID_BIN, VUNDABAR_WAYDROID_STATE_DIR, VUNDABAR_WAYDROID_APK,
-  VUNDABAR_WAYDROID_PACKAGE, VUNDABAR_ADB_BIN, VUNDABAR_WAYDROID_APP_TIMEOUT,
-  VUNDABAR_WAYDROID_INSTALL_WAIT, VUNDABAR_WAYDROID_BOOT_TIMEOUT.
+  VUNDABAR_RELEASES_DIR, VUNDABAR_WAYDROID_PACKAGE, VUNDABAR_ADB_BIN,
+  VUNDABAR_WAYDROID_APP_TIMEOUT, VUNDABAR_WAYDROID_INSTALL_WAIT,
+  VUNDABAR_WAYDROID_BOOT_TIMEOUT.
 EOF
 }
 
@@ -89,6 +96,11 @@ while [ "$#" -gt 0 ]; do
     --apk)
       [ "$#" -ge 2 ] || { err "--apk needs a path"; exit 2; }
       APK_ARG="$2"
+      shift 2
+      ;;
+    --releases-dir)
+      [ "$#" -ge 2 ] || { err "--releases-dir needs a directory path"; exit 2; }
+      RELEASES_DIR_ARG="$2"
       shift 2
       ;;
     --package)
@@ -267,7 +279,7 @@ apply_tv_display() {
   fi
   if [ "$NO_RESTART" -eq 1 ]; then
     warn "--no-restart: the display props were stored, but the running session keeps its current size/density until the next restart."
-    warn "Run 'vundabar-waydroid --stop' and then re-run 'vundabar-waydroid-tv' to apply them."
+    warn "Run 'vundabar-waydroid --stop' and then re-run 'vundabar-waydroid-google-tv' to apply them."
     return 0
   fi
   log "Restarting the Waydroid session to apply ${WIDTH}x${HEIGHT} @ ${DPI} dpi (GRID_UNIT_PX=${GRID_UNIT_PX})..."
@@ -421,7 +433,7 @@ if [ "$RESTORE" -eq 1 ]; then
   exit 0
 fi
 
-resolve_apk_path "$APK_ARG" || exit 1
+resolve_apk_path "$APK_ARG" "$RELEASES_DIR_ARG" || exit 1
 resolve_package_and_activity "$PKG_ARG" "$ACTIVITY_ARG"
 # The Leanback launch uses the activity from the APK's LEANBACK_LAUNCHER
 # filter when aapt2 reports one; --activity overrides both; otherwise the
@@ -500,5 +512,5 @@ case "$SHELL_CHANNEL" in
 esac
 launch_tv_app "$PKG" "$ACTIVITY" "$LEANBACK_ACTIVITY" || exit 1
 log "TV mode ready: target display ${WIDTH}x${HEIGHT} @ ${DPI} dpi (padding 0/0); arrows = D-pad, Enter = OK, Escape = Back."
-log "Restore the default Waydroid display with: vundabar-waydroid-tv --restore"
+log "Restore the default Waydroid display with: vundabar-waydroid-google-tv --restore"
 print_server_hint

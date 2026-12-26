@@ -8,9 +8,9 @@
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
   `5`, versionName `0.0.5`, 3,464,404 bytes).
 - `vundabar-0.0.5-mobile-release.apk.sha256` — SHA-256
-  `3d7f711fb8801dd516812f54e69e12195df743f6416cc26ac3ec0c17ffc94262`.
+  `544a7a3402a3611c3cb1da70215cfd1b6ad092bf97abb73398efa4fefd92ed44`.
 
-Built with `nix build .#mobile-release` (`/nix/store/zdqwpl915g7nr64ms5pcs0x81im7dpvh-vundabar-mobile-release-0.0.5`),
+Built with `nix build .#mobile-release` (`/nix/store/yyy5376066q2y9r9h7k5a4vr44a2a7gs-vundabar-mobile-release-0.0.5`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26) using the local release keystore.
 
@@ -49,8 +49,8 @@ nix build .#server          # -> /nix/store/<hash>-vundabar-server-0.0.5
 ```
 
 Release `v0.0.5` was built as
-`/nix/store/6185jvwmim18bvhppam0k8x0cy96114c-vundabar-server-0.0.5`
-(`vundabar-server 0.0.5`, revision `8778950`, embedded Web Shell + WASM) and
+`/nix/store/478b5jhi03a3yb7v9am9j8djscny6zwq-vundabar-server-0.0.5`
+(`vundabar-server 0.0.5`, revision `b660750`, embedded Web Shell + WASM) and
 smoke-tested: `/api/v1/health` reported `{"status":"ok","version":"0.0.5",...}`,
 `/css/tokens.css` serves the AMOLED true-black rules, `/js/core/views_search.js`
 serves universal search (`space: 'all'`), and `SIGTERM` shut it down cleanly

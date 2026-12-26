@@ -490,7 +490,7 @@ impl SearchService {
         Option<String>,
     )> {
         let state = self.resolve_index(space).await?;
-        let results = match &state {
+        let mut results = match &state {
             IndexState::Ready(index) => {
                 let index = Arc::clone(index);
                 let parsed_for_worker = effective_parsed.clone();
@@ -510,11 +510,63 @@ impl SearchService {
                 fts::search_fts(&self.db, space, effective_parsed, scope, limit).await?
             }
         };
+        self.hydrate_posters(space, &mut results).await?;
         let (mode, fallback, warning) = match state {
             IndexState::Ready(_) => (SearchMode::Nucleo, false, None),
             IndexState::OverBudget => (SearchMode::Fts, true, Some(OVER_BUDGET_WARNING.to_owned())),
         };
         Ok((results, mode, fallback, warning))
+    }
+
+    /// Refresh `poster_url` on returned hits from live `media.db:artwork_cache`
+    /// so posters added/extracted after the Nucleo index was built appear
+    /// immediately without waiting for `search_rev` to bump.
+    async fn hydrate_posters(
+        &self,
+        space: MediaSpace,
+        hits: &mut [vundabar_types::SearchHit],
+    ) -> AppResult<()> {
+        if hits.is_empty() {
+            return Ok(());
+        }
+        let artwork = nucleo_index::load_artwork_sets(&self.db, space).await?;
+        let mut episode_series: HashMap<i64, i64> = HashMap::new();
+        if space == MediaSpace::Watch {
+            let episode_ids: Vec<i64> = hits
+                .iter()
+                .filter(|h| h.kind == "episode")
+                .map(|h| h.entry_id)
+                .collect();
+            if !episode_ids.is_empty() {
+                let placeholders = vec!["?"; episode_ids.len()].join(",");
+                let sql = format!(
+                    "SELECT id, series_id FROM watch_items WHERE series_id IS NOT NULL AND id IN ({placeholders})"
+                );
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                for id in episode_ids {
+                    query = query.bind(id);
+                }
+                for row in query.fetch_all(self.db.library()).await? {
+                    let id: i64 = row.try_get("id")?;
+                    let series_id: i64 = row.try_get("series_id")?;
+                    episode_series.insert(id, series_id);
+                }
+            }
+        }
+        for hit in hits.iter_mut() {
+            hit.poster_url = match space {
+                MediaSpace::Watch => nucleo_index::watch_poster_url(
+                    &hit.kind,
+                    hit.entry_id,
+                    episode_series.get(&hit.entry_id).copied(),
+                    &artwork,
+                ),
+                MediaSpace::Read => {
+                    nucleo_index::read_poster_url(&hit.kind, hit.entry_id, &artwork)
+                }
+            };
+        }
+        Ok(())
     }
 
     fn slot(&self, space: MediaSpace) -> &SyncMutex<Option<CachedIndex>> {

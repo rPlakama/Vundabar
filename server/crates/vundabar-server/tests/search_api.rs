@@ -655,4 +655,27 @@ async fn universal_search_merges_spaces_and_scopes_by_library_tags() {
     let scoped_hits = scoped["results"].as_array().expect("results array");
     assert!(!scoped_hits.is_empty());
     assert!(scoped_hits.iter().all(|h| h["space"] == "read"));
+
+    // Posters inserted into media.db:artwork_cache AFTER the Nucleo index was
+    // built must appear immediately in Search without waiting for search_rev.
+    let before = search(bob, "watch", "frieren").await;
+    let target_id = ids(&before)
+        .into_iter()
+        .find(|&id| poster(&before, id).is_none());
+    if let Some(item_id) = target_id {
+        sqlx::query(
+            "INSERT INTO artwork_cache (space, entry_kind, entry_id, kind, content_hash, mime_type, updated_at)
+             VALUES ('watch', 'watch_item', ?1, 'poster', 'deadbeef', 'image/jpeg', 1)",
+        )
+        .bind(item_id)
+        .execute(fx.app.state.db.media())
+        .await
+        .expect("insert artwork_cache");
+        let after = search(bob, "watch", "frieren").await;
+        assert_eq!(
+            poster(&after, item_id),
+            Some(format!("/api/v1/watch/artwork/{item_id}/poster").as_str()),
+            "newly cached poster must appear immediately in search results"
+        );
+    }
 }

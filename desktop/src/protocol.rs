@@ -270,7 +270,7 @@ mod tests {
         let original = DaemonFrame::Hello {
             proto: PROTO_VERSION,
             role: ClientRole::Ui,
-            client_version: "0.0.3".to_owned(),
+            client_version: "0.0.4".to_owned(),
         };
         assert!(write_frame(&mut a, &original).await.is_ok());
         let decoded = read_frame(&mut b).await;

@@ -17,13 +17,11 @@ data class PageGeometry(
     val averageCharWidthEm: Float = 0.52f,
     val paragraphSpacingDp: Float = 12f,
     val headingLineScale: Float = 1.45f,
-    val imageHeightDp: Float = 220f,
 ) {
     val lineHeightDp: Float get() = fontSizeSp * lineHeightMultiplier
     val charsPerLine: Int get() = max(8, floor(contentWidthDp / (fontSizeSp * averageCharWidthEm)).toInt())
     val linesPerPage: Float get() = max(2f, contentHeightDp / lineHeightDp)
     val paragraphGapLines: Float get() = max(0f, paragraphSpacingDp / lineHeightDp)
-    val imageLines: Float get() = ceil(imageHeightDp / lineHeightDp).coerceAtLeast(2f)
 }
 
 /** Result of paginating a chapter for one viewport/typography geometry. */
@@ -38,13 +36,17 @@ data class PaginationResult(
  * Pure, CSS-multi-column-like paginator for reflowable novel chapters.
  *
  * The paginator estimates line counts from [PageGeometry] (characters per
- * line, line height, paragraph spacing, image/heading weights), splits long
+ * line, line height, paragraph spacing, heading weights), splits long
  * paragraphs at word boundaries into [PageSlice]s, and packs them greedily
- * into pages. It is deterministic: the same blocks + geometry always yield the
+ * into pages. Full-page illustrations are atomic: each image block becomes its
+ * own page (never sharing with text or another image) so the renderer can
+ * scale it to the entire content box; text before/after resumes on fresh
+ * pages. It is deterministic: the same blocks + geometry always yield the
  * same pages, so page indices can be persisted as progress and restored.
  *
  * Guarantees (unit-tested):
  * - every character of every text block appears in exactly one slice in order;
+ * - every image block occupies exactly one image-only page, in block order;
  * - no page is empty when the chapter has renderable blocks;
  * - a block taller than a page is split into multiple slices across pages;
  * - shrinking the viewport never decreases the page count.
@@ -63,8 +65,10 @@ object NovelPaginator {
             if (current.isNotEmpty()) {
                 pages.add(NovelPage(current.toList(), current.first().blockIndex, current.first().startChar))
                 current = mutableListOf()
-                used = 0f
             }
+            // Always clear the budget: spacing-only blocks (e.g. a divider on an
+            // otherwise empty page) must not leak into the next page.
+            used = 0f
         }
 
         /**
@@ -128,10 +132,11 @@ object NovelPaginator {
                     used += weight
                 }
                 is NovelBlock.Image -> {
-                    val weight = (geometry.imageLines + gap).coerceAtMost(linesPerPage)
-                    if (used > 0f && used + weight > linesPerPage) flushPage()
-                    current.add(PageSlice(blockIndex, 0, 1))
-                    used += weight
+                    // Illustrations are atomic pages: flush the preceding text
+                    // page, emit a single image-only page, and let following
+                    // blocks start on a fresh page.
+                    flushPage()
+                    pages.add(NovelPage(listOf(PageSlice(blockIndex, 0, 1)), blockIndex, 0))
                 }
                 is NovelBlock.Paragraph -> appendText(block.text, blockIndex, charsPerLine, 1f)
                 is NovelBlock.Heading -> appendText(

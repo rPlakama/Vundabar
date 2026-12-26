@@ -86,6 +86,37 @@ class ChapterHtmlParserTest {
     }
 
     @Test
+    fun imageOnlyParagraphDoesNotLeakAltIntoATextBlock() {
+        val base = "/api/v1/read/works/3/resources"
+        val blocks = ChapterHtmlParser.parse(
+            """<p><img src="images/plate.png" alt="Plate"></p>""",
+            resourcesBase = base,
+        )
+        // The illustration owns its alt text; pagination must not emit a stray
+        // "Plate" text page before the image page.
+        assertEquals(1, blocks.size)
+        val image = blocks.single() as NovelBlock.Image
+        assertEquals("$base/images/plate.png", image.src)
+        assertEquals("Plate", image.alt)
+        assertTrue(blocks.none { it is NovelBlock.Paragraph })
+    }
+
+    @Test
+    fun mixedParagraphKeepsSurroundingTextAndExtractsImage() {
+        val base = "/api/v1/read/works/3/resources"
+        val blocks = ChapterHtmlParser.parse(
+            """<p>Before <img src="images/diagram.png" alt="Diagram"> after</p>""",
+            resourcesBase = base,
+        )
+        val paragraph = blocks.filterIsInstance<NovelBlock.Paragraph>().single()
+        assertEquals("Before after", paragraph.text)
+        val image = blocks.filterIsInstance<NovelBlock.Image>().single()
+        assertEquals("$base/images/diagram.png", image.src)
+        assertEquals("Diagram", image.alt)
+        assertTrue("image block follows its paragraph", blocks.indexOf(image) > blocks.indexOf(paragraph))
+    }
+
+    @Test
     fun relativeResourceResolutionWithoutBase() {
         assertEquals("images/a.png", ChapterHtmlParser.resolveResource("images/a.png", null))
         assertEquals("https://x/y.png", ChapterHtmlParser.resolveResource("https://x/y.png", "/res"))

@@ -31,7 +31,13 @@ data class NovelAnchor(
     val pageIdx: Int = 0,
 )
 
-/** A horizontal slice of one block rendered on a single page. */
+/**
+ * A horizontal slice of one block rendered on a single page.
+ *
+ * Text blocks use character offsets into their rendered text. An illustration
+ * ([NovelBlock.Image]) is always the only slice of its page and uses the
+ * whole-image sentinel `startChar = 0, endChar = 1`.
+ */
 data class PageSlice(
     val blockIndex: Int,
     val startChar: Int,
@@ -41,7 +47,10 @@ data class PageSlice(
     val isPartial: Boolean get() = startChar > 0 || endChar < Int.MAX_VALUE
 }
 
-/** One composed reader page: ordered slices from one or more blocks. */
+/**
+ * One composed reader page: ordered text slices from one or more blocks, or a
+ * single whole-image slice for a full-page illustration (see [PageSlice]).
+ */
 data class NovelPage(
     val slices: List<PageSlice>,
     /** Index of the block/char where the page begins (for progress reporting). */

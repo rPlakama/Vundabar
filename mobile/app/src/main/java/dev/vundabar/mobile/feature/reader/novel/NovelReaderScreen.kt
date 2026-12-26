@@ -1,10 +1,9 @@
 package dev.vundabar.mobile.feature.reader.novel
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,14 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -36,10 +32,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.List
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,39 +52,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import dev.vundabar.mobile.core.network.dto.BookmarkDto
-import dev.vundabar.mobile.core.network.dto.ReadChapterSummary
 import dev.vundabar.mobile.feature.reader.ReaderUiState
 import dev.vundabar.mobile.feature.reader.shared.ChapterEdgeNestedScroll
 import dev.vundabar.mobile.feature.reader.shared.EdgePullLabels
 import dev.vundabar.mobile.feature.reader.shared.PullAxis
 import dev.vundabar.mobile.feature.reader.shared.PullTarget
+import dev.vundabar.mobile.feature.reader.shared.ReaderHudBottomBar
 import dev.vundabar.mobile.feature.reader.shared.StretchyChapterEdgeOverlay
 import dev.vundabar.mobile.feature.reader.shared.rememberChapterEdgePullController
 import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
-import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
-import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.LoadingState
-import dev.vundabar.mobile.ui.components.rememberArtworkUrl
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
@@ -104,8 +84,11 @@ import kotlinx.coroutines.launch
 /**
  * Reflowable novel/book/AO3 reader: CSS-like pagination via [NovelPaginator]
  * (page slices rendered with real Compose typography) or continuous scroll
- * mode, chapter chaining through the shared edge-pull, TOC/bookmarks sheets,
- * Original/Translated toggle and offline chapter cache fallback.
+ * mode, chapter chaining through the shared edge-pull, a centered floating
+ * bottom HUD pill (prev/next page or screen, paged/scroll toggle, TOC,
+ * bookmarks, Original/Translated toggle), TOC/bookmarks sheets and offline
+ * chapter cache fallback. The page/block counter lives only in the top bar;
+ * the translated state is shown once as a prefix of the chapter subtitle.
  */
 @Composable
 fun NovelReaderScreen(
@@ -123,458 +106,489 @@ fun NovelReaderScreen(
     onRetry: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    val blocks = state.blocks
-    val chapters = state.chapters
-    val bookmarks = state.bookmarks
+    // Root M3 Surface: provides `onSurface` as LocalContentColor so every text/icon
+    // without an explicit role follows the active theme (light/dark, dynamic accent
+    // or AMOLED) instead of Compose's default black foreground.
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        val blocks = state.blocks
+        val chapters = state.chapters
+        val bookmarks = state.bookmarks
 
-    if (state.chapterLoading && blocks.isEmpty()) {
-        LoadingState("Loading chapter…")
-        return
-    }
-    if (state.chapterError != null && blocks.isEmpty()) {
-        ErrorState(title = "Couldn't open this chapter", message = state.chapterError, onRetry = onRetry)
-        return
-    }
-    if (blocks.isEmpty()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            ErrorState(
-                title = "This chapter is empty",
-                message = "The chapter has no readable text. Try another chapter from the table of contents.",
-                onRetry = onRetry,
+        if (state.chapterLoading && blocks.isEmpty()) {
+            LoadingState("Loading chapter…")
+            return@Surface
+        }
+        if (state.chapterError != null && blocks.isEmpty()) {
+            ErrorState(title = "Couldn't open this chapter", message = state.chapterError, onRetry = onRetry)
+            return@Surface
+        }
+        if (blocks.isEmpty()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ErrorState(
+                    title = "This chapter is empty",
+                    message = "The chapter has no readable text. Try another chapter from the table of contents.",
+                    onRetry = onRetry,
+                )
+            }
+            return@Surface
+        }
+
+        var scrollMode by remember { mutableStateOf(false) }
+        var showToc by remember { mutableStateOf(false) }
+        var showBookmarks by remember { mutableStateOf(false) }
+        val reducedMotion = rememberReducedMotion()
+        val edgeController = rememberChapterEdgePullController(rtl = false)
+        val listState = rememberLazyListState()
+        val sheetFocus = remember { FocusRequester() }
+
+        val prevAvailable by androidx.compose.runtime.rememberUpdatedState(state.canPrev)
+        val nextAvailable by androidx.compose.runtime.rememberUpdatedState(state.canNext)
+        val prevAction by androidx.compose.runtime.rememberUpdatedState(onPrevEdge)
+        val nextAction by androidx.compose.runtime.rememberUpdatedState(onNextEdge)
+        val reduced by androidx.compose.runtime.rememberUpdatedState(reducedMotion)
+        val nestedScroll = remember(edgeController, scrollMode) {
+            ChapterEdgeNestedScroll(
+                controller = edgeController,
+                axis = if (scrollMode) PullAxis.VERTICAL else PullAxis.HORIZONTAL,
+                previousAvailable = { prevAvailable },
+                nextAvailable = { nextAvailable },
+                reducedMotion = { reduced },
+                onCommit = { target ->
+                    if (target == PullTarget.PREVIOUS) prevAction() else nextAction()
+                },
             )
         }
-        return
-    }
 
-    var scrollMode by remember { mutableStateOf(false) }
-    var showToc by remember { mutableStateOf(false) }
-    var showBookmarks by remember { mutableStateOf(false) }
-    val reducedMotion = rememberReducedMotion()
-    val edgeController = rememberChapterEdgePullController(rtl = false)
-    val listState = rememberLazyListState()
-    val sheetFocus = remember { FocusRequester() }
-
-    val prevAvailable by androidx.compose.runtime.rememberUpdatedState(state.canPrev)
-    val nextAvailable by androidx.compose.runtime.rememberUpdatedState(state.canNext)
-    val prevAction by androidx.compose.runtime.rememberUpdatedState(onPrevEdge)
-    val nextAction by androidx.compose.runtime.rememberUpdatedState(onNextEdge)
-    val reduced by androidx.compose.runtime.rememberUpdatedState(reducedMotion)
-    val nestedScroll = remember(edgeController, scrollMode) {
-        ChapterEdgeNestedScroll(
-            controller = edgeController,
-            axis = if (scrollMode) PullAxis.VERTICAL else PullAxis.HORIZONTAL,
-            previousAvailable = { prevAvailable },
-            nextAvailable = { nextAvailable },
-            reducedMotion = { reduced },
-            onCommit = { target ->
-                if (target == PullTarget.PREVIOUS) prevAction() else nextAction()
-            },
+        val labels = EdgePullLabels(
+            previous = "Previous chapter",
+            next = "Next chapter",
+            previousBoundary = "Start of book",
+            nextBoundary = "End of book",
         )
-    }
 
-    val labels = EdgePullLabels(
-        previous = "Previous chapter",
-        next = "Next chapter",
-        previousBoundary = "Start of book",
-        nextBoundary = "End of book",
-    )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val widthDp = maxWidth.value
+            val heightDp = maxHeight.value
+            // Geometry derives from the same 22/88/124dp insets the paged renderer
+            // applies (NovelLayout), so text slices and full-page illustrations are
+            // measured against the exact content box they are drawn into.
+            val geometry = remember(widthDp, heightDp) { NovelLayout.pageGeometry(widthDp, heightDp) }
+            val pages = remember(blocks, geometry) { NovelPaginator.paginate(blocks, geometry).pages }
+            val pagerState = rememberPagerState(pageCount = { pages.size })
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        val widthDp = maxWidth.value
-        val heightDp = maxHeight.value
-        val geometry = remember(widthDp, heightDp, blocks.size) {
-            PageGeometry(
-                contentWidthDp = (widthDp - 44f).coerceAtLeast(160f),
-                contentHeightDp = (heightDp - 212f).coerceAtLeast(120f),
-                fontSizeSp = 18f,
-                lineHeightMultiplier = 1.6f,
-                paragraphSpacingDp = 14f,
-                imageHeightDp = 200f,
+            val tv = LocalIsTelevision.current
+            val rootFocus = remember { FocusRequester() }
+            var rootFocused by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+
+            // Paged: previous/next page, chaining to the adjacent chapter/work at
+            // the ends. Scroll: scroll one step, chaining at the ends. Reduced
+            // motion keeps the same targets without the animation.
+            fun goToPrev() {
+                if (scrollMode) {
+                    if (listState.canScrollBackward) {
+                        scope.launch {
+                            if (reduced) {
+                                listState.scrollBy(-NovelHudLogic.SCROLL_STEP_PX)
+                            } else {
+                                listState.animateScrollBy(-NovelHudLogic.SCROLL_STEP_PX)
+                            }
+                        }
+                    } else {
+                        prevAction()
+                    }
+                    return
+                }
+                val target = NovelHudLogic.pagedPrevTarget(pagerState.currentPage)
+                if (target != null) {
+                    scope.launch {
+                        if (reduced) pagerState.scrollToPage(target) else pagerState.animateScrollToPage(target)
+                    }
+                } else {
+                    prevAction()
+                }
+            }
+
+            fun goToNext() {
+                if (scrollMode) {
+                    if (listState.canScrollForward) {
+                        scope.launch {
+                            if (reduced) {
+                                listState.scrollBy(NovelHudLogic.SCROLL_STEP_PX)
+                            } else {
+                                listState.animateScrollBy(NovelHudLogic.SCROLL_STEP_PX)
+                            }
+                        }
+                    } else {
+                        nextAction()
+                    }
+                    return
+                }
+                val target = NovelHudLogic.pagedNextTarget(pagerState.currentPage, pages.size)
+                if (target != null) {
+                    scope.launch {
+                        if (reduced) pagerState.scrollToPage(target) else pagerState.animateScrollToPage(target)
+                    }
+                } else {
+                    nextAction()
+                }
+            }
+
+            // Remote/keyboard paging: LEFT/RIGHT turn pages in paged mode (CENTER
+            // advances too); UP/DOWN scroll the viewport in continuous scroll mode.
+            // At a page/scroll boundary the pull chains to the previous/next
+            // chapter or work. While a sheet is open, or while a HUD control holds
+            // focus (rootFocused is false), the root ignores keys so D-pad focus
+            // navigation and activation keep working.
+            val onRemoteKey: (KeyEvent) -> Boolean = { event ->
+                if (!tv || !rootFocused || showToc || showBookmarks || event.type != KeyEventType.KeyDown) {
+                    false
+                } else {
+                    when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = scrollMode, rtl = false)) {
+                        ReaderRemoteAction.PAGE_NEXT, ReaderRemoteAction.SCROLL_DOWN -> { goToNext(); true }
+                        ReaderRemoteAction.PAGE_PREVIOUS, ReaderRemoteAction.SCROLL_UP -> { goToPrev(); true }
+                        null -> false
+                    }
+                }
+            }
+
+            LaunchedEffect(tv, showToc, showBookmarks, pages.size) {
+                if (!tv) return@LaunchedEffect
+                delay(200)
+                if (showToc || showBookmarks) {
+                    runCatching { sheetFocus.requestFocus() }
+                } else {
+                    runCatching { rootFocus.requestFocus() }
+                }
+            }
+
+            // Chapter / resume / bookmark navigation.
+            LaunchedEffect(state.navigationTick, pages.size, blocks) {
+                if (pages.isEmpty()) return@LaunchedEffect
+                if (scrollMode) {
+                    val targetBlock = when {
+                        state.jumpToEnd -> blocks.lastIndex
+                        state.pendingAnchor != null -> state.pendingAnchor!!.blockIdx.coerceIn(0, blocks.lastIndex)
+                        else -> 0
+                    }
+                    listState.scrollToItem(targetBlock)
+                } else {
+                    val target = when {
+                        state.jumpToEnd -> pages.lastIndex
+                        state.pendingAnchor != null -> NovelPaginator.pageForAnchor(pages, state.pendingAnchor!!.blockIdx, state.pendingAnchor!!.charOffset)
+                        else -> 0
+                    }
+                    pagerState.scrollToPage(target.coerceIn(0, pages.lastIndex))
+                }
+            }
+            // Keep position when toggling pager <-> scroll mode.
+            LaunchedEffect(scrollMode) {
+                if (blocks.isEmpty()) return@LaunchedEffect
+                if (scrollMode) {
+                    val anchor = NovelPaginator.anchorForPage(pages, pagerState.currentPage)
+                    listState.scrollToItem(anchor.blockIdx.coerceIn(0, blocks.lastIndex))
+                } else {
+                    val block = listState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex)
+                    pagerState.scrollToPage(NovelPaginator.pageForAnchor(pages, block, 0))
+                }
+            }
+            // Progress reporting.
+            LaunchedEffect(pages, scrollMode, pagerState) {
+                if (scrollMode || pages.isEmpty()) return@LaunchedEffect
+                snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { page ->
+                    onPageChanged(page.coerceIn(0, pages.lastIndex), pages)
+                }
+            }
+            LaunchedEffect(blocks, scrollMode, listState) {
+                if (!scrollMode) return@LaunchedEffect
+                snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { index ->
+                    onScrollBlock(index.coerceIn(0, blocks.lastIndex))
+                }
+            }
+
+            // HUD transport availability: page/scroll room or a chainable edge.
+            val hudPrevEnabled = NovelHudLogic.prevEnabled(
+                scrollMode = scrollMode,
+                currentPage = pagerState.currentPage,
+                canScrollBackward = listState.canScrollBackward,
+                canPrev = state.canPrev,
             )
-        }
-        val pages = remember(blocks, geometry) { NovelPaginator.paginate(blocks, geometry).pages }
-        val pagerState = rememberPagerState(pageCount = { pages.size })
+            val hudNextEnabled = NovelHudLogic.nextEnabled(
+                scrollMode = scrollMode,
+                currentPage = pagerState.currentPage,
+                pageCount = pages.size,
+                canScrollForward = listState.canScrollForward,
+                canNext = state.canNext,
+            )
 
-        val tv = LocalIsTelevision.current
-        val rootFocus = remember { FocusRequester() }
-        var rootFocused by remember { mutableStateOf(false) }
-        val scope = rememberCoroutineScope()
-
-        // Remote/keyboard paging: LEFT/RIGHT turn pages in paged mode (CENTER
-        // advances too); UP/DOWN scroll the viewport in continuous scroll mode.
-        // At a page/scroll boundary the pull chains to the previous/next
-        // chapter or work. While a sheet is open or a HUD control has focus the
-        // root ignores keys so D-pad focus navigation and activation keep working.
-        val onRemoteKey: (KeyEvent) -> Boolean = { event ->
-            if (!tv || !rootFocused || showToc || showBookmarks || event.type != KeyEventType.KeyDown) {
-                false
-            } else {
-                when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = scrollMode, rtl = false)) {
-                    ReaderRemoteAction.PAGE_NEXT -> {
-                        if (pagerState.currentPage < pages.lastIndex) {
-                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                        } else {
-                            nextAction()
-                        }
-                        true
-                    }
-                    ReaderRemoteAction.PAGE_PREVIOUS -> {
-                        if (pagerState.currentPage > 0) {
-                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                        } else {
-                            prevAction()
-                        }
-                        true
-                    }
-                    ReaderRemoteAction.SCROLL_DOWN -> {
-                        if (listState.canScrollForward) {
-                            scope.launch { listState.animateScrollBy(620f) }
-                        } else {
-                            nextAction()
-                        }
-                        true
-                    }
-                    ReaderRemoteAction.SCROLL_UP -> {
-                        if (listState.canScrollBackward) {
-                            scope.launch { listState.animateScrollBy(-620f) }
-                        } else {
-                            prevAction()
-                        }
-                        true
-                    }
-                    null -> false
-                }
-            }
-        }
-
-        LaunchedEffect(tv, showToc, showBookmarks, pages.size) {
-            if (!tv) return@LaunchedEffect
-            delay(200)
-            if (showToc || showBookmarks) {
-                runCatching { sheetFocus.requestFocus() }
-            } else {
-                runCatching { rootFocus.requestFocus() }
-            }
-        }
-
-        // Chapter / resume / bookmark navigation.
-        LaunchedEffect(state.navigationTick, pages.size, blocks) {
-            if (pages.isEmpty()) return@LaunchedEffect
-            if (scrollMode) {
-                val targetBlock = when {
-                    state.jumpToEnd -> blocks.lastIndex
-                    state.pendingAnchor != null -> state.pendingAnchor!!.blockIdx.coerceIn(0, blocks.lastIndex)
-                    else -> 0
-                }
-                listState.scrollToItem(targetBlock)
-            } else {
-                val target = when {
-                    state.jumpToEnd -> pages.lastIndex
-                    state.pendingAnchor != null -> NovelPaginator.pageForAnchor(pages, state.pendingAnchor!!.blockIdx, state.pendingAnchor!!.charOffset)
-                    else -> 0
-                }
-                pagerState.scrollToPage(target.coerceIn(0, pages.lastIndex))
-            }
-        }
-        // Keep position when toggling pager <-> scroll mode.
-        LaunchedEffect(scrollMode) {
-            if (blocks.isEmpty()) return@LaunchedEffect
-            if (scrollMode) {
-                val anchor = NovelPaginator.anchorForPage(pages, pagerState.currentPage)
-                listState.scrollToItem(anchor.blockIdx.coerceIn(0, blocks.lastIndex))
-            } else {
-                val block = listState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex)
-                pagerState.scrollToPage(NovelPaginator.pageForAnchor(pages, block, 0))
-            }
-        }
-        // Progress reporting.
-        LaunchedEffect(pages, scrollMode, pagerState) {
-            if (scrollMode || pages.isEmpty()) return@LaunchedEffect
-            snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { page ->
-                onPageChanged(page.coerceIn(0, pages.lastIndex), pages)
-            }
-        }
-        LaunchedEffect(blocks, scrollMode, listState) {
-            if (!scrollMode) return@LaunchedEffect
-            snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { index ->
-                onScrollBlock(index.coerceIn(0, blocks.lastIndex))
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onPreviewKeyEvent(onRemoteKey)
-                .onFocusChanged { rootFocused = it.isFocused }
-                .focusRequester(rootFocus)
-                .focusable(),
-        ) {
-        val scrollableModifier = if (scrollMode) {
-            Modifier.fillMaxSize().nestedScroll(nestedScroll)
-        } else {
-            Modifier.fillMaxSize().nestedScroll(nestedScroll)
-        }
-
-        if (scrollMode) {
-            LazyColumn(
-                state = listState,
-                modifier = scrollableModifier,
-                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 88.dp, bottom = 124.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onPreviewKeyEvent(onRemoteKey)
+                    .onFocusChanged { rootFocused = it.isFocused }
+                    .focusRequester(rootFocus)
+                    .focusable(),
             ) {
-                itemsIndexed(blocks, key = { index, _ -> "blk-$index" }) { _, block ->
-                    NovelBlockView(block = block)
-                }
+            val scrollableModifier = if (scrollMode) {
+                Modifier.fillMaxSize().nestedScroll(nestedScroll)
+            } else {
+                Modifier.fillMaxSize().nestedScroll(nestedScroll)
             }
-        } else {
-            HorizontalPager(
-                state = pagerState,
-                modifier = scrollableModifier,
-            ) { pageIndex ->
-                NovelPageBody(page = pages[pageIndex], blocks = blocks)
-            }
-        }
 
-        StretchyChapterEdgeOverlay(controller = edgeController, labels = labels, modifier = Modifier.fillMaxSize())
-
-        // Top chrome: back + title/chapter pill.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.weight(1f),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (scrollMode) {
+                LazyColumn(
+                    state = listState,
+                    modifier = scrollableModifier,
+                    contentPadding = PaddingValues(
+                        start = NovelLayout.CONTENT_HORIZONTAL_DP.dp,
+                        end = NovelLayout.CONTENT_HORIZONTAL_DP.dp,
+                        top = NovelLayout.CONTENT_TOP_DP.dp,
+                        bottom = NovelLayout.CONTENT_BOTTOM_DP.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.work?.title ?: "Reading",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val chapterTitle = chapters.firstOrNull { it.index == state.chapterIdx }?.title
-                            ?: state.chapterContent?.title
-                            ?: "Chapter ${state.chapterIdx + 1}"
-                        Text(
-                            text = "Ch. ${state.chapterIdx + 1} · $chapterTitle",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    itemsIndexed(blocks, key = { index, _ -> "blk-$index" }) { _, block ->
+                        NovelBlockView(block = block)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (scrollMode) {
-                            "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size}"
-                        } else {
-                            "${pagerState.currentPage + 1} / ${pages.size}"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = scrollableModifier,
+                ) { pageIndex ->
+                    NovelPageBody(page = pages[pageIndex], blocks = blocks)
                 }
             }
-        }
 
-        if (state.message != null) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp, start = 16.dp, end = 16.dp),
+            StretchyChapterEdgeOverlay(controller = edgeController, labels = labels, modifier = Modifier.fillMaxSize())
+
+            // Top chrome: back + title/chapter pill.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(state.message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
-            }
-        }
-
-        // Bottom chrome: mode/TOC/bookmark/translation pill (page counter lives in the top pill).
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        FilterChip(
-                            selected = !scrollMode,
-                            onClick = { scrollMode = false },
-                            label = { Text("Paged") },
-                        )
-                        FilterChip(
-                            selected = scrollMode,
-                            onClick = { scrollMode = true },
-                            label = { Text("Scroll") },
-                        )
-                        IconButton(onClick = { showToc = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.List, contentDescription = "Table of contents")
-                        }
-                        IconButton(onClick = { showBookmarks = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Bookmark, contentDescription = "Bookmarks")
-                        }
-                        if (state.translationAvailable || state.showTranslated) {
-                            IconButton(onClick = onToggleTranslation, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Translate,
-                                    contentDescription = if (state.showTranslated) "Show original" else "Show translation",
-                                    tint = if (state.showTranslated) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = state.work?.title ?: "Reading",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val chapterTitle = chapters.firstOrNull { it.index == state.chapterIdx }?.title
+                                ?: state.chapterContent?.title
+                                ?: "Chapter ${state.chapterIdx + 1}"
+                            // Translated state lives once in the always-visible top
+                            // bar (prefix, so long chapter titles ellipsize after it)
+                            // instead of adding a badge under the floating pill.
+                            val translatedPrefix = if (state.showTranslated) {
+                                buildString {
+                                    append("Translated")
+                                    state.chapterContent?.translatedLang?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                    append(" · ")
+                                }
+                            } else {
+                                ""
                             }
+                            Text(
+                                text = "${translatedPrefix}Ch. ${state.chapterIdx + 1} · $chapterTitle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    }
-                }
-            if (state.showTranslated) {
-                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
-                    Text(
-                        text = "Translated${state.chapterContent?.translatedLang?.let { " · $it" } ?: ""}",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
-
-        if (showToc) {
-            val sheetState = rememberModalBottomSheetState()
-            ModalBottomSheet(onDismissRequest = { showToc = false }, sheetState = sheetState) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text("Table of contents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${chapters.size} chapter${if (chapters.size == 1) "" else "s"} · ${state.work?.title.orEmpty()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    if (chapters.isEmpty()) {
-                        Text("This work has no chapter list.", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    chapters.forEachIndexed { index, chapter ->
-                        TocRow(
-                            chapter = chapter,
-                            current = chapter.index == state.chapterIdx,
-                            onClick = {
-                                showToc = false
-                                if (chapter.index != state.chapterIdx) onSelectChapter(chapter.index)
-                            },
-                            modifier = if (index == 0) Modifier.focusRequester(sheetFocus) else Modifier,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (showBookmarks) {
-            val sheetState = rememberModalBottomSheetState()
-            val currentAnchor: NovelAnchor
-            val currentPageIdx: Int
-            if (scrollMode) {
-                currentAnchor = NovelAnchor(blockIdx = listState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex), charOffset = 0, pageIdx = 0)
-                currentPageIdx = NovelPaginator.pageForAnchor(pages, currentAnchor.blockIdx, 0)
-            } else {
-                currentPageIdx = pagerState.currentPage.coerceIn(0, pages.lastIndex)
-                currentAnchor = NovelPaginator.anchorForPage(pages, currentPageIdx)
-            }
-            ModalBottomSheet(onDismissRequest = { showBookmarks = false }, sheetState = sheetState) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text("Bookmarks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Bookmarks are anchored to chapter content so they survive font/viewport changes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    onAddBookmark(currentAnchor, currentPageIdx, pages)
-                                },
-                                modifier = Modifier.focusRequester(sheetFocus).size(48.dp),
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null)
-                            }
-                            Text("Add bookmark at ${if (scrollMode) "this block" else "page ${currentPageIdx + 1}"}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    if (bookmarks.isEmpty()) {
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            "No bookmarks yet for this work.",
+                            text = if (scrollMode) {
+                                "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size}"
+                            } else {
+                                "${pagerState.currentPage + 1} / ${pages.size}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (state.message != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    Text(state.message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                }
+            }
+
+            // Bottom chrome: centered floating pill
+            // [prev] [paged/scroll] [TOC] [bookmarks] [translate?] [next].
+            // The page counter is only in the top bar and translated state is
+            // in the top subtitle, so the bottom band is exactly the 64dp pill:
+            // 12dp margin + 64dp pill + 48dp nav bar = NovelLayout.CONTENT_BOTTOM_DP.
+            ReaderHudBottomBar(modifier = Modifier.align(Alignment.BottomCenter)) {
+                NovelHudPill(
+                    scrollMode = scrollMode,
+                    prevEnabled = hudPrevEnabled,
+                    nextEnabled = hudNextEnabled,
+                    showTranslate = state.translationAvailable || state.showTranslated,
+                    translationActive = state.showTranslated,
+                    onPrev = ::goToPrev,
+                    onNext = ::goToNext,
+                    onToggleMode = { scrollMode = !scrollMode },
+                    onOpenToc = { showToc = true },
+                    onOpenBookmarks = { showBookmarks = true },
+                    onToggleTranslation = onToggleTranslation,
+                )
+            }
+
+            if (showToc) {
+                val sheetState = rememberModalBottomSheetState()
+                ModalBottomSheet(onDismissRequest = { showToc = false }, sheetState = sheetState) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("Table of contents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${chapters.size} chapter${if (chapters.size == 1) "" else "s"} · ${state.work?.title.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Spacer(Modifier.height(4.dp))
+                        if (chapters.isEmpty()) {
+                            Text("This work has no chapter list.", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        chapters.forEachIndexed { index, chapter ->
+                            TocRow(
+                                chapter = chapter,
+                                current = chapter.index == state.chapterIdx,
+                                onClick = {
+                                    showToc = false
+                                    if (chapter.index != state.chapterIdx) onSelectChapter(chapter.index)
+                                },
+                                modifier = if (index == 0) Modifier.focusRequester(sheetFocus) else Modifier,
+                            )
+                        }
                     }
-                    bookmarks.forEach { bookmark ->
+                }
+            }
+
+            if (showBookmarks) {
+                val sheetState = rememberModalBottomSheetState()
+                val currentAnchor: NovelAnchor
+                val currentPageIdx: Int
+                if (scrollMode) {
+                    currentAnchor = NovelAnchor(blockIdx = listState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex), charOffset = 0, pageIdx = 0)
+                    currentPageIdx = NovelPaginator.pageForAnchor(pages, currentAnchor.blockIdx, 0)
+                } else {
+                    currentPageIdx = pagerState.currentPage.coerceIn(0, pages.lastIndex)
+                    currentAnchor = NovelPaginator.anchorForPage(pages, currentPageIdx)
+                }
+                ModalBottomSheet(onDismissRequest = { showBookmarks = false }, sheetState = sheetState) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("Bookmarks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Bookmarks are anchored to chapter content so they survive font/viewport changes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         ) {
-                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        onAddBookmark(currentAnchor, currentPageIdx, pages)
+                                    },
+                                    modifier = Modifier.focusRequester(sheetFocus).size(48.dp),
                                 ) {
-                                    Text(
-                                        text = bookmark.label.ifBlank { "Chapter ${bookmark.chapterIdx + 1}" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "Ch. ${bookmark.chapterIdx + 1} · block ${bookmark.blockIdx + 1} · ${(bookmark.pct * 100).toInt()}% of work",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Icon(Icons.Rounded.Add, contentDescription = null)
                                 }
-                                IconButton(onClick = {
-                                    showBookmarks = false
-                                    onJumpBookmark(bookmark)
-                                }) { Icon(Icons.Rounded.Bookmark, contentDescription = "Jump to bookmark") }
-                                IconButton(onClick = { onDeleteBookmark(bookmark.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete bookmark")
+                                Text("Add bookmark at ${if (scrollMode) "this block" else "page ${currentPageIdx + 1}"}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        if (bookmarks.isEmpty()) {
+                            Text(
+                                "No bookmarks yet for this work.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        bookmarks.forEach { bookmark ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = bookmark.label.ifBlank { "Chapter ${bookmark.chapterIdx + 1}" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Ch. ${bookmark.chapterIdx + 1} · block ${bookmark.blockIdx + 1} · ${(bookmark.pct * 100).toInt()}% of work",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        showBookmarks = false
+                                        onJumpBookmark(bookmark)
+                                    }) { Icon(Icons.Rounded.Bookmark, contentDescription = "Jump to bookmark") }
+                                    IconButton(onClick = { onDeleteBookmark(bookmark.id) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete bookmark")
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
+            }
         }
     }
 }

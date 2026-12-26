@@ -57,7 +57,11 @@ object ChapterHtmlParser {
                 // A paragraph may contain images (e.g. illustrated EPUBs).
                 val images = element.select("img")
                 if (images.isNotEmpty()) {
-                    val text = collapseWhitespace(flattenText(element))
+                    // Alt text belongs to the extracted Image block (accessibility
+                    // and failure fallback), not to a sibling paragraph: an
+                    // image-only <p><img alt="Cover"/></p> must not paginate as a
+                    // stray "Cover" text page next to the illustration.
+                    val text = collapseWhitespace(flattenText(element, includeImageAlt = false))
                     if (text.isNotBlank()) out.add(NovelBlock.Paragraph(text))
                     for (img in images) addImage(img, out, resourcesBase)
                     return
@@ -179,14 +183,18 @@ object ChapterHtmlParser {
         }
     }
 
-    /** Flatten inline markup to readable text, preserving word boundaries. */
-    private fun flattenText(element: Element): String {
+    /**
+     * Flatten inline markup to readable text, preserving word boundaries.
+     * [includeImageAlt] keeps `alt` text for callers that do not extract the
+     * images into their own [NovelBlock.Image] blocks.
+     */
+    private fun flattenText(element: Element, includeImageAlt: Boolean = true): String {
         val builder = StringBuilder()
-        appendNode(element, builder)
+        appendNode(element, builder, includeImageAlt)
         return builder.toString()
     }
 
-    private fun appendNode(node: Node, builder: StringBuilder) {
+    private fun appendNode(node: Node, builder: StringBuilder, includeImageAlt: Boolean) {
         when (node) {
             is TextNode -> builder.append(node.text())
             is Element -> {
@@ -194,15 +202,17 @@ object ChapterHtmlParser {
                 if (tag == "br") {
                     builder.append('\n')
                 } else if (tag == "img") {
-                    val alt = node.attr("alt").trim()
-                    if (alt.isNotEmpty()) {
-                        if (builder.isNotEmpty() && !builder.endsWith(" ")) builder.append(' ')
-                        builder.append(alt)
+                    if (includeImageAlt) {
+                        val alt = node.attr("alt").trim()
+                        if (alt.isNotEmpty()) {
+                            if (builder.isNotEmpty() && !builder.endsWith(" ")) builder.append(' ')
+                            builder.append(alt)
+                        }
                     }
                 } else {
                     val isBlock = tag in BLOCK_TAGS || tag == "br"
                     if (isBlock && builder.isNotEmpty() && !builder.endsWith("\n")) builder.append(' ')
-                    for (child in node.childNodes()) appendNode(child, builder)
+                    for (child in node.childNodes()) appendNode(child, builder, includeImageAlt)
                     if (isBlock && builder.isNotEmpty() && !builder.endsWith("\n")) builder.append(' ')
                 }
             }

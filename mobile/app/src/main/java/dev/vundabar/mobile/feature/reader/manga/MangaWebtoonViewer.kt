@@ -27,6 +27,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
@@ -41,6 +42,8 @@ import java.io.File
 /**
  * Zero-gap continuous vertical Webtoon strip with multi-page ahead Coil
  * prefetch, double-tap/pinch zoom (`1×–3×`), and stretchy chapter-edge pull.
+ * [contentBottomPadding] reserves the floating-HUD band at the end of the list
+ * so the final strip can scroll clear of the pill instead of sitting under it.
  */
 @Composable
 fun MangaWebtoonViewer(
@@ -50,6 +53,7 @@ fun MangaWebtoonViewer(
     listState: LazyListState,
     nestedScroll: NestedScrollConnection,
     onToggleChrome: () -> Unit,
+    contentBottomPadding: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -117,7 +121,7 @@ fun MangaWebtoonViewer(
                     translationX = offset.x
                     translationY = offset.y
                 },
-            contentPadding = PaddingValues(top = 0.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = contentBottomPadding),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             items(pages.size, key = { idx -> pages[idx].index }) { index ->

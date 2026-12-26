@@ -111,23 +111,152 @@ class NovelPaginatorTest {
     }
 
     @Test
-    fun imagesAndDividersConsumeLayoutBudget() {
+    fun imageOccupiesItsOwnPageBetweenTextPages() {
         val blocks = listOf(
             NovelBlock.Paragraph("Intro paragraph before an illustration."),
-            NovelBlock.Image("/api/v1/read/works/1/resources/cover.png", "Cover"),
-            NovelBlock.Divider,
+            NovelBlock.Image("/api/v1/read/works/1/resources/front.png", "Frontispiece"),
             NovelBlock.Paragraph("Text after."),
         )
-        val geometry = PageGeometry(contentWidthDp = 360f, contentHeightDp = 900f, imageHeightDp = 400f)
+        // Large viewport: all prose would fit on one page, yet the illustration
+        // must still flush the text before it and start a fresh page after.
+        val geometry = PageGeometry(contentWidthDp = 360f, contentHeightDp = 900f)
         val result = NovelPaginator.paginate(blocks, geometry)
-        val imageSlices = result.pages.flatMap { it.slices }.filter { it.blockIndex == 1 }
-        assertEquals(1, imageSlices.size)
-        assertEquals(0, imageSlices.first().startChar)
-        assertEquals(1, imageSlices.first().endChar)
-        // Image + text must still be covered without empty pages.
+        assertEquals(3, result.pageCount)
         assertTrue(result.pages.all { it.slices.isNotEmpty() })
-        assertEquals("Intro paragraph before an illustration.", coverage(blocks, result.pages)[0])
-        assertEquals("Text after.", coverage(blocks, result.pages)[3])
+        // Page 0: only the leading paragraph.
+        assertEquals(listOf(0), result.pages[0].slices.map { it.blockIndex })
+        // Page 1: exactly one image slice with the paginator's whole-image sentinel.
+        val imagePage = result.pages[1]
+        assertEquals(1, imagePage.slices.size)
+        val imageSlice = imagePage.slices.single()
+        assertEquals(1, imageSlice.blockIndex)
+        assertEquals(0, imageSlice.startChar)
+        assertEquals(1, imageSlice.endChar)
+        assertEquals(1, imagePage.startBlock)
+        assertEquals(0, imagePage.startChar)
+        // Page 2: only the trailing paragraph.
+        assertEquals(listOf(2), result.pages[2].slices.map { it.blockIndex })
+        assertEquals(listOf("Intro paragraph before an illustration.", "", "Text after."), coverage(blocks, result.pages))
+    }
+
+    @Test
+    fun consecutiveImagesEachGetASeparatePage() {
+        val blocks = listOf(
+            NovelBlock.Paragraph("Opening line."),
+            NovelBlock.Image("/img/one.png", "One"),
+            NovelBlock.Image("/img/two.png", "Two"),
+            NovelBlock.Image("/img/three.png", "Three"),
+            NovelBlock.Paragraph("Closing line."),
+        )
+        val result = NovelPaginator.paginate(blocks, phone)
+        assertEquals(5, result.pageCount)
+        assertTrue(result.pages.all { it.slices.isNotEmpty() })
+        for ((offset, blockIdx) in listOf(1, 2, 3).withIndex()) {
+            val page = result.pages[1 + offset]
+            val slice = page.slices.single()
+            assertEquals(blockIdx, slice.blockIndex)
+            assertEquals(0, slice.startChar)
+            assertEquals(1, slice.endChar)
+        }
+        assertEquals(listOf(0), result.pages.first().slices.map { it.blockIndex })
+        assertEquals(listOf(4), result.pages.last().slices.map { it.blockIndex })
+        assertEquals(listOf("Opening line.", "", "", "", "Closing line."), coverage(blocks, result.pages))
+    }
+
+    @Test
+    fun imageOnlyChapterYieldsOnePagePerImageWithStableAnchors() {
+        val blocks = listOf(
+            NovelBlock.Image("/img/a.png", "A"),
+            NovelBlock.Image("/img/b.png", "B"),
+        )
+        val result = NovelPaginator.paginate(blocks, phone)
+        assertEquals(2, result.pageCount)
+        assertTrue(result.pages.all { it.slices.size == 1 })
+        assertEquals(NovelAnchor(0, 0, 0), NovelPaginator.anchorForPage(result.pages, 0))
+        assertEquals(NovelAnchor(1, 0, 1), NovelPaginator.anchorForPage(result.pages, 1))
+        assertEquals(0, NovelPaginator.pageForAnchor(result.pages, 0, 0))
+        assertEquals(1, NovelPaginator.pageForAnchor(result.pages, 1, 0))
+        assertEquals(0f, NovelPaginator.progressForPage(result.pages, 0), 0f)
+        assertEquals(0.5f, NovelPaginator.progressForPage(result.pages, 1), 0f)
+    }
+
+    @Test
+    fun imagesAtStartAndEndKeepBlockOrder() {
+        val blocks = listOf(
+            NovelBlock.Image("/img/cover.png", "Cover"),
+            NovelBlock.Paragraph("Chapter text."),
+            NovelBlock.Image("/img/end.png", "End"),
+        )
+        val result = NovelPaginator.paginate(blocks, phone)
+        assertEquals(3, result.pageCount)
+        assertEquals(listOf(0), result.pages[0].slices.map { it.blockIndex })
+        assertEquals(listOf(1), result.pages[1].slices.map { it.blockIndex })
+        assertEquals(listOf(2), result.pages[2].slices.map { it.blockIndex })
+        assertEquals("Chapter text.", coverage(blocks, result.pages)[1])
+        assertEquals(NovelAnchor(0, 0, 0), NovelPaginator.anchorForPage(result.pages, 0))
+        assertEquals(NovelAnchor(1, 0, 1), NovelPaginator.anchorForPage(result.pages, 1))
+        assertEquals(NovelAnchor(2, 0, 2), NovelPaginator.anchorForPage(result.pages, 2))
+        assertEquals(2, NovelPaginator.pageForAnchor(result.pages, 2, 0))
+    }
+
+    @Test
+    fun imagePageAnchorsAndProgressRoundTripBetweenTextPages() {
+        val blocks = listOf(
+            NovelBlock.Paragraph("alpha ".repeat(120).trim()),
+            NovelBlock.Image("/img/map.png", "Map"),
+            NovelBlock.Paragraph("omega ".repeat(80).trim()),
+        )
+        val geometry = PageGeometry(contentWidthDp = 320f, contentHeightDp = 260f)
+        val pages = NovelPaginator.paginate(blocks, geometry).pages
+        assertTrue("chapter must span multiple text pages", pages.size >= 4)
+        val imagePage = pages.indexOfFirst { page ->
+            val slice = page.slices.singleOrNull()
+            slice != null && slice.blockIndex == 1 && slice.startChar == 0 && slice.endChar == 1
+        }
+        assertTrue("image must have its own page", imagePage in pages.indices)
+        assertTrue("text must exist before the image page", imagePage > 0)
+        assertTrue("text must exist after the image page", imagePage < pages.lastIndex)
+        // Neighbours of the image page are pure text pages from the adjacent blocks.
+        assertTrue(pages[imagePage - 1].slices.all { it.blockIndex == 0 })
+        assertTrue(pages[imagePage + 1].slices.all { it.blockIndex == 2 })
+        // Anchor round-trip for every page, including the image page.
+        for (pageIndex in pages.indices) {
+            val anchor = NovelPaginator.anchorForPage(pages, pageIndex)
+            assertEquals(pageIndex, anchor.pageIdx)
+            assertEquals("page $pageIndex must restore from its anchor", pageIndex, NovelPaginator.pageForAnchor(pages, anchor.blockIdx, anchor.charOffset))
+        }
+        // The image page anchor is the image block at char 0, and maps back to the image page.
+        assertEquals(NovelAnchor(1, 0, imagePage), NovelPaginator.anchorForPage(pages, imagePage))
+        assertEquals(imagePage, NovelPaginator.pageForAnchor(pages, blockIdx = 1, charOffset = 0))
+        // Progress increases monotonically and the image page contributes its own step.
+        val progress = pages.indices.map { NovelPaginator.progressForPage(pages, it) }
+        assertEquals(0f, progress.first(), 0f)
+        assertTrue(progress.zipWithNext().all { (a, b) -> b > a })
+        assertEquals(imagePage.toFloat() / pages.size.toFloat(), progress[imagePage], 0.0001f)
+        assertTrue(progress[imagePage] > 0f && progress[imagePage] < 1f)
+        // Text coverage is untouched by the inserted image page.
+        assertEquals(listOf("alpha ".repeat(120).trim(), "", "omega ".repeat(80).trim()), coverage(blocks, pages))
+    }
+
+    @Test
+    fun imagePagesDoNotChangeWithViewportWhileTextDoes() {
+        val blocks = listOf(
+            NovelBlock.Paragraph("A paragraph long enough to wrap across several lines on a phone viewport and need multiple pages when the screen shrinks.".repeat(3)),
+            NovelBlock.Image("/img/plate.png", "Plate"),
+            NovelBlock.Paragraph("Closing paragraph with a few more words so the chapter is long enough to paginate.".repeat(3)),
+        )
+        val tall = NovelPaginator.paginate(blocks, PageGeometry(contentWidthDp = 360f, contentHeightDp = 800f))
+        val short = NovelPaginator.paginate(blocks, PageGeometry(contentWidthDp = 360f, contentHeightDp = 300f))
+        val narrow = NovelPaginator.paginate(blocks, PageGeometry(contentWidthDp = 240f, contentHeightDp = 300f))
+        assertTrue(short.pageCount >= tall.pageCount)
+        assertTrue(narrow.pageCount >= short.pageCount)
+        for (result in listOf(tall, short, narrow)) {
+            val imagePages = result.pages.filter { page -> page.slices.any { it.blockIndex == 1 } }
+            assertEquals("each viewport still yields exactly one image page", 1, imagePages.size)
+            val slice = imagePages.single().slices.single()
+            assertEquals(0, slice.startChar)
+            assertEquals(1, slice.endChar)
+        }
     }
 
     @Test
@@ -137,6 +266,25 @@ class NovelPaginatorTest {
         // Divider adds no slice: the paginator still exposes a single, safe page.
         assertEquals(1, dividerOnly.pageCount)
         assertTrue(dividerOnly.pages.first().slices.isEmpty())
+    }
+
+    @Test
+    fun dividerBeforeImageDoesNotLeakBudgetIntoFollowingTextPage() {
+        val blocks = listOf(
+            NovelBlock.Divider,
+            NovelBlock.Image("/img/plate.png", "Plate"),
+            NovelBlock.Paragraph("one"),
+            NovelBlock.Paragraph("two"),
+        )
+        // Two one-line paragraphs fit on one page exactly; a phantom divider
+        // budget left over from before the image would push the second onto a
+        // new page.
+        val geometry = PageGeometry(contentWidthDp = 360f, contentHeightDp = 60f, paragraphSpacingDp = 0f)
+        val result = NovelPaginator.paginate(blocks, geometry)
+        assertEquals(2, result.pageCount)
+        assertEquals(listOf(1), result.pages[0].slices.map { it.blockIndex })
+        assertEquals(listOf(2, 3), result.pages[1].slices.map { it.blockIndex })
+        assertEquals(listOf("", "", "one", "two"), coverage(blocks, result.pages))
     }
 
     @Test

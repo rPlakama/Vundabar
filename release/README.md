@@ -4,16 +4,45 @@
 
 ### Android
 
-- `vundabar-0.0.4-mobile-release-unsigned.apk` — R8-minified, resource-shrunk
-  universal release APK built with `nix build .#mobile-release`
-  (`dev.vundabar.mobile`, versionCode `4`, versionName `0.0.4`, 3,413,293 bytes).
-  **Unsigned:** sign it with your release key (`nix run .#publish-mobile-release`
-  with `VUNDABAR_RELEASE_STORE_FILE`, `VUNDABAR_RELEASE_STORE_PASSWORD`,
-  `VUNDABAR_RELEASE_KEY_ALIAS`; optional `VUNDABAR_RELEASE_KEY_PASSWORD`) before
-  installing. Debug builds (`nix build .#mobile`) are a different package id
-  (`dev.vundabar.mobile.debug`) and cannot be upgraded in place to this APK.
-- `vundabar-0.0.4-mobile-release-unsigned.apk.sha256` — SHA-256 of the APK
-  (`6f0a65a4a4cf88c68544789151e35e7892e60eba9ba31c61ad79ef1a3ce81248`).
+- `vundabar-0.0.4-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `4`, versionName `0.0.4`, 3,448,020 bytes).
+- `vundabar-0.0.4-mobile-release.apk.sha256` — SHA-256
+  `a8d706bb3d94db83d06a7e0cf31e1c8b5e869bea0415e09e9eee00cc5998d4e7`.
+
+Built with `nix build .#mobile-release`, then signed with
+`nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3; v1 is
+unused because minSdk is 26) using the local release keystore.
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, valid until 2054-05-13; certificate
+SHA-256 `6d32df74444c9004f2eb1a59b5c900294cab16427172b6906870a80b017d7f1b`).
+The matching `VUNDABAR_RELEASE_*` variables live in
+`.nix-state/release/release.env` (0600, gitignored):
+
+```sh
+source .nix-state/release/release.env
+nix run .#publish-mobile-release      # signs and writes releases/<name>.apk + .sha256
+```
+
+**Back up `.nix-state/release/`**: losing this keystore means future release
+APKs cannot upgrade this install in place (uninstall/reinstall would be
+required).
+
+**Install verification (2026-12-26):** on a USB-connected Samsung SM-A556E
+(Android 17 / API 37, arm64-v8a), the previous unsigned artifact failed with
+`INSTALL_PARSE_FAILED_NO_CERTIFICATES`; this signed APK installs
+(`adb install -r` → `Success`), cold-launches `MainActivity` (~0.5 s), renders
+the first-run server screen, and logs no crash.
+
+**ABIs (`universal`):** `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86'
+'x86_64'`. The only native library bundled is
+`libandroidx.graphics.path.so`, present for all four ABIs; no app-specific
+`.so` is packaged because the optional Rust JNI core is not part of either
+the debug or release APK (the bridges degrade gracefully). The size drop from
+the debug APK (25.0 MB, 76.2 MB uncompressed, 44.5 MB `classes.dex` + split
+dex files) to this release APK (3.45 MB, 6.3 MB uncompressed, 5.57 MB single
+`classes.dex`) is R8 full mode + resource shrinking, not a missing ABI.
 
 ### Server
 

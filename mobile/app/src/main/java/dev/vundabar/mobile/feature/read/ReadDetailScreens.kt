@@ -581,16 +581,50 @@ fun ReadSeriesScreen(
                             }
                         }
                     }
-                    val resume = detail.resumeWork
+                    val resume = detail.resumeWork ?: detail.works.firstOrNull()
                     if (resume != null) {
                         item {
-                            Button(
-                                onClick = { onOpenWork(resume.id) },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Resume · ${resume.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            var seriesMenuOpen by remember { mutableStateOf(false) }
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                SplitButtonLayout(
+                                    leadingButton = {
+                                        SplitButtonDefaults.LeadingButton(
+                                            onClick = { onOpenWork(resume.id) },
+                                            enabled = !state.busy,
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Resume · ${resume.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    },
+                                    trailingButton = {
+                                        SplitButtonDefaults.TrailingButton(
+                                            checked = seriesMenuOpen,
+                                            onCheckedChange = { seriesMenuOpen = it },
+                                            enabled = !state.busy,
+                                        ) {
+                                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Series reading actions", modifier = Modifier.size(SplitButtonDefaults.TrailingIconSize))
+                                        }
+                                    },
+                                )
+                                DropdownMenu(expanded = seriesMenuOpen, onDismissRequest = { seriesMenuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Mark all read") },
+                                        leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
+                                        onClick = {
+                                            seriesMenuOpen = false
+                                            viewModel.markAll(true)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reset all progress") },
+                                        leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                        onClick = {
+                                            seriesMenuOpen = false
+                                            viewModel.markAll(false)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

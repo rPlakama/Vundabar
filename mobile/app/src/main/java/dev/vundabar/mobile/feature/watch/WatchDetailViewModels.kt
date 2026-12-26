@@ -196,13 +196,14 @@ data class WatchSeriesUiState(
     val detail: WatchSeriesDetail? = null,
     val error: String? = null,
     val selectedSeason: Int = 0,
+    val selectedIds: Set<Long> = emptySet(),
     val busy: Boolean = false,
     val collections: List<CollectionDto> = emptyList(),
     val message: String? = null,
     val actionError: String? = null,
 )
 
-/** Series detail: seasons, episodes, next up, similar, add series to collections. */
+/** Series detail: seasons, episodes, next up, similar, bulk watched actions & collections. */
 @HiltViewModel
 class WatchSeriesViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
@@ -222,11 +223,15 @@ class WatchSeriesViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val detail = api.watchSeries(seriesId)
+                val defaultSeason = detail.nextUp?.seasonNumber?.let { nextNum ->
+                    detail.seasons.indexOfFirst { it.season.seasonNumber == nextNum }.takeIf { it >= 0 }
+                } ?: 0
                 _state.value = _state.value.copy(
                     loading = false,
                     detail = detail,
                     error = null,
-                    selectedSeason = 0.coerceIn(0, (detail.seasons.size - 1).coerceAtLeast(0)),
+                    selectedSeason = defaultSeason.coerceIn(0, (detail.seasons.size - 1).coerceAtLeast(0)),
+                    selectedIds = emptySet(),
                 )
             } catch (e: ApiException) {
                 _state.value = _state.value.copy(loading = false, error = e.userMessage())
@@ -234,9 +239,95 @@ class WatchSeriesViewModel @Inject constructor(
         }
     }
 
-    fun selectSeason(index: Int) = update { it.copy(selectedSeason = index.coerceAtLeast(0)) }
+    fun selectSeason(index: Int) = update {
+        val maxIdx = ((it.detail?.seasons?.size ?: 1) - 1).coerceAtLeast(0)
+        it.copy(selectedSeason = index.coerceIn(0, maxIdx), selectedIds = emptySet())
+    }
 
     fun clearMessage() = update { it.copy(message = null, actionError = null) }
+
+    private fun currentSeasonEpisodes(): List<WatchItemCard> {
+        val seasons = _state.value.detail?.seasons.orEmpty()
+        if (seasons.isEmpty()) return emptyList()
+        val idx = _state.value.selectedSeason.coerceIn(0, seasons.lastIndex)
+        return seasons[idx].episodes
+    }
+
+    private fun allSeriesEpisodes(): List<WatchItemCard> =
+        _state.value.detail?.seasons.orEmpty().flatMap { it.episodes }
+
+    fun toggleSelect(episodeId: Long) {
+        update { s ->
+            val next = if (episodeId in s.selectedIds) s.selectedIds - episodeId else s.selectedIds + episodeId
+            s.copy(selectedIds = next)
+        }
+    }
+
+    fun toggleSelectAll() {
+        val episodes = currentSeasonEpisodes()
+        if (episodes.isEmpty()) return
+        val seasonIds = episodes.map { it.id }.toSet()
+        update { s ->
+            s.copy(selectedIds = if (s.selectedIds.containsAll(seasonIds)) emptySet() else seasonIds)
+        }
+    }
+
+    fun markSelected(watched: Boolean) {
+        val chosen = currentSeasonEpisodes().filter { it.id in _state.value.selectedIds }
+        if (chosen.isNotEmpty()) markEpisodes(chosen, watched)
+    }
+
+    fun markEpisode(episode: WatchItemCard, watched: Boolean) = markEpisodes(listOf(episode), watched)
+
+    fun markWatchedUpTo(target: WatchItemCard) {
+        val all = allSeriesEpisodes()
+        val idx = all.indexOfFirst { it.id == target.id }
+        if (idx >= 0) markEpisodes(all.take(idx + 1), watched = true)
+    }
+
+    fun markSeason(watched: Boolean) {
+        val episodes = currentSeasonEpisodes()
+        if (episodes.isNotEmpty()) markEpisodes(episodes, watched)
+    }
+
+    fun markAllSeries(watched: Boolean) {
+        val episodes = allSeriesEpisodes()
+        if (episodes.isNotEmpty()) markEpisodes(episodes, watched)
+    }
+
+    private fun markEpisodes(episodes: List<WatchItemCard>, watched: Boolean) {
+        if (episodes.isEmpty() || _state.value.busy) return
+        update { it.copy(busy = true, actionError = null, message = null) }
+        viewModelScope.launch {
+            var ok = 0
+            var fail = 0
+            for (ep in episodes) {
+                val res = runCatching { api.watchPlayed(ep.id, PlayedRequest(watched)) }
+                if (res.isSuccess) ok += 1 else fail += 1
+            }
+            val refreshed = runCatching { api.watchSeries(seriesId) }.getOrNull()
+            update { s ->
+                val detail = refreshed ?: s.detail
+                val maxSeason = ((detail?.seasons?.size ?: 1) - 1).coerceAtLeast(0)
+                s.copy(
+                    busy = false,
+                    detail = detail,
+                    selectedSeason = s.selectedSeason.coerceIn(0, maxSeason),
+                    selectedIds = emptySet(),
+                    message = when {
+                        ok > 0 && fail == 0 -> if (watched) {
+                            "Marked $ok episode${if (ok == 1) "" else "s"} as watched."
+                        } else {
+                            "Reset progress for $ok episode${if (ok == 1) "" else "s"}."
+                        }
+                        ok > 0 -> "Updated $ok of ${episodes.size} episodes ($fail failed)."
+                        else -> null
+                    },
+                    actionError = if (ok == 0) "Could not update episode progress." else null,
+                )
+            }
+        }
+    }
 
     fun loadCollections() {
         viewModelScope.launch {

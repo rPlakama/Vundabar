@@ -96,6 +96,7 @@ export async function mount(root, ctx = {}) {
   let favorite = false;
   let busyFavorite = false;
   let favoriteBtn = null;
+  let heroPlayLink = null;
   let nextEpisode = null;
   let seasonHost = null;
   let episodesHost = null;
@@ -245,6 +246,34 @@ export async function mount(root, ctx = {}) {
     return group && Array.isArray(group.episodes) ? group.episodes : [];
   }
 
+  function allSeriesEpisodes() {
+    const seasons = Array.isArray(detail && detail.seasons) ? detail.seasons : [];
+    const list = [];
+    for (const group of seasons) {
+      for (const ep of Array.isArray(group && group.episodes) ? group.episodes : []) {
+        if (ep && ep.id !== undefined && ep.id !== null) list.push(ep);
+      }
+    }
+    return list;
+  }
+
+  function episodesUpTo(targetId) {
+    const all = allSeriesEpisodes();
+    const idx = all.findIndex((ep) => Number(ep.id) === Number(targetId));
+    return idx >= 0 ? all.slice(0, idx + 1) : [];
+  }
+
+  function refreshHeroPlay() {
+    if (!heroPlayLink) return;
+    const target = playTarget();
+    if (!target) return;
+    const targetCode = episodeLabel(target);
+    const label = nextEpisode ? `Next Up${targetCode ? ` · ${targetCode}` : ''}` : `Play${targetCode ? ` · ${targetCode}` : ''}`;
+    heroPlayLink.setAttribute('href', `/watch/play/${target.id}`);
+    heroPlayLink.setAttribute('aria-label', `${label} ${title}`);
+    heroPlayLink.replaceChildren(icon('play', { size: 20 }), el('span', {}, label));
+  }
+
   function recomputeNextEpisode() {
     const seasons = Array.isArray(detail && detail.seasons) ? detail.seasons : [];
     let firstInProgress = null;
@@ -261,6 +290,7 @@ export async function mount(root, ctx = {}) {
     }
     nextEpisode = firstInProgress || firstUnwatched || null;
     if (detail) detail.next_up = nextEpisode;
+    refreshHeroPlay();
     if (episodesSubtitleEl) {
       episodesSubtitleEl.textContent = nextEpisode
         ? `Up next: ${nextEpisode.title || 'the next episode'}.`
@@ -426,6 +456,7 @@ export async function mount(root, ctx = {}) {
       copy.append(buildProgressBar(100, `Watch progress for ${card.title || 'episode'}`));
     }
 
+    const upToLabel = code ? `Mark watched up to ${code}` : 'Mark watched up to here';
     const playSplit = splitLinkButton({
       href: `/watch/play/${card.id}`,
       label: 'Play',
@@ -443,7 +474,14 @@ export async function mount(root, ctx = {}) {
           },
         },
         {
-          label: 'Reset Progress',
+          label: upToLabel,
+          icon: 'check',
+          onSelect: () => {
+            void markEpisodes(episodesUpTo(card.id), true);
+          },
+        },
+        {
+          label: watched ? 'Mark as Unwatched' : 'Reset Progress',
           icon: 'refresh',
           onSelect: () => {
             void markEpisodes([card], false);
@@ -556,20 +594,34 @@ export async function mount(root, ctx = {}) {
     if (overview) header.append(el('p', { class: 'hero-overview watch-overview' }, overview));
 
     const actions = el('div', { class: 'detail-actions watch-hero-actions' });
+    heroPlayLink = null;
     if (target) {
       const targetCode = episodeLabel(target);
       const label = nextEpisode ? `Next Up${targetCode ? ` · ${targetCode}` : ''}` : `Play${targetCode ? ` · ${targetCode}` : ''}`;
-      actions.append(
-        splitLinkButton({
-          href: `/watch/play/${target.id}`,
-          label,
-          icon: 'play',
-          variant: 'filled',
-          id: 'watch-series-play',
-          className: 'watch-cta',
-          ariaLabel: `${label} ${title}`,
-          menuLabel: 'Metadata actions',
-          menuItems: () => [
+      const heroSplit = splitLinkButton({
+        href: `/watch/play/${target.id}`,
+        label,
+        icon: 'play',
+        variant: 'filled',
+        id: 'watch-series-play',
+        className: 'watch-cta',
+        ariaLabel: `${label} ${title}`,
+        menuLabel: 'Watch & metadata actions',
+        menuItems: () => {
+          const items = [];
+          if (seasons.length > 1) {
+            const { group, index } = findSelectedGroup();
+            const currentLabel = group ? seasonLabel(group, index) : 'season';
+            items.push({
+              label: `Mark ${currentLabel} watched`,
+              icon: 'check',
+              onSelect: () => { void markEpisodes(currentSeasonEpisodes(), true); },
+            });
+          }
+          items.push(
+            { label: 'Mark all watched', icon: 'check', onSelect: () => { void markEpisodes(allSeriesEpisodes(), true); } },
+            { label: 'Reset all progress', icon: 'refresh', onSelect: () => { void markEpisodes(allSeriesEpisodes(), false); } },
+            { separator: true },
             {
               label: 'Review / match metadata',
               icon: 'search',
@@ -580,9 +632,12 @@ export async function mount(root, ctx = {}) {
               icon: 'edit',
               onSelect: () => openIdentifyDialog({ kind: 'watch_series', id: seriesId, title, onApplied: () => load() }),
             },
-          ],
-        }),
-      );
+          );
+          return items;
+        },
+      });
+      heroPlayLink = heroSplit.mainLink;
+      actions.append(heroSplit);
     }
     actions.append(favoriteBtn);
     header.append(actions);

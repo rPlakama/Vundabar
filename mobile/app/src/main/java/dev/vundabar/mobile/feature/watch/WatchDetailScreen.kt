@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -53,15 +51,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
-import dev.vundabar.mobile.core.network.dto.WatchSeriesDetail
 import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
 import dev.vundabar.mobile.core.sync.WatchDownloadQuality
 import dev.vundabar.mobile.ui.components.ArtworkImage
@@ -74,10 +69,8 @@ import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
-import dev.vundabar.mobile.ui.components.Shelf
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.rememberHeroHeight
-import dev.vundabar.mobile.ui.components.WatchCard
 import dev.vundabar.mobile.ui.components.formatDuration
 import dev.vundabar.mobile.ui.components.formatRuntime
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
@@ -455,233 +448,6 @@ private fun WatchDetailContent(
         }
     }
     }
-}
-
-/**
- * Series detail: dynamic hero, Next Up, season selector, episode list,
- * similar titles and add-series-to-collection.
- */
-@Composable
-fun WatchSeriesScreen(
-    onBack: () -> Unit,
-    onOpenItem: (Long) -> Unit,
-    viewModel: WatchSeriesViewModel = hiltViewModel(),
-) {
-    BackHandler(onBack = onBack)
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    var pickerOpen by remember { mutableStateOf(false) }
-    var downloadPickerOpen by remember { mutableStateOf(false) }
-    val dynamicPalette = LocalDynamicCoverPalette.current
-
-    LaunchedEffect(Unit) { viewModel.loadCollections() }
-
-    when {
-        state.loading && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
-            PageHeading(title = "Series", onBack = onBack)
-            LoadingState("Loading series…")
-        }
-        state.error != null && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
-            PageHeading(title = "Series", onBack = onBack)
-            ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't load this series")
-        }
-        state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
-            PageHeading(title = "Series", onBack = onBack)
-            LoadingState("Loading series…")
-        }
-        else -> {
-            val detail = state.detail!!
-            CoverThemeScope(palette = detail.palette, seed = detail.series.paletteSeed, enabled = dynamicPalette) {
-                WatchSeriesContent(
-                    detail = detail,
-                    selectedSeason = state.selectedSeason,
-                    message = state.message,
-                    actionError = state.actionError,
-                    onBack = onBack,
-                    onSelectSeason = viewModel::selectSeason,
-                    onOpenItem = onOpenItem,
-                    onOpenPicker = { viewModel.loadCollections(); pickerOpen = true },
-                )
-            }
-            if (pickerOpen) {
-                CollectionPickerDialog(
-                    collections = state.collections,
-                    loading = false,
-                    onAdd = { id -> viewModel.addToCollection(id); pickerOpen = false },
-                    onCreate = { name -> viewModel.createCollectionAndAdd(name); pickerOpen = false },
-                    onDismiss = { pickerOpen = false },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WatchSeriesContent(
-    detail: WatchSeriesDetail,
-    selectedSeason: Int,
-    message: String?,
-    actionError: String?,
-    onBack: () -> Unit,
-    onSelectSeason: (Int) -> Unit,
-    onOpenItem: (Long) -> Unit,
-    onOpenPicker: () -> Unit,
-) {
-    val series = detail.series
-    val currentGroup = detail.seasons.getOrNull(selectedSeason.coerceIn(0, (detail.seasons.size - 1).coerceAtLeast(0)))
-    val heroHeight = rememberHeroHeight()
-    WideContent(maxWidth = 960.dp) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        item {
-            Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
-                ArtworkImage(
-                    path = series.backdropUrl ?: series.posterUrl,
-                    contentDescription = series.title,
-                    seed = series.paletteSeed,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 0.dp,
-                    monogram = series.title,
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            }
-        }
-        item {
-            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(series.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    series.year?.let { Text(it.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    StatusChip(text = "${series.seasonCount} season${if (series.seasonCount == 1L) "" else "s"}")
-                    StatusChip(text = "${series.episodeCount} episodes")
-                    series.rating?.let { r ->
-                        Icon(Icons.Rounded.Star, contentDescription = "Rating", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("%.1f".format(r), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (actionError != null) ErrorBanner(message = actionError)
-                if (message != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    detail.nextUp?.let { next ->
-                        Button(onClick = { onOpenItem(next.id) }, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Next up" + (next.episodeLabel?.let { " · $it" } ?: ""),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    FilledTonalButton(onClick = onOpenPicker) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Collection")
-                    }
-                }
-                if (!series.overview.isNullOrBlank()) {
-                    Text(series.overview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        if (detail.seasons.isNotEmpty()) {
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(detail.seasons.size) { index ->
-                        val season = detail.seasons[index].season
-                        FilterChip(
-                            selected = index == selectedSeason,
-                            onClick = { onSelectSeason(index) },
-                            label = {
-                                Text(
-                                    season.title.ifBlank { "Season ${season.seasonNumber}" },
-                                    maxLines = 1,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        val episodes = currentGroup?.episodes.orEmpty()
-        if (episodes.isEmpty()) {
-            item {
-                Text(
-                    "No episodes listed for this season yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
-        } else {
-            items(episodes, key = { "ep-${it.id}" }) { episode ->
-                EpisodeRow(episode = episode, onClick = { onOpenItem(episode.id) })
-            }
-        }
-        if (detail.similar.isNotEmpty()) {
-            item {
-                Shelf(
-                    title = "Similar titles",
-                    itemCount = detail.similar.size,
-                ) {
-                    items(detail.similar, key = { "sim-${it.id}" }) { similar ->
-                        WatchCard(item = similar, onClick = { onOpenItem(similar.id) })
-                    }
-                }
-            }
-        }
-        if (detail.collections.isNotEmpty()) {
-            item { SectionHeader(title = "In collections") }
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(detail.collections, key = { it.id }) { ref -> StatusChip(text = ref.name) }
-                }
-            }
-        }
-    }
-    }
-}
-
-@Composable
-private fun EpisodeRow(episode: WatchItemCard, onClick: () -> Unit) {
-    ListThumbRow(
-        title = episode.title,
-        subtitle = buildString {
-            episode.episodeLabel?.let { append(it).append(" · ") }
-            append(formatRuntime(episode.durationMs))
-            if (episode.progressPct > 0.0) append(" · ${episode.progressPct.toInt()}% watched")
-            if (episode.favorite) append(" · favorite")
-        },
-        artworkPath = episode.posterUrl,
-        seed = episode.paletteSeed,
-        onClick = onClick,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
-        leadingBadge = episode.episodeLabel,
-    )
 }
 
 @Composable

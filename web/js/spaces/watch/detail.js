@@ -241,25 +241,25 @@ export async function mount(root, ctx = {}) {
     }
   }
 
-  async function onTogglePlayed() {
+  async function setPlayedState(nextWatched) {
     if (busy.played || !detail) return;
     busy.played = true;
     const previous = { progress: local.progress, watched: local.watched };
-    const nextWatched = !local.watched;
-    local.watched = nextWatched;
+    local.watched = !!nextWatched;
     local.progress = {
-      position_ms: nextWatched ? Number(detail.item.duration_ms) || 0 : 0,
+      position_ms: local.watched ? Number(detail.item.duration_ms) || 0 : 0,
       duration_ms: Number((local.progress && local.progress.duration_ms) || detail.item.duration_ms) || 0,
-      watched: nextWatched,
+      watched: local.watched,
     };
     refreshActions();
     try {
-      const result = await setPlayed(itemId, nextWatched);
+      const result = await setPlayed(itemId, local.watched);
       if (result && typeof result === 'object' && 'watched' in result) {
         local.progress = result;
         local.watched = !!result.watched;
         if (detail && detail.item) detail.item.progress = result;
       }
+      showSnackbar(local.watched ? 'Marked as watched.' : 'Watch progress cleared.', { variant: 'success' });
     } catch {
       local.progress = previous.progress;
       local.watched = previous.watched;
@@ -268,6 +268,10 @@ export async function mount(root, ctx = {}) {
       busy.played = false;
       refreshActions();
     }
+  }
+
+  function onTogglePlayed() {
+    void setPlayedState(!local.watched);
   }
 
   async function onToggleFavorite() {
@@ -622,8 +626,11 @@ export async function mount(root, ctx = {}) {
       variant: 'filled',
       id: 'watch-play',
       className: 'watch-cta',
-      menuLabel: 'Metadata actions',
+      menuLabel: 'Watch & metadata actions',
       menuItems: () => [
+        { label: 'Mark as Watched', icon: 'check', onSelect: () => { void setPlayedState(true); } },
+        { label: local.watched ? 'Mark as Unwatched' : 'Reset Progress', icon: 'refresh', onSelect: () => { void setPlayedState(false); } },
+        { separator: true },
         {
           label: 'Review / match metadata',
           icon: 'search',

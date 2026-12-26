@@ -356,6 +356,11 @@ class ReadSeriesViewModel @Inject constructor(
 
     fun markWork(work: ReadWorkCard, markRead: Boolean) = markWorks(listOf(work), markRead)
 
+    fun markAll(markRead: Boolean) {
+        val works = _state.value.detail?.works.orEmpty()
+        if (works.isNotEmpty()) markWorks(works, markRead)
+    }
+
     fun markReadUpTo(targetWork: ReadWorkCard) {
         val works = _state.value.detail?.works.orEmpty()
         val idx = works.indexOfFirst { it.id == targetWork.id }

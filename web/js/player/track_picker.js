@@ -6,11 +6,16 @@
 // body is re-rendered from the engine's live track state after each selection:
 //   - Audio: selecting a stream awaits `onSelectAudio(index)` (the engine
 //     renegotiates PlaybackInfo and restarts at the same position).
-//   - Subtitles: selecting a WebVTT track (or "Off") calls
-//     `onSelectSubtitle(index | null)` synchronously.
+//   - Subtitles: selecting a WebVTT/ASS track (or "Off") calls
+//     `onSelectSubtitle(index | null)` synchronously; selecting a server
+//     burn-in track (PGS/VobSub, `requires_burn_in: true`) is allowed and the
+//     engine renegotiates a burn-in transcode. Burn-in tracks show a clear
+//     "Burn-in (server transcode)" note and disable timing/style controls,
+//     because cue styling does not apply to server-rendered overlays.
 //
 // `getState()` returns:
 //   { audioStreams: WatchStreamDto[], subtitleTracks: SubtitleTrackDto[],
+//     subtitleErrors?: object, subtitleLoading?: number[],
 //     selectedAudio: number|null, selectedSubtitle: number|null, switching?: boolean }
 
 import { clearChildren, el, icon, openDialog } from '../core/components.js';
@@ -60,14 +65,14 @@ function audioMeta(stream) {
   return parts.join(' · ');
 }
 
-function subtitleLabel(track) {
+export function subtitleLabel(track) {
   const title = track.title ? String(track.title) : '';
   if (title) return title;
   const lang = languageName(track.language);
   return lang || `Subtitle ${track.index}`;
 }
 
-function subtitleMeta(track) {
+export function subtitleMeta(track) {
   const parts = [];
   if (track.title && track.language) {
     const lang = languageName(track.language);
@@ -79,14 +84,38 @@ function subtitleMeta(track) {
   return parts.join(' · ');
 }
 
-function subtitleAvailability(track, errors) {
-  if (track.requires_burn_in) return { disabled: true, note: 'Needs burn-in (not supported yet)' };
+function loadingIndexSet(loading) {
+  if (loading instanceof Set) return new Set([...loading].map(Number));
+  if (Array.isArray(loading)) return new Set(loading.map(Number));
+  return new Set();
+}
+
+/**
+ * Availability + note for one subtitle option. Burn-in tracks are selectable
+ * (the engine renegotiates the stream) and carry a transcode note; in-flight
+ * loads show a "Loading…" note; failed tracks stay clickable with a Retry note
+ * so transient errors never permanently lock a track out.
+ */
+export function subtitleAvailability(track, errors, loading) {
+  if (!track || typeof track !== 'object') return { disabled: false, note: '' };
+  const index = Number(track.index);
+  if (loadingIndexSet(loading).has(index)) return { disabled: false, note: 'Loading…' };
   const error = errors && errors[String(track.index)];
-  if (error) return { disabled: true, note: String(error) };
+  // Transient failures never permanently lock a track out: keep the option
+  // clickable so selecting it retries (the engine clears the error and
+  // re-selects the track).
+  if (error) return { disabled: false, note: `${String(error)} Retry` };
+  if (track.requires_burn_in) return { disabled: false, note: 'Burn-in (server transcode)' };
   return { disabled: false, note: '' };
 }
 
-function optionButton({ selected, disabled, iconName, label, meta, onClick, id, pressedAttr, dataset }) {
+/** Combined meta line shown under a subtitle option label. */
+export function subtitleOptionMeta(track, errors, loading) {
+  const availability = subtitleAvailability(track, errors, loading);
+  return [subtitleMeta(track), availability.note].filter(Boolean).join(' · ');
+}
+
+function optionButton({ selected, disabled, busy, iconName, label, meta, onClick, id, pressedAttr, dataset }) {
   const attrs = {
     type: 'button',
     class: `track-picker-option${selected ? ' is-selected' : ''}`,
@@ -100,7 +129,11 @@ function optionButton({ selected, disabled, iconName, label, meta, onClick, id, 
   return el(
     'button',
     attrs,
-    el('span', { class: 'track-picker-mark', 'aria-hidden': 'true' }, selected ? icon(iconName || 'check', { size: 20 }) : null),
+    el(
+      'span',
+      { class: 'track-picker-mark', 'aria-hidden': 'true' },
+      busy ? el('span', { class: 'spinner spinner--small' }) : selected ? icon(iconName || 'check', { size: 20 }) : null,
+    ),
     el(
       'span',
       { class: 'track-picker-copy' },
@@ -113,7 +146,7 @@ function optionButton({ selected, disabled, iconName, label, meta, onClick, id, 
 /**
  * Open the Audio & Subtitles dialog.
  * @param {{
- *   getState: () => { audioStreams?: any[], subtitleTracks?: any[], subtitleErrors?: object, selectedAudio?: any, selectedSubtitle?: any, switching?: boolean },
+ *   getState: () => { audioStreams?: any[], subtitleTracks?: any[], subtitleErrors?: object, subtitleLoading?: number[], selectedAudio?: any, selectedSubtitle?: any, switching?: boolean },
  *   onSelectAudio: (index: number) => Promise<any> | any,
  *   onSelectSubtitle: (index: number|null) => any,
  *   getSubtitleSettings?: () => { offsetMs?: number, style?: string },
@@ -177,12 +210,18 @@ export function openTrackPicker({
     const audioStreams = Array.isArray(state.audioStreams) ? state.audioStreams : [];
     const subtitleTracks = Array.isArray(state.subtitleTracks) ? state.subtitleTracks : [];
     const subtitleErrors = state.subtitleErrors && typeof state.subtitleErrors === 'object' ? state.subtitleErrors : {};
+    const subtitleLoading = Array.isArray(state.subtitleLoading) ? state.subtitleLoading.map(Number) : [];
     const selectedAudio = state.selectedAudio === null || state.selectedAudio === undefined ? null : Number(state.selectedAudio);
     const selectedSubtitle = state.selectedSubtitle === null || state.selectedSubtitle === undefined ? null : Number(state.selectedSubtitle);
     const switching = busyAudio !== null || !!state.switching;
     const settings = typeof getSubtitleSettings === 'function' ? getSubtitleSettings() || {} : {};
     const offsetMs = Number(settings.offsetMs) || 0;
     const subtitleOn = selectedSubtitle !== null;
+    const selectedSubtitleTrack =
+      subtitleOn && subtitleTracks.length
+        ? subtitleTracks.find((track) => track && Number(track.index) === selectedSubtitle) || null
+        : null;
+    const burnInSelected = !!(selectedSubtitleTrack && selectedSubtitleTrack.requires_burn_in);
 
     clearChildren(body);
 
@@ -253,7 +292,7 @@ export function openTrackPicker({
     );
 
     if (typeof onSubtitleOffset === 'function' || typeof onSubtitleStyle === 'function') {
-      const timingDisabled = !subtitleOn || typeof onSubtitleOffset !== 'function';
+      const timingDisabled = !subtitleOn || burnInSelected || typeof onSubtitleOffset !== 'function';
       const offsetText = offsetMs === 0 ? '0 ms' : `${offsetMs > 0 ? '+' : ''}${offsetMs} ms`;
       const timingButtons = [
         el(
@@ -308,6 +347,7 @@ export function openTrackPicker({
         styleSelect = el('select', {
           id: styleSelectId,
           class: 'field-control track-picker-style-select',
+          disabled: burnInSelected,
           onChange: () => {
             if (typeof onSubtitleStyle === 'function') onSubtitleStyle(styleSelect.value);
           },
@@ -336,7 +376,15 @@ export function openTrackPicker({
               el('span', { class: 'track-picker-hint muted', id: 'track-picker-offset-label', role: 'status', 'aria-live': 'polite' }, `Offset: ${offsetText}`),
             ),
             el('div', { class: 'track-picker-offset-row', role: 'group', 'aria-label': 'Subtitle timing offset' }, ...timingButtons),
-            subtitleOn ? null : el('p', { class: 'track-picker-hint muted' }, 'Turn on a text subtitle track to adjust its timing.'),
+            !subtitleOn
+              ? el('p', { class: 'track-picker-hint muted' }, 'Turn on a text subtitle track to adjust its timing.')
+              : burnInSelected
+                ? el(
+                    'p',
+                    { class: 'track-picker-hint muted', id: 'track-picker-burn-in-hint' },
+                    'Burn-in subtitles are rendered by the server; timing and caption style are not adjustable.',
+                  )
+                : null,
           ),
           styleSelect
             ? el(
@@ -355,6 +403,7 @@ export function openTrackPicker({
       class: 'track-picker-list',
       role: 'group',
       'aria-label': 'Subtitle tracks',
+      'aria-busy': subtitleLoading.length > 0 ? 'true' : 'false',
     });
     subtitleList.append(
       optionButton({
@@ -370,12 +419,14 @@ export function openTrackPicker({
     for (const track of subtitleTracks) {
       const index = Number(track.index);
       const selected = selectedSubtitle !== null && index === selectedSubtitle;
-      const availability = subtitleAvailability(track, subtitleErrors);
-      const meta = [subtitleMeta(track), availability.note].filter(Boolean).join(' · ');
+      const availability = subtitleAvailability(track, subtitleErrors, subtitleLoading);
+      const meta = subtitleOptionMeta(track, subtitleErrors, subtitleLoading);
+      const isLoading = subtitleLoading.includes(index);
       subtitleList.append(
         optionButton({
           selected,
           disabled: availability.disabled,
+          busy: isLoading,
           iconName: 'check',
           label: subtitleLabel(track),
           meta,
@@ -396,7 +447,7 @@ export function openTrackPicker({
           'div',
           { class: 'track-picker-heading-row' },
           el('h2', { class: 'track-picker-heading', id: 'track-picker-subtitle-heading' }, 'Subtitles'),
-          el('span', { class: 'track-picker-hint muted' }, 'WebVTT'),
+          el('span', { class: 'track-picker-hint muted' }, 'WebVTT · ASS · Burn-in'),
         ),
         subtitleList,
       ),

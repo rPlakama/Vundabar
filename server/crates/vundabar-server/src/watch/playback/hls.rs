@@ -1,15 +1,15 @@
-//! fMP4 HLS session routes: master/stream playlists, init segment, media
-//! segments, active-session listing, idle-lease heartbeat and explicit session
-//! stop.
+//! Full-timeline VOD fMP4 HLS routes: static master playlist, pre-computed VOD
+//! media playlist, init segment and on-demand media segments, plus active
+//! session listing, idle-lease heartbeat and explicit session stop.
 //!
-//! `ffmpeg` is started lazily by the first playlist request. Playlist and
-//! segment responses are gated on the files existing (polled briefly) and
-//! return typed 503 envelopes with retry hints while the transcode is warming
-//! up or when capacity is exhausted.
+//! Playlists (`master.m3u8`, `stream.m3u8`) never start FFmpeg and never wait
+//! for a segment: `stream.m3u8` declares every `seg_NNNNN.m4s` from
+//! [`super::ffmpeg::hls_segment_plan`] plus `#EXT-X-ENDLIST` immediately.
+//! `init.mp4` and `seg_NNNNN.m4s` are produced lazily by
+//! [`super::vod_runner::VodRunner`].
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -18,9 +18,7 @@ use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use tokio_util::io::ReaderStream;
-use vundabar_types::{
-    ApiKeyScope, ErrorCode, OkResponse, PlaybackSessionDto, PlaybackSessionHeartbeatDto,
-};
+use vundabar_types::{ApiKeyScope, OkResponse, PlaybackSessionDto, PlaybackSessionHeartbeatDto};
 
 use crate::auth::acl::AuthContext;
 use crate::auth::extractors::AuthUser;
@@ -28,13 +26,15 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::watch::access::require_watch_library_access;
 
-use super::sessions::{ProcessState, Session, log_transcode_failure, transcode_failed};
+use super::ffmpeg::{HLS_SEGMENT_SECONDS, hls_segment_plan};
+use super::sessions::Session;
 
-/// How long a playlist/segment request waits for ffmpeg to produce its first
-/// output before returning a retryable 503.
-const START_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HLS_CONTENT_TYPE: &str = "application/vnd.apple.mpegurl";
+/// Completed init/segment responses are immutable within a session and cached
+/// privately by the browser/hls.js for an hour.
+const MEDIA_CACHE_CONTROL: &str = "private, max-age=3600";
+const INIT_CONTENT_TYPE: &str = "video/mp4";
+const SEGMENT_CONTENT_TYPE: &str = "video/iso.segment";
 
 /// HLS + session routes (mounted under `/api/v1`).
 pub fn router() -> Router<Arc<AppState>> {
@@ -64,7 +64,7 @@ pub fn router() -> Router<Arc<AppState>> {
 
 enum HlsFileKind {
     Init,
-    Segment,
+    Segment(u32),
 }
 
 async fn find_session(state: &AppState, session_id: &str) -> AppResult<Arc<Session>> {
@@ -89,22 +89,32 @@ async fn authorize(state: &AppState, auth: &AuthContext, session: &Session) -> A
     Ok(())
 }
 
+/// Parse the trailing `seg_NNNNN.m4s` token of a playlist line or path segment.
+/// Returns `None` for anything else (`init.mp4`, `ffmpeg.m3u8`, ...).
+#[must_use]
+pub(crate) fn parse_segment_token(token: &str) -> Option<u32> {
+    let token = token.trim();
+    let name = token.rsplit('/').next().unwrap_or(token);
+    let rest = name.strip_prefix("seg_")?;
+    let digits = rest.strip_suffix(".m4s")?;
+    if digits.len() != 5 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
 fn classify_hls_file(name: &str) -> AppResult<HlsFileKind> {
     if name == "init.mp4" {
         return Ok(HlsFileKind::Init);
     }
-    let Some(rest) = name.strip_prefix("seg_") else {
-        return Err(AppError::not_found("HLS resource not found"));
-    };
-    let Some(digits) = rest.strip_suffix(".m4s") else {
-        return Err(AppError::not_found("HLS resource not found"));
-    };
-    if digits.len() != 5 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(AppError::not_found("HLS resource not found"));
+    match parse_segment_token(name) {
+        Some(index) => Ok(HlsFileKind::Segment(index)),
+        None => Err(AppError::not_found("HLS resource not found")),
     }
-    Ok(HlsFileKind::Segment)
 }
 
+/// Playlist responses are always computed fresh: `no-store` (never stale after
+/// the 30 min session lease expires).
 fn playlist_response(text: String) -> Response {
     let mut response = Response::new(Body::from(text));
     *response.status_mut() = StatusCode::OK;
@@ -115,18 +125,6 @@ fn playlist_response(text: String) -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-fn starting_error(session_id: &str, retry_after_ms: u32) -> AppError {
-    AppError::new(
-        ErrorCode::ServiceUnavailable,
-        "transcode is still starting; retry shortly",
-    )
-    .with_details(serde_json::json!({
-        "session_id": session_id,
-        "retry_after_ms": retry_after_ms,
-        "state": "starting",
-    }))
 }
 
 fn master_text(session: &Session) -> String {
@@ -149,25 +147,50 @@ fn master_text(session: &Session) -> String {
     )
 }
 
-/// A playlist snapshot is usable once it is a complete file: header, at least
-/// one segment, and a final line that is either the last segment URI or the
-/// VOD end marker.
-fn playlist_complete(text: &str) -> bool {
-    if !text.starts_with("#EXTM3U") || !text.contains("#EXTINF:") {
-        return false;
-    }
-    text.lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .map(|line| {
-            let line = line.trim();
-            line == "#EXT-X-ENDLIST" || line.ends_with(".m4s")
-        })
-        .unwrap_or(false)
+/// Format milliseconds as an HLS `EXTINF` duration without floating-point
+/// rounding (`6000` -> `6.000000`, `521` -> `0.521000`).
+fn extinf_seconds(ms: i64) -> String {
+    let ms = ms.max(0);
+    format!("{}.{:06}", ms / 1000, (ms % 1000) * 1000)
 }
 
-/// GET `/api/v1/watch/stream/hls/{session_id}/master.m3u8` — starts ffmpeg
-/// lazily and returns the static master playlist pointing at `stream.m3u8`.
+/// Pre-computed full-timeline VOD media playlist for a session plan.
+///
+/// Every segment from `0` to `total_segments - 1` is declared up front with
+/// `#EXT-X-PLAYLIST-TYPE:VOD`, `#EXT-X-MAP:URI="init.mp4"` and
+/// `#EXT-X-ENDLIST`; the final `EXTINF` carries the exact remainder duration
+/// from [`hls_segment_plan`]. The playlist is immediately servable without
+/// spawning FFmpeg.
+#[must_use]
+pub fn stream_playlist_text(plan: &super::sessions::SessionPlan) -> String {
+    let layout = hls_segment_plan(plan.duration_ms);
+    let segment_ms = i64::from(HLS_SEGMENT_SECONDS) * 1000;
+    let mut out = String::from(concat!(
+        "#EXTM3U\n",
+        "#EXT-X-VERSION:7\n",
+        "#EXT-X-TARGETDURATION:6\n",
+        "#EXT-X-MEDIA-SEQUENCE:0\n",
+        "#EXT-X-PLAYLIST-TYPE:VOD\n",
+        "#EXT-X-INDEPENDENT-SEGMENTS\n",
+        "#EXT-X-MAP:URI=\"init.mp4\"\n",
+    ));
+    for index in 0..layout.total_segments {
+        let duration_ms = if index + 1 == layout.total_segments {
+            layout.last_duration_ms
+        } else {
+            segment_ms
+        };
+        out.push_str("#EXTINF:");
+        out.push_str(&extinf_seconds(duration_ms));
+        out.push_str(",\n");
+        out.push_str(&format!("seg_{index:05}.m4s\n"));
+    }
+    out.push_str("#EXT-X-ENDLIST\n");
+    out
+}
+
+/// GET `/api/v1/watch/stream/hls/{session_id}/master.m3u8` — static master
+/// playlist pointing at `stream.m3u8`; never starts FFmpeg.
 async fn master_playlist(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -175,43 +198,11 @@ async fn master_playlist(
 ) -> AppResult<Response> {
     let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
-    state.transcode.ensure_started(&session).await?;
     Ok(playlist_response(master_text(&session)))
 }
 
-async fn wait_for_playlist(session: &Session, path: &FsPath) -> AppResult<String> {
-    let deadline = Instant::now() + START_TIMEOUT;
-    loop {
-        if let Ok(text) = tokio::fs::read_to_string(path).await
-            && playlist_complete(&text)
-        {
-            return Ok(text);
-        }
-        match session.process_state().await {
-            Some(ProcessState::ExitedFailed) => {
-                log_transcode_failure(session).await;
-                return Err(transcode_failed(&session.id));
-            }
-            Some(ProcessState::ExitedOk) => {
-                if let Ok(text) = tokio::fs::read_to_string(path).await
-                    && playlist_complete(&text)
-                {
-                    return Ok(text);
-                }
-                log_transcode_failure(session).await;
-                return Err(transcode_failed(&session.id));
-            }
-            Some(ProcessState::Running) | None => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(starting_error(&session.id, 500));
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
-/// GET `/api/v1/watch/stream/hls/{session_id}/stream.m3u8` — starts ffmpeg if
-/// needed and serves the fMP4 event playlist once a complete snapshot exists.
+/// GET `/api/v1/watch/stream/hls/{session_id}/stream.m3u8` — pre-computed
+/// full-timeline VOD playlist; never starts FFmpeg and never waits.
 async fn stream_playlist(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -219,43 +210,22 @@ async fn stream_playlist(
 ) -> AppResult<Response> {
     let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
-    state.transcode.ensure_started(&session).await?;
-    let path = session.dir.join("stream.m3u8");
-    let text = wait_for_playlist(&session, &path).await?;
-    Ok(playlist_response(text))
+    Ok(playlist_response(stream_playlist_text(&session.plan)))
 }
 
-async fn wait_for_media(session: &Session, path: &FsPath) -> AppResult<()> {
-    let deadline = Instant::now() + START_TIMEOUT;
-    loop {
-        if file_ready(path).await {
-            return Ok(());
-        }
-        match session.process_state().await {
-            Some(ProcessState::ExitedFailed) => {
-                log_transcode_failure(session).await;
-                return Err(transcode_failed(&session.id));
-            }
-            Some(ProcessState::ExitedOk) => {
-                if file_ready(path).await {
-                    return Ok(());
-                }
-                return Err(AppError::not_found("HLS resource not found"));
-            }
-            Some(ProcessState::Running) | None => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(starting_error(&session.id, 250));
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
-async fn file_ready(path: &FsPath) -> bool {
-    match tokio::fs::metadata(path).await {
-        Ok(meta) => meta.is_file() && meta.len() > 0,
-        Err(_) => false,
-    }
+fn bytes_response(bytes: Vec<u8>, content_type: &'static str) -> AppResult<Response> {
+    let content_length = HeaderValue::from_str(&bytes.len().to_string())
+        .map_err(|_| AppError::internal("invalid content length"))?;
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_LENGTH, content_length);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(MEDIA_CACHE_CONTROL),
+    );
+    Ok(response)
 }
 
 async fn stream_file(path: &FsPath, content_type: &'static str) -> AppResult<Response> {
@@ -270,8 +240,7 @@ async fn stream_file(path: &FsPath, content_type: &'static str) -> AppResult<Res
         }
     };
     let metadata = file.metadata().await?;
-    let length = metadata.len();
-    let content_length = HeaderValue::from_str(&length.to_string())
+    let content_length = HeaderValue::from_str(&metadata.len().to_string())
         .map_err(|_| AppError::internal("invalid content length"))?;
     let body = Body::from_stream(ReaderStream::new(file));
     let mut response = Response::new(body);
@@ -279,12 +248,18 @@ async fn stream_file(path: &FsPath, content_type: &'static str) -> AppResult<Res
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CONTENT_LENGTH, content_length);
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(MEDIA_CACHE_CONTROL),
+    );
     Ok(response)
 }
 
 /// GET `/api/v1/watch/stream/hls/{session_id}/{file}` — only `init.mp4` and
-/// `seg_XXXXX.m4s` are servable; everything else is a typed 404.
+/// `seg_NNNNN.m4s` are servable; everything else is a typed 404.
+///
+/// `init.mp4` is read under the runner lock; segments stream from disk once the
+/// runner confirms they are complete (or spawns/restarts FFmpeg on demand).
 async fn hls_file(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -292,15 +267,21 @@ async fn hls_file(
 ) -> AppResult<Response> {
     let session = find_session(&state, &session_id).await?;
     authorize(&state, &auth, &session).await?;
-    let kind = classify_hls_file(&file)?;
-    state.transcode.ensure_started(&session).await?;
-    let path = session.dir.join(&file);
-    wait_for_media(&session, &path).await?;
-    let content_type = match kind {
-        HlsFileKind::Init => "video/mp4",
-        HlsFileKind::Segment => "video/iso.segment",
-    };
-    stream_file(&path, content_type).await
+    match classify_hls_file(&file)? {
+        HlsFileKind::Init => {
+            let bytes = session.runner.prepare_init().await?;
+            bytes_response(bytes, INIT_CONTENT_TYPE)
+        }
+        HlsFileKind::Segment(index) => {
+            let total = hls_segment_plan(session.plan.duration_ms).total_segments;
+            if index >= total {
+                return Err(AppError::not_found("HLS resource not found"));
+            }
+            session.runner.prepare_segment(index).await?;
+            let path = session.dir.join(format!("seg_{index:05}.m4s"));
+            stream_file(&path, SEGMENT_CONTENT_TYPE).await
+        }
+    }
 }
 
 /// GET `/api/v1/watch/playback/sessions` — live sessions visible to the
@@ -330,8 +311,11 @@ async fn delete_session(
 }
 
 /// POST `/api/v1/watch/playback/sessions/{session_id}/heartbeat` — refresh a
-/// session's idle lease and report its new expiry (`read:watch` + CSRF for
+/// session's metadata lease and report its new expiry (`read:watch` + CSRF for
 /// cookie sessions, same library ACL as every other session access).
+///
+/// A heartbeat refreshes metadata only: it never touches the FFmpeg child's
+/// 90 s idle timer, so a paused tab still parks its encoder.
 async fn heartbeat_session(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -346,4 +330,51 @@ async fn heartbeat_session(
         session_id: session.id.clone(),
         expires_at: session.expires_at(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_token_parser_accepts_only_five_digit_segments() {
+        assert_eq!(parse_segment_token("seg_00000.m4s"), Some(0));
+        assert_eq!(parse_segment_token("seg_12345.m4s"), Some(12345));
+        assert_eq!(parse_segment_token("/srv/x/seg_00007.m4s"), Some(7));
+        assert_eq!(parse_segment_token("init.mp4"), None);
+        assert_eq!(parse_segment_token("ffmpeg.m3u8"), None);
+        assert_eq!(parse_segment_token("seg_0000.m4s"), None);
+        assert_eq!(parse_segment_token("seg_00000.m4s.tmp"), None);
+        assert_eq!(parse_segment_token("seg_0000a.m4s"), None);
+        assert_eq!(parse_segment_token("stream.m3u8"), None);
+    }
+
+    #[test]
+    fn extinf_formatting_is_exact() {
+        assert_eq!(extinf_seconds(6000), "6.000000");
+        assert_eq!(extinf_seconds(1521), "1.521000");
+        assert_eq!(extinf_seconds(521), "0.521000");
+        assert_eq!(extinf_seconds(1), "0.001000");
+    }
+
+    #[test]
+    fn classify_rejects_unknown_files() {
+        assert!(matches!(
+            classify_hls_file("init.mp4"),
+            Ok(HlsFileKind::Init)
+        ));
+        assert!(matches!(
+            classify_hls_file("seg_00012.m4s"),
+            Ok(HlsFileKind::Segment(12))
+        ));
+        for bad in [
+            "ffmpeg.log",
+            "ffmpeg.m3u8",
+            "seg_0000.m4s",
+            "seg_00000.m4s.tmp",
+            "../x",
+        ] {
+            assert!(classify_hls_file(bad).is_err(), "{bad}");
+        }
+    }
 }

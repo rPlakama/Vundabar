@@ -1,21 +1,22 @@
-//! HLS transcoding session manager: lazy ffmpeg lifecycle, bounded
-//! concurrency, idle reaping and transcode-directory isolation.
+//! HLS transcoding session manager: bounded concurrency, two-tier idle
+//! expiry (park the FFmpeg child after 90 s without segment/init requests while
+//! keeping lightweight session metadata alive for 30 minutes), and
+//! transcode-directory isolation.
 //!
 //! A session is created (metadata + plan only, no process) when the planner
-//! returns an HLS tier. `ffmpeg` is spawned lazily on the first playlist
-//! request; all temporary files live strictly under
-//! `config.transcode_dir/<session_id>/` (mode `0700`).
+//! returns an HLS tier. `ffmpeg` is spawned on demand by
+//! [`super::vod_runner::VodRunner`] when a segment or init request arrives;
+//! all temporary files live strictly under `config.transcode_dir/<session_id>/`
+//! (mode `0700`).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use dashmap::DashMap;
-use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use vundabar_types::{ErrorCode, MediaSpace, PlaybackSessionDto, PlaybackTier};
 
 use crate::auth::acl::{AuthContext, accessible_library_ids};
@@ -26,15 +27,20 @@ use crate::events::EventBus;
 use crate::jobs::JobRegistry;
 
 use super::codec::HwKind;
+use super::vod_runner::{RunnerSnapshot, VodRunner};
 
-/// Idle timeout before a session is reaped and its temp directory removed.
-pub const SESSION_IDLE_TIMEOUT_MS: i64 = 45_000;
+/// Session metadata idle timeout: reaped after 30 minutes without any session
+/// access (playlist, init/segment request, heartbeat or listing refresh).
+///
+/// The FFmpeg child itself is parked much earlier (after 90 s without an
+/// init/segment request) while the session metadata and on-disk segments stay
+/// alive; see [`super::vod_runner::CHILD_IDLE_TIMEOUT_MS`].
+pub const SESSION_IDLE_TIMEOUT_MS: i64 = 30 * 60 * 1000;
 /// Concurrent stream-copy remux / audio-transcode ffmpeg processes.
 pub const COPY_CONCURRENCY: usize = 4;
 /// Concurrent hardware/software video-encode ffmpeg processes.
 pub const ENCODE_CONCURRENCY: usize = 2;
-const SWEEP_INTERVAL: Duration = Duration::from_secs(2);
-const KILL_WAIT: Duration = Duration::from_secs(3);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How a session handles the video stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +64,13 @@ pub struct SessionPlan {
     pub source_path: PathBuf,
     /// Zero-based ordinal among audio streams (`-map 0:a:<ordinal>`).
     pub audio_ordinal: Option<u32>,
-    /// Start position in milliseconds (`-ss` before `-i` when > 0).
+    /// Initial resume position in milliseconds. Used to pick the first
+    /// on-demand segment (`-start_number N`, `-ss N * 6`); the pre-computed VOD
+    /// playlist always starts at segment 0 and `hls_start_ms` is `0`.
     pub start_ms: i64,
+    /// Container duration in milliseconds; the VOD playlist segment count and
+    /// the runner's end-of-stream guard derive from this.
+    pub duration_ms: i64,
     pub video: VideoMode,
     pub audio: AudioMode,
     /// Source video codec (drives `-tag:v hvc1` for HEVC stream copy).
@@ -74,6 +85,10 @@ pub struct SessionPlan {
     pub bandwidth_bps: u64,
     /// RFC 6381 codec string advertised to MediaSource (`None` if unknown).
     pub codecs: Option<String>,
+    /// Zero-based ordinal of the embedded image subtitle stream to burn into
+    /// the encoded video (`[0:s:<ordinal>]overlay=...`) when the user explicitly
+    /// selected a `requires_burn_in` track. `None` for every other plan.
+    pub burn_in_subtitle_ordinal: Option<u32>,
 }
 
 /// Session creation input from the planner.
@@ -86,46 +101,7 @@ pub struct NewSession {
     pub plan: SessionPlan,
 }
 
-/// Observed ffmpeg process state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessState {
-    Running,
-    ExitedOk,
-    ExitedFailed,
-}
-
-#[derive(Default)]
-struct SessionState {
-    child: Option<Child>,
-    started: bool,
-    exited: bool,
-    exit_success: bool,
-    permit: Option<OwnedSemaphorePermit>,
-}
-
-impl SessionState {
-    fn refresh(&mut self) {
-        let observed = match self.child.as_mut() {
-            Some(child) => match child.try_wait() {
-                Ok(Some(status)) => Some(Ok(status.success())),
-                Ok(None) => None,
-                Err(err) => {
-                    tracing::warn!(error = %err, "watch transcode child status unavailable");
-                    Some(Err(()))
-                }
-            },
-            None => None,
-        };
-        if let Some(outcome) = observed {
-            self.child = None;
-            self.exited = true;
-            self.exit_success = outcome.unwrap_or(false);
-            self.permit = None;
-        }
-    }
-}
-
-/// One live HLS session (metadata + lazy ffmpeg process).
+/// One live HLS session (metadata + on-demand FFmpeg runner).
 pub struct Session {
     pub id: String,
     pub item_id: i64,
@@ -137,51 +113,39 @@ pub struct Session {
     pub dir: PathBuf,
     pub plan: SessionPlan,
     last_seen_ms: AtomicI64,
-    state: Mutex<SessionState>,
+    /// On-demand segment runner: single FFmpeg child, throttling, pruning and
+    /// init-segment safety for this session.
+    pub runner: VodRunner,
 }
 
 impl Session {
-    /// Refresh the idle timestamp (called on every session access).
+    /// Refresh the metadata idle timestamp (called on every session access,
+    /// including heartbeats — heartbeats do not touch the child idle timer).
     pub fn touch(&self) {
         self.last_seen_ms.store(now_ms(), Ordering::Relaxed);
     }
 
-    /// Last access timestamp in Unix milliseconds.
+    /// Last metadata access timestamp in Unix milliseconds.
     #[must_use]
     pub fn last_seen_ms(&self) -> i64 {
         self.last_seen_ms.load(Ordering::Relaxed)
     }
 
-    /// Timestamp at which an idle session becomes eligible for reaping.
+    /// Timestamp at which an idle session's metadata becomes eligible for
+    /// reaping (30 minutes after the last access).
     #[must_use]
     pub fn expires_at(&self) -> i64 {
         self.last_seen_ms().saturating_add(SESSION_IDLE_TIMEOUT_MS)
     }
 
-    fn is_expired(&self, now: i64) -> bool {
+    /// Whether the metadata idle lease expired relative to `now`.
+    fn is_expired_at(&self, now: i64) -> bool {
         now.saturating_sub(self.last_seen_ms()) >= SESSION_IDLE_TIMEOUT_MS
     }
 
-    /// Current process state; `None` while the session has not started yet.
-    pub async fn process_state(&self) -> Option<ProcessState> {
-        let mut state = self.state.lock().await;
-        state.refresh();
-        if state.child.is_some() {
-            Some(ProcessState::Running)
-        } else if state.exited {
-            Some(if state.exit_success {
-                ProcessState::ExitedOk
-            } else {
-                ProcessState::ExitedFailed
-            })
-        } else {
-            None
-        }
-    }
-
-    /// Whether ffmpeg is currently running for this session.
+    /// Whether the FFmpeg child is currently alive for this session.
     pub async fn running(&self) -> bool {
-        matches!(self.process_state().await, Some(ProcessState::Running))
+        self.runner.is_running().await
     }
 }
 
@@ -203,7 +167,8 @@ struct ManagerInner {
 }
 
 impl TranscodeManager {
-    /// Construct the manager; sessions start lazily when a playlist is fetched.
+    /// Construct the manager; sessions start on demand when an init/segment
+    /// file is requested (never for playlists).
     #[must_use]
     pub fn new(
         config: &Config,
@@ -242,17 +207,18 @@ impl TranscodeManager {
             .sessions
             .get(id)
             .map(|entry| Arc::clone(entry.value()))?;
-        if session.is_expired(now_ms()) {
+        let now = now_ms();
+        if session.is_expired_at(now) {
             // Re-check atomically: a concurrent request may have refreshed it.
             let removed = self
                 .inner
                 .sessions
-                .remove_if(id, |_, live| live.is_expired(now_ms()));
+                .remove_if(id, |_, live| live.is_expired_at(now));
             if let Some((_, expired)) = removed {
                 shutdown_session(&expired).await;
                 return None;
             }
-            if session.is_expired(now_ms()) {
+            if session.is_expired_at(now) {
                 return None;
             }
         }
@@ -267,9 +233,33 @@ impl TranscodeManager {
         removed
     }
 
-    /// Reap idle sessions immediately.
+    /// Reap expired sessions and park idle children using the real clock.
     pub async fn sweep_idle(&self) {
-        self.inner.sweep_idle().await;
+        self.sweep_idle_at(now_ms()).await;
+    }
+
+    /// Deterministic sweep hook: reap sessions whose metadata lease expired at
+    /// `now_ms`, park children idle for 90 s relative to `now_ms`, and apply
+    /// throttle/pruning using that clock reading. Production calls this with
+    /// [`now_ms`] every second; integration tests pass a shifted timestamp to
+    /// exercise the 90 s child park and 30 min metadata expiry without waiting.
+    #[doc(hidden)]
+    pub async fn sweep_idle_at(&self, now_ms: i64) {
+        self.inner.sweep_idle_at(now_ms).await;
+    }
+
+    /// Diagnostic snapshot of one session's runner state (test hook).
+    #[doc(hidden)]
+    pub async fn runner_snapshot(&self, session_id: &str) -> Option<RunnerSnapshot> {
+        if !is_valid_session_id(session_id) {
+            return None;
+        }
+        let session = self
+            .inner
+            .sessions
+            .get(session_id)
+            .map(|entry| Arc::clone(entry.value()))?;
+        Some(session.runner.snapshot().await)
     }
 
     /// List sessions visible to `auth` (admins see all; members only sessions
@@ -278,13 +268,8 @@ impl TranscodeManager {
         self.inner.list_sessions(auth).await
     }
 
-    /// Spawn ffmpeg for a session if it is not running yet.
-    pub async fn ensure_started(&self, session: &Arc<Session>) -> AppResult<()> {
-        self.inner.ensure_started(session).await
-    }
-
     /// Borrow one encode semaphore slot for bounded offline download transcoding.
-    pub fn try_acquire_encode_permit(&self) -> Option<OwnedSemaphorePermit> {
+    pub fn try_acquire_encode_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         Arc::clone(&self.inner.encode_sem).try_acquire_owned().ok()
     }
 }
@@ -319,6 +304,14 @@ impl ManagerInner {
         }
 
         let now = now_ms();
+        let plan = new.plan;
+        let runner = VodRunner::new(
+            id.clone(),
+            dir.clone(),
+            plan.clone(),
+            Arc::clone(&self.copy_sem),
+            Arc::clone(&self.encode_sem),
+        );
         let session = Arc::new(Session {
             id,
             item_id: new.item_id,
@@ -327,9 +320,9 @@ impl ManagerInner {
             tier: new.tier,
             created_at: now,
             dir,
-            plan: new.plan,
+            plan,
             last_seen_ms: AtomicI64::new(now),
-            state: Mutex::new(SessionState::default()),
+            runner,
         });
         self.sessions
             .insert(session.id.clone(), Arc::clone(&session));
@@ -350,28 +343,41 @@ impl ManagerInner {
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
-                inner.sweep_idle().await;
+                inner.sweep_idle_at(now_ms()).await;
             }
         });
     }
 
     async fn sweep_idle(&self) {
-        let now = now_ms();
+        self.sweep_idle_at(now_ms()).await;
+    }
+
+    /// Two-tier sweep: metadata expiry (30 min) first, then per-live-session
+    /// throttle/prune/child-park (90 s child idle) evaluated at `now`.
+    async fn sweep_idle_at(&self, now: i64) {
         let expired: Vec<String> = self
             .sessions
             .iter()
-            .filter(|entry| entry.value().is_expired(now))
+            .filter(|entry| entry.value().is_expired_at(now))
             .map(|entry| entry.key().clone())
             .collect();
         for id in expired {
-            // Re-check atomically: a request may have touched the session.
+            // Re-check atomically: a request or heartbeat may have touched it.
             let Some((_, session)) = self
                 .sessions
-                .remove_if(&id, |_, session| session.is_expired(now))
+                .remove_if(&id, |_, session| session.is_expired_at(now))
             else {
                 continue;
             };
             shutdown_session(&session).await;
+        }
+        let live: Vec<Arc<Session>> = self
+            .sessions
+            .iter()
+            .map(|entry| Arc::clone(entry.value()))
+            .collect();
+        for session in live {
+            session.runner.sweep_at(now).await;
         }
     }
 
@@ -419,113 +425,6 @@ impl ManagerInner {
         });
         Ok(out)
     }
-
-    async fn ensure_started(&self, session: &Arc<Session>) -> AppResult<()> {
-        let mut state = session.state.lock().await;
-        state.refresh();
-        if state.child.is_some() {
-            return Ok(());
-        }
-        if state.started {
-            let failed = state.exited && !state.exit_success;
-            drop(state);
-            if failed {
-                log_transcode_failure(session).await;
-                return Err(transcode_failed(&session.id));
-            }
-            // ffmpeg already finished successfully; the caller serves the files.
-            return Ok(());
-        }
-
-        let heavy = matches!(session.plan.video, VideoMode::Sw | VideoMode::Hw(_));
-        let semaphore = if heavy {
-            Arc::clone(&self.encode_sem)
-        } else {
-            Arc::clone(&self.copy_sem)
-        };
-        let limit = if heavy {
-            ENCODE_CONCURRENCY
-        } else {
-            COPY_CONCURRENCY
-        };
-        let permit = match semaphore.try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                return Err(AppError::new(
-                    ErrorCode::ServiceUnavailable,
-                    "transcode capacity reached; retry shortly",
-                )
-                .with_details(serde_json::json!({
-                    "session_id": session.id,
-                    "retry_after_ms": 1000,
-                    "in_use": limit,
-                    "state": "at_capacity",
-                })));
-            }
-        };
-
-        let log_path = session.dir.join("ffmpeg.log");
-        let log_file = match tokio::fs::File::create(&log_path).await {
-            Ok(file) => file,
-            Err(err) => {
-                tracing::error!(error = %err, session = %session.id, "create transcode log");
-                return Err(AppError::internal("failed to prepare transcode session"));
-            }
-        };
-        let log_std = log_file.into_std().await;
-        let stderr = match log_std.try_clone() {
-            Ok(handle) => handle,
-            Err(err) => {
-                tracing::error!(error = %err, session = %session.id, "clone transcode log handle");
-                return Err(AppError::internal("failed to prepare transcode session"));
-            }
-        };
-
-        let dir = session.dir.to_string_lossy().into_owned();
-        let args = super::ffmpeg::build_hls_ffmpeg_args(&session.plan, &dir);
-        let mut command = Command::new(super::ffmpeg::ffmpeg_bin());
-        command
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log_std))
-            .stderr(Stdio::from(stderr))
-            .kill_on_drop(true);
-        match command.spawn() {
-            Ok(child) => {
-                state.child = Some(child);
-                state.started = true;
-                state.exited = false;
-                state.exit_success = false;
-                state.permit = Some(permit);
-                tracing::debug!(session = %session.id, tier = ?session.tier, "watch HLS transcode started");
-                Ok(())
-            }
-            Err(err) => {
-                drop(permit);
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    return Err(AppError::new(
-                        ErrorCode::ServiceUnavailable,
-                        "ffmpeg is not available on this server",
-                    )
-                    .with_details(serde_json::json!({
-                        "session_id": session.id,
-                        "missing": "ffmpeg",
-                        "state": "unavailable",
-                    })));
-                }
-                tracing::error!(error = %err, session = %session.id, "spawn ffmpeg");
-                Err(AppError::new(
-                    ErrorCode::ServiceUnavailable,
-                    "failed to start transcode process",
-                )
-                .with_details(serde_json::json!({
-                    "session_id": session.id,
-                    "retry_after_ms": 1000,
-                    "state": "spawn_failed",
-                })))
-            }
-        }
-    }
 }
 
 impl Drop for ManagerInner {
@@ -566,9 +465,39 @@ pub fn transcode_failed(session_id: &str) -> AppError {
     }))
 }
 
-/// Log the tail of the session's ffmpeg log server-side (never sent to clients).
-pub async fn log_transcode_failure(session: &Session) {
-    let log = tokio::fs::read_to_string(session.dir.join("ffmpeg.log"))
+/// Typed 503 returned while a segment/init is still warming up (the runner
+/// keeps waiting internally until its bounded timeout).
+#[must_use]
+pub fn starting_error(session_id: &str, retry_after_ms: u32) -> AppError {
+    AppError::new(
+        ErrorCode::ServiceUnavailable,
+        "transcode is still starting; retry shortly",
+    )
+    .with_details(serde_json::json!({
+        "session_id": session_id,
+        "retry_after_ms": retry_after_ms,
+        "state": "starting",
+    }))
+}
+
+/// Typed 503 when all copy/encode slots are busy.
+#[must_use]
+pub fn at_capacity_error(session_id: &str, limit: usize) -> AppError {
+    AppError::new(
+        ErrorCode::ServiceUnavailable,
+        "transcode capacity reached; retry shortly",
+    )
+    .with_details(serde_json::json!({
+        "session_id": session_id,
+        "retry_after_ms": 1000,
+        "in_use": limit,
+        "state": "at_capacity",
+    }))
+}
+
+/// Log the tail of a session's ffmpeg log server-side (never sent to clients).
+pub async fn log_transcode_failure(session_id: &str, dir: &Path) {
+    let log = tokio::fs::read_to_string(dir.join("ffmpeg.log"))
         .await
         .unwrap_or_default();
     let trimmed = log.trim();
@@ -578,36 +507,13 @@ pub async fn log_transcode_failure(session: &Session) {
     } else {
         trimmed.to_owned()
     };
-    tracing::error!(session = %session.id, log = %tail, "watch HLS transcode process failed");
+    tracing::error!(session = %session_id, log = %tail, "watch HLS transcode process failed");
 }
 
-/// Kill the session's ffmpeg process (if any), wait for it, then release the
-/// concurrency permit and remove the session directory. Idempotent.
+/// Kill the session's ffmpeg process (SIGCONT + SIGKILL + wait), release the
+/// semaphore permit, then remove the session directory. Idempotent.
 async fn shutdown_session(session: &Session) {
-    let (child, _permit) = {
-        let mut state = session.state.lock().await;
-        let permit = state.permit.take();
-        let child = state.child.take();
-        if child.is_none() && state.started {
-            state.exited = true;
-        }
-        (child, permit)
-    };
-    if let Some(mut child) = child {
-        if let Err(err) = child.start_kill() {
-            tracing::debug!(error = %err, session = %session.id, "watch transcode kill request");
-        }
-        match tokio::time::timeout(KILL_WAIT, child.wait()).await {
-            Ok(Ok(_status)) => {}
-            Ok(Err(err)) => {
-                tracing::debug!(error = %err, session = %session.id, "watch transcode wait failed");
-            }
-            Err(_) => {
-                tracing::warn!(session = %session.id, "watch transcode process did not exit in time");
-            }
-        }
-    }
-    drop(_permit);
+    session.runner.shutdown().await;
     match tokio::fs::remove_dir_all(&session.dir).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

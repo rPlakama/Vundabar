@@ -10,6 +10,7 @@
   buildInputs,
   runtimeDeps,
   mobileNix,
+  webVendorAssets,
 }:
 pkgs.mkShell {
   nativeBuildInputs =
@@ -55,6 +56,36 @@ pkgs.mkShell {
     export XDG_CACHE_HOME="''${XDG_CACHE_HOME:-$repo_root/.nix-cache}"
     export XDG_STATE_HOME="''${XDG_STATE_HOME:-$repo_root/.nix-state}"
     mkdir -p "$CARGO_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+    # Stage the pinned hls.js / jassub runtime assets (Nix build output) into
+    # the repo-local state directory so plain `cargo build`/`cargo test` and the
+    # browser audit find them without a network fetch. The tree is replaced
+    # atomically and only when the pinned asset path changes, so repeated or
+    # concurrent dev-shell entries stay idempotent and quiet.
+    vendor_stage="$repo_root/.nix-state/vendor"
+    vendor_stamp="$repo_root/.nix-state/vendor.stamp"
+    vendor_src="${webVendorAssets}/vendor"
+    if [ ! -d "$vendor_stage" ] || [ "$(cat "$vendor_stamp" 2>/dev/null || true)" != "$vendor_src" ]; then
+      vendor_tmp="$repo_root/.nix-state/.vendor-stage.$$"
+      rm -rf "$vendor_tmp"
+      mkdir -p "$vendor_tmp"
+      if cp -R "${webVendorAssets}/vendor/." "$vendor_tmp/"; then
+        chmod -R u+w "$vendor_tmp"
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          chmod -R u+w "$vendor_stage" 2>/dev/null || true
+          rm -rf "$vendor_stage" 2>/dev/null || true
+          if mv -T "$vendor_tmp" "$vendor_stage" 2>/dev/null; then
+            printf '%s\n' "$vendor_src" > "$vendor_stamp"
+            break
+          fi
+          sleep 0.05
+        done
+      fi
+      if [ -e "$vendor_tmp" ]; then
+        rm -rf "$vendor_tmp"
+        echo "vundabar dev shell: WARNING: could not stage vendor assets into $vendor_stage" >&2
+      fi
+    fi
+    export VUNDABAR_VENDOR_DIR="$vendor_stage"
     echo "vundabar dev shell: $(rustc --version), $(cargo --version)"
     echo "wasm32-unknown-unknown std: $(rustc --print target-list | grep -cx wasm32-unknown-unknown) target(s)"
     if ! command -v wasm-ld >/dev/null 2>&1 && ! command -v lld >/dev/null 2>&1; then

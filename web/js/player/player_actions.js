@@ -104,13 +104,26 @@ export function createPlayerActions({
     if (trackPicker) trackPicker.refresh();
   }
 
+  function selectedSubtitleTrack() {
+    const state = trackState();
+    if (state.selectedSubtitle === null || state.selectedSubtitle === undefined) return null;
+    const tracks = Array.isArray(state.subtitleTracks) ? state.subtitleTracks : [];
+    return tracks.find((track) => track && Number(track.index) === Number(state.selectedSubtitle)) || null;
+  }
+
+  function selectedSubtitleIsBurnIn() {
+    const track = selectedSubtitleTrack();
+    return !!(track && track.requires_burn_in);
+  }
+
   function toggleSubtitles() {
     const player = engine();
     if (!player) return;
     const state = trackState();
     const tracks = Array.isArray(state.subtitleTracks) ? state.subtitleTracks : [];
     const errors = state.subtitleErrors || {};
-    const usable = tracks.filter((track) => track && !track.requires_burn_in && !errors[String(track.index)]);
+    // Burn-in (PGS/VobSub) tracks are selectable too; only load errors exclude a track.
+    const usable = tracks.filter((track) => track && !errors[String(track.index)]);
     if (!usable.length) {
       osd('No text subtitles available');
       return;
@@ -121,8 +134,11 @@ export function createPlayerActions({
       osd('Subtitles off');
       return;
     }
-    const remembered = usable.find((entry) => Number(entry.index) === lastSubtitleIndex);
-    const preferred = remembered || usable.find((entry) => entry.is_default || entry.is_forced) || usable[0];
+    // Prefer text/ASS tracks; fall back to burn-in only when no text track is usable.
+    const textTracks = usable.filter((track) => !track.requires_burn_in);
+    const pool = textTracks.length ? textTracks : usable;
+    const remembered = pool.find((entry) => Number(entry.index) === lastSubtitleIndex);
+    const preferred = remembered || pool.find((entry) => entry.is_default || entry.is_forced) || pool[0];
     if (preferred && preferred.index !== undefined) {
       manualSubtitle = true;
       player.selectSubtitle(Number(preferred.index));
@@ -131,6 +147,10 @@ export function createPlayerActions({
   }
 
   function adjustSubtitleOffset(deltaMs) {
+    if (selectedSubtitleIsBurnIn()) {
+      osd('Subtitle timing is unavailable for burn-in subtitles');
+      return;
+    }
     const raw = Number(deltaMs) || 0;
     const current = Number(devicePrefs.subtitleOffsetMs) || 0;
     const normalized = Math.round(clamp(current + raw, -10_000, 10_000) / 100) * 100;
@@ -146,6 +166,10 @@ export function createPlayerActions({
   }
 
   function setSubtitleStyle(style) {
+    if (selectedSubtitleIsBurnIn()) {
+      osd('Caption style is unavailable for burn-in subtitles');
+      return;
+    }
     const next = SUBTITLE_STYLES.some((option) => option.value === style) ? style : 'system';
     if (next === devicePrefs.subtitleStyle) return;
     updateDevicePrefs({ subtitleStyle: next });
@@ -314,6 +338,7 @@ export function createPlayerActions({
           audioStreams: state.audioStreams,
           subtitleTracks: state.subtitleTracks,
           subtitleErrors: state.subtitleErrors,
+          subtitleLoading: state.subtitleLoading,
           selectedAudio: state.selectedAudio,
           selectedSubtitle: state.selectedSubtitle,
           switching: state.switching,

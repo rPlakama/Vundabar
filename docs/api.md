@@ -450,15 +450,15 @@ unavailable manifest, never a 500.
 | :--- | :--- | :--- | :--- |
 | `POST /api/v1/watch/items/{id}/playback-info` | `read:watch` | `PlaybackInfoRequest { audio_stream_index?, subtitle_stream_index?, start_position_ms?, max_height?, supported_video_codecs?, supported_audio_codecs?, force_transcode?, preferred_audio_language?, preferred_subtitle_language?, subtitle_mode?, force_software_transcode? }` (empty body/`{}` accepted) | `PlaybackInfo` — see below. Item ACL; `404` for missing item/media. |
 | `GET\|HEAD /api/v1/watch/stream/direct/{media_file_id}` | `read:watch` | optional `Range: bytes=...` | Original file bytes with `Accept-Ranges: bytes`, `206`/`Content-Range` for single ranges, `200` full, `416` unsatisfiable, `Content-Disposition: inline`, `Content-Type` from container; `404` if the media row or file is missing; ACL via the owning item. |
-| `GET /api/v1/watch/stream/hls/{session_id}/master.m3u8` | `read:watch` | — | Master playlist (static, `application/vnd.apple.mpegurl`); starts `ffmpeg` lazily on first playlist request. |
-| `GET /api/v1/watch/stream/hls/{session_id}/stream.m3u8` | `read:watch` | — | Media playlist (`fMP4`; `init.mp4` + `seg_%05d.m4s`). |
-| `GET /api/v1/watch/stream/hls/{session_id}/{file}` | `read:watch` | `file` = `init.mp4` or `seg_00000.m4s`... | Init segment (`video/mp4`) or media segment (`video/iso.segment`); anything else → `404`. |
+| `GET /api/v1/watch/stream/hls/{session_id}/master.m3u8` | `read:watch` | — | Master playlist (static, `application/vnd.apple.mpegurl`); never starts `ffmpeg`. |
+| `GET /api/v1/watch/stream/hls/{session_id}/stream.m3u8` | `read:watch` | — | Full-timeline VOD media playlist (`fMP4`; `#EXT-X-PLAYLIST-TYPE:VOD`, `#EXT-X-MAP:URI="init.mp4"`, `#EXT-X-INDEPENDENT-SEGMENTS`, every `seg_%05d.m4s` + `#EXT-X-ENDLIST`). Returned immediately, before `ffmpeg` starts. Segments target 6 s; the final segment carries the remainder (tiny end-of-container tails ≤250 ms caused by audio priming are folded into the previous segment so the playlist never declares a segment FFmpeg will not produce). |
+| `GET /api/v1/watch/stream/hls/{session_id}/{file}` | `read:watch` | `file` = `init.mp4` or `seg_00000.m4s`... | Init segment (`video/mp4`) or media segment (`video/iso.segment`), both `Cache-Control: private, max-age=3600`. The first request for a missing `init`/segment lazily spawns the session's FFmpeg runner at the requested segment (`-start_number N`, input `-ss N*6`); requests wait up to ~15 s for the segment to be written and may return `503 service_unavailable` with `details.state = "starting"` / `"at_capacity"` / `"failed"` and `details.retry_after_ms`. A request for the last declared segment after FFmpeg exited cleanly without producing it returns `404` with `details.state = "end_of_stream"` instead of respawning. Anything else → `404`. |
 | `GET /api/v1/watch/playback/sessions` | any credential (ACL-filtered; no read scope check) | — | `Vec<PlaybackSessionDto>` — active live sessions for libraries the caller can access (admin: all; member: sessions of granted Watch libraries; sessions are server-wide per library, not private per account): `{ id, item_id, media_file_id, tier, created_at, last_seen_at, expires_at, running }`, sorted by `created_at`. |
 | `DELETE /api/v1/watch/playback/sessions/{session_id}` | `read:watch` + CSRF | — | `{ ok: true }` — stop the session (any session in a Watch library the caller can access), kill ffmpeg and remove its temp dir; `404` for an unknown/expired session (`details.state: "expired"`). |
-| `POST /api/v1/watch/playback/sessions/{session_id}/heartbeat` | `read:watch` + CSRF | — | `PlaybackSessionHeartbeatDto { session_id, expires_at }` — refresh the session's 45 s idle lease and return the new expiry; `404` for a missing/expired/stopped session (`details.state: "expired"`). Only HLS sessions have IDs; direct play has none. |
+| `POST /api/v1/watch/playback/sessions/{session_id}/heartbeat` | `read:watch` + CSRF | — | `PlaybackSessionHeartbeatDto { session_id, expires_at }` — refresh the session's 30-minute metadata lease and return the new expiry; `404` for a missing/expired/stopped session (`details.state: "expired"`). The FFmpeg child is parked after 90 s without a segment/init request independently of heartbeats; the next segment request transparently respawns it. Only HLS sessions have IDs; direct play has none. |
 | `GET /api/v1/watch/playback/preferences` | `read:watch` | — | `PlaybackPreferencesDto { audio_language?, subtitle_language?, subtitle_mode, auto_play_next }` — the caller's account defaults; missing/corrupt stored data yields defaults (`null`, `null`, `"auto"`, `true`). |
 | `PUT /api/v1/watch/playback/preferences` | `write:progress` + CSRF | `PlaybackPreferencesDto` (empty body → defaults) | Normalized preferences. Language tags are lowercased BCP-47-like tags (`en`, `eng`, `pt-br`); underscores are rejected with `422 validation_failed` (`details.field`). Stored in `account_settings` under `watch.playback.preferences`; no schema change. |
-| `GET /api/v1/watch/subtitles/{media_file_id}/{stream_index}` | `read:watch` | — | WebVTT text (`text/vtt; charset=utf-8`), from embedded text streams (extracted via ffmpeg) or sibling `.srt/.vtt/.ass` files (converted/cached under `cache_dir/subtitles`); `nosniff`; ACL via item. `404` for unknown stream; `503` when ffmpeg is unavailable for an embedded stream. |
+| `GET /api/v1/watch/subtitles/{media_file_id}/{stream_index}` | `read:watch` | optional `?format=raw` | WebVTT text (`text/vtt; charset=utf-8`) from embedded text streams (extracted via ffmpeg with `-vn -an -dn`, 120 s timeout) or sibling `.srt/.vtt/.ass` files (converted/cached under `cache_dir/subtitles`), or raw subtitle bytes when `format=raw` (ASS/SSA → `text/x-ssa; charset=utf-8`, used by the `jassub` renderer). Concurrent requests for the same artifact are single-flight coalesced onto one FFmpeg run. `nosniff`; ACL via item. `404` for unknown stream; `503` when ffmpeg is unavailable or extraction times out (`details.state: "timeout"`). |
 | `GET /api/v1/watch/fonts/{media_file_id}/{attachment_index}` | `read:watch` | — | Extracted MKV font attachment bytes (cached under `cache_dir/fonts`), `nosniff`, ACL via item; `404` when absent. |
 
 `PlaybackInfo` fields: `{ item_id, media_file_id, tier, reason, duration_ms,
@@ -468,10 +468,15 @@ subtitle_tracks: [SubtitleTrackDto], fonts: [FontAttachmentDto], chapters:
 [WatchChapterDto], segments: [WatchSegmentDto], session_id? }`.
 
 `SubtitleTrackDto` is `{ index, language?, title?, codec, format: "vtt",
-is_default, is_forced, requires_burn_in, url }`. Image subtitle codecs
-(PGS/VobSub/DVD/DVB) are listed with `requires_burn_in: true`; the planner
-never auto-selects them, and an explicit `subtitle_stream_index` for one
-returns `422 validation_failed` with `details.state: "burn_in_required"`.
+is_default, is_forced, requires_burn_in, url, raw_url? }`. `url` always serves
+WebVTT (used for text cues and as the ASS fallback); `raw_url` is present for
+ASS/SSA tracks (`/api/v1/watch/subtitles/{media_file_id}/{index}?format=raw`)
+and consumed by the `jassub` renderer. Image subtitle codecs (PGS/VobSub/DVD/
+DVB) are listed with `requires_burn_in: true`; the planner never auto-selects
+them, but an explicit `subtitle_stream_index` for one is accepted and forces a
+video transcode with server-side overlay burn-in (the reason notes the burn-in
+requirement). Selecting a text track/off again renegotiates back to DirectPlay
+or Remux when otherwise possible.
 
 **Tier selection** (`PlaybackTier`: `direct_play`, `remux`, `audio_transcode`,
 `hw_transcode`, `sw_transcode`; `reason` explains the decision):
@@ -491,12 +496,17 @@ returns `422 validation_failed` with `details.state: "burn_in_required"`.
   noting the unavailable hardware encoder.
 - HLS tiers create a session (`session_id`, `hls` = `{ session_id,
   master_url, playlist_url, segment_format: "fmp4", codecs?: "avc1...,
-  mp4a...", expires_at }`) with temp files strictly under
-  `transcode_dir/<session_id>/` (0700). Concurrency is bounded (4 copy/audio
-  remux, 2 video encode); sessions are reaped after 45 s idle. Playlist/segment
-  requests while ffmpeg is warming return `503 service_unavailable`
-  (`"transcode is still starting; retry shortly"`, `details.retry_after_ms`);
-  missing `ffmpeg` → `503 service_unavailable` ("ffmpeg is not available...").
+  mp4a...", expires_at }`, `hls_start_ms = 0`) with temp files strictly under
+  `transcode_dir/<session_id>/` (0700). `start_position_ms` selects the
+  initial segment only; the VOD playlist is never rebased. Concurrency is
+  bounded (4 copy/audio remux, 2 video encode). The FFmpeg child is throttled
+  with `SIGSTOP`/`SIGCONT` around a ~90 s runway, old segments behind the
+  playhead are pruned, an idle child is parked after 90 s, and session metadata
+  is reaped after 30 min without access. Playlist requests never wait; first
+  segment/init requests may return `503 service_unavailable` with
+  `details.state` = `starting`/`at_capacity`/`failed` and
+  `details.retry_after_ms`; missing `ffmpeg` → `503 service_unavailable`
+  ("ffmpeg is not available...").
 - **Audio/subtitle selection:** `audio_stream_index` / `subtitle_stream_index`
   are the container stream indices from `WatchStreamDto.index`. A valid
   explicit index always wins. Otherwise audio follows
@@ -506,7 +516,8 @@ returns `422 validation_failed` with `details.state: "burn_in_required"`.
   forced tracks; `off`: none). `subtitle_tracks` always list WebVTT URLs;
   embedded text streams are converted on demand; MKV font attachments are
   exposed as `fonts` (`{ index, file_name, mime_type,
-  url: /api/v1/watch/fonts/{media_file_id}/{attachment_index} }`).
+  url: /api/v1/watch/fonts/{media_file_id}/{attachment_index} }`) and passed
+  to `jassub` for ASS/SSA typesetting.
 - **Capability negotiation:** `supported_video_codecs` (honoured names: `h264`,
   `hevc`, `hevc_main10`, `vp9`, `av1`) and `supported_audio_codecs` (`aac`,
   `mp3`, `opus`, `vorbis`) let the client describe what it can decode.
@@ -517,17 +528,19 @@ returns `422 validation_failed` with `details.state: "burn_in_required"`.
   `force_software_transcode` forces software libx264/AAC even when hardware
   encoding is configured (and even when no hardware encoder is available).
   `max_height` caps the encoded height (quality ceiling).
-- `start_position_ms` is applied to HLS sessions (`-ss` before `-i`);
-  `max_height` caps the encoded height. HLS sessions are server-wide but
+- `start_position_ms` is the initial resume position: it selects the HLS
+  runner's first segment (`-ss` before `-i`) and is mirrored by the client's
+  `hls.js startPosition`; it is not a timeline offset. `max_height` caps the
+  encoded height. HLS sessions are server-wide but
   authorized by Watch-library ACL: any member with access to the library can
   stop a session in it; `GET /playback/sessions` lists sessions of the
   caller's accessible libraries (admins see all). Session expiry is enforced
   on every HLS playlist/segment/init and session lookup: an expired session is
-  reaped and returns `404` with `details.state: "expired"`. The MSE client
-  renegotiates from the last position when it sees that state (for direct play
-  there is no session). Clients should heartbeat the session every ~15 s while
-  visible; a heartbeat sent after expiry receives the same `404` and the next
-  stream request drives renegotiation.
+  reaped and returns `404` with `details.state: "expired"`. The `hls.js`
+  player renegotiates from the exact current position when it sees that state
+  (for direct play there is no session). Clients should heartbeat the session
+  every ~15 s while visible; a heartbeat sent after expiry receives the same
+  `404` and the next stream request drives renegotiation.
 
 ### 6.5 Watch item collection helper
 
@@ -892,13 +905,16 @@ echo "$PLAN" | python3 -m json.tool     # tier, reason, direct_url/hls_url, subt
 # Direct play: single-range request (206 + Content-Range).
 curl -sS -b "$MEMBER_JAR" -r 0-1023 -D - -o /dev/null "$BASE/api/v1/watch/stream/direct/1"
 
-# HLS (remux/transcode tiers): master playlist starts ffmpeg lazily.
-# A 503 with `details.retry_after_ms` means "still starting"; retry shortly.
+# HLS (remux/transcode tiers): the VOD playlist is immediate; init/segment
+# requests start ffmpeg on demand. A 503 with `details.retry_after_ms` means
+# "still starting"; retry shortly.
 curl -sS -b "$MEMBER_JAR" "$BASE/api/v1/watch/stream/hls/<session_id>/master.m3u8"
 curl -sS -b "$MEMBER_JAR" "$BASE/api/v1/watch/stream/hls/<session_id>/stream.m3u8"
 
-# Subtitles -> WebVTT; fonts -> attachment bytes; trickplay manifest.
+# Subtitles -> WebVTT (default) or raw ASS (?format=raw); fonts -> attachment
+# bytes; trickplay manifest.
 curl -sS -b "$MEMBER_JAR" "$BASE/api/v1/watch/subtitles/1/2"
+curl -sS -b "$MEMBER_JAR" "$BASE/api/v1/watch/subtitles/1/2?format=raw"
 curl -sS -b "$MEMBER_JAR" "$BASE/api/v1/watch/fonts/1/0" -o font.ttf
 curl -sS -b "$MEMBER_JAR" "$BASE/api/v1/watch/items/1/trickplay" | python3 -m json.tool
 

@@ -1089,8 +1089,12 @@ Sizing notes:
   `VUNDABAR_PROBE_CONCURRENCY=1..64` — a wide pool matters on latency-bound
   network filesystems such as sshfs/SMB/NFS. Read: format extraction in
   `spawn_blocking`); HLS transcode is the heavy path (bounded to 4 concurrent
-  stream-copy/audio-remux or 2 concurrent video-encode sessions, 45 s idle
-  reap; hardware via `hwTranscode` + `renderDevice`, otherwise software).
+  stream-copy/audio-remux or 2 concurrent video-encode sessions; the FFmpeg
+  child is parked after 90 s without a segment request while session metadata
+  lives for 30 min; hardware via `hwTranscode` + `renderDevice`, otherwise
+  software). The full-timeline VOD runner sends `SIGSTOP`/`SIGCONT` around a
+  ~90 s ahead runway and prunes segments >8 behind the playhead, so
+  `transcode_dir` stays bounded for multi-hour remuxes.
   Trickplay generation is bounded (2 concurrent queue slots) and disabled
   unless a library opts in (`options.trickplay_enabled: true`); sprite sheets
   are 5×5 tiles of 320×180 JPEG at a 10 s interval.
@@ -1208,6 +1212,15 @@ Artwork, pages, chapters, trickplay, subtitles and HLS segments all go under
 `cache_dir`/`transcode_dir`; library roots are never written (and are
 read-only under the NixOS module). `scripts/bench.sh` asserts zero files newer
 than a pre-scan marker.
+
+**Where do the player runtime assets come from?** The pinned `hls.js` 1.7.5
+and `jassub` 2.5.39 (libass WASM + module worker) files are fetched by Nix
+(`web-vendor-assets`, fixed tarball SHA-256), embedded in `vundabar-server`
+and served same-origin under `/vendor/`; no CDN or runtime network access is
+needed. `nix build .#web-vendor-assets` exposes the staged set and
+`nix develop` mirrors it into `.nix-state/vendor` for plain `cargo` builds.
+The strict CSP is unchanged (`worker-src 'self'`, `script-src 'self'
+'wasm-unsafe-eval'`, `connect-src 'self'`); do not add `'unsafe-eval'`.
 
 **Can members see each other's progress/bookmarks?** No. Progress, likes,
 collections, bookmarks, annotations, AO3 sessions and translation prefs are

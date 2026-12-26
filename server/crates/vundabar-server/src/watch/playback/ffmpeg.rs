@@ -1,8 +1,22 @@
 //! Shared FFmpeg binary resolution, hardware/software encoder argument builders,
-//! and fMP4 HLS command assembly for Watch playback and offline downloads.
+//! and full-timeline fMP4 HLS command assembly for Watch playback and offline
+//! downloads.
 //!
-//! Centralizes the FFmpeg flags so `sessions.rs`, `download.rs`, `codec.rs`,
-//! and `subtitles.rs` stay on a single source of truth without flag drift.
+//! Centralizes the FFmpeg flags so `sessions.rs`, `vod_runner.rs`,
+//! `download.rs`, `codec.rs` and `subtitles.rs` stay on a single source of
+//! truth without flag drift.
+//!
+//! HLS timeline contract:
+//! * Segments target [`HLS_SEGMENT_SECONDS`] (6 s) on the real movie timeline;
+//!   the VOD playlist is pre-computed by [`hls_segment_plan`].
+//! * A runner started at segment `N` seeks with `-ss N*6`, starts numbering at
+//!   `-start_number N`, and keeps original timestamps (`-copyts
+//!   -avoid_negative_ts disabled`; `-start_at_zero` for stream copy) so the
+//!   segment's `tfdt` maps back onto the playlist's absolute time.
+//! * `-hls_flags independent_segments+temp_file` makes completed segments
+//!   appear atomically; FFmpeg's internal playlist is written to
+//!   `{dir}/ffmpeg.m3u8` (never exposed to clients — the server serves the
+//!   pre-computed VOD `stream.m3u8`).
 
 use super::codec::{self, HwKind};
 use super::sessions::{AudioMode, SessionPlan, VideoMode};
@@ -12,9 +26,84 @@ pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
 /// Target fMP4 HLS segment duration in seconds.
 ///
-/// 4 seconds keeps startup latency low while halving segment-boundary cuts
-/// compared to 2-second segments (fewer MSE `buffered` seam opportunities).
-pub const HLS_SEGMENT_SECONDS: u32 = 4;
+/// 6 s follows Jellyfin's battle-tested fMP4 VOD cadence: fewer segment
+/// boundaries than 2–4 s while keeping the startup window and seek granularity
+/// reasonable.
+pub const HLS_SEGMENT_SECONDS: u32 = 6;
+
+/// [`HLS_SEGMENT_SECONDS`] in milliseconds.
+pub const HLS_SEGMENT_MS: i64 = 6_000;
+
+/// Tiny end-of-container remainders below this threshold are folded into the
+/// previous segment.
+///
+/// FFmpeg's fMP4 HLS muxer ends the final segment at the last decodable packet.
+/// AAC priming routinely makes a container duration of e.g. `30.021 s` for
+/// exactly `30.0 s` of video/audio; `ceil(duration / 6 s)` would declare a
+/// `0.021 s` final segment that FFmpeg never writes (hls.js would request it
+/// and fail at the end of playback). Folding tails up to 250 ms yields a
+/// 30.0 s / 5-segment playlist that matches the produced files. Longer
+/// remainders are real content and keep the exact `ceil` + remainder split.
+pub const HLS_TINY_TAIL_FOLD_MS: i64 = 250;
+
+/// Fallback hardware-encoder GOP in frames for a 6 s segment at 24 fps.
+///
+/// The database does not currently store a per-stream frame rate, so hardware
+/// encoders (NVENC/QSV/VAAPI) use this default GOP; software `libx264` uses an
+/// fps-independent `-force_key_frames` expression for exact 6 s IDRs.
+pub const HLS_HW_GOP_FRAMES: u32 = 144;
+
+/// Segment count and final-segment duration for a full-timeline VOD playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlsSegmentPlan {
+    /// Total number of `seg_NNNNN.m4s` entries (always at least 1).
+    pub total_segments: u32,
+    /// Duration of the final segment in milliseconds.
+    pub last_duration_ms: i64,
+}
+
+/// Compute the VOD playlist's segment layout from the media duration.
+///
+/// See [`HLS_TINY_TAIL_FOLD_MS`] for the small-tail fold. `duration_ms <= 0`
+/// is treated as a one-millisecond single-segment media (the planner normally
+/// supplies a probed duration).
+#[must_use]
+pub fn hls_segment_plan(duration_ms: i64) -> HlsSegmentPlan {
+    let duration = duration_ms.max(1);
+    let remainder = duration % HLS_SEGMENT_MS;
+    let fold_tail =
+        duration > HLS_SEGMENT_MS && remainder > 0 && remainder <= HLS_TINY_TAIL_FOLD_MS;
+    let effective = if fold_tail {
+        duration - remainder
+    } else {
+        duration
+    };
+    let total_raw = ((effective + HLS_SEGMENT_MS - 1) / HLS_SEGMENT_MS).max(1);
+    let total_segments = u32::try_from(total_raw).unwrap_or(u32::MAX);
+    let last_duration_ms = (effective - (total_raw - 1) * HLS_SEGMENT_MS).max(1);
+    HlsSegmentPlan {
+        total_segments,
+        last_duration_ms,
+    }
+}
+
+/// Segment index containing `position_ms` (0-based, never negative).
+#[must_use]
+pub fn segment_for_position_ms(position_ms: i64) -> u32 {
+    u32::try_from(position_ms.max(0) / HLS_SEGMENT_MS).unwrap_or(u32::MAX)
+}
+
+/// Clamped first segment for a session started at `start_ms`.
+#[must_use]
+pub fn initial_segment_for(start_ms: i64, total_segments: u32) -> u32 {
+    segment_for_position_ms(start_ms).min(total_segments.saturating_sub(1))
+}
+
+/// Absolute start timestamp (ms) of segment `index` for `-ss` and logging.
+#[must_use]
+pub fn segment_start_ms(index: u32) -> i64 {
+    i64::from(index).saturating_mul(HLS_SEGMENT_MS)
+}
 
 /// Resolve the `ffmpeg` executable path, honoring `VUNDABAR_FFMPEG`.
 #[must_use]
@@ -36,28 +125,46 @@ pub fn push_vaapi_device(args: &mut Vec<String>, hw: Option<HwKind>) {
 /// Append H.264 hardware or software video encoding arguments.
 ///
 /// When `for_hls` is true, aligns closed-GOP IDR keyframes to
-/// [`HLS_SEGMENT_SECONDS`] without conflicting `-g` / `-force_key_frames`
-/// combinations across encoders:
+/// [`HLS_SEGMENT_SECONDS`]:
 /// - `libx264`: `open_gop=0`, `-sc_threshold 0`, and time-based
-///   `-force_key_frames expr:gte(t,n_forced*<HLS_SEGMENT_SECONDS>)` so 23.976,
-///   24, 25, 29.97, 30, 50 and 60 fps sources all split cleanly on exact
-///   segment boundaries without stub fragments.
-/// - `h264_nvenc` / `h264_qsv` / `h264_vaapi`: fixed IDR cadence (`-g 96` /
-///   `-keyint_min 96`, `-forced-idr 1` on NVENC, `-idr_interval 0` on VAAPI)
-///   without expression `-force_key_frames` (which produces non-IDR I-frames
-///   on NVENC/QSV).
+///   `-force_key_frames expr:gte(t,n_forced*6)` so 23.976, 24, 25, 29.97, 30,
+///   50 and 60 fps sources all split cleanly on exact segment boundaries
+///   without stub fragments.
+/// - `h264_nvenc` / `h264_qsv` / `h264_vaapi`: fixed IDR cadence
+///   ([`HLS_HW_GOP_FRAMES`], `-forced-idr 1` on NVENC, `-idr_interval 0` on
+///   VAAPI) without expression `-force_key_frames` (which produces non-IDR
+///   I-frames on NVENC/QSV).
+///
+/// `external_filter` means the caller already supplies the video filter chain
+/// through `-filter_complex` (burn-in overlay); no `-vf` is emitted in that
+/// case, so scale/format/upload steps live in the complex filter instead.
 pub fn push_video_encode_args(
     args: &mut Vec<String>,
     hw: Option<HwKind>,
     scale_height: Option<i32>,
     for_hls: bool,
 ) {
+    push_video_encode_args_with_filters(args, hw, scale_height, for_hls, false);
+}
+
+/// [`push_video_encode_args`] with explicit control over whether a
+/// `-filter_complex` graph already owns the video filter chain.
+pub fn push_video_encode_args_with_filters(
+    args: &mut Vec<String>,
+    hw: Option<HwKind>,
+    scale_height: Option<i32>,
+    for_hls: bool,
+    external_filter: bool,
+) {
     let scale = scale_height.map(|height| format!("scale=-2:{height}"));
+    let push_scale_filter = |args: &mut Vec<String>| {
+        if !external_filter && let Some(scale) = scale.as_ref() {
+            args.extend(["-vf".to_owned(), scale.clone()]);
+        }
+    };
     match hw {
         None => {
-            if let Some(scale) = scale {
-                args.extend(["-vf".to_owned(), scale]);
-            }
+            push_scale_filter(args);
             args.extend(
                 [
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
@@ -76,28 +183,33 @@ pub fn push_video_encode_args(
             }
         }
         Some(HwKind::Vaapi) => {
-            let filter = match scale {
-                Some(scale) => format!("{scale},format=nv12,hwupload"),
-                None => "format=nv12,hwupload".to_owned(),
-            };
+            if !external_filter {
+                let filter = match scale.as_ref() {
+                    Some(scale) => format!("{scale},format=nv12,hwupload"),
+                    None => "format=nv12,hwupload".to_owned(),
+                };
+                args.extend(["-vf".to_owned(), filter]);
+            }
             args.extend([
-                "-vf".to_owned(),
-                filter,
                 "-c:v".to_owned(),
                 "h264_vaapi".to_owned(),
                 "-qp".to_owned(),
                 "23".to_owned(),
             ]);
             if for_hls {
-                args.extend(
-                    ["-g", "96", "-keyint_min", "96", "-idr_interval", "0"].map(str::to_owned),
-                );
+                let gop = HLS_HW_GOP_FRAMES.to_string();
+                args.extend([
+                    "-g".to_owned(),
+                    gop.clone(),
+                    "-keyint_min".to_owned(),
+                    gop,
+                    "-idr_interval".to_owned(),
+                    "0".to_owned(),
+                ]);
             }
         }
         Some(HwKind::Qsv) => {
-            if let Some(scale) = scale {
-                args.extend(["-vf".to_owned(), scale]);
-            }
+            push_scale_filter(args);
             args.extend(
                 [
                     "-c:v",
@@ -112,13 +224,12 @@ pub fn push_video_encode_args(
                 .map(str::to_owned),
             );
             if for_hls {
-                args.extend(["-g", "96", "-keyint_min", "96"].map(str::to_owned));
+                let gop = HLS_HW_GOP_FRAMES.to_string();
+                args.extend(["-g".to_owned(), gop.clone(), "-keyint_min".to_owned(), gop]);
             }
         }
         Some(HwKind::Nvenc) => {
-            if let Some(scale) = scale {
-                args.extend(["-vf".to_owned(), scale]);
-            }
+            push_scale_filter(args);
             args.extend(
                 [
                     "-c:v",
@@ -135,19 +246,17 @@ pub fn push_video_encode_args(
                 .map(str::to_owned),
             );
             if for_hls {
-                args.extend(
-                    [
-                        "-g",
-                        "96",
-                        "-keyint_min",
-                        "96",
-                        "-forced-idr",
-                        "1",
-                        "-no-scenecut",
-                        "1",
-                    ]
-                    .map(str::to_owned),
-                );
+                let gop = HLS_HW_GOP_FRAMES.to_string();
+                args.extend([
+                    "-g".to_owned(),
+                    gop.clone(),
+                    "-keyint_min".to_owned(),
+                    gop,
+                    "-forced-idr".to_owned(),
+                    "1".to_owned(),
+                    "-no-scenecut".to_owned(),
+                    "1".to_owned(),
+                ]);
             }
         }
     }
@@ -160,10 +269,24 @@ pub fn push_aac_audio_args(args: &mut Vec<String>) {
     args.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2"].map(str::to_owned));
 }
 
-/// Build the complete FFmpeg argument vector for an fMP4 HLS transcode/remux
-/// session.
+/// Build HLS FFmpeg args starting at the segment implied by `plan.start_ms`.
+///
+/// The on-demand runner restarts at arbitrary segments with
+/// [`build_hls_ffmpeg_args_at`].
 #[must_use]
 pub fn build_hls_ffmpeg_args(plan: &SessionPlan, dir: &str) -> Vec<String> {
+    let start_segment = segment_for_position_ms(plan.start_ms);
+    build_hls_ffmpeg_args_at(plan, dir, start_segment)
+}
+
+/// Build HLS FFmpeg args for one runner run starting at `start_segment`.
+///
+/// `-ss start_segment*6` seeks to the segment's movie-time boundary,
+/// `-start_number start_segment` names the first output `seg_{N}.m4s`, and
+/// `-copyts` keeps segment timestamps on the real timeline (hls.js remaps the
+/// playlist start onto the segment `tfdt`).
+#[must_use]
+pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u32) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     args.extend(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"].map(str::to_owned));
     let hw = match plan.video {
@@ -171,36 +294,56 @@ pub fn build_hls_ffmpeg_args(plan: &SessionPlan, dir: &str) -> Vec<String> {
         VideoMode::Copy | VideoMode::Sw => None,
     };
     push_vaapi_device(&mut args, hw);
-    args.extend(["-fflags", "+genpts"].map(str::to_owned));
 
-    // Pace stream-copy remuxing at 10x realtime so large Blu-ray MKVs do not
-    // saturate tmpfs/disk I/O and starve segment reads.
-    if plan.video == VideoMode::Copy {
-        args.extend(["-readrate", "10"].map(str::to_owned));
+    // `-noaccurate_seek` is an input option and must precede `-ss`/`-i`.
+    // When copying video while transcoding audio to AAC, FFmpeg's default
+    // accurate seek discards audio up to the seek point while video starts at
+    // the earlier keyframe, producing video-only head segments whose A/V
+    // intersection starts seconds late.
+    if start_segment > 0 && plan.video == VideoMode::Copy && plan.audio == AudioMode::Aac {
+        args.push("-noaccurate_seek".to_owned());
     }
-
-    if plan.start_ms > 0 {
-        // When copying video while transcoding audio to AAC, FFmpeg's default
-        // accurate seek discards audio up to `start_ms` while video starts at
-        // the earlier keyframe, producing 2–10 s of video-only segments whose
-        // MSE A/V buffered intersection starts several seconds late.
-        // `-noaccurate_seek` aligns both streams to the same keyframe.
-        if plan.video == VideoMode::Copy && plan.audio == AudioMode::Aac {
-            args.push("-noaccurate_seek".to_owned());
-        }
+    let start_ms = segment_start_ms(start_segment);
+    if start_ms > 0 {
         args.extend([
             "-ss".to_owned(),
-            format!("{}.{:03}", plan.start_ms / 1000, plan.start_ms % 1000),
+            format!("{}.{:03}", start_ms / 1000, start_ms % 1000),
         ]);
     }
     args.push("-i".to_owned());
     args.push(plan.source_path.to_string_lossy().into_owned());
-    args.extend(["-map", "0:V:0"].map(str::to_owned));
+
+    let burn_in = plan.burn_in_subtitle_ordinal;
+    if let Some(ordinal) = burn_in {
+        // Image subtitles are overlaid in software frame space, then scaled
+        // and (for VAAPI) uploaded to the hardware frames context.
+        let mut filter = format!("[0:V:0][0:s:{ordinal}]overlay=eof_action=pass");
+        if let Some(height) = plan.scale_height {
+            filter.push_str(&format!(",scale=-2:{height}"));
+        }
+        if matches!(hw, Some(HwKind::Vaapi)) {
+            filter.push_str(",format=nv12,hwupload");
+        }
+        filter.push_str("[v]");
+        args.extend([
+            "-filter_complex".to_owned(),
+            filter,
+            "-map".to_owned(),
+            "[v]".to_owned(),
+        ]);
+    } else {
+        args.extend(["-map", "0:V:0"].map(str::to_owned));
+    }
     if let Some(ordinal) = plan.audio_ordinal {
         args.push("-map".to_owned());
         args.push(format!("0:a:{ordinal}"));
     }
-    args.extend(["-sn", "-dn", "-map_chapters", "-1"].map(str::to_owned));
+    args.extend(["-dn", "-map_chapters", "-1"].map(str::to_owned));
+    if burn_in.is_none() {
+        // Keep the subtitle stream available as an overlay input when burning
+        // in; otherwise no subtitle output is wanted.
+        args.push("-sn".to_owned());
+    }
 
     match plan.video {
         VideoMode::Copy => {
@@ -210,7 +353,13 @@ pub fn build_hls_ffmpeg_args(plan: &SessionPlan, dir: &str) -> Vec<String> {
             }
         }
         VideoMode::Sw | VideoMode::Hw(_) => {
-            push_video_encode_args(&mut args, hw, plan.scale_height, true);
+            push_video_encode_args_with_filters(
+                &mut args,
+                hw,
+                plan.scale_height,
+                true,
+                burn_in.is_some(),
+            );
             args.extend(["-fps_mode", "passthrough"].map(str::to_owned));
         }
     }
@@ -232,11 +381,18 @@ pub fn build_hls_ffmpeg_args(plan: &SessionPlan, dir: &str) -> Vec<String> {
         None => args.push("-an".to_owned()),
     }
 
+    // Real-timeline timestamps: input `-ss` + `-copyts` leaves each segment on
+    // the movie clock. `-start_at_zero` is kept for the copy path to match
+    // Jellyfin's remux behaviour; hls.js maps the playlist start time onto the
+    // fragment `tfdt` (including B-frame DTS offsets).
+    args.extend(["-copyts", "-avoid_negative_ts", "disabled"].map(str::to_owned));
+    if plan.video == VideoMode::Copy {
+        args.push("-start_at_zero".to_owned());
+    }
+
     let segment_pattern = format!("{dir}/seg_%05d.m4s");
-    let playlist = format!("{dir}/stream.m3u8");
+    let internal_playlist = format!("{dir}/ffmpeg.m3u8");
     args.extend([
-        "-avoid_negative_ts".to_owned(),
-        "make_zero".to_owned(),
         "-max_muxing_queue_size".to_owned(),
         "2048".to_owned(),
         "-max_delay".to_owned(),
@@ -260,9 +416,11 @@ pub fn build_hls_ffmpeg_args(plan: &SessionPlan, dir: &str) -> Vec<String> {
         "independent_segments+temp_file".to_owned(),
         "-hls_fmp4_init_filename".to_owned(),
         "init.mp4".to_owned(),
+        "-start_number".to_owned(),
+        start_segment.to_string(),
         "-hls_segment_filename".to_owned(),
         segment_pattern,
-        playlist,
+        internal_playlist,
     ]);
     args
 }
@@ -278,6 +436,7 @@ mod tests {
             source_path: PathBuf::from("/media/show.mkv"),
             audio_ordinal: Some(0),
             start_ms,
+            duration_ms: 36_000,
             video,
             audio,
             source_video_codec: "h264".to_owned(),
@@ -287,44 +446,140 @@ mod tests {
             height: Some(1080),
             bandwidth_bps: 8_000_000,
             codecs: Some("avc1.640028,mp4a.40.2".to_owned()),
+            burn_in_subtitle_ordinal: None,
         }
     }
 
-    #[test]
-    fn hls_fmp4_includes_frag_discont_skip_sidx_and_no_async_resample() {
-        let plan = sample_plan(VideoMode::Copy, AudioMode::Aac, 65_000);
-        let args = build_hls_ffmpeg_args(&plan, "/tmp/session");
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["-hls_segment_options", "movflags=+frag_discont+skip_sidx"])
-        );
-        assert!(args.windows(2).any(|w| w == ["-readrate", "10"]));
-        assert!(args.contains(&"-noaccurate_seek".to_owned()));
-        assert!(!args.iter().any(|arg| arg.contains("aresample=async=1")));
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["-max_muxing_queue_size", "2048"])
-        );
+    fn has_pair(args: &[String], first: &str, second: &str) -> bool {
+        args.windows(2).any(|w| w == [first, second])
+    }
+
+    fn pair_value<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+        args.windows(2).find(|w| w[0] == key).map(|w| w[1].as_str())
     }
 
     #[test]
-    fn sw_and_nvenc_transcodes_emit_closed_idr_without_conflicting_gop() {
-        let sw = build_hls_ffmpeg_args(&sample_plan(VideoMode::Sw, AudioMode::Aac, 0), "/tmp/s");
-        assert!(sw.windows(2).any(|w| w == ["-x264-params", "open_gop=0"]));
-        assert!(
-            sw.windows(2)
-                .any(|w| w == ["-force_key_frames", "expr:gte(t,n_forced*4)"])
-        );
-        assert!(!sw.contains(&"-g".to_owned()));
-        assert!(sw.windows(2).any(|w| w == ["-fps_mode", "passthrough"]));
+    fn segment_plan_folds_only_tiny_audio_priming_tails() {
+        let p = hls_segment_plan(30_021);
+        assert_eq!((p.total_segments, p.last_duration_ms), (5, 6_000));
+        let p = hls_segment_plan(30_000);
+        assert_eq!((p.total_segments, p.last_duration_ms), (5, 6_000));
+        let p = hls_segment_plan(36_521);
+        assert_eq!((p.total_segments, p.last_duration_ms), (7, 521));
+        let p = hls_segment_plan(1_521);
+        assert_eq!((p.total_segments, p.last_duration_ms), (1, 1_521));
+        let p = hls_segment_plan(40_000);
+        assert_eq!((p.total_segments, p.last_duration_ms), (7, 4_000));
+        let p = hls_segment_plan(180_021);
+        assert_eq!((p.total_segments, p.last_duration_ms), (30, 6_000));
+        let p = hls_segment_plan(36_250);
+        assert_eq!((p.total_segments, p.last_duration_ms), (6, 6_000));
+        let p = hls_segment_plan(36_251);
+        assert_eq!((p.total_segments, p.last_duration_ms), (7, 251));
+        let p = hls_segment_plan(6_001);
+        assert_eq!((p.total_segments, p.last_duration_ms), (1, 6_000));
+        let p = hls_segment_plan(0);
+        assert_eq!((p.total_segments, p.last_duration_ms), (1, 1));
+    }
 
+    #[test]
+    fn segment_index_helpers_clamp_to_plan() {
+        assert_eq!(segment_for_position_ms(-50), 0);
+        assert_eq!(segment_for_position_ms(0), 0);
+        assert_eq!(segment_for_position_ms(5_999), 0);
+        assert_eq!(segment_for_position_ms(6_000), 1);
+        assert_eq!(segment_for_position_ms(36_521), 6);
+        assert_eq!(initial_segment_for(12_500, 7), 2);
+        assert_eq!(initial_segment_for(999_999, 7), 6);
+        assert_eq!(initial_segment_for(0, 1), 0);
+        assert_eq!(initial_segment_for(0, 0), 0);
+        assert_eq!(segment_start_ms(2), 12_000);
+    }
+
+    #[test]
+    fn copy_args_use_segment_clock_start_number_copyts_and_internal_playlist() {
+        let plan = sample_plan(VideoMode::Copy, AudioMode::Aac, 12_500);
+        let args = build_hls_ffmpeg_args(&plan, "/tmp/session");
+        assert_eq!(pair_value(&args, "-ss"), Some("12.000"));
+        assert_eq!(pair_value(&args, "-start_number"), Some("2"));
+        assert_eq!(pair_value(&args, "-hls_time"), Some("6"));
+        assert!(args.contains(&"-noaccurate_seek".to_owned()));
+        assert!(args.contains(&"-copyts".to_owned()));
+        assert!(has_pair(&args, "-avoid_negative_ts", "disabled"));
+        assert!(args.contains(&"-start_at_zero".to_owned()));
+        assert!(has_pair(
+            &args,
+            "-hls_segment_options",
+            "movflags=+frag_discont+skip_sidx"
+        ));
+        assert!(has_pair(
+            &args,
+            "-hls_flags",
+            "independent_segments+temp_file"
+        ));
+        assert!(has_pair(&args, "-hls_fmp4_init_filename", "init.mp4"));
+        assert!(
+            pair_value(&args, "-hls_segment_filename")
+                .is_some_and(|v| v.ends_with("/seg_%05d.m4s"))
+        );
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("/tmp/session/ffmpeg.m3u8")
+        );
+        assert!(!args.iter().any(|arg| arg.contains("stream.m3u8")));
+        assert!(!args.iter().any(|arg| arg == "-readrate"));
+        assert!(!args.iter().any(|arg| arg.contains("aresample=async=1")));
+    }
+
+    #[test]
+    fn build_args_derives_start_segment_from_plan_start_ms_and_omits_ss_at_zero() {
+        let plan = sample_plan(VideoMode::Sw, AudioMode::Aac, 0);
+        let args = build_hls_ffmpeg_args(&plan, "/tmp/s");
+        assert_eq!(pair_value(&args, "-start_number"), Some("0"));
+        assert!(!args.contains(&"-ss".to_owned()));
+        assert!(!args.contains(&"-noaccurate_seek".to_owned()));
+
+        let plan = sample_plan(VideoMode::Sw, AudioMode::Aac, 13_000);
+        let args = build_hls_ffmpeg_args(&plan, "/tmp/s");
+        assert_eq!(pair_value(&args, "-ss"), Some("12.000"));
+        assert_eq!(pair_value(&args, "-start_number"), Some("2"));
+    }
+
+    #[test]
+    fn sw_transcodes_emit_closed_idr_on_exact_six_second_boundaries() {
+        let sw = build_hls_ffmpeg_args(&sample_plan(VideoMode::Sw, AudioMode::Aac, 0), "/tmp/s");
+        assert!(has_pair(&sw, "-x264-params", "open_gop=0"));
+        assert!(has_pair(&sw, "-force_key_frames", "expr:gte(t,n_forced*6)"));
+        assert!(!sw.contains(&"-g".to_owned()));
+        assert!(has_pair(&sw, "-fps_mode", "passthrough"));
+    }
+
+    #[test]
+    fn hardware_transcodes_use_six_second_gop_and_encoder_idr_flags() {
         let nvenc = build_hls_ffmpeg_args(
             &sample_plan(VideoMode::Hw(HwKind::Nvenc), AudioMode::Aac, 0),
             "/tmp/n",
         );
-        assert!(nvenc.windows(2).any(|w| w == ["-forced-idr", "1"]));
-        assert!(nvenc.windows(2).any(|w| w == ["-b:v", "0"]));
+        assert!(has_pair(&nvenc, "-forced-idr", "1"));
+        assert!(has_pair(&nvenc, "-b:v", "0"));
+        assert_eq!(pair_value(&nvenc, "-g"), Some("144"));
+        assert_eq!(pair_value(&nvenc, "-keyint_min"), Some("144"));
         assert!(!nvenc.contains(&"-force_key_frames".to_owned()));
+
+        let qsv = build_hls_ffmpeg_args(
+            &sample_plan(VideoMode::Hw(HwKind::Qsv), AudioMode::Aac, 0),
+            "/tmp/q",
+        );
+        assert_eq!(pair_value(&qsv, "-g"), Some("144"));
+        assert!(!qsv.contains(&"-forced-idr".to_owned()));
+
+        let vaapi = build_hls_ffmpeg_args(
+            &sample_plan(VideoMode::Hw(HwKind::Vaapi), AudioMode::Aac, 0),
+            "/tmp/v",
+        );
+        assert_eq!(pair_value(&vaapi, "-g"), Some("144"));
+        assert!(has_pair(&vaapi, "-vf", "format=nv12,hwupload"));
+        assert!(has_pair(&vaapi, "-idr_interval", "0"));
     }
 
     #[test]
@@ -333,7 +588,51 @@ mod tests {
         plan.source_video_codec = "hev1".to_owned();
         plan.source_audio_codec = Some("opus".to_owned());
         let args = build_hls_ffmpeg_args(&plan, "/tmp/h");
-        assert!(args.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
-        assert!(args.windows(2).any(|w| w == ["-strict", "-2"]));
+        assert!(has_pair(&args, "-tag:v", "hvc1"));
+        assert!(has_pair(&args, "-strict", "-2"));
+    }
+
+    #[test]
+    fn burn_in_sw_overlays_image_subtitles_with_scale_and_no_vf_or_sn() {
+        let mut plan = sample_plan(VideoMode::Sw, AudioMode::Aac, 0);
+        plan.scale_height = Some(720);
+        plan.burn_in_subtitle_ordinal = Some(0);
+        let args = build_hls_ffmpeg_args(&plan, "/tmp/b");
+        assert_eq!(
+            pair_value(&args, "-filter_complex"),
+            Some("[0:V:0][0:s:0]overlay=eof_action=pass,scale=-2:720[v]")
+        );
+        assert!(has_pair(&args, "-map", "[v]"));
+        assert!(has_pair(&args, "-map", "0:a:0"));
+        assert!(!args.contains(&"-vf".to_owned()));
+        assert!(!args.contains(&"-sn".to_owned()));
+        assert!(args.contains(&"-dn".to_owned()));
+        assert!(has_pair(&args, "-c:v", "libx264"));
+    }
+
+    #[test]
+    fn burn_in_vaapi_uploads_overlay_to_hardware_frames() {
+        let mut plan = sample_plan(VideoMode::Hw(HwKind::Vaapi), AudioMode::Aac, 12_000);
+        plan.burn_in_subtitle_ordinal = Some(1);
+        let args = build_hls_ffmpeg_args(&plan, "/tmp/br");
+        assert_eq!(
+            pair_value(&args, "-filter_complex"),
+            Some("[0:V:0][0:s:1]overlay=eof_action=pass,format=nv12,hwupload[v]")
+        );
+        assert!(has_pair(&args, "-map", "[v]"));
+        assert!(has_pair(&args, "-c:v", "h264_vaapi"));
+        assert!(!args.contains(&"-vf".to_owned()));
+        assert!(args.contains(&"-vaapi_device".to_owned()));
+        // Commas in `[0:V:0][0:s:1]` are just filter syntax; verify -sn is off
+        // and audio mapping remains.
+        assert!(has_pair(&args, "-map", "0:a:0"));
+        assert_eq!(pair_value(&args, "-ss"), Some("12.000"));
+    }
+
+    #[test]
+    fn hls_playlist_output_is_the_internal_ffmpeg_file_not_client_stream() {
+        let args = build_hls_ffmpeg_args(&sample_plan(VideoMode::Sw, AudioMode::Aac, 0), "/tmp/x");
+        assert_eq!(args.last().map(String::as_str), Some("/tmp/x/ffmpeg.m3u8"));
+        assert!(!args.iter().any(|arg| arg.ends_with("stream.m3u8")));
     }
 }

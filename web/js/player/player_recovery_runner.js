@@ -1,8 +1,15 @@
 // Vundabar Web Shell — applies the pure recovery policy to a live
 // PlaybackEngine: schedules a bounded reconnect/transcode/software retry, or
 // moves the public player state to its terminal error state.
+//
+// Recovery reconnects only for real failures (video error, closed hls.js
+// adapter, expired session, deferred background-tab error). A paused healthy
+// hls.js source is never torn down just because its buffers were evicted or
+// its `readyState` dropped while the tab was hidden: pausing/unpausing is pure
+// `video.pause()` / `video.play()`, and a parked server child respawns on the
+// next segment request.
 
-import { isAbortName } from './hls_mse.js';
+import { isAbortName } from './hls_adapter.js';
 import { RECOVERY_ACTIONS, classifyPlaybackFailure, decideRecovery, failureMessage } from './player_recovery.js';
 
 const BACKGROUND_RETURN_GRACE_MS = 12_000;
@@ -11,10 +18,29 @@ function isDocumentHidden() {
   return typeof document !== 'undefined' && document.visibilityState === 'hidden';
 }
 
-function recordedPositionMs(engine) {
-  const recorded = Number(engine._lastPositionMs);
-  const fallback = Number(engine.getPositionMs());
-  return Math.max(0, Math.round(Number.isFinite(recorded) ? recorded : Number.isFinite(fallback) ? fallback : 0));
+/**
+ * Precise resume position for recovery/retry: prefer the live media clock
+ * (`getPositionMs()` — `video.currentTime` or the pending seek target) while the
+ * source is still attached, and only fall back to the last recorded position
+ * once the media element was torn down (e.g. a deferred background-tab error).
+ */
+export function recordedPositionMs(engine) {
+  let live = NaN;
+  try {
+    live = Number(engine.getPositionMs());
+  } catch {
+    live = NaN;
+  }
+  const recorded = Number(engine && engine._lastPositionMs);
+  // In the terminal error state the source was already torn down (and the
+  // media element may report currentTime 0 or a stale pause position); trust
+  // the position `_fail()` captured before teardown.
+  if (engine && engine.state === 'error' && Number.isFinite(recorded) && recorded > 0) {
+    return Math.max(0, Math.round(recorded));
+  }
+  if (Number.isFinite(live) && live > 0) return Math.max(0, Math.round(live));
+  if (Number.isFinite(recorded) && recorded > 0) return Math.max(0, Math.round(recorded));
+  return Math.max(0, Math.round(Number.isFinite(live) ? live : 0));
 }
 
 /** True when returning to a previously backgrounded tab may have evicted the decoder/buffer. */
@@ -23,27 +49,24 @@ export function isAfterBackgroundReturn(engine, now = Date.now()) {
   return returnedAt > 0 && now - returnedAt <= BACKGROUND_RETURN_GRACE_MS;
 }
 
+function adapterClosed(engine) {
+  const adapter = engine && engine._hlsAdapter;
+  if (!adapter) return true;
+  if (typeof adapter.isClosed === 'function') return !!adapter.isClosed();
+  return !!adapter.isClosed;
+}
+
 /**
  * True when resuming playback via `engine.play()` must cleanly negotiate a
- * fresh source/session (e.g. expired HLS session, evicted MSE buffer, closed
- * MediaSource, or deferred background-tab error while paused).
+ * fresh source/session: deferred background-tab error, expired HLS session,
+ * media element error, or a closed/missing hls.js adapter.
  */
 export function needsSourceReconnect(engine) {
   if (!engine || !engine.info) return false;
   if (engine._needsReconnectOnPlay || engine._sessionExpired) return true;
   const video = engine.video;
   if (video && video.error) return true;
-  if (engine.mode === 'hls-mse') {
-    if (!engine._mseLoader || (typeof engine._mseLoader.isClosed === 'function' && engine._mseLoader.isClosed())) {
-      return true;
-    }
-    const ranges = video && video.buffered;
-    if (!ranges || ranges.length === 0) return true;
-    const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-    if (video.readyState < 2 && typeof engine._isBufferedMediaSec === 'function' && !engine._isBufferedMediaSec(cur)) {
-      return true;
-    }
-  }
+  if (engine.mode === 'hls-js' && adapterClosed(engine)) return true;
   return false;
 }
 
@@ -90,11 +113,12 @@ export function handlePlaybackFailure(engine, error) {
   const kind = classifyPlaybackFailure(error);
   const resumeAt = recordedPositionMs(engine);
 
-  // While the tab is hidden (especially when paused), Chromium can evict GPU
-  // decoders or the server can reap an idle HLS session. Defer recovery until
-  // the user returns to the tab instead of burning retry budgets in the dark.
+  // While the tab is hidden, Chromium can evict GPU decoders or the network can
+  // drop. Defer recovery until the user returns to the tab instead of burning
+  // retry budgets in the dark; `bindPlayerVisibility` resumes on return.
   if (isDocumentHidden() && kind !== 'auth' && kind !== 'http' && kind !== 'abort') {
     engine._clearSeekDebounce();
+    engine._clearVideoErrorTimer?.();
     engine._teardownSource();
     engine._loading = false;
     engine._seeking = false;
@@ -102,17 +126,34 @@ export function handlePlaybackFailure(engine, error) {
     engine._lastPositionMs = resumeAt;
     engine._deferredRecovery = { resumeAt, reason: kind === 'session' ? 'session-expired' : 'reconnect' };
     engine._needsReconnectOnPlay = true;
-    if (!engine.playIntent && engine.state !== 'ended') engine._setState('paused');
+    if (engine.playIntent) engine._setState('buffering');
+    else if (engine.state !== 'ended') engine._setState('paused');
     return;
   }
 
-  // If the user is paused and the HLS session expired (or Chromium invalidated
-  // the paused decoder right after returning from a background tab), defer
-  // renewal until Play instead of spawning an idle ffmpeg process or erroring.
+  // If the user is paused and the session expired (or Chromium invalidated the
+  // paused decoder right after returning from a background tab), defer renewal
+  // until Play instead of spawning an idle ffmpeg process or erroring. A paused
+  // hls.js source stays attached so the paused frame remains visible; `play()`
+  // renegotiates at `resumeAt`. A startup that was already loading is torn down
+  // so it cannot resolve later and override the paused state.
   if (!engine.playIntent && (kind === 'session' || (isAfterBackgroundReturn(engine) && kind !== 'auth' && kind !== 'http'))) {
-    if (kind === 'session') engine._sessionExpired = true;
-    else engine._teardownSource();
+    engine._clearSeekDebounce();
+    engine._clearVideoErrorTimer?.();
+    if (kind === 'session') {
+      if (engine._loading) engine._teardownSource();
+      engine._sessionExpired = true;
+    } else {
+      engine._teardownSource();
+    }
+    engine._loading = false;
+    engine._seeking = false;
+    engine._pendingTargetMs = null;
+    engine._lastPositionMs = resumeAt;
     engine._needsReconnectOnPlay = true;
+    // An in-flight paused seek waiter is cancelled so it cannot linger for the
+    // 20 s seek timeout after the source stopped loading.
+    if (typeof engine._nextSeekEpoch === 'function' && engine._seekWaiters && engine._seekWaiters.size > 0) engine._nextSeekEpoch();
     if (engine.state !== 'ended') engine._setState('paused');
     return;
   }
@@ -143,6 +184,7 @@ export function handlePlaybackFailure(engine, error) {
   }
 
   engine._clearSeekDebounce();
+  engine._clearVideoErrorTimer?.();
   engine._teardownSource();
   engine._loading = true;
   engine._seeking = false;
@@ -166,6 +208,7 @@ export function handlePlaybackFailure(engine, error) {
 
 function finalizeFailure(engine, error, kind) {
   engine._clearRecoveryTimer();
+  engine._clearVideoErrorTimer?.();
   engine.playIntent = false;
   engine._loading = false;
   engine._seeking = false;
@@ -177,8 +220,8 @@ function finalizeFailure(engine, error, kind) {
     detail: error && error.message ? String(error.message) : '',
     retryable: kind !== 'auth' && kind !== 'http',
   };
-  // Release the failed source (loader, object URL/blob, pending fetches) so a
-  // terminal error never leaves a background request or MediaSource alive.
+  // Release the failed source (hls.js instance, pending fetches, waiters) so a
+  // terminal error never leaves a background request or MSE instance alive.
   engine._teardownSource();
   void engine._session.stop({ keepalive: false });
   engine._setState('error');

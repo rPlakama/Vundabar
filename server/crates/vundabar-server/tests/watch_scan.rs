@@ -30,6 +30,21 @@ fn episode_of(cards: &[WatchItemCard], season: i32, episode: i32) -> &WatchItemC
         .unwrap_or_else(|| panic!("episode S{season:02}E{episode:02} not found in {cards:?}"))
 }
 
+/// Assert that an artwork URL is the versioned form (`<base>?v=<hash12>`), as
+/// emitted by the scanner/card builders for instant cache busting.
+fn assert_versioned_artwork_url(url: Option<&str>, base: &str) {
+    let url = url.unwrap_or_else(|| panic!("missing artwork URL for {base}"));
+    let (path, tag) = url
+        .split_once("?v=")
+        .unwrap_or_else(|| panic!("artwork URL {url} lacks ?v=<hash> version tag"));
+    assert_eq!(path, base, "artwork URL path");
+    assert_eq!(tag.len(), 12, "artwork version tag {tag} must be 12 chars");
+    assert!(
+        tag.chars().all(|c| c.is_ascii_alphanumeric()),
+        "artwork version tag {tag} must be alphanumeric"
+    );
+}
+
 #[tokio::test]
 async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     let app = TestApp::new().await;
@@ -72,9 +87,9 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(film.subtitle, None);
     assert_eq!(film.year, Some(2020));
     assert_eq!(film.duration_ms, 1500);
-    assert_eq!(
+    assert_versioned_artwork_url(
         film.poster_url.as_deref(),
-        Some(format!("/api/v1/watch/artwork/{}/poster", film.id).as_str())
+        &format!("/api/v1/watch/artwork/{}/poster", film.id),
     );
     assert!(film.backdrop_url.is_some());
     assert!(!film.favorite);
@@ -85,13 +100,13 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(e01.subtitle.as_deref(), Some("Test Show"));
     assert_eq!(e01.year, Some(2021));
     assert_eq!(e02.title, "Episode 2");
-    assert_eq!(
+    assert_versioned_artwork_url(
         e01.poster_url.as_deref(),
-        Some(format!("/api/v1/watch/artwork/{}/poster", e01.id).as_str())
+        &format!("/api/v1/watch/artwork/{}/poster", e01.id),
     );
-    assert_eq!(
+    assert_versioned_artwork_url(
         e01.backdrop_url.as_deref(),
-        Some(format!("/api/v1/watch/artwork/{}/backdrop", e01.id).as_str())
+        &format!("/api/v1/watch/artwork/{}/backdrop", e01.id),
     );
     assert!(e01.palette_seed.is_some());
 
@@ -337,13 +352,13 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(series.series.rating, None);
     assert_eq!(series.series.season_count, 2);
     assert_eq!(series.series.episode_count, 3);
-    assert_eq!(
+    assert_versioned_artwork_url(
         series.series.poster_url.as_deref(),
-        Some(format!("/api/v1/watch/artwork/series/{series_id}/poster").as_str())
+        &format!("/api/v1/watch/artwork/series/{series_id}/poster"),
     );
-    assert_eq!(
+    assert_versioned_artwork_url(
         series.series.backdrop_url.as_deref(),
-        Some(format!("/api/v1/watch/artwork/series/{series_id}/backdrop").as_str())
+        &format!("/api/v1/watch/artwork/series/{series_id}/backdrop"),
     );
     assert!(series.palette.is_some());
     assert!(!series.favorite);

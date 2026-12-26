@@ -84,6 +84,7 @@ export async function mount(root, ctx = {}) {
     audioStreams: [],
     subtitleTracks: [],
     subtitleErrors: {},
+    subtitleLoading: [],
     selectedAudio: null,
     selectedSubtitle: null,
     switching: false,
@@ -247,6 +248,7 @@ export async function mount(root, ctx = {}) {
       subtitleTracks: Array.isArray(next.subtitleTracks) ? next.subtitleTracks : trackState.subtitleTracks,
       subtitleErrors:
         next.subtitleErrors && typeof next.subtitleErrors === 'object' ? next.subtitleErrors : trackState.subtitleErrors,
+      subtitleLoading: Array.isArray(next.subtitleLoading) ? next.subtitleLoading : trackState.subtitleLoading,
       selectedAudio: next.selectedAudio !== undefined ? next.selectedAudio : trackState.selectedAudio,
       selectedSubtitle: next.selectedSubtitle !== undefined ? next.selectedSubtitle : trackState.selectedSubtitle,
       switching: !!next.switching,

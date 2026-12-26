@@ -133,8 +133,11 @@ async fn watch_artwork_routes_enforce_acl_etag_and_raster_only() {
         );
         assert!(!response.body.is_empty(), "artwork {label}: empty body");
         let cache = response.header("cache-control").unwrap_or_default();
+        // Unversioned artwork URLs revalidate via the strong ETag below
+        // (`private, no-cache`); versioned `?v=` URLs are immutable
+        // (`private, max-age=86400, immutable`). Both are valid validators.
         assert!(
-            cache.contains("max-age") || cache.contains("immutable"),
+            cache.contains("no-cache") || cache.contains("max-age") || cache.contains("immutable"),
             "artwork {label}: expected cache validator, got `{cache}`"
         );
         if let Some(etag) = response.header("etag") {

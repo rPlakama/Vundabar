@@ -1,6 +1,7 @@
-//! Watch subtitle / font attachment integration tests: embedded subrip
-//! extraction to cached WebVTT, sibling `.srt/.vtt/.ass` discovery and
-//! conversion, WebVTT sanitization, MKV font attachment extraction and ACL
+//! Watch subtitle / font attachment integration tests: embedded subrip/ASS
+//! extraction to cached WebVTT, untouched `?format=raw` ASS/SRT serving,
+//! sibling `.srt/.vtt/.ass` discovery and conversion, WebVTT sanitization,
+//! coalesced concurrent extraction, MKV font attachment extraction and ACL
 //! enforcement.
 
 #![allow(
@@ -10,6 +11,8 @@
 )]
 
 mod common;
+#[path = "watch_subtitles/subtitles_raw.rs"]
+mod subtitles_raw;
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +32,9 @@ const FIXTURE_FONT_SHA256: &str =
 
 const CUSTOM_VTT: &str = "WEBVTT\n\n00:00.000 --> 00:00.500\n<b>bold</b> <script>alert(1)</script> and <i onclick=\"x\">italic</i>\n";
 const CUSTOM_ASS: &str = "[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:00.70,Default,,0,0,0,,Ass cue from sibling\n";
+/// Valid WebVTT that FFmpeg/third-party tools emit: BOM, CRLF line endings,
+/// `STYLE`/`REGION` header blocks, a `NOTE` comment and cue settings.
+const STYLED_VTT: &str = "\u{feff}WEBVTT\r\n\r\nSTYLE\r\n::cue { color: red }\r\n\r\nREGION\r\nid:fred\r\nwidth:40%\r\n\r\nNOTE keep this comment\r\n\r\n00:00.000 --> 00:01.000 align:start position:10%\r\nStyled <b>cue</b>\r\n";
 
 fn fixture_path(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -203,6 +209,47 @@ async fn embedded_subrip_is_extracted_to_webvtt_and_cached() {
 
     // Second request is served from the cache with identical content.
     assert_eq!(expect_ok(&admin.get(&url).await, "cached subtitle"), body);
+
+    // `?format=raw` extracts the untouched subrip stream (no WebVTT rewrite)
+    // and caches it separately under `{media_id}-{stream_index}.raw.srt`.
+    let raw = admin.get(&format!("{url}?format=raw")).await;
+    let raw_body = expect_ok(&raw, "embedded raw subtitle");
+    assert_eq!(
+        raw.header("content-type").as_deref(),
+        Some("application/x-subrip; charset=utf-8")
+    );
+    assert_eq!(
+        raw.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert_eq!(
+        raw.header("cache-control").as_deref(),
+        Some("private, max-age=300")
+    );
+    assert!(
+        !raw_body.starts_with("WEBVTT"),
+        "raw subrip must not be converted: {raw_body}"
+    );
+    assert!(
+        raw_body.contains("00:00:00,000 --> 00:00:00,700"),
+        "raw subrip keeps SRT timestamps: {raw_body}"
+    );
+    assert!(
+        raw_body.contains("Embedded subtitle cue one."),
+        "raw subrip cue: {raw_body}"
+    );
+    let raw_cache = cache_root.join(format!("{E01_MF}-3.raw.srt"));
+    assert!(raw_cache.is_file(), "raw cache missing at {raw_cache:?}");
+    assert_eq!(std::fs::read_to_string(&raw_cache).unwrap(), raw_body);
+    assert_eq!(
+        expect_ok(
+            &admin.get(&format!("{url}?format=raw")).await,
+            "cached raw subtitle"
+        ),
+        raw_body,
+        "second raw request is served from the raw cache"
+    );
+
     assert_eq!(
         before,
         fixture_tree(&seed.root),
@@ -299,12 +346,14 @@ async fn sibling_vtt_and_ass_convert_and_vtt_is_sanitized() {
     std::fs::write(custom.join("Test Film (2020).en.vtt"), CUSTOM_VTT).unwrap();
     std::fs::write(custom.join("Test Film (2020).fr.vtt"), "this is not webvtt").unwrap();
     std::fs::write(custom.join("Test Film (2020).ja.ass"), CUSTOM_ASS).unwrap();
+    std::fs::write(custom.join("Test Film (2020).zz.vtt"), STYLED_VTT).unwrap();
     let library_id = app
         .insert_library("Custom", "watch", "films", &custom.to_string_lossy())
         .await;
     run_sql(&app, &custom_film_sql(library_id, &movie)).await;
 
-    // Sorted sibling names: en.vtt -> 1000, fr.vtt -> 1001, ja.ass -> 1002.
+    // Sorted sibling names: en.vtt -> 1000, fr.vtt -> 1001, ja.ass -> 1002,
+    // zz.vtt -> 1003.
     let vtt = admin
         .get(&format!("/api/v1/watch/subtitles/{FILM_MF}/1000"))
         .await;
@@ -355,6 +404,66 @@ async fn sibling_vtt_and_ass_convert_and_vtt_is_sanitized() {
     .await
     .unwrap();
     assert_eq!(ass_cache, 1);
+
+    // Raw `?format=raw` serves the sibling `.ass` file untouched for jassub.
+    let raw = admin
+        .get(&format!(
+            "/api/v1/watch/subtitles/{FILM_MF}/1002?format=raw"
+        ))
+        .await;
+    let raw_body = expect_ok(&raw, "raw sibling ass");
+    assert_eq!(
+        raw.header("content-type").as_deref(),
+        Some("text/x-ssa; charset=utf-8")
+    );
+    assert_eq!(
+        raw.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert_eq!(
+        raw.header("cache-control").as_deref(),
+        Some("private, max-age=300")
+    );
+    assert_eq!(
+        raw_body, CUSTOM_ASS,
+        "external raw ASS must be served byte-identically"
+    );
+    assert!(raw_body.contains("[Script Info]"));
+    assert!(
+        raw_body.contains("Dialogue: 0,0:00:00.00,0:00:00.70,Default,,0,0,0,,Ass cue from sibling")
+    );
+
+    // A valid WebVTT carrying BOM/CRLF, STYLE/REGION blocks and a NOTE comment
+    // is accepted and sanitized rather than rejected as invalid.
+    let styled = admin
+        .get(&format!("/api/v1/watch/subtitles/{FILM_MF}/1003"))
+        .await;
+    let styled_body = expect_ok(&styled, "styled sibling vtt");
+    assert!(styled_body.starts_with("WEBVTT"), "{styled_body}");
+    assert!(
+        styled_body.contains("Styled <b>cue</b>"),
+        "cue payload must survive: {styled_body}"
+    );
+    assert!(
+        styled_body.contains("align:start position:10%"),
+        "cue settings must survive: {styled_body}"
+    );
+    assert!(
+        styled_body.contains("NOTE keep this comment"),
+        "NOTE comment is tolerated: {styled_body}"
+    );
+    assert!(
+        !styled_body.contains("::cue"),
+        "STYLE block CSS must be stripped: {styled_body}"
+    );
+    assert!(
+        !styled_body.contains("id:fred"),
+        "REGION block must be stripped: {styled_body}"
+    );
+    assert!(
+        !styled_body.contains('\r'),
+        "CRLF must be normalized: {styled_body}"
+    );
 }
 
 #[tokio::test]

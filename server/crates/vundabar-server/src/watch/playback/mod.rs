@@ -28,6 +28,7 @@ pub mod preferences;
 pub mod selection;
 pub mod sessions;
 pub mod subtitles;
+pub mod vod_runner;
 
 use std::sync::Arc;
 

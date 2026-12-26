@@ -159,37 +159,61 @@ async fn finalize_run(
 ) {
     let now = now_ms();
     let message = truncate(message);
+    let existing: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT status, message FROM task_runs WHERE id = ?1")
+            .bind(run_id)
+            .fetch_optional(state.db.library())
+            .await
+            .unwrap_or(None);
+    // If the row was already finalized (e.g. cancelled by an admin), keep the
+    // persisted status/message as the source of truth.
+    let (mut final_status, mut final_message) = match existing {
+        Some((status_raw, existing_message)) if is_terminal_status(&status_raw) => (
+            RunStatus::from_db(&status_raw),
+            existing_message.unwrap_or(message),
+        ),
+        _ => (status, message),
+    };
+
+    // Refresh the task row FIRST: observers poll `task_runs` for a terminal
+    // status and then read `scheduled_tasks`; writing `last_status` only after
+    // the run row is terminal exposes a brief "completed run, running task"
+    // window (and made `admin_task_runs` flaky under load).
+    update_task_row(state, task, final_status, &final_message, now).await;
+
     let updated = sqlx::query(
         "UPDATE task_runs SET status = ?1, message = ?2, finished_at = ?3
          WHERE id = ?4 AND status IN ('queued', 'running')",
     )
-    .bind(status.as_str())
-    .bind(&message)
+    .bind(final_status.as_str())
+    .bind(&final_message)
     .bind(now)
     .bind(run_id)
     .execute(state.db.library())
     .await;
     let updated_rows = updated.map(|done| done.rows_affected()).unwrap_or(0);
 
-    // If the row was already finalized (e.g. cancelled by an admin), keep the
-    // persisted status/message as the source of truth.
-    let (final_status, final_message) = if updated_rows > 0 {
-        (status, message)
-    } else {
+    if updated_rows == 0 {
+        // `cancel_task` may have finalized the row between our read and write;
+        // adopt its persisted status and keep the task row in sync.
         let existing: Option<(String, Option<String>)> =
             sqlx::query_as("SELECT status, message FROM task_runs WHERE id = ?1")
                 .bind(run_id)
                 .fetch_optional(state.db.library())
                 .await
                 .unwrap_or(None);
-        match existing {
-            Some((status_raw, existing_message)) => (
-                RunStatus::from_db(&status_raw),
-                existing_message.unwrap_or(message),
-            ),
-            None => (status, message),
+        if let Some((status_raw, existing_message)) = existing
+            && is_terminal_status(&status_raw)
+        {
+            let adopted_status = RunStatus::from_db(&status_raw);
+            let adopted_message = existing_message.unwrap_or_else(|| final_message.clone());
+            if adopted_status != final_status || adopted_message != final_message {
+                final_status = adopted_status;
+                final_message = adopted_message;
+                update_task_row(state, task, final_status, &final_message, now).await;
+            }
         }
-    };
+    }
 
     publish_job(
         state,
@@ -200,33 +224,6 @@ async fn finalize_run(
         Some(final_message.clone()),
         true,
     );
-
-    // Refresh the task row: next run = finish + interval when still enabled.
-    let current: Option<(i64, i64)> =
-        sqlx::query_as("SELECT enabled, interval_secs FROM scheduled_tasks WHERE id = ?1")
-            .bind(task.id)
-            .fetch_optional(state.db.library())
-            .await
-            .unwrap_or(None);
-    if let Some((enabled, interval_secs)) = current {
-        let next_run_at: Option<i64> = if enabled != 0 {
-            Some(now.saturating_add(interval_secs.saturating_mul(1000)))
-        } else {
-            None
-        };
-        let _ = sqlx::query(
-            "UPDATE scheduled_tasks
-             SET last_status = ?1, last_message = ?2, next_run_at = ?3, updated_at = ?4
-             WHERE id = ?5",
-        )
-        .bind(final_status.as_str())
-        .bind(&final_message)
-        .bind(next_run_at)
-        .bind(now)
-        .bind(task.id)
-        .execute(state.db.library())
-        .await;
-    }
     state.db.bump_write_epoch();
     let _ = log_activity(
         &state.db,
@@ -241,6 +238,50 @@ async fn finalize_run(
         None,
         None,
     )
+    .await;
+}
+
+/// Whether a `task_runs.status` value is terminal.
+fn is_terminal_status(raw: &str) -> bool {
+    matches!(raw, "completed" | "failed" | "cancelled")
+}
+
+/// Refresh `scheduled_tasks.last_*` / `next_run_at` for a finished run.
+///
+/// `next_run_at` = finish + interval when the task is still enabled, else
+/// `None` (disabled tasks are not rescheduled).
+async fn update_task_row(
+    state: &Arc<AppState>,
+    task: &ScheduledTaskDto,
+    status: RunStatus,
+    message: &str,
+    now: i64,
+) {
+    let current: Option<(i64, i64)> =
+        sqlx::query_as("SELECT enabled, interval_secs FROM scheduled_tasks WHERE id = ?1")
+            .bind(task.id)
+            .fetch_optional(state.db.library())
+            .await
+            .unwrap_or(None);
+    let Some((enabled, interval_secs)) = current else {
+        return;
+    };
+    let next_run_at: Option<i64> = if enabled != 0 {
+        Some(now.saturating_add(interval_secs.saturating_mul(1000)))
+    } else {
+        None
+    };
+    let _ = sqlx::query(
+        "UPDATE scheduled_tasks
+         SET last_status = ?1, last_message = ?2, next_run_at = ?3, updated_at = ?4
+         WHERE id = ?5",
+    )
+    .bind(status.as_str())
+    .bind(message)
+    .bind(next_run_at)
+    .bind(now)
+    .bind(task.id)
+    .execute(state.db.library())
     .await;
 }
 

@@ -11,12 +11,11 @@
 mod common;
 mod watch_playback_support;
 
-use axum::http::StatusCode;
 use common::TestApp;
 use serde_json::json;
 use watch_playback_support::{
-    E01_ITEM, FILM_ITEM, app_with_hw, error_envelope, expect_ok, plan_stopped, playback_response,
-    run_sql, seed_declarative_watch, seed_watch,
+    E01_ITEM, FILM_ITEM, app_with_hw, get_body_until_ok, plan_stopped, playback_json, run_sql,
+    seed_declarative_watch, seed_watch, session_dir, stop_session,
 };
 
 #[tokio::test]
@@ -343,12 +342,12 @@ async fn subtitle_forced_and_off_modes() {
 }
 
 #[tokio::test]
-async fn image_subtitle_codecs_report_burn_in_and_are_skipped_or_rejected() {
+async fn image_subtitles_skip_auto_modes_and_explicit_selection_forces_burn_in_transcode() {
     let app = TestApp::new().await;
     let admin = app.setup_admin("admin", "password123").await;
     seed_watch(&app).await;
 
-    // Image-based default/forced track 3; plain text track 5.
+    // Image-based default/forced track 3; plain text track 5 (external).
     run_sql(
         &app,
         "UPDATE watch_streams SET codec = 'hdmv_pgs_subtitle', is_default = 1, is_forced = 1
@@ -365,41 +364,64 @@ async fn image_subtitle_codecs_report_burn_in_and_are_skipped_or_rejected() {
     // Forced mode skips the burn-in forced track -> none.
     let forced = plan_stopped(&admin, E01_ITEM, json!({ "subtitle_mode": "forced" })).await;
     assert!(forced["selected_subtitle_index"].is_null());
-    // Always skips burn-in and falls back to the first non-burn-in text track.
+    // Always skips burn-in and falls back to the non-burn-in text track.
     let always = plan_stopped(&admin, E01_ITEM, json!({ "subtitle_mode": "always" })).await;
     assert_eq!(always["selected_subtitle_index"], 5);
+    assert_eq!(always["tier"], "remux");
 
-    // Explicit request for a burn-in track: 422 validation error, even with
-    // subtitles otherwise off; no session is created.
-    for mode in ["auto", "off"] {
-        let response = playback_response(
-            &admin,
-            E01_ITEM,
-            json!({ "subtitle_mode": mode, "subtitle_stream_index": 3 }),
-        )
-        .await;
-        assert_eq!(
-            response.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "mode {mode}: {}",
-            response.text()
-        );
-        assert_eq!(response.error_code().as_deref(), Some("validation_failed"));
-        let envelope = error_envelope(&response);
-        assert_eq!(envelope["details"]["requires_burn_in"], true);
-        assert_eq!(envelope["details"]["subtitle_stream_index"], 3);
-        assert_eq!(envelope["details"]["state"], "burn_in_required");
-    }
-    let sessions = expect_ok(
-        &admin.get("/api/v1/watch/playback/sessions").await,
-        "sessions list",
+    // Explicit request for the image track is accepted (not a 422): it forces
+    // an H.264/AAC video transcode with the subtitle burned in; the VOD
+    // playlist still starts at 0 (`hls_start_ms = 0`).
+    let burn_in = playback_json(
+        &admin,
+        E01_ITEM,
+        Some(json!({ "subtitle_mode": "off", "subtitle_stream_index": 3 })),
+    )
+    .await;
+    assert_eq!(burn_in["selected_subtitle_index"], 3);
+    assert_eq!(
+        burn_in["tier"], "sw_transcode",
+        "burn-in must force a video transcode: {}",
+        burn_in["reason"]
     );
+    assert_eq!(burn_in["hls_start_ms"], 0);
+    assert_eq!(burn_in["hls"]["codecs"], "avc1.640028,mp4a.40.2");
+    let reason = burn_in["reason"].as_str().unwrap();
     assert!(
-        sessions.as_array().unwrap().is_empty(),
-        "rejected plans must not create sessions"
+        reason.contains("subtitle stream 3")
+            && reason.contains("burn-in")
+            && reason.contains("libx264")
+            && reason.contains("burn-in overlay"),
+        "reason: {reason}"
     );
+    assert_eq!(burn_in["subtitle_tracks"][0]["requires_burn_in"], true);
 
-    // Other image codecs are classified and rejected the same way.
+    // Real FFmpeg smoke test of the overlay graph
+    // `[0:V:0][0:s:0]overlay=eof_action=pass[v]`: the fixture's embedded
+    // subtitle is text (the synthetic library has no PGS encoder), which
+    // FFmpeg's sub2video path converts into the same overlay input, so this
+    // exercises the exact burn-in argument pipeline end to end.
+    let session_id = burn_in["session_id"].as_str().unwrap().to_owned();
+    let base = format!("/api/v1/watch/stream/hls/{session_id}");
+    let init = get_body_until_ok(&admin, &format!("{base}/init.mp4"), 20_000).await;
+    assert_eq!(&init.body[4..8], b"ftyp");
+    assert_eq!(
+        init.header("cache-control").as_deref(),
+        Some("private, max-age=3600")
+    );
+    let seg = get_body_until_ok(&admin, &format!("{base}/seg_00000.m4s"), 20_000).await;
+    assert_eq!(&seg.body[4..8], b"styp");
+    assert!(seg.body.len() > 1_000, "burn-in segment too small");
+    let dir = session_dir(&app, &session_id);
+    let log = std::fs::read_to_string(dir.join("ffmpeg.log")).unwrap_or_default();
+    assert!(
+        log.trim().is_empty() || !log.to_ascii_lowercase().contains("error"),
+        "burn-in ffmpeg log reported errors: {log}"
+    );
+    stop_session(&admin, &session_id).await;
+    assert!(!dir.exists());
+
+    // Other image codecs are classified and accepted the same way.
     for codec in ["dvd_subtitle", "dvbsub", "vobsub", "xsub"] {
         run_sql(
             &app,
@@ -413,14 +435,84 @@ async fn image_subtitle_codecs_report_burn_in_and_are_skipped_or_rejected() {
             off["subtitle_tracks"][0]["requires_burn_in"], true,
             "codec {codec}"
         );
-        let rejected =
-            playback_response(&admin, E01_ITEM, json!({ "subtitle_stream_index": 3 })).await;
-        assert_eq!(
-            rejected.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "codec {codec}"
-        );
+        let selected = plan_stopped(&admin, E01_ITEM, json!({ "subtitle_stream_index": 3 })).await;
+        assert_eq!(selected["tier"], "sw_transcode", "codec {codec}");
+        assert_eq!(selected["selected_subtitle_index"], 3, "codec {codec}");
+        let reason = selected["reason"].as_str().unwrap();
+        assert!(reason.contains("burn-in"), "codec {codec} reason: {reason}");
     }
+}
+
+#[tokio::test]
+async fn ass_and_ssa_tracks_expose_raw_url_while_other_subtitles_do_not() {
+    let app = TestApp::new().await;
+    let admin = app.setup_admin("admin", "password123").await;
+    seed_watch(&app).await;
+
+    // Embedded track 3 as ASS: `raw_url` points at `?format=raw`; external
+    // subrip track 5 stays without a raw URL (omitted from JSON).
+    run_sql(
+        &app,
+        "UPDATE watch_streams SET codec = 'ass' WHERE media_file_id = 2 AND stream_index = 3",
+    )
+    .await;
+    let info = playback_json(&admin, E01_ITEM, Some(json!({}))).await;
+    let tracks = info["subtitle_tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0]["index"], 3);
+    assert_eq!(tracks[0]["codec"], "ass");
+    assert_eq!(tracks[0]["requires_burn_in"], false);
+    assert_eq!(tracks[0]["url"], "/api/v1/watch/subtitles/2/3");
+    assert_eq!(
+        tracks[0]["raw_url"],
+        "/api/v1/watch/subtitles/2/3?format=raw"
+    );
+    assert_eq!(tracks[1]["index"], 5);
+    assert!(
+        tracks[1].get("raw_url").is_none(),
+        "raw_url must be omitted for srt"
+    );
+
+    // SSA also exposes raw_url; subrip clears it again.
+    for (codec, has_raw) in [
+        ("ssa", true),
+        ("subrip", false),
+        ("hdmv_pgs_subtitle", false),
+    ] {
+        run_sql(
+            &app,
+            &format!(
+                "UPDATE watch_streams SET codec = '{codec}' WHERE media_file_id = 2 AND stream_index = 3"
+            ),
+        )
+        .await;
+        let planned = plan_stopped(&admin, E01_ITEM, json!({ "subtitle_mode": "off" })).await;
+        let track = &planned["subtitle_tracks"][0];
+        assert_eq!(track["codec"], codec);
+        if has_raw {
+            assert_eq!(
+                track["raw_url"], "/api/v1/watch/subtitles/2/3?format=raw",
+                "codec {codec}"
+            );
+        } else {
+            assert!(track.get("raw_url").is_none(), "codec {codec}");
+        }
+    }
+
+    // Explicit ASS selection is a normal text track: the response stays a
+    // remux (no burn-in transcode) and the track URL family is consistent.
+    run_sql(
+        &app,
+        "UPDATE watch_streams SET codec = 'ass' WHERE media_file_id = 2 AND stream_index = 3",
+    )
+    .await;
+    let ass_plan = plan_stopped(&admin, E01_ITEM, json!({ "subtitle_stream_index": 3 })).await;
+    assert_eq!(ass_plan["selected_subtitle_index"], 3);
+    assert_eq!(ass_plan["tier"], "remux");
+    assert_eq!(
+        ass_plan["subtitle_tracks"][0]["raw_url"],
+        "/api/v1/watch/subtitles/2/3?format=raw"
+    );
 }
 
 #[tokio::test]

@@ -10,9 +10,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use vundabar_server::startup_trace::StartupTrace;
+use vundabar_server::watch::playback::vod_runner::RunnerSnapshot;
 use vundabar_server::{build_app, build_state};
 
 use super::common::{TestApp, TestClient, TestResponse};
@@ -194,4 +196,337 @@ pub async fn plan_stopped(client: &TestClient, item_id: i64, body: Value) -> Val
         stop_session(client, session_id).await;
     }
     info
+}
+
+// ---------------------------------------------------------------------------
+// Generated media fixtures (never committed, never inside library roots)
+// ---------------------------------------------------------------------------
+
+/// Resolve the `ffmpeg`/`ffprobe` pair the server would use.
+pub fn ffmpeg_bin() -> String {
+    std::env::var("VUNDABAR_FFMPEG")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "ffmpeg".to_owned())
+}
+
+pub fn ffprobe_bin() -> String {
+    std::env::var("VUNDABAR_FFPROBE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            let ffmpeg = ffmpeg_bin();
+            match Path::new(&ffmpeg)
+                .file_name()
+                .and_then(|name| name.to_str())
+            {
+                Some(name) if name.contains("ffmpeg") => {
+                    ffmpeg.replace(name, &name.replace("ffmpeg", "ffprobe"))
+                }
+                _ => "ffprobe".to_owned(),
+            }
+        })
+}
+
+async fn run_ffmpeg(args: &[String], what: &str) {
+    let output = tokio::process::Command::new(ffmpeg_bin())
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .unwrap_or_else(|err| panic!("spawn ffmpeg for {what}: {err}"));
+    assert!(
+        output.status.success(),
+        "ffmpeg {what} failed ({:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Generate a synthetic H.264/AAC Matroska file (160x90 @ 24 fps, closed GOP
+/// every `gop_secs` seconds so 6 s VOD boundaries land on keyframes).
+///
+/// `video_secs` and `audio_secs` are independent so tests can reproduce an
+/// audio tail past the video end.
+pub async fn generate_synthetic_mkv(
+    path: &Path,
+    video_secs: f64,
+    audio_secs: f64,
+    gop_secs: u32,
+) -> PathBuf {
+    let gop_frames = 24 * gop_secs;
+    let args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("testsrc2=size=160x90:rate=24:duration={video_secs}"),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("sine=frequency=440:sample_rate=48000:duration={audio_secs}"),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-g".into(),
+        gop_frames.to_string(),
+        "-keyint_min".into(),
+        gop_frames.to_string(),
+        "-sc_threshold".into(),
+        "0".into(),
+        "-bf".into(),
+        "0".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "64k".into(),
+        path.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg(&args, "generate synthetic mkv").await;
+    path.to_path_buf()
+}
+
+/// Generate a long synthetic Matroska file cheaply: encode one short blue
+/// 160x90/24 fps/2 s-GOP base segment, then stream-copy concatenate it
+/// `repeats` times (closed-GOP keyframes stay aligned to 6 s boundaries).
+pub async fn generate_long_mkv(
+    base_dir: &Path,
+    path: &Path,
+    base_secs: f64,
+    repeats: u32,
+) -> PathBuf {
+    let base = base_dir.join("long-base.mkv");
+    let gop_frames = 48u32;
+    let args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("color=c=blue:size=160x90:rate=24:duration={base_secs}"),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("sine=frequency=440:sample_rate=48000:duration={base_secs}"),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-g".into(),
+        gop_frames.to_string(),
+        "-keyint_min".into(),
+        gop_frames.to_string(),
+        "-sc_threshold".into(),
+        "0".into(),
+        "-bf".into(),
+        "0".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "48k".into(),
+        base.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg(&args, "generate long base mkv").await;
+    let base_abs = std::fs::canonicalize(&base).unwrap();
+    let list = base_dir.join("long-concat.txt");
+    let mut text = String::new();
+    for _ in 0..repeats {
+        text.push_str(&format!("file '{}'\n", base_abs.display()));
+    }
+    std::fs::write(&list, text).unwrap();
+    let concat_args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list.to_string_lossy().into_owned(),
+        "-c".into(),
+        "copy".into(),
+        path.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg(&concat_args, "concat long mkv").await;
+    path.to_path_buf()
+}
+
+/// Probe a media file's container duration in milliseconds.
+pub async fn probe_duration_ms(path: &Path) -> i64 {
+    let output = tokio::process::Command::new(ffprobe_bin())
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(path)
+        .output()
+        .await
+        .unwrap_or_else(|err| panic!("spawn ffprobe: {err}"));
+    assert!(output.status.success(), "ffprobe duration failed");
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let seconds: f64 = text
+        .parse()
+        .unwrap_or_else(|_| panic!("bad ffprobe duration: {text}"));
+    (seconds * 1000.0).round() as i64
+}
+
+/// First video packet PTS (ms) of `init.mp4 + seg_NNNNN.m4s`, proving the
+/// segment starts on the real movie timeline (`-copyts` + `-ss N*6`).
+pub async fn probe_first_video_pts_ms(session_dir: &Path, segment: u32) -> i64 {
+    let init = std::fs::read(session_dir.join("init.mp4")).unwrap();
+    let seg = std::fs::read(session_dir.join(format!("seg_{segment:05}.m4s"))).unwrap();
+    let probe_path = session_dir.join(format!("probe-{segment:05}.mp4"));
+    let mut bytes = init;
+    bytes.extend_from_slice(&seg);
+    std::fs::write(&probe_path, bytes).unwrap();
+    let output = tokio::process::Command::new(ffprobe_bin())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&probe_path)
+        .output()
+        .await
+        .unwrap_or_else(|err| panic!("spawn ffprobe: {err}"));
+    let _ = std::fs::remove_file(&probe_path);
+    assert!(output.status.success(), "ffprobe packets failed");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text
+        .lines()
+        .next()
+        .and_then(|line| line.split(',').next())
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("no video PTS in probe output: {text}"));
+    (first * 1000.0).round() as i64
+}
+
+/// Seed one generated MKV as a standalone Watch item/media file (auto ids)
+/// under `library_id`, with a default H.264 video + AAC audio stream row.
+pub async fn seed_generated_episode(
+    app: &TestApp,
+    library_id: i64,
+    media_path: &Path,
+    duration_ms: i64,
+) -> (i64, i64) {
+    let path = std::fs::canonicalize(media_path).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len() as i64;
+    let item = sqlx::query(
+        "INSERT INTO watch_items (library_id, kind, title, sort_title, duration_ms, added_at, updated_at)
+         VALUES (?1, 'episode', 'Generated Fixture', 'Generated Fixture', ?2, 1000, 1000)",
+    )
+    .bind(library_id)
+    .bind(duration_ms)
+    .execute(app.state.db.library())
+    .await
+    .unwrap();
+    let item_id = item.last_insert_rowid();
+    let media = sqlx::query(
+        "INSERT INTO watch_media_files (item_id, library_id, fs_path, fs_size, fs_mtime_ns, container, duration_ms, width, height, video_codec, audio_codec, probed_at)
+         VALUES (?1, ?2, ?3, ?4, 0, 'mkv', ?5, 160, 90, 'h264', 'aac', 1000)",
+    )
+    .bind(item_id)
+    .bind(library_id)
+    .bind(path.to_string_lossy().into_owned())
+    .bind(size)
+    .bind(duration_ms)
+    .execute(app.state.db.library())
+    .await
+    .unwrap();
+    let media_id = media.last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO watch_streams (media_file_id, stream_index, kind, codec, profile, language, title, width, height, channels, bitrate, level, is_default, is_forced, is_external, ext_path) VALUES
+         (?1, 0, 'video', 'h264', 'Main', NULL, NULL, 160, 90, NULL, NULL, 12, 1, 0, 0, NULL),
+         (?1, 1, 'audio', 'aac', 'LC', 'eng', NULL, NULL, NULL, 2, 64000, NULL, 1, 0, 0, NULL)",
+    )
+    .bind(media_id)
+    .execute(app.state.db.library())
+    .await
+    .unwrap();
+    (item_id, media_id)
+}
+
+// ---------------------------------------------------------------------------
+// VOD runner / session helpers
+// ---------------------------------------------------------------------------
+
+/// Canonical session transcode directory (`transcode_dir/<session_id>`).
+pub fn session_dir(app: &TestApp, session_id: &str) -> PathBuf {
+    std::fs::canonicalize(&app.state.config.transcode_dir)
+        .unwrap()
+        .join(session_id)
+}
+
+/// Poll a GET until it returns 200 with a non-empty body (e.g. a segment the
+/// runner is producing via FFmpeg); panics with the last response on timeout.
+pub async fn get_body_until_ok(client: &TestClient, path: &str, timeout_ms: u64) -> TestResponse {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let response = client.get(path).await;
+        if response.status == axum::http::StatusCode::OK && !response.body.is_empty() {
+            return response;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 200 body from {path}: {} {}",
+            response.status,
+            response.text()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Poll the runner snapshot until `ready`; panics with the last snapshot on
+/// timeout.
+pub async fn wait_snapshot(
+    app: &TestApp,
+    session_id: &str,
+    timeout_ms: u64,
+    what: &str,
+    ready: impl Fn(&RunnerSnapshot) -> bool,
+) -> RunnerSnapshot {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let snapshot = match app.state.transcode.runner_snapshot(session_id).await {
+            Some(snapshot) => snapshot,
+            None => panic!("session {session_id} vanished while waiting for {what}"),
+        };
+        if ready(&snapshot) {
+            return snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}; last snapshot: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Run the deterministic sweeper at `now_ms() + delta_ms`.
+pub async fn sweep_after(app: &TestApp, delta_ms: i64) {
+    let now = vundabar_server::db::now_ms().saturating_add(delta_ms);
+    app.state.transcode.sweep_idle_at(now).await;
 }

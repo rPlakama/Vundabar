@@ -410,17 +410,24 @@ pub struct SubtitleTrackDto {
     pub language: Option<String>,
     pub title: Option<String>,
     pub codec: String,
-    /// `vtt` (the player consumes WebVTT for every track).
+    /// `vtt` for the WebVTT conversion served at `url` (ASS/SSA tracks also
+    /// expose untouched raw bytes through `raw_url`).
     pub format: String,
     pub is_default: bool,
     pub is_forced: bool,
     /// `true` when the codec is image-based and cannot be converted to WebVTT
-    /// (it would need burn-in). The planner never auto-selects these tracks and
-    /// an explicit selection returns a 422 `validation_failed` error.
+    /// (it must be burned into the video by a transcode). The planner never
+    /// auto-selects these tracks; an explicit selection forces a burn-in video
+    /// transcode instead of returning WebVTT.
     #[serde(default)]
     pub requires_burn_in: bool,
     /// Same-origin URL serving WebVTT (`/api/v1/watch/subtitles/...`).
     pub url: String,
+    /// Same-origin URL serving the untouched raw subtitle bytes for ASS/SSA
+    /// tracks (`/api/v1/watch/subtitles/...?format=raw`), consumed by the
+    /// `jassub` renderer. `None` for tracks without a raw text form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_url: Option<String>,
 }
 
 /// Embedded MKV font attachment exposed to the player for ASS subtitle styling.
@@ -658,129 +665,5 @@ pub struct WatchApplyIdentifyResponse {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn playback_tier_wire_names() {
-        let t = PlaybackTier::DirectPlay;
-        assert_eq!(
-            serde_json::to_string(&t).ok().as_deref(),
-            Some("\"direct_play\"")
-        );
-        assert_eq!(t.as_str(), "direct_play");
-    }
-
-    #[test]
-    fn subtitle_mode_wire_names_and_default() {
-        assert_eq!(SubtitleMode::default(), SubtitleMode::Auto);
-        for (mode, name) in [
-            (SubtitleMode::Auto, "auto"),
-            (SubtitleMode::Always, "always"),
-            (SubtitleMode::Forced, "forced"),
-            (SubtitleMode::Off, "off"),
-        ] {
-            let text = serde_json::to_string(&mode);
-            assert_eq!(text.ok(), Some(format!("\"{name}\"")));
-            assert_eq!(SubtitleMode::parse(name), Some(mode));
-            assert_eq!(mode.as_str(), name);
-        }
-        assert_eq!(SubtitleMode::parse("ALWAYS"), Some(SubtitleMode::Always));
-        assert_eq!(SubtitleMode::parse("sometimes"), None);
-    }
-
-    #[test]
-    fn playback_info_request_accepts_new_optional_fields() {
-        let parsed: Result<PlaybackInfoRequest, _> = serde_json::from_str(
-            r#"{"audio_stream_index":2,"preferred_audio_language":"ja","preferred_subtitle_language":"eng","subtitle_mode":"forced","force_software_transcode":true}"#,
-        );
-        let req = parsed.ok();
-        assert_eq!(
-            req,
-            Some(PlaybackInfoRequest {
-                audio_stream_index: Some(2),
-                preferred_audio_language: Some("ja".into()),
-                preferred_subtitle_language: Some("eng".into()),
-                subtitle_mode: Some(SubtitleMode::Forced),
-                force_software_transcode: Some(true),
-                ..PlaybackInfoRequest::default()
-            })
-        );
-        // Older clients omitting the new fields still parse.
-        let old: Result<PlaybackInfoRequest, _> = serde_json::from_str(r#"{"max_height":720}"#);
-        let old = old.ok();
-        assert_eq!(
-            old,
-            Some(PlaybackInfoRequest {
-                max_height: Some(720),
-                ..PlaybackInfoRequest::default()
-            })
-        );
-    }
-
-    #[test]
-    fn subtitle_track_requires_burn_in_defaults_false_for_old_payloads() {
-        let parsed: Result<SubtitleTrackDto, _> = serde_json::from_str(
-            r#"{"index":3,"language":"eng","title":null,"codec":"subrip","format":"vtt","is_default":false,"is_forced":false,"url":"/api/v1/watch/subtitles/2/3"}"#,
-        );
-        assert!(parsed.is_ok());
-        assert_eq!(parsed.ok().map(|track| track.requires_burn_in), Some(false));
-    }
-
-    #[test]
-    fn preferences_round_trip_and_defaults() {
-        let defaults = PlaybackPreferencesDto::default();
-        assert_eq!(defaults.audio_language, None);
-        assert_eq!(defaults.subtitle_language, None);
-        assert_eq!(defaults.subtitle_mode, SubtitleMode::Auto);
-        assert!(defaults.auto_play_next);
-        assert_eq!(
-            serde_json::from_str::<PlaybackPreferencesDto>("{}").ok(),
-            Some(defaults.clone())
-        );
-        let prefs = PlaybackPreferencesDto {
-            audio_language: Some("ja".into()),
-            subtitle_language: Some("pt-br".into()),
-            subtitle_mode: SubtitleMode::Forced,
-            auto_play_next: false,
-        };
-        let text = serde_json::to_string(&prefs);
-        assert!(text.is_ok());
-        if let Ok(text) = text {
-            assert_eq!(
-                serde_json::from_str::<PlaybackPreferencesDto>(&text).ok(),
-                Some(prefs)
-            );
-        }
-    }
-
-    #[test]
-    fn item_card_round_trips() {
-        let card = WatchItemCard {
-            id: 4,
-            library_id: 1,
-            series_id: Some(2),
-            kind: WatchItemKind::Episode,
-            title: "Pilot".into(),
-            subtitle: Some("Show".into()),
-            year: Some(2020),
-            season_number: Some(1),
-            episode_number: Some(1),
-            duration_ms: 1_500_000,
-            overview: None,
-            palette_seed: Some(0xff336699),
-            poster_url: Some("/api/v1/watch/artwork/2/poster".into()),
-            backdrop_url: None,
-            added_at: 100,
-            progress: None,
-            favorite: false,
-            progress_pct: 0.0,
-        };
-        let text = serde_json::to_string(&card);
-        assert!(text.is_ok());
-        if let Ok(text) = text {
-            let back: Result<WatchItemCard, _> = serde_json::from_str(&text);
-            assert_eq!(back.ok(), Some(card));
-        }
-    }
-}
+#[path = "watch_tests.rs"]
+mod tests;

@@ -26,7 +26,7 @@ use crate::watch::access::require_item_access;
 use super::codec::{self, HwKind};
 use super::external::{SubtitleTrack, collect_subtitle_tracks};
 use super::media::{self, MediaFileRow, StreamRow, load_streams, parse_id_i64};
-use super::selection::{self, SubtitleSelectionError};
+use super::selection;
 use super::sessions::{AudioMode, NewSession, SessionPlan, VideoMode};
 
 /// Planner routes (mounted under `/api/v1`).
@@ -107,8 +107,17 @@ pub async fn plan_playback(
         req.subtitle_stream_index,
         req.preferred_subtitle_language.as_deref(),
         subtitle_mode,
-    )
-    .map_err(subtitle_selection_error)?;
+    );
+    // Explicitly selected image-based subtitles (PGS/VobSub/DVD/DVB) cannot be
+    // converted to WebVTT: burn them into a forced H.264/AAC video transcode.
+    // Auto/always/forced modes never select these tracks (selection.rs), so
+    // only an explicit request reaches this branch.
+    let burn_in_track = selected_subtitle_index
+        .and_then(|index| tracks.iter().find(|track| track.index == index))
+        .filter(|track| track.requires_burn_in());
+    let burn_in_requested = burn_in_track.is_some();
+    let burn_in_subtitle_ordinal =
+        burn_in_track.and_then(|track| embedded_subtitle_ordinal(&streams, track));
 
     let max_height = req.max_height.filter(|height| *height > 0);
     let force_transcode = req.force_transcode.unwrap_or(false);
@@ -134,7 +143,8 @@ pub async fn plan_playback(
         || force_software_transcode
         || !client_video_ok
         || needs_downscale
-        || exceeds_bitrate;
+        || exceeds_bitrate
+        || burn_in_requested;
     let default_audio_pos = audio_rows
         .iter()
         .position(|stream| stream.is_default)
@@ -147,6 +157,11 @@ pub async fn plan_playback(
     let audio_name = selected_audio.map_or("no", |stream| stream.codec.as_str());
 
     let (tier, video_mode, audio_mode, reason) = if needs_video_transcode {
+        let burn_in_note = if burn_in_requested {
+            " with subtitle burn-in overlay"
+        } else {
+            ""
+        };
         let why = video_transcode_why(
             &video.codec,
             video.height,
@@ -155,6 +170,9 @@ pub async fn plan_playback(
             client_video_ok,
             force_transcode,
             force_software_transcode,
+            burn_in_requested
+                .then_some(selected_subtitle_index)
+                .flatten(),
         );
         let hw_kind = if force_software_transcode {
             None
@@ -167,7 +185,7 @@ pub async fn plan_playback(
                 VideoMode::Hw(hw_kind),
                 AudioMode::Aac,
                 format!(
-                    "{why}; transcoding video to H.264 with the hardware {} encoder and audio to AAC 192k in fMP4 HLS",
+                    "{why}; transcoding video to H.264 with the hardware {} encoder and audio to AAC 192k in fMP4 HLS{burn_in_note}",
                     hw_kind.label()
                 ),
             )
@@ -179,7 +197,7 @@ pub async fn plan_playback(
                 VideoMode::Sw,
                 AudioMode::Aac,
                 format!(
-                    "{why}; transcoding video with libx264 and audio to AAC 192k in fMP4 HLS{hw_note}"
+                    "{why}; transcoding video with libx264 and audio to AAC 192k in fMP4 HLS{hw_note}{burn_in_note}"
                 ),
             )
         }
@@ -270,14 +288,18 @@ pub async fn plan_playback(
     if tier == PlaybackTier::DirectPlay {
         direct_url = Some(format!("/api/v1/watch/stream/direct/{}", media.id));
     } else {
+        // The VOD playlist always starts at movie time 0; `start_ms` only
+        // selects the initial on-demand segment (`-start_number N`, `-ss N*6`).
+        // `hls_start_ms` stays `Some(0)` for wire compatibility.
         let start_ms = normalize_start(req.start_position_ms, media.duration_ms);
-        hls_start_ms = Some(start_ms);
+        hls_start_ms = Some(0);
         let scale_height = if needs_downscale { max_height } else { None };
         let (out_width, out_height) = output_dimensions(video, scale_height);
         let plan = SessionPlan {
             source_path,
             audio_ordinal,
             start_ms,
+            duration_ms: media.duration_ms,
             video: video_mode,
             audio: audio_mode,
             source_video_codec: video.codec.clone(),
@@ -287,6 +309,7 @@ pub async fn plan_playback(
             height: out_height,
             bandwidth_bps: estimate_bandwidth(&media, tier),
             codecs: codecs.clone(),
+            burn_in_subtitle_ordinal,
         };
         let session = state
             .transcode
@@ -347,24 +370,37 @@ fn subtitle_track_dto(media_file_id: i64, track: &SubtitleTrack) -> SubtitleTrac
         is_forced: track.is_forced,
         requires_burn_in: track.requires_burn_in(),
         url: format!("/api/v1/watch/subtitles/{media_file_id}/{}", track.index),
+        raw_url: matches!(
+            track.codec.trim().to_ascii_lowercase().as_str(),
+            "ass" | "ssa"
+        )
+        .then(|| {
+            format!(
+                "/api/v1/watch/subtitles/{media_file_id}/{}?format=raw",
+                track.index
+            )
+        }),
     }
 }
 
-fn subtitle_selection_error(error: SubtitleSelectionError) -> AppError {
-    match error {
-        SubtitleSelectionError::RequiresBurnIn { index } => {
-            AppError::validation(format!(
-                "subtitle stream {index} is image-based and requires burn-in; select a text track or turn subtitles off"
-            ))
-            .with_details(serde_json::json!({
-                "subtitle_stream_index": index,
-                "requires_burn_in": true,
-                "state": "burn_in_required",
-            }))
-        }
+/// Zero-based ordinal of an embedded container subtitle stream (the `s`
+/// stream specifier in `[0:s:<ordinal>]` for FFmpeg overlay burn-in).
+/// External subtitle files are not container streams and yield `None`.
+fn embedded_subtitle_ordinal(streams: &[StreamRow], track: &SubtitleTrack) -> Option<u32> {
+    if track.is_external {
+        return None;
     }
+    streams
+        .iter()
+        .filter(|stream| stream.kind == "subtitle" && !stream.is_external)
+        .position(|stream| stream.stream_index == track.index)
+        .and_then(|position| u32::try_from(position).ok())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal reason builder mirrors the independent planner negotiation factors"
+)]
 fn video_transcode_why(
     video_codec: &str,
     video_height: Option<i32>,
@@ -373,6 +409,7 @@ fn video_transcode_why(
     client_video_ok: bool,
     force_transcode: bool,
     force_software_transcode: bool,
+    burn_in_subtitle_index: Option<i32>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if needs_downscale {
@@ -392,6 +429,11 @@ fn video_transcode_why(
     }
     if force_software_transcode {
         parts.push("force_software_transcode requested software H.264 transcoding".to_owned());
+    }
+    if let Some(index) = burn_in_subtitle_index {
+        parts.push(format!(
+            "subtitle stream {index} is image-based and requires burn-in"
+        ));
     }
     parts.join("; ")
 }

@@ -4,8 +4,9 @@
 //!   (default-flagged first, then first match) > default-flagged stream >
 //!   first stream.
 //! * Subtitles: valid explicit `subtitle_stream_index` (including `-1` = Off)
-//!   wins; otherwise `SubtitleMode` picks among non-burn-in tracks. Explicitly
-//!   requesting a track that requires burn-in is a typed error.
+//!   wins, including image-based tracks that require burn-in (the planner
+//!   inspects the selected track and forces a burn-in video transcode);
+//!   otherwise `SubtitleMode` picks among non-burn-in tracks only.
 
 use vundabar_types::SubtitleMode;
 
@@ -16,17 +17,10 @@ use super::media::StreamRow;
 /// Sentinel `subtitle_stream_index` meaning "subtitles off".
 pub const SUBTITLE_OFF_INDEX: i32 = -1;
 
-/// Error returned when the caller explicitly requests a burn-in subtitle track.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubtitleSelectionError {
-    /// The explicitly requested track is image-based and needs burn-in.
-    RequiresBurnIn { index: i32 },
-}
-
 /// Pick the audio stream position (index into `rows`).
 ///
 /// Precedence: valid explicit `audio_stream_index` > preferred-language match
-/// (default-flagged stream first, then first match) > default-flagged stream >
+/// (default-flagged first, then first match) > default-flagged stream >
 /// first stream. Invalid explicit indices fall through to the language/default
 /// rules.
 #[must_use]
@@ -68,25 +62,24 @@ fn audio_matches(row: &StreamRow, preferred: &str) -> bool {
 
 /// Pick the subtitle track index for the plan.
 ///
-/// An explicit valid index always wins (including `-1` = Off), except that
-/// explicitly requesting a track that requires burn-in returns
-/// [`SubtitleSelectionError::RequiresBurnIn`]. Unknown explicit indices fall
-/// back to `mode` auto-selection, which never selects burn-in tracks.
+/// A valid explicit index always wins, including `-1` (Off) and image-based
+/// tracks whose `requires_burn_in()` is true. Auto-selection modes
+/// (`auto`/`always`/`forced`) only consider non-burn-in text tracks, so an
+/// unset or unknown explicit index falls back to `mode` without ever selecting
+/// an image track automatically.
+#[must_use]
 pub fn select_subtitle(
     tracks: &[SubtitleTrack],
     requested: Option<i32>,
     preferred_language: Option<&str>,
     mode: SubtitleMode,
-) -> Result<Option<i32>, SubtitleSelectionError> {
+) -> Option<i32> {
     if let Some(index) = requested {
         if index == SUBTITLE_OFF_INDEX {
-            return Ok(None);
+            return None;
         }
-        if let Some(track) = tracks.iter().find(|track| track.index == index) {
-            if track.requires_burn_in() {
-                return Err(SubtitleSelectionError::RequiresBurnIn { index });
-            }
-            return Ok(Some(index));
+        if tracks.iter().any(|track| track.index == index) {
+            return Some(index);
         }
     }
     let preferred = preferred_language.filter(|language| !language.trim().is_empty());
@@ -110,7 +103,7 @@ pub fn select_subtitle(
             .find(|track| preferred_match(track, preferred) && track.is_forced)
             .or_else(|| selectable().find(|track| track.is_forced)),
     };
-    Ok(selected.map(|track| track.index))
+    selected.map(|track| track.index)
 }
 
 fn preferred_match(track: &SubtitleTrack, preferred: Option<&str>) -> bool {
@@ -212,12 +205,12 @@ mod tests {
         ];
         // Preferred non-default/non-forced tracks are ignored in Auto.
         assert_eq!(
-            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Auto).ok(),
-            Some(None)
+            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Auto),
+            None
         );
         assert_eq!(
-            select_subtitle(&tracks, None, None, SubtitleMode::Auto).ok(),
-            Some(None)
+            select_subtitle(&tracks, None, None, SubtitleMode::Auto),
+            None
         );
 
         let default_jpn = [
@@ -226,30 +219,30 @@ mod tests {
         ];
         // Preferred-forced beats overall default.
         assert_eq!(
-            select_subtitle(&default_jpn, None, Some("en"), SubtitleMode::Auto).ok(),
-            Some(Some(2))
+            select_subtitle(&default_jpn, None, Some("en"), SubtitleMode::Auto),
+            Some(2)
         );
         // Preferred-default wins.
         assert_eq!(
-            select_subtitle(&default_jpn, None, Some("ja"), SubtitleMode::Auto).ok(),
-            Some(Some(1))
+            select_subtitle(&default_jpn, None, Some("ja"), SubtitleMode::Auto),
+            Some(1)
         );
         // No preferred match: overall default, then overall forced.
         assert_eq!(
-            select_subtitle(&default_jpn, None, Some("de"), SubtitleMode::Auto).ok(),
-            Some(Some(1))
+            select_subtitle(&default_jpn, None, Some("de"), SubtitleMode::Auto),
+            Some(1)
         );
         assert_eq!(
-            select_subtitle(&default_jpn, None, None, SubtitleMode::Auto).ok(),
-            Some(Some(1))
+            select_subtitle(&default_jpn, None, None, SubtitleMode::Auto),
+            Some(1)
         );
         let forced_only = [
             track(1, Some("jpn"), "subrip", false, false),
             track(2, Some("eng"), "subrip", false, true),
         ];
         assert_eq!(
-            select_subtitle(&forced_only, None, Some("en"), SubtitleMode::Auto).ok(),
-            Some(Some(2))
+            select_subtitle(&forced_only, None, Some("en"), SubtitleMode::Auto),
+            Some(2)
         );
     }
 
@@ -262,8 +255,8 @@ mod tests {
         ];
         // Preferred-language default first (track 3 over track 2).
         assert_eq!(
-            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Always).ok(),
-            Some(Some(3))
+            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Always),
+            Some(3)
         );
         // Non-default preferred track still wins over other-language default.
         let other_default = [
@@ -272,25 +265,25 @@ mod tests {
             track(3, Some("jpn"), "subrip", true, false),
         ];
         assert_eq!(
-            select_subtitle(&other_default, None, Some("en"), SubtitleMode::Always).ok(),
-            Some(Some(2))
+            select_subtitle(&other_default, None, Some("en"), SubtitleMode::Always),
+            Some(2)
         );
         // No preferred match: default first, then forced, then first text.
         assert_eq!(
-            select_subtitle(&other_default, None, Some("de"), SubtitleMode::Always).ok(),
-            Some(Some(3))
+            select_subtitle(&other_default, None, Some("de"), SubtitleMode::Always),
+            Some(3)
         );
         let no_flags = [
             track(1, Some("jpn"), "subrip", false, false),
             track(2, Some("eng"), "subrip", false, false),
         ];
         assert_eq!(
-            select_subtitle(&no_flags, None, Some("de"), SubtitleMode::Always).ok(),
-            Some(Some(1))
+            select_subtitle(&no_flags, None, Some("de"), SubtitleMode::Always),
+            Some(1)
         );
         assert_eq!(
-            select_subtitle(&no_flags, None, None, SubtitleMode::Always).ok(),
-            Some(Some(1))
+            select_subtitle(&no_flags, None, None, SubtitleMode::Always),
+            Some(1)
         );
     }
 
@@ -302,34 +295,34 @@ mod tests {
             track(3, Some("eng"), "subrip", false, false),
         ];
         assert_eq!(
-            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Forced).ok(),
-            Some(Some(2))
+            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Forced),
+            Some(2)
         );
         assert_eq!(
-            select_subtitle(&tracks, None, Some("ja"), SubtitleMode::Forced).ok(),
-            Some(Some(1))
+            select_subtitle(&tracks, None, Some("ja"), SubtitleMode::Forced),
+            Some(1)
         );
         // Preferred language is not forced: fall back to the first forced track.
         assert_eq!(
-            select_subtitle(&tracks, None, Some("fr"), SubtitleMode::Forced).ok(),
-            Some(Some(1))
+            select_subtitle(&tracks, None, Some("fr"), SubtitleMode::Forced),
+            Some(1)
         );
         let only_default_forced = [
             track(1, Some("jpn"), "subrip", true, false),
             track(2, Some("eng"), "subrip", true, false),
         ];
         assert_eq!(
-            select_subtitle(&only_default_forced, None, Some("en"), SubtitleMode::Forced).ok(),
-            Some(None)
+            select_subtitle(&only_default_forced, None, Some("en"), SubtitleMode::Forced),
+            None
         );
         assert_eq!(
-            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Off).ok(),
-            Some(None)
+            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Off),
+            None
         );
         // Explicit selection (including Off) overrides the mode.
         assert_eq!(
-            select_subtitle(&tracks, Some(3), Some("en"), SubtitleMode::Off).ok(),
-            Some(Some(3))
+            select_subtitle(&tracks, Some(3), Some("en"), SubtitleMode::Off),
+            Some(3)
         );
         assert_eq!(
             select_subtitle(
@@ -337,19 +330,18 @@ mod tests {
                 Some(SUBTITLE_OFF_INDEX),
                 Some("en"),
                 SubtitleMode::Always
-            )
-            .ok(),
-            Some(None)
+            ),
+            None
         );
         // Unknown explicit index falls back to mode selection.
         assert_eq!(
-            select_subtitle(&tracks, Some(999), Some("en"), SubtitleMode::Always).ok(),
-            Some(Some(2))
+            select_subtitle(&tracks, Some(999), Some("en"), SubtitleMode::Always),
+            Some(2)
         );
     }
 
     #[test]
-    fn burn_in_tracks_are_never_auto_selected_and_explicit_requests_error() {
+    fn burn_in_tracks_are_never_auto_selected_but_explicit_selection_wins() {
         let tracks = [
             track(1, Some("eng"), "hdmv_pgs_subtitle", true, true),
             track(2, Some("eng"), "subrip", false, false),
@@ -357,36 +349,72 @@ mod tests {
         // Auto: preferred default is burn-in, so no auto selection at all.
         assert_eq!(
             select_subtitle(&tracks, None, Some("en"), SubtitleMode::Auto),
-            Ok(None)
+            None
         );
         // Always: burn-in default skipped; fall back to the first non-burn-in
         // text track.
         assert_eq!(
             select_subtitle(&tracks, None, Some("en"), SubtitleMode::Always),
-            Ok(Some(2))
+            Some(2)
         );
-        // Forced: burn-in forced track skipped.
+        // Forced: burn-in forced tracks skipped.
         let forced_burn_in = [
             track(1, Some("eng"), "dvd_subtitle", false, true),
             track(2, Some("jpn"), "vobsub", false, true),
         ];
         assert_eq!(
             select_subtitle(&forced_burn_in, None, Some("en"), SubtitleMode::Forced),
-            Ok(None)
+            None
         );
-        // Explicit request for a burn-in track is an error, regardless of mode.
+        // Off: never falls back to a burn-in track.
         assert_eq!(
-            select_subtitle(&tracks, Some(1), None, SubtitleMode::Auto),
-            Err(SubtitleSelectionError::RequiresBurnIn { index: 1 })
+            select_subtitle(&tracks, None, Some("en"), SubtitleMode::Off),
+            None
         );
-        assert_eq!(
-            select_subtitle(&tracks, Some(1), None, SubtitleMode::Off),
-            Err(SubtitleSelectionError::RequiresBurnIn { index: 1 })
-        );
+        // With only burn-in tracks available, no automatic mode selects one.
+        let only_burn_in = [
+            track(1, Some("eng"), "hdmv_pgs_subtitle", true, false),
+            track(2, Some("jpn"), "dvd_subtitle", false, true),
+        ];
+        for mode in [
+            SubtitleMode::Auto,
+            SubtitleMode::Always,
+            SubtitleMode::Forced,
+        ] {
+            assert_eq!(
+                select_subtitle(&only_burn_in, None, Some("en"), mode),
+                None,
+                "auto modes must never pick a burn-in track ({mode:?})"
+            );
+        }
+        // Explicit request for a burn-in track succeeds so the planner can
+        // force a burn-in transcode, regardless of the selection mode.
+        for mode in [
+            SubtitleMode::Auto,
+            SubtitleMode::Always,
+            SubtitleMode::Forced,
+            SubtitleMode::Off,
+        ] {
+            assert_eq!(
+                select_subtitle(&tracks, Some(1), None, mode),
+                Some(1),
+                "explicit burn-in selection must win in {mode:?}"
+            );
+        }
         // Explicit request for a text track still succeeds.
         assert_eq!(
             select_subtitle(&tracks, Some(2), None, SubtitleMode::Off),
-            Ok(Some(2))
+            Some(2)
+        );
+        // Explicit Off beats a burn-in default.
+        assert_eq!(
+            select_subtitle(
+                &tracks,
+                Some(SUBTITLE_OFF_INDEX),
+                Some("en"),
+                SubtitleMode::Always
+            ),
+            None
         );
     }
 }

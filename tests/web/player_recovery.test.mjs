@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { playbackErrorFromHls } from '../../web/js/player/hls_adapter.js';
 import {
   RECOVERY_ACTIONS,
   classifyPlaybackFailure,
@@ -100,6 +101,36 @@ test('auth, HTTP and capacity failures never auto-retry', () => {
     const decision = decideRecovery(error, { tier: 'direct_play', attempts: createRecoveryAttempts() });
     assert.equal(decision.action, RECOVERY_ACTIONS.FAIL);
   }
+});
+
+test('fatal hls.js errors map onto the recovery classes', () => {
+  const expired = playbackErrorFromHls({ type: 'networkError', details: 'fragLoadError', fatal: true, response: { code: 404 } });
+  assert.equal(classifyPlaybackFailure(expired), 'session');
+  assert.equal(expired.status, 404);
+  assert.deepEqual(expired.details, { state: 'expired' });
+
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'networkError', details: 'fragLoadError', fatal: true, networkDetails: { status: 401 } })), 'auth');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'networkError', details: 'fragLoadError', fatal: true, response: { code: 403 } })), 'auth');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'networkError', details: 'fragLoadError', fatal: true, response: { code: 503 } })), 'network');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'networkError', details: 'fragLoadTimeOut', fatal: true })), 'timeout');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'networkError', details: 'manifestLoadError', fatal: true, response: { code: 500 } })), 'server');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'networkError', details: 'fragLoadError', fatal: true, response: { code: 422 } })), 'http');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'mediaError', details: 'bufferAppendError', fatal: true })), 'media');
+  assert.equal(classifyPlaybackFailure(playbackErrorFromHls({ type: 'mediaError', details: 'bufferIncompatibleCodecsError', fatal: true })), 'unsupported');
+});
+
+test('an HLS 503 is a retryable network failure, not a terminal at-capacity failure', () => {
+  // hls.js has already retried the 5xx per `fragLoadPolicy` before reporting it
+  // fatal; the engine still gets one clean reconnect at the exact position.
+  const error = playbackErrorFromHls({ type: 'networkError', details: 'fragLoadError', fatal: true, response: { code: 503 } });
+  assert.equal(classifyPlaybackFailure(error), 'network');
+  const decision = decideRecovery(error, { tier: 'remux', attempts: createRecoveryAttempts() });
+  assert.equal(decision.action, RECOVERY_ACTIONS.RENEW);
+  assert.equal(decision.reason, 'reconnect');
+  // Explicit at-capacity typed responses remain terminal (PlaybackInfo API path).
+  const typed = { status: 503, details: { state: 'at_capacity' } };
+  assert.equal(classifyPlaybackFailure(typed), 'capacity');
+  assert.equal(decideRecovery(typed, { tier: 'remux', attempts: createRecoveryAttempts() }).action, RECOVERY_ACTIONS.FAIL);
 });
 
 test('failure messages are non-empty and do not echo raw server errors', () => {

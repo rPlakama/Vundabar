@@ -1,10 +1,12 @@
 // Vundabar Web Shell — playback session lease + PlaybackInfo transport.
 //
-// The HLS transcode manager reaps idle sessions after 45 s. Active HLS
-// requests refresh that lease, but a paused or throttled page can go silent
-// long enough to lose the session. This module keeps a lightweight heartbeat
-// while the page is visible, stops the session reliably on exit, and is the
-// single place that knows the PlaybackInfo/session API calls.
+// The transcode manager parks an idle FFmpeg child after ~90 s but keeps the
+// lightweight session metadata alive for 30 min; heartbeat + segment requests
+// refresh that lease. Pausing/unpausing and seeking never stop the session, so
+// a parked child respawns transparently on the next segment request. This
+// module keeps a lightweight 15 s heartbeat while the page is visible, releases
+// the session reliably on exit, and is the single place that knows the
+// PlaybackInfo/session API calls.
 
 import {
   getPlaybackInfo,
@@ -72,6 +74,18 @@ export class PlaybackSession {
     this._clearTimer();
     this._id = next;
     this._schedule();
+  }
+
+  /**
+   * Release a session returned by a superseded PlaybackInfo response without
+   * disturbing the adopted session (a stale negotiation may still have created
+   * a server-side lease that must be freed).
+   */
+  discard(info) {
+    const id = sessionIdFrom(info);
+    if (!id) return Promise.resolve(false);
+    if (id === this._id) return this.stop({ keepalive: false });
+    return stopSession(id, { keepalive: false });
   }
 
   /**

@@ -1,27 +1,25 @@
 // Vundabar Web Shell — deterministic adaptive playback engine (`/watch/play/:id`).
 //
-// Negotiates `POST /watch/items/:id/playback-info` and drives one
-// `<video id="video-el">` (never native `controls`): `tier=direct_play` → native
-// `<video src=direct_url>`; HLS tiers → native HLS when available, else the MSE
-// fMP4 loader in `hls_mse.js`.
+// Negotiates `POST /watch/items/:id/playback-info` and drives one `<video
+// id="video-el">` (never native `controls`): `tier=direct_play` → native
+// `<video src=direct_url>`; HLS tiers → native HLS when available, else the
+// hls.js adapter (`hls_adapter.js`).
 //
-// Deterministic Seek & Buffering State Machine:
-//   - Monotonic `_token` (source/session generation) + `_seekEpoch` (seek
-//     generation) reject all stale network responses, seeked events, and
-//     timeupdates from superseded operations.
-//   - `_pendingTargetMs` locks reported timeline position while seeking,
-//     debouncing rapid ±10 s skips, or restarting an HLS transcode session.
-//   - Both Direct Play and HLS wait for buffered media (`seeked` + `canplay` /
-//     first fMP4 segment appended) before resuming playback; HLS tracks
-//     `baseMs` + `_mediaStartSec` (`buffered.start(0)`) so non-zero fMP4 PTS
-//     offsets never stall at 0 or jump to random positions.
-//   - Recovery is classify-then-act: transient/expired-session failures
-//     reconnect the same tier; only decode/unsupported failures escalate to a
-//     full transcode or software transcode, bounded by `player_recovery.js`.
+// Single real timeline (full-timeline VOD HLS) — no `baseMs` rebasing, no gap
+// skipper, no rebuffer-pause hack:
+//   - `video.currentTime` is the movie timestamp for all three modes;
+//     `_pendingTargetMs` is the only position override (explicit seek or
+//     source-start seek in flight).
+//   - Pause/unpause is pure `video.pause()` / `video.play()`; all modes seek
+//     through `video.currentTime = targetMs / 1000` (never a session restart).
+//   - PlaybackInfo renegotiates only when the recipe changes: init, audio,
+//     quality cap, burn-in subtitle toggle, codec escalation or retry.
+//   - Recovery reconnects at the exact current position; decode/unsupported
+//     failures escalate to transcode or software transcode.
 
 import { ProgressSync } from './player_progress.js';
 import { TrackController } from './player_tracks.js';
-import { abortError, isAbortName } from './hls_mse.js';
+import { isAbortName } from './hls_adapter.js';
 import { PlaybackSession } from './player_session.js';
 import { probePlaybackCapabilities } from './player_capabilities.js';
 import { createRecoveryAttempts } from './player_recovery.js';
@@ -29,27 +27,12 @@ import {
   bindPlayerVisibility,
   handlePlaybackFailure,
   needsSourceReconnect,
+  recordedPositionMs,
 } from './player_recovery_runner.js';
-import { negotiateSource } from './player_negotiation.js';
-import {
-  bindVideoEvents,
-  clearGapBridgeTimer,
-  handleMediaWaiting,
-  maybeResumeFromRebuffer,
-} from './player_video_events.js';
-import {
-  clamp,
-  isBufferedMediaSec,
-  mediaBufferedEndMs,
-  mediaDurationMs,
-  mediaPositionMs,
-  readBufferedStart,
-} from './player_media_clock.js';
-import {
-  cancelWaiters,
-  mediaErrorFromVideo,
-  seekWithinCurrentSource,
-} from './player_media_waiters.js';
+import { negotiateSource, pickAudio } from './player_negotiation.js';
+import { bindVideoEvents, clearVideoErrorTimer } from './player_video_events.js';
+import { clamp, mediaBufferedEndMs, mediaDurationMs, mediaPositionMs } from './player_media_clock.js';
+import { SEEKED_TIMEOUT_MS, attemptPlay, cancelWaiters, mediaErrorFromVideo, seekCurrentSource } from './player_media_waiters.js';
 
 export class PlaybackEngine {
   /**
@@ -60,9 +43,8 @@ export class PlaybackEngine {
     this.video = video;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
     this.info = null;
-    this.mode = null; // 'direct' | 'hls-native' | 'hls-mse'
+    this.mode = null; // 'direct' | 'hls-native' | 'hls-js'
     this.state = 'idle';
-    this.baseMs = 0;
     this.durationMs = 0;
     this.playIntent = false;
     this.completed = false;
@@ -77,32 +59,33 @@ export class PlaybackEngine {
 
     this._token = 0;
     this._seekEpoch = 0;
-    this._mediaStartSec = 0;
     this._loading = false;
     this._seeking = false;
-    this._rebuffering = false;
-    this._lastObservedMediaSec = -1;
-    this._gapBridgeTimer = 0;
-    this._lastGapBridgeAt = 0;
-    this._lastGapBridgeTargetSec = -1;
-    this._hiddenAtMs = 0;
-    this._returnedFromHiddenAt = 0;
-    this._deferredRecovery = null;
-    this._needsReconnectOnPlay = false;
-    this._sessionExpired = false;
-    this._pendingTargetMs = null;
     this._seekDebounceTimer = 0;
+    this._seekDebounceResolve = null;
+    this._pendingTargetMs = null;
     this._waiters = new Set();
     this._seekWaiters = new Set();
-    this._mseLoader = null;
-    this._mseUsesBlob = false;
+    this._hlsAdapter = null;
+    this._hlsLoadModule = null; // test injection for the dynamic `/vendor/hls.mjs` import
+    this._hlsModule = null; // test injection for an already-loaded HLS module
+    this._burnInIndex = null;
+    this._subtitleTarget = null; // index last requested/negotiated (burn-in switch dedupe)
     this._forceTranscode = false;
     this._forceSoftware = false;
     this._preferences = { audioLanguage: null, subtitleLanguage: null, subtitleMode: null };
     this._qualityCap = 0;
     this._recoveryAttempts = createRecoveryAttempts();
     this._recoveryTimer = 0;
+    this._videoErrorTimer = 0;
+    this._pauseGuard = 0;
+    this._seekTimeoutMs = SEEKED_TIMEOUT_MS;
     this._positionTouched = false;
+    this._hiddenAtMs = 0;
+    this._returnedFromHiddenAt = 0;
+    this._deferredRecovery = null;
+    this._needsReconnectOnPlay = false;
+    this._sessionExpired = false;
     this._session = new PlaybackSession({
       itemId: this.itemId,
       onExpired: () => {
@@ -112,6 +95,7 @@ export class PlaybackEngine {
     });
     this._tracks = new TrackController(video, {
       onError: (index, message) => this._handleSubtitleTrackError(index, message),
+      onLoading: (index, isLoading) => this._handleSubtitleLoading(index, isLoading),
     });
     this._internalPause = false;
     this._suppressVideoError = false;
@@ -167,7 +151,9 @@ export class PlaybackEngine {
     const cap = Number.isFinite(numeric) && numeric > 0 ? Math.round(numeric) : 0;
     if (cap === this._qualityCap) return;
     this._qualityCap = cap;
-    if (!this.info || this.state === 'loading' || this.state === 'error' || this.state === 'ended' || this.state === 'idle') return;
+    // A cap change during an in-flight negotiation (e.g. startup or a burn-in
+    // switch) supersedes that request so the new cap is part of the recipe.
+    if (!this.info || this.state === 'error' || this.state === 'ended' || this.state === 'idle') return;
     void this._negotiate({
       startPositionMs: this.getPositionMs(),
       audioIndex: this.selectedAudio,
@@ -189,8 +175,10 @@ export class PlaybackEngine {
       this._emit('state', { state: this.state, playIntent: this.playIntent });
       return;
     }
+    // Only a broken/expired source reconnects on Play; a normal pause/unpause
+    // is just `video.play()` on the still-attached source.
     if (needsSourceReconnect(this)) {
-      const resumeAt = Math.max(0, Math.round(Number(this._lastPositionMs) || this.getPositionMs()));
+      const resumeAt = recordedPositionMs(this);
       await this._negotiate({
         startPositionMs: resumeAt,
         audioIndex: this.selectedAudio,
@@ -200,26 +188,23 @@ export class PlaybackEngine {
       });
       return;
     }
-    if (this._rebuffering) {
-      this._setState('buffering');
-      this._maybeResumeFromRebuffer();
-      return;
-    }
-    if (this.video.readyState < 3) this._setState('buffering');
-    await this._tryPlay();
+    if (this.video.readyState < 3 && this.state !== 'playing') this._setState('buffering');
+    await attemptPlay(this);
   }
 
+  /** Pure pause: `video.pause()` + intent + state only; never tears down or renegotiates. */
   pause() {
+    if (this.destroyed || this.state === 'error') return;
     this.playIntent = false;
-    this._rebuffering = false;
-    clearGapBridgeTimer(this);
-    if (this.state === 'error') return;
     try {
       this.video.pause();
     } catch {
       /* ignore */
     }
-    if (this._isSeekingOrLoading()) {
+    this._syncLastPosition();
+    if (this._loading) {
+      // The source startup owns the transition; it settles to `paused` once
+      // the startup resolves without play intent.
       this._emit('state', { state: this.state, playIntent: this.playIntent });
       return;
     }
@@ -240,7 +225,7 @@ export class PlaybackEngine {
     await this.play();
   }
 
-  /** Replay from the beginning (direct: seek 0; HLS: reuse buffer if at 0, else fresh session). */
+  /** Replay from the beginning on the same source/session (`seek(0)`), never a new session. */
   async replay() {
     if (this.destroyed || !this.info) return;
     this.completed = false;
@@ -251,7 +236,7 @@ export class PlaybackEngine {
   /**
    * Relative seek with optional debounce for rapid button/keyboard presses.
    * Accumulates against `_pendingTargetMs` so rapid ±10 s presses sum cleanly
-   * and only commit one seek/HLS restart once the burst settles.
+   * and only commit one `video.currentTime` seek once the burst settles.
    */
   seekRelative(deltaMs, { debounceMs = 220 } = {}) {
     if (this.destroyed || !this.info || this.state === 'error') return Promise.resolve();
@@ -274,8 +259,10 @@ export class PlaybackEngine {
     this._clearSeekDebounce();
     if (debounceMs > 0) {
       return new Promise((resolve) => {
+        this._seekDebounceResolve = resolve;
         this._seekDebounceTimer = setTimeout(() => {
           this._seekDebounceTimer = 0;
+          this._seekDebounceResolve = null;
           const committed = this._pendingTargetMs !== null ? this._pendingTargetMs : target;
           void this.seek(committed).finally(resolve);
         }, debounceMs);
@@ -288,7 +275,11 @@ export class PlaybackEngine {
     return this.seekRelative(deltaMs, { debounceMs: 0 });
   }
 
-  /** Seek to an absolute media position (ms). Waits for buffer readiness before resuming. */
+  /**
+   * Seek to an absolute media position (ms) on the current source. Never
+   * renegotiates PlaybackInfo — except while the initial source is still
+   * loading, where the startup itself is the negotiation path.
+   */
   async seek(targetMs, { keepPlayIntent = false } = {}) {
     if (this.destroyed || !this.info || this.state === 'error') return;
     const duration = this.getDurationMs();
@@ -297,13 +288,11 @@ export class PlaybackEngine {
     target = clamp(Math.round(target), 0, duration > 0 ? duration : Math.max(0, Math.round(target)));
 
     this._clearSeekDebounce();
-    clearGapBridgeTimer(this);
-    this._rebuffering = false;
-    this._lastObservedMediaSec = -1;
     this.completed = false;
     this._positionTouched = true;
     if (this.state === 'ended') {
       if (keepPlayIntent) {
+        this.playIntent = true;
         this._setState('buffering');
       } else {
         this.playIntent = false;
@@ -311,16 +300,15 @@ export class PlaybackEngine {
       }
     }
 
-    const epoch = this._nextSeekEpoch();
     this._pendingTargetMs = target;
     this._lastPositionMs = target;
     this._emit('time', this._timePayload(target));
 
     // A seek while a source is still starting cannot safely share the in-flight
-    // direct/native startup: the startup would be invalidated by the new seek
-    // epoch and return before clearing `_loading`, freezing the engine. Cancel
-    // it and negotiate a fresh source at the requested position instead.
+    // direct/native startup: cancel it and negotiate a fresh source at the
+    // requested position instead.
     if (this._loading) {
+      const epoch = this._nextSeekEpoch();
       await this._negotiate({
         startPositionMs: target,
         audioIndex: this.selectedAudio,
@@ -332,32 +320,11 @@ export class PlaybackEngine {
       return;
     }
 
-    if (this.mode === 'direct') {
-      await this._seekWithinCurrentSource(target, target / 1000, epoch);
-      return;
-    }
-
-    const relativeMs = target - this.baseMs;
-    const remainingMs = duration > 0 ? duration - this.baseMs : 0;
-    const canUseSession = relativeMs >= -150 && (remainingMs <= 0 || relativeMs <= remainingMs - 120);
-    const clampedRelSec = Math.max(0, relativeMs) / 1000;
-    const mediaSec = this._mediaStartSec + clampedRelSec;
-    if (canUseSession && this._isBufferedMediaSec(mediaSec)) {
-      await this._seekWithinCurrentSource(target, mediaSec, epoch);
-      return;
-    }
-
-    // Outside the buffered window (or before baseMs): restart the HLS session
-    // cleanly at the target, pausing & waiting for the first segment before resuming.
-    const startAt = duration > 0 ? Math.max(0, Math.min(target, Math.max(0, duration - 400))) : target;
-    await this._negotiate({
-      startPositionMs: startAt,
-      audioIndex: this.selectedAudio,
-      subtitleIndex: this._subtitleRequestValue(),
-      play: this.playIntent,
-      reason: 'seek',
-      epoch,
-    });
+    const epoch = this._nextSeekEpoch();
+    this._seeking = true;
+    if (this.playIntent) this._setState('buffering');
+    else if (this.state !== 'ended' && this.state !== 'error') this._setState('paused');
+    await seekCurrentSource(this, target, epoch);
   }
 
   setRate(rate) {
@@ -403,7 +370,9 @@ export class PlaybackEngine {
     if (this.destroyed || !this.info) return false;
     const targetIndex = Number(streamIndex);
     if (!Number.isFinite(targetIndex)) return false;
-    if (this.selectedAudio !== null && targetIndex === Number(this.selectedAudio)) return true;
+    const currentAudio =
+      this.selectedAudio !== null && this.selectedAudio !== undefined ? Number(this.selectedAudio) : pickAudio(this.info || {});
+    if (currentAudio !== null && targetIndex === currentAudio) return true;
     const positionMs = this.getPositionMs();
     await this._negotiate({
       startPositionMs: positionMs,
@@ -415,25 +384,68 @@ export class PlaybackEngine {
     return !this.error;
   }
 
-  /** Select a WebVTT subtitle track by stream index, or `null` for Off. */
+  /**
+   * Select a subtitle track by stream index, or `null` for Off.
+   * Text/ASS tracks are switched in place by TrackController; burn-in tracks
+   * (PGS/VobSub) change the server recipe, so selecting one, or leaving one,
+   * renegotiates PlaybackInfo at the current position.
+   */
   selectSubtitle(streamIndex) {
-    if (this.destroyed) return null;
-    if (streamIndex !== null && streamIndex !== undefined) {
-      const index = Number(streamIndex);
-      const tracks = this.info && Array.isArray(this.info.subtitle_tracks) ? this.info.subtitle_tracks : [];
-      const track = tracks.find((entry) => entry && Number(entry.index) === index);
-      if (!track || track.requires_burn_in) return this.selectedSubtitle;
-      if (this._tracks.errors.has(index)) return this.selectedSubtitle;
+    if (this.destroyed) return this.selectedSubtitle;
+    // Only `null` means Off; `undefined` is "not specified" (return current).
+    if (streamIndex === undefined) return this.selectedSubtitle;
+    let index = null;
+    if (streamIndex !== null) {
+      const parsed = Number(streamIndex);
+      if (!Number.isFinite(parsed)) return this.selectedSubtitle;
+      const track = this._subtitleTrack(parsed);
+      if (!track) return this.selectedSubtitle;
+      index = parsed;
     }
-    this.selectedSubtitle = this._tracks.select(streamIndex);
+    const targetTrack = index === null ? null : this._subtitleTrack(index);
+    const targetBurnIn = !!(targetTrack && targetTrack.requires_burn_in);
+    const currentBurnIn = this._isBurnInSelected();
+    const unchanged = index === null ? this.selectedSubtitle === null : Number(this.selectedSubtitle) === index;
+    // Duplicate request for the already-active/requested selection is a no-op.
+    // Anything else runs, including retrying a failed track and superseding an
+    // in-flight burn-in switch (e.g. burn-in click immediately followed by Off).
+    if (unchanged && targetBurnIn === currentBurnIn && this._subtitleTarget === index) return this.selectedSubtitle;
+    // Re-selecting a previously failed track clears its error so the user can
+    // retry; a transient subtitle failure is never a permanent lockout.
+    if (index !== null) this._clearSubtitleError(index);
+    this._subtitleTarget = index;
+    this.selectedSubtitle = index;
+    this._burnInIndex = targetBurnIn ? index : null;
+
+    // A burn-in toggle changes the recipe (overlay transcode vs. direct play /
+    // remux). A selection made while a PlaybackInfo request is already in
+    // flight must renegotiate too, otherwise the in-flight response (which
+    // carries the older subtitle index) would overwrite the user's newer pick.
+    if (targetBurnIn || currentBurnIn || this._loading) {
+      // TrackController renders nothing for burn-in; it only records the index.
+      if (!this._loading && targetBurnIn && this._tracks && typeof this._tracks.select === 'function') {
+        try {
+          this._tracks.select(index);
+        } catch {
+          /* ignore */
+        }
+      }
+      this._emit('tracks', this._tracksPayload());
+      void this._renegotiateForSubtitle(index);
+      return this.selectedSubtitle;
+    }
+
+    const selected = this._tracks && typeof this._tracks.select === 'function' ? this._tracks.select(index) : index;
+    this.selectedSubtitle = selected === null || selected === undefined ? null : Number(selected);
+    if (this.selectedSubtitle === null) this._burnInIndex = null;
     this._emit('tracks', this._tracksPayload());
     return this.selectedSubtitle;
   }
 
-  /** Retry after an error, resuming near the last known position. */
+  /** Retry after an error, resuming at the exact last known position. */
   async retry() {
     if (this.destroyed) return;
-    const resumeAt = this.completed ? 0 : this._lastPositionMs;
+    const resumeAt = this.completed ? 0 : recordedPositionMs(this);
     this._clearRecoveryTimer();
     this._recoveryAttempts = createRecoveryAttempts();
     this.error = null;
@@ -448,12 +460,7 @@ export class PlaybackEngine {
 
   getPositionMs() {
     if (this._pendingTargetMs !== null) return this._pendingTargetMs;
-    return mediaPositionMs(this.video, {
-      mode: this.mode,
-      baseMs: this.baseMs,
-      mediaStartSec: this._mediaStartSec,
-      durationMs: this.durationMs,
-    });
+    return mediaPositionMs(this.video, { durationMs: this.getDurationMs() });
   }
 
   getDurationMs() {
@@ -461,12 +468,7 @@ export class PlaybackEngine {
   }
 
   getBufferedEndMs() {
-    return mediaBufferedEndMs(this.video, {
-      mode: this.mode,
-      baseMs: this.baseMs,
-      mediaStartSec: this._mediaStartSec,
-      durationMs: this.durationMs,
-    });
+    return mediaBufferedEndMs(this.video, { durationMs: this.getDurationMs() });
   }
 
   getBufferedAheadMs() {
@@ -494,7 +496,7 @@ export class PlaybackEngine {
       qualityCap: this._qualityCap,
       selectedAudio: this.selectedAudio,
       selectedSubtitle: this.selectedSubtitle,
-      baseMs: this.baseMs,
+      burnIn: this._burnInIndex,
     };
   }
 
@@ -503,6 +505,7 @@ export class PlaybackEngine {
     if (this.exited) return;
     this.exited = true;
     this._clearRecoveryTimer();
+    this._clearVideoErrorTimer();
     this._progress.prepareExit();
     void this._session.prepareExit();
   }
@@ -516,97 +519,66 @@ export class PlaybackEngine {
     }
     this.destroyed = true;
     this._clearRecoveryTimer();
+    this._clearVideoErrorTimer();
     this._clearSeekDebounce();
     this._nextSeekEpoch();
     this._progress.destroy();
     this._session.destroy();
     this._teardownSource();
-    this._tracks.destroy();
+    if (this._tracks && typeof this._tracks.destroy === 'function') this._tracks.destroy();
     this._unbindVideo();
     if (typeof this._unbindVisibility === 'function') this._unbindVisibility();
     this._emit('destroyed', {});
   }
 
-  // --- Deterministic in-buffer seek -----------------------------------------
-
-  async _seekWithinCurrentSource(targetMs, mediaSec, epoch) {
-    await seekWithinCurrentSource(this, targetMs, mediaSec, epoch);
-  }
-
   // --- Negotiation & sources -------------------------------------------------
 
   _subtitleRequestValue() {
-    if (!this.info && this.selectedSubtitle === null) return undefined;
     return this.selectedSubtitle === null || this.selectedSubtitle === undefined ? -1 : Number(this.selectedSubtitle);
+  }
+
+  _subtitleTrack(index) {
+    if (index === null || index === undefined) return null;
+    const numeric = Number(index);
+    if (!Number.isFinite(numeric)) return null;
+    const tracks = this.info && Array.isArray(this.info.subtitle_tracks) ? this.info.subtitle_tracks : [];
+    return tracks.find((track) => track && Number(track.index) === numeric) || null;
+  }
+
+  _isBurnInSelected() {
+    const track = this._subtitleTrack(this.selectedSubtitle);
+    return !!(track && track.requires_burn_in);
+  }
+
+  _clearSubtitleError(index) {
+    const errors = this._tracks && this._tracks.errors;
+    if (!errors) return;
+    if (typeof errors.delete === 'function') {
+      errors.delete(index);
+      errors.delete(String(index));
+    } else {
+      delete errors[index];
+      delete errors[String(index)];
+    }
+  }
+
+  async _renegotiateForSubtitle(index) {
+    if (this.destroyed || !this.info) return;
+    await this._negotiate({
+      startPositionMs: this.getPositionMs(),
+      audioIndex: this.selectedAudio,
+      subtitleIndex: index === null || index === undefined ? -1 : Number(index),
+      play: this.playIntent,
+      reason: 'subtitle',
+    });
   }
 
   async _negotiate(options = {}) {
     await negotiateSource(this, options);
   }
 
-  // --- Media element callbacks ----------------------------------------------
-
-  _onEnded() {
-    this.completed = true;
-    this.playIntent = false;
-    this._seeking = false;
-    this._loading = false;
-    this._rebuffering = false;
-    clearGapBridgeTimer(this);
-    this._lastObservedMediaSec = -1;
-    this._hiddenAtMs = 0;
-    this._returnedFromHiddenAt = 0;
-    this._deferredRecovery = null;
-    this._needsReconnectOnPlay = false;
-    this._sessionExpired = false;
-    this._pendingTargetMs = null;
-    this._clearRecoveryTimer();
-    this._setState('ended');
-    this._emit('time', this._timePayload(this.getDurationMs()));
-    this._emit('ended', {});
-    // Mark watched through the unload-safe path and release the transcode slot
-    // now; replay can reuse the buffered MSE source or start a fresh session.
-    void this._session.stop({ keepalive: true });
-    void this._progress.flush({ positionMs: 0, watched: true, force: true, beacon: true });
-  }
-
-  async _tryPlay() {
-    const token = this._token;
-    const epoch = this._seekEpoch;
-    try {
-      await this.video.play();
-      if (this.destroyed || token !== this._token || epoch !== this._seekEpoch) return;
-      if (!this.playIntent) {
-        this._pauseInternal();
-        this._setState('paused');
-        return;
-      }
-      if (this.video.readyState >= 3 && !this.video.paused) this._setState('playing');
-      else if (!this.video.paused) this._setState('buffering');
-      if (typeof this._isSeekingOrLoading === 'function' && !this._isSeekingOrLoading() && typeof this._emit === 'function') {
-        this._emit('time', this._timePayload());
-      }
-    } catch (error) {
-      if (this.destroyed || token !== this._token || epoch !== this._seekEpoch) return;
-      if (isAbortName(error)) {
-        // Pause during the brief window where startup has completed but the
-        // media element's play() promise is still pending: pause() cannot move
-        // state out of `loading` because it sees the pre-play loading state,
-        // and the pending play() aborts. Settle to paused so Play works again.
-        if (!this.playIntent && !this._loading && !this._seeking && !this._seekDebounceTimer && this.state === 'loading') {
-          this._setState('paused');
-        }
-        return;
-      }
-      // A concurrent failure/recovery or seek owns the state transition; do not
-      // clear the play intent it will resume with.
-      if (this._recoveryTimer || this._loading || this._seeking || this.state === 'error') return;
-      this.playIntent = false;
-      if (this.state !== 'error') this._setState('paused');
-    }
-  }
-
   _pauseInternal() {
+    this._pauseGuard = Date.now();
     this._internalPause = true;
     try {
       this.video.pause();
@@ -622,22 +594,18 @@ export class PlaybackEngine {
     this._token += 1;
     cancelWaiters(this._waiters);
     cancelWaiters(this._seekWaiters);
-    try {
-      if (this._mseLoader) this._mseLoader.stop();
-    } catch {
-      /* ignore */
+    this._clearVideoErrorTimer();
+    // Destroy the hls.js instance before touching the media element so its
+    // own detach/error handlers never fire for a source we already abandoned.
+    const adapter = this._hlsAdapter;
+    this._hlsAdapter = null;
+    if (adapter) {
+      try {
+        adapter.destroy();
+      } catch {
+        /* ignore */
+      }
     }
-    this._mseLoader = null;
-    this._mseUsesBlob = false;
-    this._mediaStartSec = 0;
-    this._rebuffering = false;
-    this._lastObservedMediaSec = -1;
-    clearGapBridgeTimer(this);
-    this._lastGapBridgeAt = 0;
-    this._lastGapBridgeTargetSec = -1;
-    this._deferredRecovery = null;
-    this._needsReconnectOnPlay = false;
-    this._sessionExpired = false;
     this._pauseInternal();
     this._suppressVideoError = true;
     try {
@@ -646,13 +614,24 @@ export class PlaybackEngine {
       /* ignore */
     }
     try {
-      this.video.removeAttribute('src');
-      this.video.load();
+      if (typeof this.video.removeAttribute === 'function') this.video.removeAttribute('src');
+      else this.video.src = '';
+      if (typeof this.video.load === 'function') this.video.load();
     } catch {
       /* ignore */
     }
     this._suppressVideoError = false;
-    this._tracks.clear();
+    this._deferredRecovery = null;
+    this._needsReconnectOnPlay = false;
+    this._sessionExpired = false;
+    this._pendingTargetMs = null;
+    if (this._tracks && typeof this._tracks.clear === 'function') {
+      try {
+        this._tracks.clear();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   _clearSeekDebounce() {
@@ -660,6 +639,11 @@ export class PlaybackEngine {
       clearTimeout(this._seekDebounceTimer);
       this._seekDebounceTimer = 0;
     }
+    // Superseded/aborted debounce bursts: settle the awaiting caller so no
+    // promise stays pending forever (the newer target/seek owns the commit).
+    const resolve = this._seekDebounceResolve;
+    this._seekDebounceResolve = null;
+    if (typeof resolve === 'function') resolve();
   }
 
   _clearRecoveryTimer() {
@@ -667,6 +651,10 @@ export class PlaybackEngine {
       clearTimeout(this._recoveryTimer);
       this._recoveryTimer = 0;
     }
+  }
+
+  _clearVideoErrorTimer() {
+    if (this._videoErrorTimer) clearVideoErrorTimer(this);
   }
 
   _nextSeekEpoch() {
@@ -680,20 +668,16 @@ export class PlaybackEngine {
   }
 
   _fail(error) {
+    if (this.destroyed || this.exited || this.state === 'error') return;
+    // Capture the exact position before recovery tears the source down.
+    const position = Number(this.getPositionMs());
+    if (Number.isFinite(position) && position > 0) this._lastPositionMs = Math.round(position);
     handlePlaybackFailure(this, error);
   }
 
-  _onMseBuffer() {
-    this._emit('buffer', this._bufferPayload());
-    this._maybeResumeFromRebuffer();
-  }
-
-  _onMediaWaiting(isStalled) {
-    handleMediaWaiting(this, isStalled);
-  }
-
-  _maybeResumeFromRebuffer() {
-    maybeResumeFromRebuffer(this);
+  _syncLastPosition() {
+    const position = Number(this.getPositionMs());
+    if (Number.isFinite(position) && position >= 0) this._lastPositionMs = Math.round(position);
   }
 
   // --- Helpers --------------------------------------------------------------
@@ -714,14 +698,6 @@ export class PlaybackEngine {
     return this._isStale(token) || isAbortName(error);
   }
 
-  _readVideoBufferedStart() {
-    return readBufferedStart(this.video);
-  }
-
-  _isBufferedMediaSec(seconds) {
-    return isBufferedMediaSec(this.video, seconds);
-  }
-
   _setState(state) {
     if (this.state === state) return;
     this.state = state;
@@ -733,7 +709,7 @@ export class PlaybackEngine {
     let positionMs = overridePositionMs === undefined ? this.getPositionMs() : Number(overridePositionMs);
     if (!Number.isFinite(positionMs)) positionMs = 0;
     if (durationMs > 0) positionMs = clamp(positionMs, 0, durationMs);
-    if (overridePositionMs === undefined && !this._isSeekingOrLoading()) this._lastPositionMs = positionMs;
+    if (overridePositionMs === undefined && !this._isSeekingOrLoading()) this._syncLastPosition();
     const bufferedMs = this.getBufferedEndMs();
     return {
       positionMs,
@@ -751,21 +727,39 @@ export class PlaybackEngine {
 
   _tracksPayload(extra = {}) {
     const info = this.info || {};
+    const errors = this._tracks && this._tracks.errors;
+    const loading = this._tracks && this._tracks.loading;
+    const subtitleErrors = errors instanceof Map ? Object.fromEntries(errors) : errors && typeof errors === 'object' ? { ...errors } : {};
+    const subtitleLoading = loading && typeof loading[Symbol.iterator] === 'function' ? [...loading] : [];
     return {
       audioStreams: Array.isArray(info.audio_streams) ? info.audio_streams : [],
       subtitleTracks: Array.isArray(info.subtitle_tracks) ? info.subtitle_tracks : [],
       selectedAudio: this.selectedAudio,
       selectedSubtitle: this.selectedSubtitle,
-      subtitleErrors: Object.fromEntries(this._tracks.errors),
+      subtitleErrors,
+      subtitleLoading,
       switching: !!extra.switching,
     };
+  }
+
+  _handleSubtitleLoading() {
+    if (this.destroyed) return;
+    this._emit('tracks', this._tracksPayload());
   }
 
   _handleSubtitleTrackError(index, message) {
     if (this.destroyed) return;
     if (this.selectedSubtitle !== null && Number(this.selectedSubtitle) === Number(index)) {
       this.selectedSubtitle = null;
-      this._tracks.select(null);
+      this._burnInIndex = null;
+      this._subtitleTarget = null;
+      if (this._tracks && typeof this._tracks.select === 'function') {
+        try {
+          this._tracks.select(null);
+        } catch {
+          /* ignore */
+        }
+      }
       this._emit('notice', { message: message || 'Subtitles are unavailable for this track.' });
     }
     this._emit('tracks', this._tracksPayload());

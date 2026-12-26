@@ -357,17 +357,27 @@ Exports `SPACES`, `SPACE_NAV` (destination lists incl. Read `ao3`/`translations`
   scrim; keyboard Space/K, arrows, M, F, Escape only when no dialog/menu open;
   throttled progress sync + `sendBeacon` on exit; back restores scroll.
   **Playback modes:** `tier=direct_play` → native `<video src=direct_url>`.
-  `hls`/`remux`/`*_transcode` → Chromium has no native HLS: implement a compact
-  MSE (MediaSource Extensions) fMP4 HLS fallback in `playback_engine.js`
-  (`MediaSource` + `SourceBuffer` + `video/mp4; codecs="<HlsInfo.codecs>"`):
-  fetch `master.m3u8` → `stream.m3u8`, append `init.mp4` then segments in
-  order, manage buffering/seeks, handle `sourceopen`/`updateend`, fall back to
-  native HLS when `video.canPlayType('application/vnd.apple.mpegurl')` is
-  truthy. `codecs` comes from `PlaybackInfo.hls.codecs` (e.g.
-  `avc1.4D401E,mp4a.40.2`); if `MediaSource.isTypeSupported` rejects it, show
-  an actionable inline message instead of throwing. Film fixture is MP4 →
-  DirectPlay so the browser audit exercises native playback; MKV/HLS is covered
-  by Rust integration tests + manual checks.
+  `hls`/`remux`/`*_transcode` → the self-hosted `hls.js` 1.7.5 ESM build at
+  `/vendor/hls.mjs` (`hls_adapter.js`, `enableWorker:false`, strict CSP, zero
+  CDN/blob workers) whenever MSE is available; native HLS is only the fallback
+  when MSE is unavailable while `canPlayType('application/vnd.apple.mpegurl')`
+  is truthy (e.g. iOS Safari without MSE).
+  The server publishes a full-timeline VOD `stream.m3u8` (pre-computed 6 s
+  fMP4 segments, `init.mp4`, `#EXT-X-ENDLIST`) immediately; `video.currentTime`
+  is the movie timestamp in every mode (no `baseMs` rebasing, no gap-skipper).
+  Pause/unpause is pure `video.pause()`/`video.play()`; seeks set
+  `video.currentTime` and never restart the session; only recipe changes
+  (audio, quality cap, burn-in subtitles, codec escalation, retry) renegotiate
+  `PlaybackInfo`. A burned-in image subtitle (`requires_burn_in: true`) is
+  selectable and forces a server overlay transcode; text/ASS subtitles are
+  fetched with retry into `VTTCue`s or rendered by vendored `jassub`
+  (`/vendor/jassub.es.js` + module worker/WASM, same-origin, strict CSP).
+  `PlaybackInfo.hls.codecs` (e.g. `avc1.4D401E,mp4a.40.2`) is still the
+  advertised codec string; if the browser cannot decode the resulting fMP4,
+  the recovery path escalates to software/H.264. Film fixture is MP4 →
+  DirectPlay so the browser audit exercises native playback; MKV/HLS/ASS/
+  burn-in are covered by Rust integration tests, Node unit tests and the
+  generated-media live browser verification script.
   Trickplay preview: `GET /api/v1/watch/items/:id/trickplay` manifest
   (`{interval_secs, tile_width, tile_height, cols, rows, count, tiles:[{index,
   start_ms, url}]}`); on timeline hover compute tile index =

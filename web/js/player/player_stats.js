@@ -10,6 +10,7 @@ import { el, formatDuration } from '../core/components.js';
 const MODE_LABELS = {
   direct: 'Direct Play',
   'hls-native': 'HLS (native)',
+  'hls-js': 'HLS (hls.js)',
   'hls-mse': 'HLS (MSE fMP4)',
 };
 

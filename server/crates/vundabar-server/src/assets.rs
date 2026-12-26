@@ -1,8 +1,12 @@
-//! Compile-time embedded Web Shell + WASM assets (`build.rs` stages `/web` and
-//! `vundabar-wasm/pkg` into `$OUT_DIR/assets`, embedded here with `include_dir!`).
+//! Compile-time embedded Web Shell + WASM + vendor assets (`build.rs` stages
+//! `/web`, `vundabar-wasm/pkg` and pinned `web-vendor-assets` into
+//! `$OUT_DIR/assets`, embedded here with `include_dir!`).
 //!
 //! Serving rules:
 //! * `/wasm/*` → staged wasm-bindgen package (`application/wasm`, JS glue).
+//! * `/vendor/*` → pinned self-hosted hls.js / libass runtime assets, cached
+//!   like `/wasm/` with exact `application/javascript`, `application/wasm` and
+//!   `font/woff2` MIME types.
 //! * Any existing static file → served with ETag + `Cache-Control` (304 on
 //!   `If-None-Match`).
 //! * Extension-less GET/HEAD paths that are not `/api/*` → SPA fallback to
@@ -37,7 +41,9 @@ fn cache_control(rel: &str) -> &'static str {
     // newer navigation (Chromium caps connections per origin).
     if rel == "index.html" {
         "no-store"
-    } else if rel.starts_with("wasm/") {
+    } else if rel.starts_with("wasm/") || rel.starts_with("vendor/") {
+        // Both are build-pinned artifacts (WASM package / npm tarball hashes),
+        // so a long cache lifetime is safe.
         "public, max-age=86400"
     } else if rel.starts_with("js/") || rel.starts_with("css/") {
         // Revalidate unversioned JS/CSS modules via ETag (304) so server
@@ -49,6 +55,21 @@ fn cache_control(rel: &str) -> &'static str {
 }
 
 fn content_type(rel: &str) -> String {
+    // Pinned `/vendor/` files rely on exact types: ES modules/workers must be
+    // JavaScript, WASM streaming instantiation requires `application/wasm`,
+    // and the libass fallback font needs `font/woff2`. Keep these explicit
+    // instead of relying on mime_guess heuristics.
+    let ext = rel
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("mjs" | "js") => return "application/javascript; charset=utf-8".to_owned(),
+        Some("wasm") => return "application/wasm".to_owned(),
+        Some("woff2") => return "font/woff2".to_owned(),
+        _ => {}
+    }
     let mime = mime_guess::from_path(rel).first_or_octet_stream();
     let essence = mime.essence_str();
     if essence.starts_with("text/")
@@ -160,15 +181,61 @@ mod tests {
             "public, max-age=86400"
         );
         assert_eq!(cache_control("js/app.js"), "no-cache");
-        assert!(
-            content_type("js/app.js").starts_with("text/javascript")
-                || content_type("js/app.js").starts_with("application/javascript")
+        assert_eq!(
+            content_type("js/app.js"),
+            "application/javascript; charset=utf-8"
         );
         assert_eq!(
             content_type("wasm/vundabar_wasm_bg.wasm"),
             "application/wasm"
         );
         assert!(content_type("index.html").starts_with("text/html"));
+    }
+
+    #[test]
+    fn vendor_cache_and_mime_rules() {
+        assert_eq!(cache_control("vendor/hls.mjs"), "public, max-age=86400");
+        assert_eq!(
+            cache_control("vendor/jassub-worker.wasm"),
+            "public, max-age=86400"
+        );
+        assert_eq!(
+            cache_control("vendor/licenses/hls.js-LICENSE.txt"),
+            "public, max-age=86400"
+        );
+        assert_eq!(
+            content_type("vendor/hls.mjs"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type("vendor/jassub.es.js"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type("vendor/jassub-worker.js"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type("vendor/jassub-worker-legacy.js"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type("vendor/jassub-worker-modern.js"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type("vendor/jassub-worker.wasm"),
+            "application/wasm"
+        );
+        assert_eq!(
+            content_type("vendor/jassub-worker-modern.wasm"),
+            "application/wasm"
+        );
+        assert_eq!(content_type("vendor/default.woff2"), "font/woff2");
+        assert_eq!(
+            content_type("vendor/licenses/hls.js-LICENSE.txt"),
+            "text/plain; charset=utf-8"
+        );
     }
 
     #[test]
@@ -208,5 +275,58 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn staged_vendor_assets_are_served_with_long_cache_and_exact_mime() {
+        // A bare `cargo test` outside the dev shell / Nix build may not have
+        // vendor assets staged; `nix develop` and `nix build .#server` do.
+        if ASSETS.get_file("vendor/hls.mjs").is_none() {
+            return;
+        }
+        let response = serve(
+            Method::GET,
+            Uri::from_static("/vendor/hls.mjs"),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=86400")
+        );
+        let body = axum::body::to_bytes(Body::new(response.into_body()), 8 * 1024 * 1024).await;
+        assert!(body.is_ok());
+        if let Ok(body) = body {
+            assert!(!body.is_empty());
+        }
+
+        // WASM must keep `application/wasm` for streaming instantiation.
+        if ASSETS.get_file("vendor/jassub-worker.wasm").is_some() {
+            let response = serve(
+                Method::GET,
+                Uri::from_static("/vendor/jassub-worker.wasm"),
+                HeaderMap::new(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/wasm")
+            );
+        }
     }
 }

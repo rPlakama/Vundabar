@@ -1,23 +1,39 @@
-//! Build script: stages `/web` + `vundabar-wasm/pkg` into `$OUT_DIR/assets`
-//! (embedded by `assets.rs`), and resolves the build identity (`VUNDABAR_GIT_REV`).
+//! Build script: stages `/web` + `vundabar-wasm/pkg` + `/vendor` assets into
+//! `$OUT_DIR/assets` (embedded by `assets.rs`), and resolves the build identity
+//! (`VUNDABAR_GIT_REV`).
 //!
 //! Env contract (same shape as the reference packaging):
 //!   VUNDABAR_WEB_DIR       directory whose contents are served at "/"
 //!   VUNDABAR_WASM_PKG_DIR  wasm-bindgen --out-dir contents served at "/wasm/"
+//!   VUNDABAR_VENDOR_DIR    pinned hls.js/jassub runtime files served at "/vendor/"
 //!   VUNDABAR_GIT_REV       git revision string advertised in Hello/health/meta
 //! Local `cargo build` falls back to `<repo>/web` and
-//! `<repo>/server/crates/vundabar-wasm/pkg`; a missing wasm package is allowed
-//! (the browser audit builds WASM first; the server still boots and serves the
-//! shell).
+//! `<repo>/server/crates/vundabar-wasm/pkg`, and to `<repo>/.nix-state/vendor`
+//! for the vendor assets staged by `nix develop`; a missing wasm package or
+//! vendor directory is allowed (the browser audit builds WASM / stages vendor
+//! first; the server still boots and serves the shell).
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Runtime files `packages.web-vendor-assets` must provide under `/vendor/`.
+const REQUIRED_VENDOR_FILES: [&str; 8] = [
+    "hls.mjs",
+    "jassub.es.js",
+    "jassub-worker.js",
+    "jassub-worker-legacy.js",
+    "jassub-worker-modern.js",
+    "jassub-worker.wasm",
+    "jassub-worker-modern.wasm",
+    "default.woff2",
+];
+
 fn main() {
     println!("cargo:rerun-if-env-changed=VUNDABAR_WEB_DIR");
     println!("cargo:rerun-if-env-changed=VUNDABAR_WASM_PKG_DIR");
+    println!("cargo:rerun-if-env-changed=VUNDABAR_VENDOR_DIR");
     println!("cargo:rerun-if-env-changed=VUNDABAR_GIT_REV");
     println!("cargo:rerun-if-changed=../../migrations_library");
     println!("cargo:rerun-if-changed=../../migrations_media");
@@ -42,11 +58,17 @@ fn main() {
     let wasm_dir = env::var("VUNDABAR_WASM_PKG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| repo_root.join("server/crates/vundabar-wasm/pkg"));
+    let vendor_dir = env::var("VUNDABAR_VENDOR_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root.join(".nix-state/vendor"));
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap_or_default());
     let staged = out_dir.join("assets");
     let _ = fs::remove_dir_all(&staged);
     let _ = fs::create_dir_all(staged.join("wasm"));
+    let _ = fs::create_dir_all(staged.join("vendor"));
 
     if web_dir.is_dir() {
         println!("cargo:rerun-if-changed={}", web_dir.display());
@@ -87,6 +109,38 @@ fn main() {
         println!(
             "cargo:warning=vundabar-wasm package not found at {} (run scripts/build-wasm.sh)",
             wasm_dir.display()
+        );
+    }
+
+    stage_vendor(&vendor_dir, &staged.join("vendor"));
+}
+
+fn stage_vendor(vendor_dir: &Path, staged: &Path) {
+    if !vendor_dir.is_dir() {
+        println!(
+            "cargo:warning=web vendor assets not found at {} (run `nix develop` or `nix build .#web-vendor-assets`)",
+            vendor_dir.display()
+        );
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", vendor_dir.display());
+    if let Err(err) = copy_tree(vendor_dir, staged) {
+        println!(
+            "cargo:warning=failed to stage vendor assets from {}: {err}",
+            vendor_dir.display()
+        );
+        return;
+    }
+    let missing: Vec<&str> = REQUIRED_VENDOR_FILES
+        .iter()
+        .copied()
+        .filter(|rel| !staged.join(rel).is_file())
+        .collect();
+    if !missing.is_empty() {
+        println!(
+            "cargo:warning=vendor assets at {} are incomplete (missing: {}); player HLS/ASS features may fail (run `nix build .#web-vendor-assets`)",
+            vendor_dir.display(),
+            missing.join(", ")
         );
     }
 }

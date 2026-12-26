@@ -101,9 +101,125 @@
       };
 
       # ---------------------------------------------------------------------
+      # Pinned third-party web player runtime assets (self-hosted, zero CDN):
+      #   hls.js 1.7.5  -> /vendor/hls.mjs (ESM build; client sets enableWorker=false)
+      #   jassub 2.5.39 -> /vendor/jassub.es.js (esbuild-bundled client using
+      #                    abslink, lfa-ponyfill, rvfc-polyfill, throughput),
+      #                    /vendor/jassub-worker.js (bundled ESM module worker),
+      #                    /vendor/jassub-worker-modern.js + .wasm (SIMD),
+      #                    /vendor/jassub-worker-legacy.js + .wasm (non-SIMD),
+      #                    /vendor/default.woff2 (fallback font).
+      # jassub 1.8.x is NOT usable under our strict CSP: its classic worker
+      # calls Emscripten embind `new Function`, which requires 'unsafe-eval'.
+      # 2.5.39's ESM wasm glue has no eval/new Function, so it works with
+      # `script-src 'self' 'wasm-unsafe-eval'` unchanged.
+      # Every tarball is an immutable npm artifact pinned by its tarball
+      # SHA-256 (fixed-output fetchurl); only runtime files + licenses are
+      # assembled under $out/vendor/.
+      # ---------------------------------------------------------------------
+      hlsJsTarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/hls.js/-/hls.js-1.7.5.tgz";
+        hash = "sha256-q83cdohRxF1wr7Ptremz5aIwfi2DgCMkRrDVEHPhoU4=";
+      };
+      jassubTarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/jassub/-/jassub-2.5.39.tgz";
+        hash = "sha256-E4t0UzEvSUvzoo4LhJ8mUTpy2tA1eULovsBXpXbKgMM=";
+      };
+      abslinkTarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/abslink/-/abslink-1.3.1.tgz";
+        hash = "sha256-c2FhxcFr1aB0iCz239wJlRD059GJS2xIBKadFsEAhXI=";
+      };
+      lfaPonyfillTarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/lfa-ponyfill/-/lfa-ponyfill-1.1.1.tgz";
+        hash = "sha256-MIb+KbCvhk6tk9nGNvhwD5kyqUvnsYa1a76D4JAlajw=";
+      };
+      rvfcPolyfillTarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/rvfc-polyfill/-/rvfc-polyfill-1.0.8.tgz";
+        hash = "sha256-0jYi80bP0X1cQI4cKUT/xAEcRqQU5BacEZJJcrxRQXg=";
+      };
+      throughputTarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/throughput/-/throughput-1.0.2.tgz";
+        hash = "sha256-xS1HstNhCIwEivqhi5Tw3Qdx5dl7ucPVcoqGQW3WCik=";
+      };
+      webVendorAssets = pkgs.runCommand "vundabar-web-vendor-assets" {
+        nativeBuildInputs = [
+          pkgs.gnutar
+          pkgs.gzip
+          pkgs.esbuild
+        ];
+      } ''
+        set -euo pipefail
+        mkdir -p work/hls work/jassub work/node_modules "$out/vendor/licenses"
+
+        tar -xzf ${hlsJsTarball} --strip-components=1 -C work/hls
+        tar -xzf ${jassubTarball} --strip-components=1 -C work/jassub
+        # npm tarballs unpack to package/; lay out node_modules for esbuild.
+        mkdir -p work/node_modules/abslink work/node_modules/lfa-ponyfill \
+          work/node_modules/rvfc-polyfill work/node_modules/throughput
+        tar -xzf ${abslinkTarball} --strip-components=1 -C work/node_modules/abslink
+        tar -xzf ${lfaPonyfillTarball} --strip-components=1 -C work/node_modules/lfa-ponyfill
+        tar -xzf ${rvfcPolyfillTarball} --strip-components=1 -C work/node_modules/rvfc-polyfill
+        tar -xzf ${throughputTarball} --strip-components=1 -C work/node_modules/throughput
+
+        # Only runtime files (no source maps, tests or docs) reach the server.
+        install -m 0644 work/hls/dist/hls.mjs "$out/vendor/hls.mjs"
+
+        # Bundle jassub's browser client + module worker (inlining its four
+        # bare dependencies). Neither output contains eval/new Function, so
+        # both run under `script-src 'self' 'wasm-unsafe-eval'`.
+        (
+          cd work
+          esbuild jassub/dist/jassub.js --bundle --format=esm --platform=browser \
+            --target=es2022 --legal-comments=eof \
+            --outfile="$out/vendor/jassub.es.js"
+          esbuild jassub/dist/worker/worker.js --bundle --format=esm --platform=browser \
+            --target=es2022 --legal-comments=eof \
+            --outfile="$out/vendor/jassub-worker.js"
+        )
+
+        # Prebuilt Emscripten wasm loaders + binaries. `jassub-worker-legacy.js`
+        # is upstream `dist/wasm/jassub-worker.js` renamed so it does not collide
+        # with the bundled module worker above; each loader resolves its sibling
+        # `.wasm` through import.meta.url.
+        install -m 0644 work/jassub/dist/wasm/jassub-worker.js "$out/vendor/jassub-worker-legacy.js"
+        install -m 0644 work/jassub/dist/wasm/jassub-worker.wasm "$out/vendor/jassub-worker.wasm"
+        install -m 0644 work/jassub/dist/wasm/jassub-worker-modern.js "$out/vendor/jassub-worker-modern.js"
+        install -m 0644 work/jassub/dist/wasm/jassub-worker-modern.wasm "$out/vendor/jassub-worker-modern.wasm"
+        install -m 0644 work/jassub/dist/default.woff2 "$out/vendor/default.woff2"
+
+        install -m 0644 work/hls/LICENSE "$out/vendor/licenses/hls.js-LICENSE.txt"
+        install -m 0644 work/jassub/LICENSE "$out/vendor/licenses/jassub-LICENSE.txt"
+        install -m 0644 work/node_modules/rvfc-polyfill/LICENSE "$out/vendor/licenses/rvfc-polyfill-LICENSE.txt"
+        # The npm tarballs for abslink / lfa-ponyfill / throughput ship no
+        # LICENSE file, and jassub 2.5.39 ships no COPYRIGHT bundle (unlike
+        # 1.8.x); record package name/version/declared license here.
+        cat > "$out/vendor/licenses/THIRD-PARTY-NOTICES.txt" <<'NOTICES'
+        Third-party runtime assets bundled into Vundabar's /vendor/ tree:
+
+        - hls.js 1.7.5 — Apache-2.0 — https://github.com/video-dev/hls.js
+          (license text: hls.js-LICENSE.txt)
+        - jassub 2.5.39 — MIT — https://github.com/ThaUnknown/jassub
+          (license text: jassub-LICENSE.txt; upstream package.json also
+          declares LGPL-2.1-or-later AND (FTL OR GPL-2.0-or-later) AND MIT
+          AND MIT-Modern-Variant AND ISC AND NTP AND Zlib AND BSL-1.0 for
+          the bundled libass/wasm components. The 2.5.39 npm tarball ships
+          only LICENSE — no COPYRIGHT/third-party notice file.)
+        - abslink 1.3.1 — Apache-2.0 — https://github.com/ThaUnknown/abslink
+          (bundled into jassub.es.js via esbuild; no LICENSE file in npm tarball)
+        - lfa-ponyfill 1.1.1 — MIT — https://github.com/ThaUnknown/lfa-ponyfill
+          (bundled into jassub-worker.js via esbuild; no LICENSE file in npm tarball)
+        - rvfc-polyfill 1.0.8 — GPL-3.0 — https://github.com/ThaUnknown/rvfc-polyfill
+          (bundled into jassub.es.js via esbuild; license text: rvfc-polyfill-LICENSE.txt)
+        - throughput 1.0.2 — MIT — https://github.com/ThaUnknown/throughput
+          (bundled into jassub-worker.js via esbuild; no LICENSE file in npm tarball)
+        NOTICES
+      '';
+
+      # ---------------------------------------------------------------------
       # Server package: one self-contained binary embedding web/ + WASM.
       #   VUNDABAR_WEB_DIR       directory served at "/"
       #   VUNDABAR_WASM_PKG_DIR  wasm-bindgen --out-dir contents served at "/wasm/"
+      #   VUNDABAR_VENDOR_DIR    pinned third-party runtime assets served at "/vendor/"
       # ---------------------------------------------------------------------
       vundabar-server = pkgs.rustPlatform.buildRustPackage {
         pname = "vundabar-server";
@@ -120,6 +236,7 @@
 
         VUNDABAR_WEB_DIR = "${src}/web";
         VUNDABAR_WASM_PKG_DIR = "${wasmAssets}";
+        VUNDABAR_VENDOR_DIR = "${webVendorAssets}/vendor";
         VUNDABAR_GIT_REV = self.shortRev or self.dirtyShortRev or "dev";
 
         postInstall = ''
@@ -184,6 +301,9 @@
         ${pkgs.coreutils}/bin/install -m 0600 "$tmp" "$config"
         ${pkgs.coreutils}/bin/rm -f "$tmp"
         export VUNDABAR_CONFIG="$config"
+        # Compile-time embedded in vundabar-server; exported for parity with the
+        # dev shell and to keep the pinned asset closure explicit.
+        export VUNDABAR_VENDOR_DIR="${webVendorAssets}/vendor"
         export PATH="${lib.makeBinPath runtimeDeps}''${PATH:+:$PATH}"
         exec ${vundabar-server}/bin/vundabar-server "$@"
       '';
@@ -236,9 +356,11 @@
       packages.${system} = {
         default = vundabar-server;
         server = vundabar-server;
-        inherit wasmAssets vundabar-server;
-        # Kebab-case alias documented in AGENTS.md/TASKS (`nix build .#wasm-assets`).
+        inherit wasmAssets webVendorAssets vundabar-server;
+        # Kebab-case aliases documented in AGENTS.md/TASKS (`nix build .#wasm-assets`,
+        # `nix build .#web-vendor-assets`).
         wasm-assets = wasmAssets;
+        web-vendor-assets = webVendorAssets;
         localLibTest = localLibTestRunner;
         inherit (mobileNix) mobile mobile-release mobile-tests;
         # Waydroid runner derivations (binary names are `vundabar-waydroid*`
@@ -301,6 +423,7 @@
           buildInputs
           runtimeDeps
           mobileNix
+          webVendorAssets
           ;
       };
     };

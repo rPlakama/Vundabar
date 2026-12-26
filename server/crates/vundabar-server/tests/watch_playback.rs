@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use watch_playback_support::{
     E01_ITEM, E01_MF, FILM_ITEM, FILM_MF, app_with_hw, expect_ok, fixture_path, fixture_tree,
-    playback_json, run_sql, seed_library, seed_watch, stop_session,
+    generate_synthetic_mkv, get_body_until_ok, playback_json, probe_duration_ms,
+    probe_first_video_pts_ms, run_sql, seed_generated_episode, seed_library, seed_watch,
+    session_dir, stop_session, wait_snapshot,
 };
 
 /// Send a request with arbitrary extra headers (Range / HEAD tests).
@@ -526,18 +528,20 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
     let before = fixture_tree(&seed.root);
 
     let info = playback_json(&admin, E01_ITEM, Some(json!({}))).await;
+    assert_eq!(info["hls_start_ms"], 0);
     let session_id = info["session_id"].as_str().unwrap().to_owned();
     let base = format!("/api/v1/watch/stream/hls/{session_id}");
     let transcode_root = std::fs::canonicalize(&app.state.config.transcode_dir).unwrap();
     let session_dir = transcode_root.join(&session_id);
 
-    // master.m3u8: static playlist + lazy ffmpeg start.
+    // master.m3u8: static playlist. Playlists never start ffmpeg.
     let master = admin.get(&format!("{base}/master.m3u8")).await;
     assert_eq!(master.status, StatusCode::OK);
     assert_eq!(
         master.header("content-type").as_deref(),
         Some("application/vnd.apple.mpegurl")
     );
+    assert_eq!(master.header("cache-control").as_deref(), Some("no-store"));
     let master_text = master.text();
     assert!(master_text.starts_with("#EXTM3U"));
     assert!(master_text.contains("#EXT-X-STREAM-INF:"));
@@ -546,23 +550,46 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
     assert!(master_text.contains("CODECS=\"avc1.4D400C,mp4a.40.2\""));
     assert!(master_text.lines().any(|line| line == "stream.m3u8"));
 
-    // stream.m3u8: fMP4 event playlist once ffmpeg produced the first segment.
-    let playlist = get_until_playlist(&admin, &format!("{base}/stream.m3u8")).await;
+    // stream.m3u8: pre-computed full-timeline VOD playlist, returned
+    // immediately with every declared segment and no ffmpeg process.
+    let playlist = admin.get(&format!("{base}/stream.m3u8")).await;
+    assert_eq!(playlist.status, StatusCode::OK);
     assert_eq!(
         playlist.header("content-type").as_deref(),
         Some("application/vnd.apple.mpegurl")
     );
+    assert_eq!(
+        playlist.header("cache-control").as_deref(),
+        Some("no-store")
+    );
     let playlist_text = playlist.text();
-    assert!(playlist_text.starts_with("#EXTM3U"));
-    assert!(playlist_text.contains("#EXT-X-PLAYLIST-TYPE:EVENT"));
-    assert!(playlist_text.contains("#EXT-X-MAP:URI=\"init.mp4\""));
-    assert!(playlist_text.contains("seg_00000.m4s"));
-    let complete = format!("playlist should be complete: {playlist_text}");
-    assert!(playlist_text.contains("#EXT-X-ENDLIST"), "{complete}");
+    assert_eq!(
+        playlist_text,
+        concat!(
+            "#EXTM3U\n",
+            "#EXT-X-VERSION:7\n",
+            "#EXT-X-TARGETDURATION:6\n",
+            "#EXT-X-MEDIA-SEQUENCE:0\n",
+            "#EXT-X-PLAYLIST-TYPE:VOD\n",
+            "#EXT-X-INDEPENDENT-SEGMENTS\n",
+            "#EXT-X-MAP:URI=\"init.mp4\"\n",
+            "#EXTINF:1.521000,\n",
+            "seg_00000.m4s\n",
+            "#EXT-X-ENDLIST\n",
+        )
+    );
+    assert!(
+        std::fs::read_dir(&session_dir).unwrap().next().is_none(),
+        "playlist requests must not start ffmpeg or create files"
+    );
 
-    // init.mp4 -> ftyp; first segment -> styp fMP4.
+    // init.mp4 -> ftyp; first segment -> styp; both are privately cacheable.
     let init = get_until_body(&admin, &format!("{base}/init.mp4")).await;
     assert_eq!(init.header("content-type").as_deref(), Some("video/mp4"));
+    assert_eq!(
+        init.header("cache-control").as_deref(),
+        Some("private, max-age=3600")
+    );
     assert!(init.body.len() > 100);
     assert_eq!(&init.body[4..8], b"ftyp");
     let segment = get_until_body(&admin, &format!("{base}/seg_00000.m4s")).await;
@@ -570,10 +597,14 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
         segment.header("content-type").as_deref(),
         Some("video/iso.segment")
     );
+    assert_eq!(
+        segment.header("cache-control").as_deref(),
+        Some("private, max-age=3600")
+    );
     assert!(segment.body.len() > 1_000);
     assert_eq!(&segment.body[4..8], b"styp");
 
-    // Sessions list contains the live session.
+    // Sessions list contains the live session; the metadata lease is 30 min.
     let sessions = expect_ok(
         &admin.get("/api/v1/watch/playback/sessions").await,
         "sessions list",
@@ -585,7 +616,10 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
     assert_eq!(list[0]["media_file_id"], E01_MF);
     assert_eq!(list[0]["tier"], "remux");
     assert!(list[0]["created_at"].as_i64().unwrap() > 0);
-    assert!(list[0]["expires_at"].as_i64().unwrap() > 0);
+    assert_eq!(
+        list[0]["last_seen_at"].as_i64().unwrap() + 1_800_000,
+        list[0]["expires_at"].as_i64().unwrap()
+    );
 
     // Unknown session and unsafe/non-HLS filenames are typed 404s.
     let unknown = admin
@@ -598,7 +632,12 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
         "expired",
         "missing HLS session must carry the expired lease state"
     );
-    for bad in ["ffmpeg.log", "seg_0000.m4s", "stream.m3u8.tmp"] {
+    for bad in [
+        "ffmpeg.log",
+        "ffmpeg.m3u8",
+        "seg_0000.m4s",
+        "seg_00000.m4s.tmp",
+    ] {
         let response = admin.get(&format!("{base}/{bad}")).await;
         assert_eq!(response.status, StatusCode::NOT_FOUND, "file {bad}");
         assert_eq!(
@@ -607,11 +646,10 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
             "file {bad}"
         );
     }
-    let missing_url = format!("{base}/seg_99999.m4s");
-    let missing = get_until(&admin, &missing_url, 10_000, |r| {
-        r.status == StatusCode::NOT_FOUND
-    })
-    .await;
+    // Segment indices outside the declared VOD playlist are an immediate 404
+    // (1.5 s media declares exactly one segment).
+    let missing = admin.get(&format!("{base}/seg_99999.m4s")).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.error_code().as_deref(), Some("not_found"));
 
     // DELETE stops the session and removes its temp directory.
@@ -649,4 +687,111 @@ async fn hls_session_lifecycle_serves_segments_and_cleans_up() {
 
     // Library roots stay strictly read-only.
     assert_eq!(before, fixture_tree(&seed.root));
+}
+
+#[tokio::test]
+async fn vod_forward_seek_restarts_ffmpeg_at_start_number_and_keeps_movie_pts() {
+    let app = TestApp::new().await;
+    let admin = app.setup_admin("admin", "password123").await;
+    let seed = seed_watch(&app).await;
+    let media_dir = app.dir.path().join("generated");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    // 84.0 s video + AAC priming tail (~21 ms) folds into 14 full 6 s segments.
+    let path = generate_synthetic_mkv(&media_dir.join("seek84.mkv"), 84.0, 84.0, 2).await;
+    let duration_ms = probe_duration_ms(&path).await;
+    assert!(
+        (84_000..=84_250).contains(&duration_ms),
+        "generated duration {duration_ms}"
+    );
+    let (item_id, _mf) = seed_generated_episode(&app, seed.library_id, &path, duration_ms).await;
+
+    // Software transcode: the first segment is produced on demand and a
+    // forward jump is requested before FFmpeg reaches the target segment.
+    let info = playback_json(&admin, item_id, Some(json!({ "force_transcode": true }))).await;
+    assert_eq!(info["tier"], "sw_transcode");
+    assert_eq!(info["hls_start_ms"], 0);
+    assert_eq!(info["duration_ms"], duration_ms);
+    let session_id = info["session_id"].as_str().unwrap().to_owned();
+    let base = format!("/api/v1/watch/stream/hls/{session_id}");
+    let dir = session_dir(&app, &session_id);
+
+    // VOD playlist is immediate: 14 full 6 s segments (tiny AAC-priming tail
+    // folded) + ENDLIST.
+    let playlist = admin.get(&format!("{base}/stream.m3u8")).await;
+    assert_eq!(playlist.status, StatusCode::OK, "{}", playlist.text());
+    let text = playlist.text();
+    assert!(text.contains("#EXT-X-PLAYLIST-TYPE:VOD"));
+    assert!(text.contains("#EXT-X-ENDLIST"));
+    for index in 0..14 {
+        assert!(
+            text.contains(&format!("seg_{index:05}.m4s")),
+            "missing seg {index}"
+        );
+    }
+    assert!(text.contains("#EXTINF:6.000000,\nseg_00013.m4s"));
+    assert!(!text.contains("seg_00014.m4s"));
+    assert!(
+        std::fs::read_dir(&dir).unwrap().next().is_none(),
+        "playlist must not start ffmpeg"
+    );
+
+    // First request starts FFmpeg at seg0.
+    let seg0 = get_body_until_ok(&admin, &format!("{base}/seg_00000.m4s"), 20_000).await;
+    assert_eq!(&seg0.body[4..8], b"styp");
+    let snap = wait_snapshot(&app, &session_id, 5_000, "seg0 started", |s| {
+        s.active_start_seg == 0 && s.highest_ready_seg.is_some()
+    })
+    .await;
+    assert_eq!(snap.start_history, vec![0]);
+
+    // Jump to seg12 (movie time 72 s): beyond the active window -> FFmpeg is
+    // restarted with `-start_number 12 -ss 72` while keeping real PTS.
+    let seg12 = get_body_until_ok(&admin, &format!("{base}/seg_00012.m4s"), 20_000).await;
+    assert_eq!(&seg12.body[4..8], b"styp");
+    let snap = wait_snapshot(&app, &session_id, 5_000, "seg12 restarted run", |s| {
+        s.active_start_seg == 12 && s.complete_segments.contains(&12)
+    })
+    .await;
+    assert_eq!(snap.start_history, vec![0, 12]);
+    assert_eq!(snap.last_requested_seg, 12);
+    let pts = probe_first_video_pts_ms(&dir, 12).await;
+    assert!(
+        (71_700..=72_300).contains(&pts),
+        "seg12 first video PTS {pts} ms, expected ~72000"
+    );
+    stop_session(&admin, &session_id).await;
+    assert!(!dir.exists());
+
+    // `start_position_ms` only selects the initial on-demand segment:
+    // `hls_start_ms` stays 0 and the very first request spawns `-start_number 12`.
+    let resumed = playback_json(
+        &admin,
+        item_id,
+        Some(json!({ "force_transcode": true, "start_position_ms": 72_000 })),
+    )
+    .await;
+    assert_eq!(resumed["hls_start_ms"], 0);
+    let resumed_id = resumed["session_id"].as_str().unwrap().to_owned();
+    let resumed_base = format!("/api/v1/watch/stream/hls/{resumed_id}");
+    let resumed_dir = session_dir(&app, &resumed_id);
+    let init = get_body_until_ok(&admin, &format!("{resumed_base}/init.mp4"), 20_000).await;
+    assert_eq!(&init.body[4..8], b"ftyp");
+    assert_eq!(
+        init.header("cache-control").as_deref(),
+        Some("private, max-age=3600")
+    );
+    let seg12 = get_body_until_ok(&admin, &format!("{resumed_base}/seg_00012.m4s"), 20_000).await;
+    assert_eq!(&seg12.body[4..8], b"styp");
+    let snap = wait_snapshot(&app, &resumed_id, 5_000, "resumed initial seg", |s| {
+        s.active_start_seg == 12 && s.highest_ready_seg.is_some_and(|h| h >= 12)
+    })
+    .await;
+    assert_eq!(snap.start_history, vec![12]);
+    assert_eq!(snap.last_requested_seg, 12);
+    let pts = probe_first_video_pts_ms(&resumed_dir, 12).await;
+    assert!(
+        (71_700..=72_300).contains(&pts),
+        "resumed seg12 first video PTS {pts} ms, expected ~72000"
+    );
+    stop_session(&admin, &resumed_id).await;
 }

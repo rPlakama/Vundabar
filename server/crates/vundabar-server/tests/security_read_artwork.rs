@@ -121,8 +121,13 @@ async fn read_artwork_enforces_acl_and_raster_only() {
     );
     assert!(!cover.body.is_empty());
     let cover_cache = cover.header("cache-control").unwrap_or_default();
+    // Unversioned artwork URLs are revalidated via the strong ETag below
+    // (`private, no-cache`); versioned `?v=` URLs are immutable
+    // (`private, max-age=86400, immutable`). Both are valid caching policies.
     assert!(
-        cover_cache.contains("max-age") || cover_cache.contains("immutable"),
+        cover_cache.contains("no-cache")
+            || cover_cache.contains("max-age")
+            || cover_cache.contains("immutable"),
         "read artwork cache headers: `{cover_cache}`"
     );
     if let Some(etag) = cover.header("etag") {

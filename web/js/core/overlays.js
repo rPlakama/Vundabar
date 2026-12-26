@@ -291,9 +291,13 @@ export function closeOpenMenu({ restoreFocus = false } = {}) {
  * appended to body; items `{ label, icon?, href?, onSelect?, danger?, disabled?, id?, heading?, separator? }`.
  * ArrowUp/Down/Home/End/Escape/Tab, click-outside, viewport clamping, focus
  * restore. Clicking the same anchor while open toggles it closed.
+ * Options: `align` (`start`|`end`), `label`, `onClose()` (called once after the
+ * menu closes, on every close path) and `anchorContainer` (an element wrapping
+ * composite triggers such as split buttons; pointer presses inside it count as
+ * anchor presses rather than outside clicks).
  * Returns `{ close(), menu, anchor }`.
  */
-export function openMenu(anchor, items = [], { align = 'end', label = 'Menu' } = {}) {
+export function openMenu(anchor, items = [], { align = 'end', label = 'Menu', onClose, anchorContainer } = {}) {
   if (!anchor || typeof anchor.getBoundingClientRect !== 'function') return { close() {}, menu: null, anchor: null };
   const list = Array.isArray(items) ? items.filter(Boolean) : [];
   if (activeMenu) {
@@ -353,7 +357,8 @@ export function openMenu(anchor, items = [], { align = 'end', label = 'Menu' } =
   function onPointerDown(event) {
     if (closed) return;
     const target = event.target;
-    if (target && (menu.contains(target) || anchor.contains(target))) return;
+    const trigger = anchorContainer || anchor;
+    if (target && (menu.contains(target) || trigger.contains(target))) return;
     close({ restoreFocus: false });
   }
   function onKeyDown(event) {
@@ -401,6 +406,13 @@ export function openMenu(anchor, items = [], { align = 'end', label = 'Menu' } =
         anchor.focus({ preventScroll: true });
       } catch {
         /* ignore */
+      }
+    }
+    if (typeof onClose === 'function') {
+      try {
+        onClose();
+      } catch (err) {
+        warn('menu onClose failed', err);
       }
     }
   }

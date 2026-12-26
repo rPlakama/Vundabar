@@ -24,18 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,9 +76,9 @@ import dev.vundabar.mobile.ui.theme.CoverThemeScope
 import dev.vundabar.mobile.ui.theme.LocalDynamicCoverPalette
 
 /**
- * Read work detail: dynamic HCT hero, Read/Resume, Like, Translate, Download
- * for offline, add to collection, chapter list (reflowable), neighbor works
- * and series link.
+ * Read work detail: dynamic HCT hero, Read/Resume split, Actions split (Like,
+ * Translate, Download for offline, Collection), chapter list (reflowable),
+ * neighbor works and series link.
  */
 @Composable
 fun ReadDetailScreen(
@@ -312,42 +305,16 @@ private fun ReadDetailContent(
                             )
                         }
                     }
-                    FilledTonalButton(onClick = onToggleLike, enabled = !busy) {
-                        Icon(
-                            imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (liked) "Liked" else "Like")
-                    }
-                    FilledTonalButton(onClick = onTranslate, enabled = !busy) {
-                        Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Translate")
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = onDownload, enabled = !downloading) {
-                        Icon(
-                            imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            when {
-                                downloading -> "Downloading…"
-                                isDownloaded -> "Downloaded"
-                                else -> "Download"
-                            },
-                        )
-                    }
-                    FilledTonalButton(onClick = onOpenPicker, enabled = !busy) {
-                        Icon(Icons.Rounded.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Collection")
-                    }
+                    ReadDetailActionsSplit(
+                        liked = liked,
+                        busy = busy,
+                        isDownloaded = isDownloaded,
+                        downloading = downloading,
+                        onToggleLike = onToggleLike,
+                        onTranslate = onTranslate,
+                        onDownload = onDownload,
+                        onOpenPicker = onOpenPicker,
+                    )
                 }
             }
         }

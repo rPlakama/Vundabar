@@ -1,11 +1,10 @@
 // Vundabar Read Space — Work detail (`/read/work/:id`).
 //
 // Hero with scoped cover-derived HCT palette (`theme.applyCoverPalette` on the
-// hero boundary; cleared on dispose), Read/Resume CTA → `/read/open/:id`, Like
-// heart toggle, Translate action (queues a translation job + snackbar link),
-// Add to collection dialog, Download-for-offline toggle (manifest + chapters /
-// pages cached in the ledger), chapter/page list, bookmark & annotation counts
-// and a bookmark jump list.
+// hero boundary; cleared on dispose), Read/Resume split CTA → `/read/open/:id`,
+// an Actions split menu (Like/Liked, Translate, Download for offline — manifest +
+// chapters/pages cached in the ledger — and Add to collection), chapter/page list,
+// bookmark & annotation counts and a bookmark jump list.
 
 import {
   el,
@@ -19,6 +18,7 @@ import {
   openDialog,
   renderSkeleton,
   showSnackbar,
+  splitButton,
   splitLinkButton,
 } from '../../core/components.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
@@ -35,13 +35,6 @@ function initials(title) {
   if (!words.length) return 'Read';
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0]}${words[1][0]}`.toUpperCase();
-}
-
-function setButtonLabel(btn, text) {
-  if (!btn) return;
-  const label = btn.querySelector('.btn-label');
-  if (label) label.textContent = text;
-  else btn.textContent = text;
 }
 
 export async function mount(root, ctx) {
@@ -182,7 +175,7 @@ export async function mount(root, ctx) {
     const completed = isWorkRead(work);
     if (completed) badges.appendChild(el('span', { class: 'read-pill read-pill--accent' }, icon('check', { size: 14 }), 'Read'));
     else if (progressPct > 0) badges.appendChild(el('span', { class: 'read-pill' }, `${formatPct(progressPct)} read`));
-    if (liked) badges.appendChild(el('span', { class: 'read-pill' }, 'Liked'));
+    if (liked) badges.appendChild(el('span', { class: 'read-pill read-pill--liked' }, 'Liked'));
     const downloadedPill = el('span', { class: 'read-pill read-pill--offline', id: 'read-downloaded-pill', hidden: true }, 'Downloaded');
     badges.appendChild(downloadedPill);
     if (badges.childElementCount) bodyEl.appendChild(badges);
@@ -252,57 +245,42 @@ export async function mount(root, ctx) {
     });
     actions.appendChild(resumeBtn);
 
-    actions.appendChild(
-      button({
-        label: completed ? 'Mark unread' : 'Mark as Read',
-        icon: completed ? 'refresh' : 'check',
-        variant: 'outlined',
-        id: 'read-mark-read',
-        onClick: () => {
-          void runProgressAction(
-            () => (completed ? markWorkUnread(work) : markWorkRead(work)),
-            completed ? 'Marked as unread.' : 'Marked as read.',
-          );
+    // Like / Translate / Add to collection / Download for offline live in one
+    // Actions split menu (menu-only split: leading and trailing both open it).
+    // `menuItems` is re-evaluated on every open so labels/icons reflect the
+    // latest `liked` / `downloaded` / `downloadBusy` state. Item order matches
+    // the Android Read detail Actions menu: Like, Translate, Download, Collection.
+    function downloadLabel() {
+      if (downloadBusy) return downloaded ? 'Removing…' : 'Downloading…';
+      return downloaded ? 'Remove download' : 'Download for offline';
+    }
+
+    const actionsBtn = splitButton({
+      label: 'Actions',
+      icon: 'more',
+      variant: 'outlined',
+      id: 'read-actions',
+      menuLabel: 'More actions',
+      mainOpensMenu: true,
+      menuItems: () => [
+        {
+          label: liked ? 'Liked' : 'Like',
+          icon: liked ? 'heart-filled' : 'heart',
+          id: 'read-like',
+          onSelect: () => { void toggleLike(); },
         },
-      }),
-    );
-
-    const likeBtn = button({
-      label: liked ? 'Liked' : 'Like',
-      icon: liked ? 'heart-filled' : 'heart',
-      variant: liked ? 'tonal' : 'outlined',
-      id: 'read-like',
-      onClick: () => toggleLike(),
+        { label: 'Translate', icon: 'translate', id: 'read-translate', onSelect: () => openTranslateDialog() },
+        {
+          label: downloadLabel(),
+          icon: downloaded ? 'check' : 'download',
+          id: 'read-download',
+          disabled: downloadBusy,
+          onSelect: () => { void toggleDownload(); },
+        },
+        { label: 'Add to collection', icon: 'collections', id: 'read-collection', onSelect: () => openCollectionDialog() },
+      ],
     });
-    likeBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
-    actions.appendChild(likeBtn);
-
-    const translateBtn = button({
-      label: 'Translate',
-      icon: 'translate',
-      variant: 'outlined',
-      id: 'read-translate',
-      onClick: () => openTranslateDialog(),
-    });
-    actions.appendChild(translateBtn);
-
-    const collectionBtn = button({
-      label: 'Add to collection',
-      icon: 'collections',
-      variant: 'outlined',
-      id: 'read-collection',
-      onClick: () => openCollectionDialog(),
-    });
-    actions.appendChild(collectionBtn);
-
-    const downloadBtn = button({
-      label: 'Download for offline',
-      icon: 'download',
-      variant: 'outlined',
-      id: 'read-download',
-      onClick: () => toggleDownload(),
-    });
-    actions.appendChild(downloadBtn);
+    actions.appendChild(actionsBtn);
 
     bodyEl.appendChild(actions);
 
@@ -411,13 +389,7 @@ export async function mount(root, ctx) {
 
     // --- behaviour ----------------------------------------------------------------------
     function paintLike() {
-      likeBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
-      likeBtn.setAttribute('aria-label', liked ? 'Remove this work from your likes' : 'Like this work');
-      likeBtn.classList.toggle('btn--tonal', liked);
-      likeBtn.classList.toggle('btn--outlined', !liked);
-      setButtonLabel(likeBtn, liked ? 'Liked' : 'Like');
-      const use = likeBtn.querySelector('use');
-      if (use) use.setAttribute('href', liked ? '#icon-heart-filled' : '#icon-heart');
+      // The Actions menu reads `liked` live when opened; mirror it in the hero badge.
       const existing = badges.querySelector('.read-pill--liked');
       if (liked && !existing) badges.appendChild(el('span', { class: 'read-pill read-pill--liked' }, 'Liked'));
       if (!liked && existing) existing.remove();
@@ -432,9 +404,11 @@ export async function mount(root, ctx) {
       try {
         const result = await read.setLike(workId, liked);
         liked = Boolean(result.liked);
+        work.liked = liked;
         paintLike();
       } catch (err) {
         liked = previous;
+        work.liked = liked;
         paintLike();
         showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
       } finally {
@@ -443,20 +417,8 @@ export async function mount(root, ctx) {
     }
 
     function paintDownload() {
-      const label = downloadBusy
-        ? downloaded
-          ? 'Removing…'
-          : 'Downloading…'
-        : downloaded
-          ? 'Remove download'
-          : 'Download for offline';
-      setButtonLabel(downloadBtn, label);
-      const use = downloadBtn.querySelector('use');
-      if (use) use.setAttribute('href', downloaded ? '#icon-check' : '#icon-download');
-      downloadBtn.dataset.downloaded = downloaded ? 'true' : 'false';
-      downloadBtn.setAttribute('aria-pressed', downloaded ? 'true' : 'false');
-      downloadBtn.disabled = downloadBusy;
-      downloadBtn.classList.toggle('is-busy', downloadBusy);
+      // The Actions menu reads `downloaded` / `downloadBusy` live when opened;
+      // the hero pill is the persistent status indicator.
       downloadedPill.hidden = !downloaded;
     }
 

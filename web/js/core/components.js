@@ -14,7 +14,10 @@ export { el, icon, button, linkButton, setButtonBusy } from './dom.js';
 export { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 export { virtualGrid } from './virtual_grid.js';
 
-function wrapSplit(main, { variant = 'filled', menuItems = [], menuLabel = 'More actions', disabled = false } = {}) {
+function wrapSplit(
+  main,
+  { variant = 'filled', menuItems = [], menuLabel = 'More actions', disabled = false, mainOpensMenu = false } = {},
+) {
   const toggle = el(
     'button',
     {
@@ -28,19 +31,37 @@ function wrapSplit(main, { variant = 'filled', menuItems = [], menuLabel = 'More
     },
     icon('chevron-down', { size: 18 }),
   );
-  toggle.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
+  let wrap = null;
+  function setExpanded(open) {
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (mainOpensMenu) main.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  function openSplitMenu(event) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     const items = typeof menuItems === 'function' ? menuItems() : menuItems;
     if (!Array.isArray(items) || !items.length) return;
-    toggle.setAttribute('aria-expanded', 'true');
+    setExpanded(true);
     openMenu(toggle, items, {
       align: 'end',
       label: menuLabel,
-      onClose: () => toggle.setAttribute('aria-expanded', 'false'),
+      // Only menu-only splits need the whole container treated as the trigger;
+      // link/action leaders keep the old click-outside-close behavior.
+      anchorContainer: mainOpensMenu ? wrap : undefined,
+      onClose: () => setExpanded(false),
     });
-  });
-  const wrap = el('div', { class: 'split-btn' }, main, toggle);
+  }
+  toggle.addEventListener('click', openSplitMenu);
+  if (mainOpensMenu) {
+    // Menu-only split (e.g. Read detail's Actions): the leading button opens
+    // the same menu as the trailing chevron and mirrors its ARIA state.
+    main.setAttribute('aria-haspopup', 'menu');
+    main.setAttribute('aria-expanded', 'false');
+    main.addEventListener('click', openSplitMenu);
+  }
+  wrap = el('div', { class: 'split-btn' }, main, toggle);
   wrap.mainLink = main;
   wrap.mainBtn = main;
   wrap.toggleBtn = toggle;
@@ -64,7 +85,12 @@ export function splitLinkButton({
   return wrapSplit(main, { variant, menuItems, menuLabel });
 }
 
-/** Material 3 Expressive split button (primary button + chevron menu). */
+/**
+ * Material 3 Expressive split button (primary button + chevron menu).
+ * `mainOpensMenu: true` makes the leading button open the same menu as the
+ * trailing chevron (for menu-only splits); it replaces `onClick` and both
+ * triggers share `aria-haspopup`/`aria-expanded` state.
+ */
 export function splitButton({
   label = '',
   icon: iconName,
@@ -77,11 +103,20 @@ export function splitButton({
   onClick,
   menuItems = [],
   menuLabel = 'More actions',
+  mainOpensMenu = false,
 } = {}) {
-  const main = button({ label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim(), disabled, onClick });
+  const main = button({
+    label,
+    icon: iconName,
+    variant,
+    id,
+    className: `split-btn-main ${className}`.trim(),
+    disabled,
+    onClick: mainOpensMenu ? undefined : onClick,
+  });
   if (ariaLabel) main.setAttribute('aria-label', ariaLabel);
   if (title) main.setAttribute('title', title);
-  return wrapSplit(main, { variant, menuItems, menuLabel, disabled });
+  return wrapSplit(main, { variant, menuItems, menuLabel, disabled, mainOpensMenu });
 }
 
 /** Skeleton block (`grid | shelf | detail | table | text`), aria-hidden. */

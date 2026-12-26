@@ -2,8 +2,8 @@
 //
 // Home layout: welcome header (`<h1>Watch</h1>`) followed by shelves built with
 // the shell's `shelf`/`mediaCard` primitives:
-//   Libraries (tiles → `/watch/library/:id`) · Continue Watching (progress +
-//   Resume → `/watch/play/:id`) · Next Up · Recently Added.
+//   Continue Watching (progress + Resume → `/watch/play/:id`) · Next Up ·
+//   per-library shelves · Recently Added.
 // Loading uses known-structure skeletons; empty and error states are explicit
 // (no libraries → "No Watch libraries yet" + admin link for admins); the view
 // subscribes to `library:updated` / terminal `scan:progress` events and
@@ -640,17 +640,6 @@ export async function mount(root, ctx = {}) {
     const libraryShelves = Array.isArray(data && data.library_shelves) ? data.library_shelves : [];
     const shelves = [];
 
-    if (libraries.length) {
-      shelves.push(
-        shelf({
-          id: 'watch-shelf-libraries',
-          title: 'Libraries',
-          href: '/watch/libraries',
-          items: libraries,
-          renderItem: (lib) => libraryTile(lib),
-        }),
-      );
-    }
     if (continueWatching.length) {
       shelves.push(
         shelf({

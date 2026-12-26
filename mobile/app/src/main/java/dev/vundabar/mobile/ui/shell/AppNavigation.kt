@@ -252,6 +252,7 @@ internal fun ShellNavHost(
                 onOpenWork = { navController.navigate(Routes.readWork(it)) },
                 onOpenLibrary = { navController.navigate(Routes.readLibrary(it)) },
                 onOpenLibraries = { navController.navigate(Routes.READ_LIBRARIES) },
+                onOpenHistory = { navController.navigate(Routes.READ_HISTORY) },
                 onOpenSearch = { navController.navigate(Routes.readSearch()) },
             )
         }

@@ -2,7 +2,7 @@
 // connection dialog (Browser Handoff cURL/JSON/Header, Cookie File upload,
 // Username/Password login, Ping verification, CSRF token refresh, 5-state badge).
 
-import { el, button, formatDate, icon, openDialog, showSnackbar } from '../../core/components.js';
+import { el, button, formatDate, icon, openDialog, showSnackbar, splitButton } from '../../core/components.js';
 import * as read from './api_read.js';
 
 const ATTRIBUTE_NAMES = new Set([
@@ -195,42 +195,34 @@ export function createSessionCard({ onChange } = {}) {
     const actions = [];
     if (status.has_session) {
       actions.push(
-        button({
-          label: 'Ping account',
+        splitButton({
+          label: 'Verify live',
           icon: 'refresh',
-          variant: 'outlined',
+          variant: status.authenticated ? 'tonal' : 'filled',
           id: 'ao3-ping',
           disabled: loading,
           onClick: () => runPing(),
+          menuLabel: 'AO3 session actions',
+          menuItems: [
+            { label: 'Refresh token', icon: 'key', onSelect: () => runRefreshToken() },
+            { label: 'Switch account / Update session', icon: 'lock', onSelect: () => openConnectDialog() },
+            { separator: true },
+            { label: 'Clear session', icon: 'logout', danger: true, onSelect: () => disconnect() },
+          ],
         }),
+      );
+    } else {
+      actions.push(
         button({
-          label: 'Refresh token',
+          label: 'Connect AO3 session',
           icon: 'key',
-          variant: 'outlined',
-          id: 'ao3-refresh-token',
+          variant: 'filled',
+          id: 'ao3-connect',
           disabled: loading,
-          onClick: () => runRefreshToken(),
-        }),
-        button({
-          label: 'Disconnect',
-          icon: 'logout',
-          variant: 'outlined',
-          id: 'ao3-disconnect',
-          disabled: loading,
-          onClick: () => disconnect(),
+          onClick: () => openConnectDialog(),
         }),
       );
     }
-    actions.push(
-      button({
-        label: status.has_session ? 'Update AO3 session' : 'Connect AO3 session',
-        icon: 'key',
-        variant: status.authenticated ? 'tonal' : 'filled',
-        id: 'ao3-connect',
-        disabled: loading,
-        onClick: () => openConnectDialog(),
-      }),
-    );
 
     const mainChildren = [
       el(
@@ -242,12 +234,20 @@ export function createSessionCard({ onChange } = {}) {
       ),
       el('p', { class: 'ao3-session-meta', id: 'ao3-session-meta' }, metaText),
     ];
-    if (status.pseuds.length) {
+    const extraPseuds = status.pseuds.filter((pseud) => {
+      const clean = String(pseud || '').trim();
+      if (!clean) return false;
+      if (status.username && clean.toLowerCase() === String(status.username).toLowerCase()) return false;
+      if (/^edit\s+/i.test(clean)) return false;
+      if (/^\d+\s+(works?|bookmarks?|series|gifts?)$/i.test(clean)) return false;
+      return true;
+    });
+    if (extraPseuds.length) {
       mainChildren.push(
         el(
           'div',
           { class: 'ao3-pseud-row', 'aria-label': 'AO3 pseuds' },
-          ...status.pseuds.map((pseud) => el('span', { class: 'ao3-tag' }, pseud)),
+          ...extraPseuds.map((pseud) => el('span', { class: 'ao3-tag' }, pseud)),
         ),
       );
     }

@@ -14,7 +14,7 @@ export { el, icon, button, linkButton, setButtonBusy } from './dom.js';
 export { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 export { virtualGrid } from './virtual_grid.js';
 
-function wrapSplit(main, { variant = 'filled', menuItems = [], menuLabel = 'More actions' } = {}) {
+function wrapSplit(main, { variant = 'filled', menuItems = [], menuLabel = 'More actions', disabled = false } = {}) {
   const toggle = el(
     'button',
     {
@@ -24,6 +24,7 @@ function wrapSplit(main, { variant = 'filled', menuItems = [], menuLabel = 'More
       'aria-expanded': 'false',
       'aria-label': menuLabel,
       title: menuLabel,
+      disabled: disabled || undefined,
     },
     icon('chevron-down', { size: 18 }),
   );
@@ -72,14 +73,15 @@ export function splitButton({
   className = '',
   ariaLabel,
   title,
+  disabled = false,
   onClick,
   menuItems = [],
   menuLabel = 'More actions',
 } = {}) {
-  const main = button({ label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim(), onClick });
+  const main = button({ label, icon: iconName, variant, id, className: `split-btn-main ${className}`.trim(), disabled, onClick });
   if (ariaLabel) main.setAttribute('aria-label', ariaLabel);
   if (title) main.setAttribute('title', title);
-  return wrapSplit(main, { variant, menuItems, menuLabel });
+  return wrapSplit(main, { variant, menuItems, menuLabel, disabled });
 }
 
 /** Skeleton block (`grid | shelf | detail | table | text`), aria-hidden. */

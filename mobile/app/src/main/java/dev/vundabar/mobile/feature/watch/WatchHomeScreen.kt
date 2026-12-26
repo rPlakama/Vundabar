@@ -18,15 +18,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
-import dev.vundabar.mobile.ui.components.LibraryTile
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.Shelf
 import dev.vundabar.mobile.ui.components.WatchCard
 
 /**
- * Isolated Watch Home: library tiles, Continue Watching, Next Up and Recently
- * Added shelves. Reached from the Watch space switcher; never mixes Read data.
+ * Isolated Watch Home: Continue Watching, Next Up, per-library shelves and
+ * Recently Added. Reached from the Watch space switcher; never mixes Read data.
  */
 @Composable
 fun WatchHomeScreen(
@@ -47,13 +46,15 @@ fun WatchHomeScreen(
         )
         else -> {
             val home = state.home ?: return
-            val allEmpty = home.continueWatching.isEmpty() && home.nextUp.isEmpty() &&
-                home.recentlyAdded.isEmpty() && home.libraries.isEmpty()
-            if (allEmpty) {
+            val hasAnyContent = home.continueWatching.isNotEmpty() || home.nextUp.isNotEmpty() ||
+                home.recentlyAdded.isNotEmpty() || home.libraryShelves.any { it.items.isNotEmpty() }
+            if (!hasAnyContent) {
                 EmptyState(
                     title = "Your Watch space is empty",
                     message = "Scan a Watch library from the admin dashboard, or check that your account has access to a library.",
                     icon = Icons.Rounded.VideoLibrary,
+                    actionLabel = if (home.libraries.isNotEmpty()) "Open libraries" else null,
+                    onAction = if (home.libraries.isNotEmpty()) onOpenLibraries else null,
                 )
                 return
             }
@@ -76,18 +77,6 @@ fun WatchHomeScreen(
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
-                    }
-                }
-                item {
-                    Shelf(
-                        title = "Libraries",
-                        itemCount = home.libraries.size,
-                        seeAllLabel = "All libraries",
-                        onSeeAll = onOpenLibraries,
-                    ) {
-                        items(home.libraries, key = { "lib-${it.id}" }) { library ->
-                            LibraryTile(library = library, onClick = { onOpenLibrary(library.id) })
-                        }
                     }
                 }
                 item {

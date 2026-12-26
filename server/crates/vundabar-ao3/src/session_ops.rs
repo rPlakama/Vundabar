@@ -144,12 +144,23 @@ pub fn extract_csrf_token(html: &str) -> Option<String> {
 #[must_use]
 pub fn extract_pseuds(html: &str) -> Vec<String> {
     let doc = Html::parse_document(html);
-    let Ok(sel) = Selector::parse("ul.pseud.index li h4 a, .pseud.index a[href*='/pseuds/']")
-    else {
+    let Ok(sel) = Selector::parse("ul.pseud.index li h4 a, .pseud.index h4 a") else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for el in doc.select(&sel) {
+        if let Some(href) = el.value().attr("href") {
+            let trimmed = href.trim_end_matches('/');
+            if trimmed.ends_with("/works")
+                || trimmed.ends_with("/bookmarks")
+                || trimmed.ends_with("/series")
+                || trimmed.ends_with("/gifts")
+                || trimmed.ends_with("/edit")
+                || trimmed.ends_with("/delete")
+            {
+                continue;
+            }
+        }
         let text = el.text().collect::<String>().trim().to_owned();
         if !text.is_empty() && !out.contains(&text) {
             out.push(text);
@@ -494,5 +505,39 @@ fn push_form_encoded(out: &mut String, raw: &str) {
                 let _ = write!(out, "%{other:02X}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_pseuds;
+
+    #[test]
+    fn extract_pseuds_ignores_work_counts_and_edit_links() {
+        let html = r#"
+        <ul class="pseud index group">
+          <li class="user pseud picture blurb group">
+            <div class="header module">
+              <h4 class="heading">
+                <a href="/users/PlaAkaMa/pseuds/PlaAkaMa">PlaAkaMa</a>
+              </h4>
+              <h5 class="heading">
+                <a href="/users/PlaAkaMa/pseuds/PlaAkaMa/works">3 works</a>
+              </h5>
+            </div>
+            <ul class="actions">
+              <li><a href="/users/PlaAkaMa/pseuds/PlaAkaMa/edit">Edit PlaAkaMa</a></li>
+            </ul>
+          </li>
+          <li class="user pseud picture blurb group">
+            <div class="header module">
+              <h4 class="heading">
+                <a href="/users/PlaAkaMa/pseuds/AltName">AltName</a>
+              </h4>
+            </div>
+          </li>
+        </ul>
+        "#;
+        assert_eq!(extract_pseuds(html), vec!["PlaAkaMa", "AltName"]);
     }
 }

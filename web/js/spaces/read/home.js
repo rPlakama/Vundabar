@@ -1,6 +1,6 @@
 // Vundabar Read Space — Home (`/read/home`).
-// Shelves: Library tiles → `/read/library/:id`, Continue Reading (progress bar +
-// Resume → `/read/open/:id`), Recently Added → `/read/work/:id`. Loading,
+// Shelves: Continue Reading (progress bar + Resume → `/read/open/:id`),
+// per-library shelves, Recently Added → `/read/work/:id`. Loading,
 // empty, error + retry, silent refresh on `library:updated`, and an offline
 // fallback to the last cached snapshot in the ledger.
 
@@ -9,50 +9,12 @@ import {
   emptyState,
   errorState,
   formatPct,
-  icon,
   renderSkeleton,
   shelf,
   showSnackbar,
 } from '../../core/components.js';
 import { ledger } from '../../core/offline_ledger.js';
 import * as read from './api_read.js';
-
-function libraryKindLabel(kind) {
-  switch (String(kind || '').toLowerCase()) {
-    case 'manga':
-      return 'Manga';
-    case 'novels':
-      return 'Novels';
-    case 'books':
-      return 'Books';
-    default:
-      return 'Read';
-  }
-}
-
-function libraryTile(library) {
-  const count = typeof library.entry_count === 'number' ? library.entry_count : null;
-  const meta = [libraryKindLabel(library.kind), count !== null ? `${count} ${count === 1 ? 'work' : 'works'}` : null]
-    .filter(Boolean)
-    .join(' · ');
-  return el(
-    'a',
-    { class: 'read-library-tile', href: read.libraryRoute(library.id) },
-    el(
-      'span',
-      { class: 'read-library-tile-art', 'aria-hidden': 'true' },
-      library.cover_url
-        ? el('img', { src: library.cover_url, alt: '', loading: 'lazy', decoding: 'async' })
-        : icon(library.kind === 'manga' ? 'book' : 'menu-book', { size: 30 }),
-    ),
-    el(
-      'span',
-      { class: 'read-library-tile-body' },
-      el('span', { class: 'read-library-tile-name' }, library.name || 'Library'),
-      el('span', { class: 'read-library-tile-meta' }, meta || 'Read library'),
-    ),
-  );
-}
 
 export async function mount(root, ctx) {
   const page = el('div', { class: 'page read-page read-home' });
@@ -112,18 +74,6 @@ export async function mount(root, ctx) {
       return;
     }
 
-    if (libraries.length) {
-      content.appendChild(
-        shelf({
-          title: 'Libraries',
-          href: '/read/libraries',
-          items: libraries,
-          renderItem: libraryTile,
-          id: 'read-home-libraries',
-        }),
-      );
-    }
-
     if (continueReading.length) {
       content.appendChild(
         shelf({
@@ -174,7 +124,7 @@ export async function mount(root, ctx) {
       );
     }
 
-    if (libraries.length && !continueReading.length && !recentlyAdded.length) {
+    if (libraries.length && !renderedLibraryShelf && !continueReading.length && !recentlyAdded.length) {
       content.appendChild(
         emptyState({
           icon: 'book',

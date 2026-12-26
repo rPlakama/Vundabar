@@ -54,12 +54,13 @@ import dev.vundabar.mobile.ui.components.ReadCard
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.components.Shelf
 
-/** Isolated Read Home: library tiles, Continue Reading and Recently Added shelves. */
+/** Isolated Read Home: Continue Reading, per-library shelves and Recently Added. */
 @Composable
 fun ReadHomeScreen(
     onOpenWork: (Long) -> Unit,
     onOpenLibrary: (Long) -> Unit,
     onOpenLibraries: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenSearch: () -> Unit,
     viewModel: ReadHomeViewModel = hiltViewModel(),
 ) {
@@ -73,14 +74,15 @@ fun ReadHomeScreen(
         )
         else -> {
             val home = state.home ?: return
-            val allEmpty = home.continueReading.isEmpty() && home.recentlyAdded.isEmpty() && home.libraries.isEmpty()
-            if (allEmpty) {
+            val hasAnyContent = home.continueReading.isNotEmpty() || home.recentlyAdded.isNotEmpty() ||
+                home.libraryShelves.any { it.works.isNotEmpty() }
+            if (!hasAnyContent) {
                 EmptyState(
                     title = "Your Read space is empty",
                     message = "Scan a Read library (manga, novels or books) from the admin dashboard, or import a work through AO3.",
                     icon = Icons.Rounded.Book,
-                    actionLabel = "Search",
-                    onAction = onOpenSearch,
+                    actionLabel = if (home.libraries.isNotEmpty()) "Open libraries" else "Search",
+                    onAction = if (home.libraries.isNotEmpty()) onOpenLibraries else onOpenSearch,
                 )
                 return
             }
@@ -97,26 +99,10 @@ fun ReadHomeScreen(
                 }
                 item {
                     Shelf(
-                        title = "Libraries",
-                        itemCount = home.libraries.size,
-                        seeAllLabel = "All libraries",
-                        onSeeAll = onOpenLibraries,
-                    ) {
-                        items(home.libraries, key = { "lib-${it.id}" }) { library ->
-                            LibraryTile(
-                                library = library,
-                                onClick = { onOpenLibrary(library.id) },
-                                icon = Icons.Rounded.Book,
-                            )
-                        }
-                    }
-                }
-                item {
-                    Shelf(
                         title = "Continue Reading",
                         itemCount = home.continueReading.size,
                         seeAllLabel = "History",
-                        onSeeAll = onOpenLibraries,
+                        onSeeAll = onOpenHistory,
                     ) {
                         items(home.continueReading, key = { "cr-${it.id}" }) { work ->
                             ReadCard(work = work, onClick = { onOpenWork(work.id) })

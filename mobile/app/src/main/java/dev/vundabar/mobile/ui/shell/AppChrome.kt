@@ -1,5 +1,11 @@
 package dev.vundabar.mobile.ui.shell
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,22 +16,25 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +49,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
@@ -54,8 +64,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -103,20 +122,126 @@ import dev.vundabar.mobile.ui.navigation.extendedDestinations
 import dev.vundabar.mobile.ui.navigation.primaryDestinations
 import dev.vundabar.mobile.ui.navigation.spaceForRoute
 import dev.vundabar.mobile.ui.theme.AppearancePrefs
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.theme.VundabarTheme
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** Top bar, space switcher pill, overflow menu and drawer navigation content. */
+/** Top bar, sliding Watch/Read space switcher pill, overflow menu and drawer navigation content. */
 @Composable
 private fun SpaceSwitcher(activeSpace: MediaSpace, onSpaceSelected: (MediaSpace) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        MediaSpace.entries.forEach { space ->
-            FilterChip(
-                selected = activeSpace == space,
-                onClick = { onSpaceSelected(space) },
-                label = { Text(space.label, fontWeight = if (activeSpace == space) FontWeight.SemiBold else FontWeight.Normal) },
-            )
+    val tv = LocalIsTelevision.current
+    val pillFraction by animateFloatAsState(
+        targetValue = if (activeSpace == MediaSpace.Watch) 0f else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "spaceSwitcherPill",
+    )
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Layout(
+            modifier = Modifier.padding(3.dp),
+            content = {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                )
+                SpaceSwitcherTab(
+                    label = MediaSpace.Watch.label,
+                    icon = Icons.Rounded.SmartDisplay,
+                    selected = activeSpace == MediaSpace.Watch,
+                    tv = tv,
+                    onClick = { onSpaceSelected(MediaSpace.Watch) },
+                )
+                SpaceSwitcherTab(
+                    label = MediaSpace.Read.label,
+                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                    selected = activeSpace == MediaSpace.Read,
+                    tv = tv,
+                    onClick = { onSpaceSelected(MediaSpace.Read) },
+                )
+            },
+        ) { measurables, constraints ->
+            val gapPx = 2.dp.roundToPx()
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val watchPlaceable = measurables[1].measure(loose)
+            val readPlaceable = measurables[2].measure(loose)
+            val height = maxOf(watchPlaceable.height, readPlaceable.height)
+            val totalWidth = watchPlaceable.width + gapPx + readPlaceable.width
+
+            val clamped = pillFraction.coerceIn(0f, 1f)
+            val pillWidth = (watchPlaceable.width + (readPlaceable.width - watchPlaceable.width) * clamped)
+                .roundToInt()
+                .coerceAtLeast(1)
+            val maxX = (totalWidth - pillWidth).coerceAtLeast(0)
+            val pillX = ((watchPlaceable.width + gapPx) * pillFraction).roundToInt().coerceIn(0, maxX)
+            val indicatorPlaceable = measurables[0].measure(Constraints.fixed(pillWidth, height))
+
+            layout(totalWidth, height) {
+                indicatorPlaceable.placeRelative(pillX, 0)
+                watchPlaceable.placeRelative(0, (height - watchPlaceable.height) / 2)
+                readPlaceable.placeRelative(watchPlaceable.width + gapPx, (height - readPlaceable.height) / 2)
+            }
         }
+    }
+}
+
+@Composable
+private fun SpaceSwitcherTab(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    tv: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "spaceSwitcherColor",
+    )
+    Row(
+        modifier = Modifier
+            .heightIn(min = 40.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(CircleShape)
+            .then(
+                if (tv && focused) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                } else {
+                    Modifier
+                },
+            )
+            .semantics {
+                this.selected = selected
+                role = Role.Tab
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

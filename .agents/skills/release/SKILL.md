@@ -7,6 +7,11 @@ description: Validate with Nix, compute the next semantic version, tag in Git, a
 
 Execute a gated release workflow. Never tag or push a failing build.
 
+**Repo specifics:** the Vundabar Android + server contract — manifest bump list, release
+APK signing (`.nix-state/release/`, `publish-mobile-release`), artifact layout, server smoke
+test, and tag-move policy — is in [`AGENTS.md` §4](../../../AGENTS.md). Follow it together
+with this generic workflow.
+
 ## Workflow
 
 1. **Version Calculation**

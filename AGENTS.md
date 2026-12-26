@@ -69,6 +69,7 @@ Search Vundabar's own codebase before writing. Define shared primitives once and
 | `scripts/` | Quality gates, WASM build, fixture generation, visual audit |
 | `tests/` | Integration tests, security suite, fixtures |
 | `docs/` | Architecture, operator, API and benchmark docs |
+| `release/` | Committed release artifacts + `README.md` (signed Android APK + SHA-256; server is Nix-only). Local signing material lives in gitignored `.nix-state/release/` (§4). |
 
 ---
 
@@ -95,6 +96,7 @@ NIX_CONFIG='eval-cache = false' nix run .#localLibTest
 
 # Reproducible packages
 nix build .#server
+nix build .#mobile-release   # unsigned R8 release APK; signing/publish: §4
 nix build .#wasm-assets
 nix flake check
 ```
@@ -103,3 +105,78 @@ Notes for this workstation:
 - `nix` needs a writable cache directory; `scripts/check-all.sh` and the dev shell default `XDG_CACHE_HOME=$repo/.nix-cache`, `XDG_STATE_HOME=$repo/.nix-state`, `CARGO_HOME=$repo/.nix-state/cargo`. When invoking `nix` directly from a sandboxed shell, prefix `XDG_CACHE_HOME="$PWD/.nix-cache"`.
 - Local dev state lives under `/tmp/vundabar-local` (`env.yaml` mode `0600`, `data/`, `cache/`, `transcode/`); never commit generated state.
 - `niri` is available for interactive desktop checks: `niri msg --json windows` lists windows (JSON), `niri msg action screenshot-screen` / `screenshot-window` captures PNGs; the headless visual audit uses Chromium over CDP instead.
+
+---
+
+## 4. Release Pipeline (Android + Server)
+
+The generic workflow in `.agents/skills/release/SKILL.md` defines the gates; this section is the
+repo-specific contract and the post-0.0.4 hardening rules. Never tag or push a failing build.
+
+1. **Version** — `git describe --tags --abbrev=0`; increment the patch (`v0.0.3` → `0.0.4`).
+   Roll `*.*.9` over to the next minor and `.0` (e.g. `0.8.9` → `0.9.0`). An explicit version
+   from the request wins.
+2. **Bump every manifest in one `chore(release): bump version to <ver>` commit** (clean tree,
+   before the build gate):
+   - `server/Cargo.toml` `[workspace.package].version` + every `vundabar-*` entry in
+     `server/Cargo.lock`.
+   - `mobile/rust-core/Cargo.toml` + `mobile/rust-core/Cargo.lock`.
+   - `mobile/app/build.gradle.kts`: `versionCode` +1 (monotonic), `versionName = "<ver>"`.
+   - `mobile/package.nix`: `mobileVersion = "<ver>"`.
+   - `desktop/Cargo.toml`, `desktop/Cargo.lock` (`vundabar-desktop`, `vundabar-theme`,
+     `vundabar-types`) and the `client_version` test strings, keeping every client version
+     aligned with the tag.
+   - `grep -rn "<old-version>"` may only hit generated/ignored paths
+     (`server/crates/vundabar-wasm/pkg/`, `.nix-state/`, `release/`).
+3. **Build gate** (clean tree at the bump commit; both must exit 0 — otherwise stop, no tag/push):
+   - `nix build .#server` → `/nix/store/<hash>-vundabar-server-<ver>`. Smoke-test with a temp
+     `VUNDABAR_CONFIG` YAML plus temp `data`/`cache`/`transcode` dirs: `/api/v1/health` reports
+     `version` `<ver>` and the expected `git_rev`; a current web asset is served (e.g.
+     `/css/reader_manga.css`); `SIGTERM` shuts down cleanly. Never start the server without a
+     config from the repo root — it boots on defaults and rewrites tracked
+     `vundabar-data/*.db` (restore with `git checkout -- vundabar-data/` if it happens).
+   - `nix build .#mobile-release` → unsigned R8/lintVital universal release APK.
+4. **Sign the Android APK — always** (an unsigned APK fails `adb install` with
+   `INSTALL_PARSE_FAILED_NO_CERTIFICATES`; never publish unsigned):
+   - Signing material is local-only: `.nix-state/release/vundabar-release.jks` (PKCS12, alias
+     `vundabar`) and `.nix-state/release/release.env` (`0600`, exporting
+     `VUNDABAR_RELEASE_STORE_FILE`, `VUNDABAR_RELEASE_STORE_PASSWORD`,
+     `VUNDABAR_RELEASE_KEY_ALIAS`, `VUNDABAR_RELEASE_KEY_PASSWORD`). Both are gitignored and
+     must never be committed, copied into `/nix/store`, or echoed into logs/commits.
+   - If absent, generate once with `keytool` (RSA-4096, 10000 days, `CN=Vundabar, OU=Mobile,
+     O=Vundabar`), write `release.env` `0600`, and back up `.nix-state/release/` — losing it
+     makes in-place upgrades impossible.
+   - `source .nix-state/release/release.env && nix run .#publish-mobile-release` → signed
+     `releases/vundabar-mobile-v<ver>-universal-release.apk` (+ `.idsig`, `.sha256`).
+   - Verify: `apksigner verify --verbose --print-certs` (`Verifies`, v2+v3; `v1: false` is
+     expected on minSdk 26), `aapt2 dump badging` (`dev.vundabar.mobile`, versionCode/Name,
+     `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`).
+   - With adb: `adb install -r`, `am start -W`, confirm no `FATAL EXCEPTION` in logcat, capture a
+     screenshot. Release (`dev.vundabar.mobile`) and debug (`dev.vundabar.mobile.debug`) are
+     distinct package ids — no in-place upgrade between them.
+   - "Universal" means the only packaged native library (`libandroidx.graphics.path.so`) ships
+     for all four ABIs; the optional Rust JNI core is not packaged in debug or release. The
+     debug (~25 MB) vs release (~3.45 MB) size gap is R8 full mode + resource shrinking, not
+     missing ABIs.
+5. **Publish + document**:
+   - Copy the signed APK to `release/vundabar-<ver>-mobile-release.apk` (+ `.sha256`, verified
+     with `sha256sum -c`); remove any `-unsigned` artifact; delete the scratch `releases/` dir.
+   - Record in `release/README.md`: artifact size/SHA-256, signer cert SHA-256, keystore path +
+     backup warning, install/launch evidence and device/ABI, plus the server store path and
+     smoke-test output. Update `mobile/README.md` status/risks.
+   - Point the tracked `result` symlink at the final `nix build .#mobile-release` store output.
+   - Commit `Release <ver>` (or `fix(release): ...` for a follow-up artifact fix).
+6. **Tag + push**:
+   - Annotated tag `v<ver>` on the final release commit; message = short lowercase technical
+     phrase from `git log <last-tag>..HEAD` (e.g. `@Library/@AO3 search scoping, Actions split,
+     floating reader HUDs, full-page EPUB illustrations, and the Linux desktop client`).
+   - Push `master` **and** the tag to both remotes: `git push origin master v<ver>` and
+     `git push moontier master v<ver>`; confirm with `git ls-remote`.
+   - Broken released artifact: fix on `master` with a follow-up commit, move the tag
+     (`git tag -f -a v<ver> ...`), `git push --force <remote> v<ver>` on both remotes, and
+     report the move. Never force-push `master`.
+7. **Server artifacts are Nix-first**: no standalone server binary/tarball is committed — the
+   Nix output is store-bound (glibc/OpenSSL RPATH; ffmpeg, mupdf, djvulibre and unrar added to
+   `PATH`; closure ≈ 409 MiB). Delivery is the `v<ver>` tag + `nix build .#server`. If a portable
+   archive is ever requested, bundle the Nix closure (never a bare copied wrapper/binary) and
+   document the requirement.

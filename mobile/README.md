@@ -27,12 +27,13 @@ Release signing (never committed, never in `/nix/store`): `VUNDABAR_RELEASE_STOR
 
 `mobile/deps.json` is the pinned Gradle dependency lockfile consumed by `pkgs.gradle_9.fetchDeps` through the nixpkgs mitm-cache. It carries the reference build's verified artifact set plus Media3 1.8.0 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-ui` + transitives), JUnit 4.13.2/hamcrest, and `androidx.fragment:fragment:1.5.4` (pinned explicitly because Hilt 2.59.2 declares fragment 1.5.1, which is not in the cache). The FOD keeps the derivation name `luthesca-mobile-deps` on purpose so its content-addressed output path stays stable; the app packages are `vundabar-mobile-0.1.0` / `vundabar-mobile-release-0.1.0`. Because the Gradle dependency set is fixed offline, Room, WorkManager and Paging 3 are intentionally not used (see Divergences).
 
-### Status on this workstation (2026-12-24)
+### Status on this workstation (updated 2026-12-26)
 
 | Check | Command | Result |
 | :--- | :--- | :--- |
 | JVM unit tests | `gradle :app:testDebugUnitTest` (jdk17, Gradle 9.8.0) | **167 tests, 0 failures** (15 test classes; see Tests) |
 | Debug APK (local Gradle) | `gradle :app:assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (25,038,664 bytes) |
+| Release APK (Nix, R8) | `nix build .#mobile-release` | **SUCCESS** — unsigned universal release APK `vundabar-mobile-release-unsigned.apk` (3,413,293 bytes; `dev.vundabar.mobile`, versionCode 4 / versionName 0.0.4) published as `release/vundabar-0.0.4-mobile-release-unsigned.apk`; signing via `publish-mobile-release` still pending release keystore |
 | APK manifest/banner check | `aapt2 dump badging app-debug.apk` | package `dev.vundabar.mobile.debug`; `launchable-activity` **and** `leanback-launchable-activity` = `dev.vundabar.mobile.MainActivity`; both `application` and `leanback-launchable-activity` carry `banner='res/drawable-xhdpi-v4/tv_banner.png'`; `uses-feature-not-required` = leanback, touchscreen, gamepad |
 | Offline Nix debug APK | `nix build .#mobile` (validated via `path:` clean-source copy of the final tree) | **SUCCESS** — exit 0; 24,441,730-byte APK at `/nix/store/2526r8lr7azbj19wl33rrky479mrwsvl-vundabar-mobile-0.1.0/vundabar-mobile.apk`; offline Gradle 48 tasks, 1m55s; same FOD reused (no new dependencies) — see Nix note below |
 | Offline Nix release APK | `nix build .#mobile-release` | not attempted (debug path only; R8/lintVital not verified) |
@@ -166,7 +167,8 @@ mobile/
 - [x] Encrypted `ServerCredentialsStore` (Android Keystore AES-256-GCM), cookie session + CSRF + Bearer API key, pinned origin, secret redaction; unit tests for codec/redaction/origin/interceptors.
 - [x] `compose-stability.conf` + `@Immutable` state models / immutable DTO usage; no mutable state in DTOs.
 - [x] `rust-core/` placeholder kept (optional JNI helper not implemented; no native build dependency).
-- [ ] Release R8 APK and `publish-mobile-release` signing flow: wired in `package.nix`/`app/build.gradle.kts`, not exercised in this pass.
+- [x] Release R8 APK: `nix build .#mobile-release` produces the R8-minified, resource-shrunk unsigned universal APK (`vundabar-mobile-release-unsigned.apk`, 3.4 MB) — published for 0.0.4 under `release/`.
+- [ ] `publish-mobile-release` signing flow: wired in `package.nix`/`app/build.gradle.kts`; requires `VUNDABAR_RELEASE_*` keystore material, not exercised in this pass (the 0.0.4 release artifact is unsigned).
 
 ### W6-M2 — M3 adaptive shell, space switcher, dynamic cover theming, shared screens
 - [x] Adaptive chrome: `NavigationBar` (compact), `NavigationRail` (medium), `PermanentNavigationDrawer` (expanded); compact-height (<480dp) uses `ModalNavigationDrawer` for destinations. 5 global destinations in Web order: Home, Libraries, Collections, Likes, History.
@@ -247,7 +249,7 @@ mobile/
 5. **Deep links:** routes are native Navigation Compose destinations (`watch/item/{id}`, `read/open/{workId}?atEnd=&chapter=`, …), not browser URLs; server-provided `route` strings are mapped through `appRouteFromServerRoute`/`hitRoute` for search and collection entries.
 6. **Admin dashboard** (`/admin/*`) is out of Wave 6 scope and not part of the mobile shell; account/session/API-key management lives in Settings.
 7. **Manual identify and annotation creation** are wired in `VundabarApi`/DTOs but have no dedicated UI yet; bookmarks and reading progress are fully interactive.
-8. **Release APK:** `mobile-release` (R8 full mode, resource shrinking, `proguard-rules.pro`) and `publish-mobile-release` signing were not built in this pass; only the debug APK was built and validated. Release signing stays outside the Nix store by design.
+8. **Release APK:** `nix build .#mobile-release` now builds the R8 full-mode, resource-shrunk unsigned universal APK for 0.0.4 (3.4 MB; `dev.vundabar.mobile`, versionCode 4 / versionName 0.0.4; published as `release/vundabar-0.0.4-mobile-release-unsigned.apk`). The signed `publish-mobile-release` path was still not exercised because no release keystore material is present on this workstation; release signing stays outside the Nix store by design. The debug APK (`dev.vundabar.mobile.debug`) and release APK (`dev.vundabar.mobile`) are distinct package ids and do not upgrade in place.
 9. **`rust-core/`** is an optional JNI helper placeholder; no native crate is built or loaded (all logic is Kotlin/JVM; pure algorithms are covered by JVM tests).
 10. **TV / Leanback scope:** the client is a single-activity Compose app with a Leanback launcher entry and D-pad/focus support — it is not a full Leanback-library app (no BrowseFragment rows, home channels, recommendations or Play Next integration). 10-foot sizing activates on definite TV signals or the 900–1080 × 480–620dp TV viewport heuristic; other large windows (tablets, desktop) use the normal scale with rail/drawer layout.
 11. **Design review is not visual verification:** no emulator/device/Waydroid render was available, so sizes, spacing, focus rings, compact-height behaviour and D-pad flows were checked in code and via build/JVM tests only. Real-device screenshots at 360×800, 640×360, 800×1280 and 960×540 are still outstanding, as are TalkBack and 200% font-scale passes.

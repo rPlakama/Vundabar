@@ -23,7 +23,7 @@ import {
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
-import { createKnownTagsPanel, renderAo3TagGroup } from './ao3_tags_shared.js';
+import { renderAo3TagGroup } from './ao3_tags_shared.js';
 
 function ao3WorkRoute(ao3Id) {
   return `/read/ao3/work/${encodeURIComponent(String(ao3Id))}`;
@@ -127,8 +127,7 @@ export async function mount(root, ctx) {
     onClear: () => clearSearch(),
   });
   searchPanel.appendChild(searchForm.element);
-  const knownTags = createKnownTagsPanel();
-  page.append(header, tabsHost, session.element, searchPanel, resultsHost, knownTags.element);
+  page.append(header, tabsHost, session.element, searchPanel, resultsHost);
   root.appendChild(page);
   ctx.setTitle('AO3');
 
@@ -282,7 +281,6 @@ export async function mount(root, ctx) {
       const data = await read.searchAo3(params);
       if (disposed || token !== searchSeq) return;
       renderResults(data);
-      knownTags.refresh();
     } catch (err) {
       if (disposed || token !== searchSeq) return;
       resultsHost.setAttribute('aria-busy', 'false');
@@ -307,13 +305,11 @@ export async function mount(root, ctx) {
     showIdle();
   }
   void session.refresh();
-  knownTags.refresh();
 
   ctx.onDispose(() => {
     disposed = true;
     searchSeq += 1;
     searchForm.destroy();
-    knownTags.destroy();
     session.destroy();
   });
 }

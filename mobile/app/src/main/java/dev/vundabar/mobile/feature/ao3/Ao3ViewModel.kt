@@ -123,7 +123,6 @@ class Ao3ViewModel @Inject constructor(
         } else if (initialTag != null) {
             browseTag(initialTag, page = 1)
         } else {
-            loadKnownTags()
             search(page = 1)
         }
     }
@@ -195,7 +194,6 @@ class Ao3ViewModel @Inject constructor(
 
     fun clearActiveTag() {
         update { it.copy(activeTag = null, activeCanonicalTag = null, page = 1) }
-        loadKnownTags()
         search(page = 1)
     }
 

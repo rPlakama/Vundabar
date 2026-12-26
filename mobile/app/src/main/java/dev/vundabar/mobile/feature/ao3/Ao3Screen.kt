@@ -16,10 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,9 +91,6 @@ private fun Ao3Hub(
             item { Ao3SessionPanel(state = state, viewModel = viewModel) }
         }
         item { Ao3FilterPanel(state = state, viewModel = viewModel) }
-        if (state.activeTag == null) {
-            item { Ao3KnownTagsPanel(state = state, viewModel = viewModel, onSelectTag = onOpenAo3Tag) }
-        }
         if (state.error != null) {
             item { ErrorBanner(message = state.error, modifier = Modifier.padding(horizontal = 16.dp)) }
         }
@@ -179,58 +174,6 @@ private fun Ao3Hub(
                     message = "Search for a title, fandom or tag to browse works on AO3.",
                     icon = Icons.Rounded.Public,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun Ao3KnownTagsPanel(
-    state: Ao3UiState,
-    viewModel: Ao3ViewModel,
-    onSelectTag: (String) -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "AO3 Tags (${state.knownTagsTotal} cached)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = state.knownTagsQuery,
-                    onValueChange = viewModel::onKnownTagsQueryChange,
-                    label = { Text("Filter cached or search AO3 tags") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                FilledTonalButton(
-                    onClick = viewModel::searchLiveTags,
-                    enabled = !state.knownTagsBusy && state.knownTagsQuery.isNotBlank(),
-                ) {
-                    Text(if (state.knownTagsBusy) "…" else "Live")
-                }
-            }
-            if (state.knownTags.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    state.knownTags.take(24).forEach { entry ->
-                        AssistChip(
-                            onClick = { onSelectTag(entry.name) },
-                            label = {
-                                Text(
-                                    entry.workCount?.takeIf { it > 0 }?.let { "${entry.name} ($it)" } ?: entry.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
             }
         }
     }

@@ -4,6 +4,7 @@ jellyfin/
 ivikwe/
 
 /server/target/
+/desktop/target/
 /mobile/.gradle/
 /mobile/build/
 /mobile/app/build/

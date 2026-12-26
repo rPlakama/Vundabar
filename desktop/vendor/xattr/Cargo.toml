@@ -1,0 +1,8 @@
+[package]
+name = "xattr"
+version = "0.2.3"
+edition = "2024"
+description = "Linux-compatible xattr 0.2 shim (uses ENODATA where xattr 0.2.3 referenced macOS ENOATTR)"
+
+[dependencies]
+libc = "0.2"

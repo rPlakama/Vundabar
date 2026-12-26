@@ -65,6 +65,7 @@ Search Vundabar's own codebase before writing. Define shared primitives once and
 | `server/migrations_library`, `server/migrations_media` | SQLite schemas |
 | `web/` | Zero-bundler M3 Web Shell (ES modules + WASM) |
 | `mobile/` | Native Android Compose/M3 client (1:1 parity) |
+| `desktop/` | Native Linux Desktop client (Musika headless-core + disposable GPUI window) |
 | `scripts/` | Quality gates, WASM build, fixture generation, visual audit |
 | `tests/` | Integration tests, security suite, fixtures |
 | `docs/` | Architecture, operator, API and benchmark docs |

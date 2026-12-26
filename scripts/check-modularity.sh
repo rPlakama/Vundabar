@@ -108,7 +108,7 @@ collect_files() {
 
 is_excluded() {
   case "$1" in
-    references/* | target/* | server/target/* | result | result-* | .nix-cache/* | .nix-state/*) return 0 ;;
+    references/* | target/* | server/target/* | desktop/target/* | result | result-* | .nix-cache/* | .nix-state/*) return 0 ;;
     web/vendor/* | web/pkg/* | web/assets/wasm/*) return 0 ;;
     mobile/.gradle/* | mobile/.kotlin/* | mobile/build/* | mobile/app/build/* | mobile/rust-core/target/*) return 0 ;;
     server/crates/vundabar-wasm/pkg/*) return 0 ;;

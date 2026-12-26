@@ -312,6 +312,9 @@
       # builds through the pinned dependency cache).
       mobileNix = import ./mobile/package.nix { inherit pkgs lib; };
 
+      # Native Linux Desktop client packaging (Musika headless-core + GPUI).
+      desktopNix = import ./desktop/package.nix { inherit pkgs lib; };
+
       # NixOS module is the single source of truth for module checks.
       module = import ./server/nix/module.nix { inherit self; };
 
@@ -373,6 +376,7 @@
         web-vendor-assets = webVendorAssets;
         localLibTest = localLibTestRunner;
         inherit (mobileNix) mobile mobile-release mobile-tests;
+        inherit (desktopNix) desktop;
         # KVM Android & Google TV emulator runners (unprivileged, zero host setup).
         inherit (emulatorRunners) android google-tv;
         # Optional Waydroid session helper (`vundabar-waydroid`).
@@ -419,6 +423,10 @@
           type = "app";
           program = "${waydroidRunners.waydroid}/bin/vundabar-waydroid";
         };
+        desktop = {
+          type = "app";
+          program = "${desktopNix.desktop}/bin/vundabar-desktop";
+        };
       };
 
       nixosModules.default = module;
@@ -433,6 +441,7 @@
           buildInputs
           runtimeDeps
           mobileNix
+          desktopNix
           webVendorAssets
           ;
       };

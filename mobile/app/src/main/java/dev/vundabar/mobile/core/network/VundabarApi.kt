@@ -1,13 +1,17 @@
 package dev.vundabar.mobile.core.network
 
 import dev.vundabar.mobile.core.network.dto.AnnotationDto
+import dev.vundabar.mobile.core.network.dto.Ao3AutocompleteResponse
 import dev.vundabar.mobile.core.network.dto.Ao3HandoffRequest
 import dev.vundabar.mobile.core.network.dto.Ao3ImportRequest
 import dev.vundabar.mobile.core.network.dto.Ao3ImportResponse
+import dev.vundabar.mobile.core.network.dto.Ao3KnownTagsResponse
 import dev.vundabar.mobile.core.network.dto.Ao3LoginRequest
 import dev.vundabar.mobile.core.network.dto.Ao3PingResponse
 import dev.vundabar.mobile.core.network.dto.Ao3SearchResponse
 import dev.vundabar.mobile.core.network.dto.Ao3SessionStatus
+import dev.vundabar.mobile.core.network.dto.Ao3TagSearchResponse
+import dev.vundabar.mobile.core.network.dto.Ao3TagWorksResponse
 import dev.vundabar.mobile.core.network.dto.Ao3TokenResponse
 import dev.vundabar.mobile.core.network.dto.Ao3WorkDetail
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
@@ -309,6 +313,35 @@ interface VundabarApi {
 
     @GET("api/v1/read/ao3/search")
     suspend fun ao3Search(@QueryMap params: Map<String, String>): Ao3SearchResponse
+
+    @GET("api/v1/read/ao3/autocomplete")
+    suspend fun ao3Autocomplete(
+        @Query("kind") kind: String,
+        @Query("term") term: String,
+        @Query("live") live: Boolean? = null,
+        @Query("limit") limit: Int = 15,
+    ): Ao3AutocompleteResponse
+
+    @GET("api/v1/read/ao3/known-tags")
+    suspend fun ao3KnownTags(
+        @Query("q") q: String? = null,
+        @Query("kind") kind: String? = null,
+        @Query("limit") limit: Int = 60,
+    ): Ao3KnownTagsResponse
+
+    @GET("api/v1/read/ao3/tags/search")
+    suspend fun ao3TagSearch(
+        @Query("q") q: String,
+        @Query("kind") kind: String? = null,
+        @Query("live") live: Boolean? = null,
+        @Query("limit") limit: Int = 50,
+    ): Ao3TagSearchResponse
+
+    @GET("api/v1/read/ao3/tags/{tag}/works")
+    suspend fun ao3TagWorks(
+        @Path("tag") tag: String,
+        @QueryMap params: Map<String, String> = emptyMap(),
+    ): Ao3TagWorksResponse
 
     @GET("api/v1/read/ao3/works/{ao3Id}")
     suspend fun ao3Work(@Path("ao3Id") ao3Id: String): Ao3WorkDetail

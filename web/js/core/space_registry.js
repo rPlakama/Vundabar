@@ -155,6 +155,7 @@ export const routes = [
   { path: '/read/likes', load: loadRead('lists.js', 'mountLikes'), space: 'read' },
   { path: '/read/history', load: loadRead('lists.js', 'mountHistory'), space: 'read' },
   { path: '/read/ao3', load: loadRead('ao3_hub.js'), space: 'read' },
+  { path: '/read/ao3/tag/:tag', load: loadRead('ao3_tag_view.js'), space: 'read' },
   { path: '/read/ao3/work/:id', load: () => import(`/js/spaces/read/ao3_hub.js${REV_Q}`).then((mod) => mod.mountWork || mod.mount), space: 'read' },
   { path: '/read/translations', load: loadRead('translations.js'), space: 'read' },
   { path: '/read/open/:id', load: () => import(`/js/readers/reader_host.js${REV_Q}`).then((mod) => mod.mount), space: 'read', immersive: true },

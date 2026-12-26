@@ -44,6 +44,7 @@ use crate::read::ao3_store::{
     delete_session_row, load_session_row, local_work_id_for_external, local_work_ids_for_external,
     persist_import, upsert_session_row,
 };
+use crate::read::ao3_tag_cache::harvest_work_cards;
 use crate::settings::load_settings;
 use crate::state::AppState;
 
@@ -74,7 +75,7 @@ fn now_secs() -> i64 {
     now_ms() / 1000
 }
 
-fn disabled_error() -> AppError {
+pub(crate) fn disabled_error() -> AppError {
     AppError::new(ErrorCode::ServiceUnavailable, "AO3 integration is disabled")
 }
 
@@ -215,7 +216,10 @@ async fn load_stored_session(
     Ok(Some((row, stored)))
 }
 
-async fn load_cookie_header(state: &AppState, account_id: i64) -> AppResult<Option<SecretString>> {
+pub(crate) async fn load_cookie_header(
+    state: &AppState,
+    account_id: i64,
+) -> AppResult<Option<SecretString>> {
     let Some((_, stored)) = load_stored_session(state, account_id).await? else {
         return Ok(None);
     };
@@ -226,7 +230,7 @@ async fn load_cookie_header(state: &AppState, account_id: i64) -> AppResult<Opti
     Ok(Some(SecretString::new(header)))
 }
 
-fn build_client(state: &AppState, settings: &ServerSettingsDto) -> Ao3Client {
+pub(crate) fn build_client(state: &AppState, settings: &ServerSettingsDto) -> Ao3Client {
     let rpm = u32::try_from(settings.ao3.rate_limit_rpm.clamp(1, 120)).unwrap_or(20);
     let config = Ao3ClientConfig::new(
         settings.ao3.base_url.clone(),
@@ -588,6 +592,9 @@ async fn search(
                     warning: None,
                 }));
             }
+            if let Err(err) = harvest_work_cards(&state.db, &results, "search").await {
+                tracing::warn!(error = %err, "failed to harvest tags from AO3 search");
+            }
             let ids: Vec<String> = results.iter().map(|card| card.ao3_id.clone()).collect();
             let local_ids = local_work_ids_for_external(&state.db, &ids).await?;
             for card in &mut results {
@@ -647,6 +654,11 @@ async fn get_work(
                     .collect()
             };
             let mut work = page.work;
+            if let Err(err) =
+                harvest_work_cards(&state.db, std::slice::from_ref(&work), "work").await
+            {
+                tracing::warn!(error = %err, "failed to harvest tags from AO3 work");
+            }
             work.local_work_id = local_work_id;
             Ok(Json(Ao3WorkDetail {
                 work,
@@ -715,6 +727,11 @@ async fn import_work(
         ));
     }
     let outcome = persist_import(&state, auth.account.id, &ao3_id, &fetched).await?;
+    if let Err(err) =
+        harvest_work_cards(&state.db, std::slice::from_ref(&fetched.work), "import").await
+    {
+        tracing::warn!(error = %err, "failed to harvest tags from imported AO3 work");
+    }
     Ok(Json(Ao3ImportResponse {
         local_work_id: outcome.local_work_id,
         title: outcome.title,

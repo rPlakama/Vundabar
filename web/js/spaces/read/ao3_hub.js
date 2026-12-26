@@ -23,6 +23,7 @@ import {
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
+import { createKnownTagsPanel, renderAo3TagGroup } from './ao3_tags_shared.js';
 
 function ao3WorkRoute(ao3Id) {
   return `/read/ao3/work/${encodeURIComponent(String(ao3Id))}`;
@@ -126,7 +127,8 @@ export async function mount(root, ctx) {
     onClear: () => clearSearch(),
   });
   searchPanel.appendChild(searchForm.element);
-  page.append(header, tabsHost, session.element, searchPanel, resultsHost);
+  const knownTags = createKnownTagsPanel();
+  page.append(header, tabsHost, session.element, searchPanel, resultsHost, knownTags.element);
   root.appendChild(page);
   ctx.setTitle('AO3');
 
@@ -160,14 +162,8 @@ export async function mount(root, ctx) {
     cardEl.appendChild(el('h3', { class: 'ao3-work-title' }, el('a', { href: ao3WorkRoute(ao3Id) }, title)));
     const authors = Array.isArray(card.authors) ? card.authors.filter(Boolean) : [];
     cardEl.appendChild(el('p', { class: 'ao3-work-authors' }, authors.length ? `by ${authors.join(', ')}` : 'by Anonymous'));
-    const fandoms = Array.isArray(card.fandoms) ? card.fandoms.filter(Boolean) : [];
-    const tags = Array.isArray(card.tags) ? card.tags.filter(Boolean) : [];
-    if (fandoms.length || tags.length) {
-      const tagWrap = el('div', { class: 'ao3-work-tags' });
-      for (const fandom of fandoms.slice(0, 3)) tagWrap.appendChild(el('span', { class: 'ao3-tag ao3-tag--fandom' }, fandom));
-      for (const tag of tags.slice(0, 8)) tagWrap.appendChild(el('span', { class: 'ao3-tag' }, tag));
-      cardEl.appendChild(tagWrap);
-    }
+    const tagWrap = renderAo3TagGroup({ fandoms: card.fandoms, tags: card.tags, maxFandoms: 3, maxTags: 8 });
+    if (tagWrap) cardEl.appendChild(tagWrap);
     if (card.summary) cardEl.appendChild(el('p', { class: 'ao3-work-summary' }, card.summary));
     const meta = [];
     if (Number(card.words) > 0) meta.push(`${Number(card.words).toLocaleString()} words`);
@@ -286,6 +282,7 @@ export async function mount(root, ctx) {
       const data = await read.searchAo3(params);
       if (disposed || token !== searchSeq) return;
       renderResults(data);
+      knownTags.refresh();
     } catch (err) {
       if (disposed || token !== searchSeq) return;
       resultsHost.setAttribute('aria-busy', 'false');
@@ -310,10 +307,13 @@ export async function mount(root, ctx) {
     showIdle();
   }
   void session.refresh();
+  knownTags.refresh();
 
   ctx.onDispose(() => {
     disposed = true;
     searchSeq += 1;
+    searchForm.destroy();
+    knownTags.destroy();
     session.destroy();
   });
 }
@@ -405,13 +405,8 @@ export async function mountWork(root, ctx) {
 
     if (work.summary) hero.appendChild(el('p', { class: 'ao3-work-hero-summary' }, work.summary));
 
-    if (fandoms.length || tags.length || warnings.length) {
-      const tagWrap = el('div', { class: 'ao3-work-tags' });
-      for (const fandom of fandoms) tagWrap.appendChild(el('span', { class: 'ao3-tag ao3-tag--fandom' }, fandom));
-      for (const tag of tags) tagWrap.appendChild(el('span', { class: 'ao3-tag' }, tag));
-      for (const warning of warnings) tagWrap.appendChild(el('span', { class: 'ao3-tag ao3-tag--warning' }, warning));
-      hero.appendChild(tagWrap);
-    }
+    const tagWrap = renderAo3TagGroup({ fandoms, tags, warnings, maxFandoms: 0, maxTags: 0 });
+    if (tagWrap) hero.appendChild(tagWrap);
 
     const actions = el('div', { class: 'ao3-work-actions' });
     if (localId !== null) {

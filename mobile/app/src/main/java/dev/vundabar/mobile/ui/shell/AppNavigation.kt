@@ -125,6 +125,7 @@ internal fun resolvedRoute(entry: NavBackStackEntry?): String? {
         Routes.READ_SERIES_PATTERN -> args?.getLong("seriesId")?.let { Routes.readSeries(it) }
         Routes.READ_COLLECTION_PATTERN -> args?.getLong("collectionId")?.let { Routes.readCollection(it) }
         Routes.READ_AO3_WORK_PATTERN -> args?.getString("ao3Id")?.let { Routes.readAo3Work(it) }
+        Routes.READ_AO3_TAG_PATTERN -> args?.getString("ao3Tag")?.let { Routes.readAo3Tag(it) }
         Routes.READ_SEARCH -> Routes.readSearch(args?.getString("q").orEmpty())
         Routes.READ_OPEN_PATTERN -> args?.getLong("workId")?.let {
             Routes.readOpen(it, args.getBoolean("atEnd"), args.getInt("chapter"))
@@ -335,6 +336,18 @@ internal fun ShellNavHost(
             Ao3Screen(
                 onBack = { navController.popBackStack() },
                 onOpenAo3Work = { navController.navigate(Routes.readAo3Work(it)) },
+                onOpenAo3Tag = { navController.navigate(Routes.readAo3Tag(it)) },
+                onOpenLocalWork = { navController.navigate(Routes.readWork(it)) },
+            )
+        }
+        composable(
+            Routes.READ_AO3_TAG_PATTERN,
+            arguments = listOf(navArgument("ao3Tag") { type = NavType.StringType; defaultValue = "" }),
+        ) {
+            Ao3Screen(
+                onBack = { navController.popBackStack() },
+                onOpenAo3Work = { navController.navigate(Routes.readAo3Work(it)) },
+                onOpenAo3Tag = { navController.navigate(Routes.readAo3Tag(it)) },
                 onOpenLocalWork = { navController.navigate(Routes.readWork(it)) },
             )
         }
@@ -345,6 +358,7 @@ internal fun ShellNavHost(
             Ao3Screen(
                 onBack = { navController.popBackStack() },
                 onOpenAo3Work = { id -> navController.navigate(Routes.readAo3Work(id)) },
+                onOpenAo3Tag = { navController.navigate(Routes.readAo3Tag(it)) },
                 onOpenLocalWork = { navController.navigate(Routes.readWork(it)) },
             )
         }

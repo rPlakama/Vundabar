@@ -6,6 +6,7 @@
 //! dependencies; only `serde` is required.
 
 pub mod admin;
+pub mod ao3_tags;
 pub mod auth;
 pub mod error;
 pub mod events;
@@ -16,6 +17,7 @@ pub mod search;
 pub mod watch;
 
 pub use admin::*;
+pub use ao3_tags::*;
 pub use auth::*;
 pub use error::*;
 pub use events::*;

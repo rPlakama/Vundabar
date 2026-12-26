@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ fun Ao3WorkDetailView(
     viewModel: Ao3ViewModel,
     state: Ao3UiState,
     onBack: () -> Unit,
+    onOpenAo3Tag: (String) -> Unit,
     onOpenLocalWork: (Long) -> Unit,
 ) {
     val detail = state.workDetail
@@ -110,15 +112,23 @@ fun Ao3WorkDetailView(
                         Text(detail.work.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (detail.work.fandoms.isNotEmpty()) {
-                        Text(
-                            "Fandoms: ${detail.work.fandoms.joinToString(" · ")}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            detail.work.fandoms.forEach { fandom ->
+                                AssistChip(
+                                    onClick = { onOpenAo3Tag(fandom) },
+                                    label = { Text(fandom, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                        }
                     }
                     if (detail.work.tags.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            detail.work.tags.take(24).forEach { tag -> StatusChip(text = "#$tag") }
+                            detail.work.tags.take(24).forEach { tag ->
+                                AssistChip(
+                                    onClick = { onOpenAo3Tag(tag) },
+                                    label = { Text("#$tag", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
                         }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

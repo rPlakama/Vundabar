@@ -6,6 +6,7 @@
 
 import { el, button, icon, setButtonBusy } from '../../core/components.js';
 import { selectField, textField } from './api_read.js';
+import { attachAo3Autocomplete } from './ao3_tags_shared.js';
 
 export const AO3_RATINGS = Object.freeze([
   { value: '', label: 'Any rating' },
@@ -182,8 +183,13 @@ export function createAo3SearchForm({ initial = {}, onSubmit, onClear } = {}) {
     clearBtn.disabled = Boolean(busy);
   }
 
+  const fandomAc = attachAo3Autocomplete(fandomField.input, { kind: 'fandom' });
+  const tagAc = attachAo3Autocomplete(tagField.input, { kind: 'tag' });
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
+    fandomAc.close();
+    tagAc.close();
     if (typeof onSubmit === 'function') onSubmit(readValues());
   });
 
@@ -198,6 +204,10 @@ export function createAo3SearchForm({ initial = {}, onSubmit, onClear } = {}) {
       } catch {
         /* ignore */
       }
+    },
+    destroy: () => {
+      fandomAc.destroy();
+      tagAc.destroy();
     },
     fields: { q: qField.input, fandom: fandomField.input, tag: tagField.input, rating: ratingField.select, sort: sortField.select },
     submitBtn,

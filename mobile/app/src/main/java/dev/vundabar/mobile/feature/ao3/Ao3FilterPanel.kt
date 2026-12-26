@@ -13,7 +13,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -61,7 +63,19 @@ fun Ao3FilterPanel(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Search & Filter AO3", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(
+                    if (state.activeTag != null) "Filter Tag: ${state.activeCanonicalTag ?: state.activeTag}" else "Search & Filter AO3",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.activeTag != null) {
+                    TextButton(onClick = { viewModel.browseTag(state.activeTag, page = 1, refresh = true) }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Refresh")
+                    }
+                }
                 if (state.hasActiveFilters) {
                     TextButton(onClick = viewModel::clearFilters) { Text("Clear") }
                 }
@@ -77,20 +91,51 @@ fun Ao3FilterPanel(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = state.fandom,
-                    onValueChange = viewModel::onFandomChange,
-                    label = { Text("Fandom") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+                if (state.activeTag == null) {
+                    OutlinedTextField(
+                        value = state.fandom,
+                        onValueChange = viewModel::onFandomChange,
+                        label = { Text("Fandom") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 OutlinedTextField(
                     value = state.tag,
                     onValueChange = viewModel::onTagChange,
-                    label = { Text("Tag") },
+                    label = { Text(if (state.activeTag != null) "Include tag" else "Tag") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
+            }
+            if (state.tagSuggestionsTerm.length >= 2) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = when {
+                            state.tagSuggestionsBusy -> "Looking up tags…"
+                            state.tagSuggestionsSource == "remote" -> "Live AO3 tags (cached locally)"
+                            else -> "Cached tags (${state.tagSuggestions.size})"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (state.tagSuggestionsSource != "remote" && !state.tagSuggestionsBusy) {
+                        TextButton(onClick = viewModel::fetchLiveSuggestions) {
+                            Text("Search AO3 live")
+                        }
+                    }
+                }
+                if (state.tagSuggestions.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        state.tagSuggestions.take(10).forEach { entry ->
+                            AssistChip(
+                                onClick = { viewModel.pickSuggestion(entry) },
+                                label = { Text(entry.name) },
+                            )
+                        }
+                    }
+                }
             }
             Text("Rating", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

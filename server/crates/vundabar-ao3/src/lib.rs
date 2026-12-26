@@ -30,6 +30,7 @@ pub mod handoff;
 pub mod parser;
 pub mod session_crypto;
 pub mod session_ops;
+pub mod tags;
 pub mod translate;
 
 #[cfg(test)]
@@ -55,6 +56,10 @@ pub use session_ops::{
     SessionLoginOutcome, SessionVerifyOutcome, TokenRefreshOutcome, extract_csrf_token,
     extract_logged_in_username, extract_pseuds, login_with_password, refresh_csrf_token,
     verify_session,
+};
+pub use tags::{
+    Ao3TagWorksPage, ao3_encode_tag_segment, normalize_tag_kind, parse_autocomplete_json,
+    parse_tag_search_results, parse_tag_works_page, tag_works_path,
 };
 pub use translate::{
     ChatMessage, TranslateError, TranslatedText, TranslationEngine, TranslationSettings,

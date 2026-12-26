@@ -297,6 +297,39 @@ const WORK_200_HTML: &str = r#"
 </body></html>
 "#;
 
+const TAG_SEARCH_HTML: &str = r#"
+<ol class="tag index group">
+  <li><span class="canonical">Freeform: <a class="tag" href="/tags/Slow%20Burn">Slow Burn</a> (12,345)</span></li>
+  <li><span class="canonical">Fandom: <a class="tag" href="/tags/Original%20Work">Original Work</a> (98,765)</span></li>
+  <li><span>Relationship: <a class="tag" href="/tags/Alice*s*Bob">Alice/Bob</a> (420)</span></li>
+</ol>
+"#;
+
+const TAG_WORKS_HTML: &str = r#"
+<html><body>
+  <h2 class="heading">1 - 2 of 420 Works in <a class="tag" href="/tags/Alice*s*Bob">Alice/Bob</a></h2>
+  <ol class="work index group">
+    <li id="work_100" class="work-100 work blurb group">
+      <div class="header module">
+        <h4 class="heading"><a href="/works/100">The Long Way Home</a></h4>
+        <h5 class="fandoms heading"><a class="tag">Original Work</a></h5>
+        <a rel="author" href="/users/alice">alice</a>
+      </div>
+      <blockquote class="userstuff summary"><p>A quiet story about coming back.</p></blockquote>
+      <ul class="tags commas">
+        <li><a class="tag">Slow Burn</a></li>
+        <li><a class="tag">Found Family</a></li>
+      </ul>
+      <dl class="stats">
+        <dt class="words">Words:</dt><dd class="words">500</dd>
+        <dt class="chapters">Chapters:</dt><dd class="chapters">2/2</dd>
+        <dt class="kudos">Kudos:</dt><dd class="kudos">42</dd>
+      </dl>
+    </li>
+  </ol>
+</body></html>
+"#;
+
 pub async fn spawn_ao3_mock() -> MockServer {
     spawn_mock(|request| {
         let path = request.path.split('?').next().unwrap_or("");
@@ -306,6 +339,14 @@ pub async fn spawn_ao3_mock() -> MockServer {
             "/works/100/chapters/1" => MockResponse::html(CHAPTER_1_HTML),
             "/works/100/chapters/2" => MockResponse::html(CHAPTER_2_HTML),
             "/works/200" => MockResponse::html(WORK_200_HTML),
+            "/tags/search" => MockResponse::html(TAG_SEARCH_HTML),
+            p if p.starts_with("/autocomplete/") => MockResponse::json(json!([
+                {"id": "Slow Burn", "name": "Slow Burn"},
+                {"id": "Slow Build", "name": "Slow Build"}
+            ])),
+            p if p.starts_with("/tags/") && p.ends_with("/works") => {
+                MockResponse::html(TAG_WORKS_HTML)
+            }
             _ => MockResponse::status(404),
         }
     })

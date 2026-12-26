@@ -3,6 +3,7 @@ package dev.vundabar.mobile.feature.ao3
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,8 +15,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +49,7 @@ import dev.vundabar.mobile.ui.components.WideContent
 fun Ao3Screen(
     onBack: () -> Unit,
     onOpenAo3Work: (String) -> Unit,
+    onOpenAo3Tag: (String) -> Unit = {},
     onOpenLocalWork: (Long) -> Unit,
     viewModel: Ao3ViewModel = hiltViewModel(),
 ) {
@@ -53,9 +58,9 @@ fun Ao3Screen(
     val workId = viewModel.ao3Id
     WideContent(maxWidth = 960.dp) {
         if (workId == null) {
-            Ao3Hub(viewModel, state, onBack, onOpenAo3Work)
+            Ao3Hub(viewModel, state, onBack, onOpenAo3Work, onOpenAo3Tag)
         } else {
-            Ao3WorkDetailView(viewModel, state, onBack, onOpenLocalWork)
+            Ao3WorkDetailView(viewModel, state, onBack, onOpenAo3Tag, onOpenLocalWork)
         }
     }
 }
@@ -66,6 +71,7 @@ private fun Ao3Hub(
     state: Ao3UiState,
     onBack: () -> Unit,
     onOpenAo3Work: (String) -> Unit,
+    onOpenAo3Tag: (String) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -74,13 +80,22 @@ private fun Ao3Hub(
     ) {
         item {
             PageHeading(
-                title = "AO3 Hub",
-                subtitle = "Archive of Our Own session, search, filters and offline imports",
+                title = state.activeCanonicalTag ?: state.activeTag ?: "AO3 Hub",
+                subtitle = if (state.activeTag != null) {
+                    "Live AO3 tag browse · tap any tag to jump"
+                } else {
+                    "Archive of Our Own session, live tag search, filters and offline imports"
+                },
                 onBack = onBack,
             )
         }
-        item { Ao3SessionPanel(state = state, viewModel = viewModel) }
+        if (state.activeTag == null) {
+            item { Ao3SessionPanel(state = state, viewModel = viewModel) }
+        }
         item { Ao3FilterPanel(state = state, viewModel = viewModel) }
+        if (state.activeTag == null) {
+            item { Ao3KnownTagsPanel(state = state, viewModel = viewModel, onSelectTag = onOpenAo3Tag) }
+        }
         if (state.error != null) {
             item { ErrorBanner(message = state.error, modifier = Modifier.padding(horizontal = 16.dp)) }
         }
@@ -130,7 +145,11 @@ private fun Ao3Hub(
                     }
                 }
                 items(results.results, key = { it.ao3Id }) { work ->
-                    Ao3ResultRow(work = work, onClick = { onOpenAo3Work(work.ao3Id) })
+                    Ao3ResultRow(
+                        work = work,
+                        onClick = { onOpenAo3Work(work.ao3Id) },
+                        onTagClick = onOpenAo3Tag,
+                    )
                 }
                 if (results.results.isNotEmpty() || results.page > 1) {
                     item {
@@ -166,7 +185,63 @@ private fun Ao3Hub(
 }
 
 @Composable
-private fun Ao3ResultRow(work: Ao3WorkCard, onClick: () -> Unit) {
+private fun Ao3KnownTagsPanel(
+    state: Ao3UiState,
+    viewModel: Ao3ViewModel,
+    onSelectTag: (String) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "AO3 Tags (${state.knownTagsTotal} cached)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = state.knownTagsQuery,
+                    onValueChange = viewModel::onKnownTagsQueryChange,
+                    label = { Text("Filter cached or search AO3 tags") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = viewModel::searchLiveTags,
+                    enabled = !state.knownTagsBusy && state.knownTagsQuery.isNotBlank(),
+                ) {
+                    Text(if (state.knownTagsBusy) "…" else "Live")
+                }
+            }
+            if (state.knownTags.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    state.knownTags.take(24).forEach { entry ->
+                        AssistChip(
+                            onClick = { onSelectTag(entry.name) },
+                            label = {
+                                Text(
+                                    entry.workCount?.takeIf { it > 0 }?.let { "${entry.name} ($it)" } ?: entry.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Ao3ResultRow(
+    work: Ao3WorkCard,
+    onClick: () -> Unit,
+    onTagClick: (String) -> Unit,
+) {
     FocusableSurface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
@@ -192,29 +267,27 @@ private fun Ao3ResultRow(work: Ao3WorkCard, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (work.fandoms.isNotEmpty()) {
-                Text(
-                    text = work.fandoms.joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (work.fandoms.isNotEmpty() || work.tags.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    work.fandoms.take(3).forEach { fandom ->
+                        AssistChip(
+                            onClick = { onTagClick(fandom) },
+                            label = { Text(fandom, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                    work.tags.take(6).forEach { tag ->
+                        AssistChip(
+                            onClick = { onTagClick(tag) },
+                            label = { Text("#$tag", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
             }
             if (!work.summary.isNullOrBlank()) {
                 Text(
                     text = work.summary,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (work.tags.isNotEmpty()) {
-                Text(
-                    text = work.tags.take(5).joinToString(" · ") { "#$it" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

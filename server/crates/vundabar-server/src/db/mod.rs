@@ -59,13 +59,22 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
 ];
 
 /// Embedded `media.db` migrations (in order).
-pub const MEDIA_MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_init",
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../migrations_media/0001_init.sql"
-    )),
-)];
+pub const MEDIA_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_init",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_media/0001_init.sql"
+        )),
+    ),
+    (
+        "0002_ao3_tag_cache",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_media/0002_ao3_tag_cache.sql"
+        )),
+    ),
+];
 
 /// Database layer errors.
 #[derive(Debug, thiserror::Error)]

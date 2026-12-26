@@ -6,6 +6,8 @@ pub mod access;
 pub mod annotations;
 pub mod ao3_api;
 pub mod ao3_store;
+pub mod ao3_tag_cache;
+pub mod ao3_tags_api;
 pub mod artwork_api;
 pub mod catalog;
 pub mod catalog_queries;
@@ -32,6 +34,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .merge(annotations::router())
         .merge(ao3_api::router())
+        .merge(ao3_tags_api::router())
         .merge(artwork_api::router())
         .merge(catalog::router())
         .merge(cover_proxy::router())

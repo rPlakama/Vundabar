@@ -13,8 +13,11 @@ import dev.vundabar.mobile.core.network.dto.Ao3LoginRequest
 import dev.vundabar.mobile.core.network.dto.Ao3SearchQuery
 import dev.vundabar.mobile.core.network.dto.Ao3SearchResponse
 import dev.vundabar.mobile.core.network.dto.Ao3SessionStatus
+import dev.vundabar.mobile.core.network.dto.Ao3TagEntry
 import dev.vundabar.mobile.core.network.dto.Ao3WorkDetail
 import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +73,17 @@ data class Ao3UiState(
     val searchError: String? = null,
     val searched: Boolean = false,
     val workId: String? = null,
+    val activeTag: String? = null,
+    val activeCanonicalTag: String? = null,
+    val tagSuggestions: List<Ao3TagEntry> = emptyList(),
+    val tagSuggestionsSource: String? = null,
+    val tagSuggestionsKind: String? = null,
+    val tagSuggestionsTerm: String = "",
+    val tagSuggestionsBusy: Boolean = false,
+    val knownTags: List<Ao3TagEntry> = emptyList(),
+    val knownTagsTotal: Long = 0L,
+    val knownTagsQuery: String = "",
+    val knownTagsBusy: Boolean = false,
     val workDetail: Ao3WorkDetail? = null,
     val workLoading: Boolean = false,
     val workError: String? = null,
@@ -96,15 +110,20 @@ class Ao3ViewModel @Inject constructor(
     private val api: VundabarApi,
 ) : ViewModel() {
     val ao3Id: String? = savedStateHandle.get<String>("ao3Id")?.takeIf { it.isNotBlank() }
+    val initialTag: String? = savedStateHandle.get<String>("ao3Tag")?.takeIf { it.isNotBlank() }
 
-    private val _state = MutableStateFlow(Ao3UiState(workId = ao3Id))
+    private val _state = MutableStateFlow(Ao3UiState(workId = ao3Id, activeTag = initialTag))
     val state: StateFlow<Ao3UiState> = _state.asStateFlow()
+    private var autocompleteJob: Job? = null
 
     init {
         loadSession()
         if (ao3Id != null) {
             loadWork(ao3Id)
+        } else if (initialTag != null) {
+            browseTag(initialTag, page = 1)
         } else {
+            loadKnownTags()
             search(page = 1)
         }
     }
@@ -115,15 +134,194 @@ class Ao3ViewModel @Inject constructor(
     fun onHandoffChange(value: String) = update { it.copy(handoffText = value, error = null) }
     fun onHandoffUserAgentChange(value: String) = update { it.copy(handoffUserAgent = value, error = null) }
     fun onQueryChange(value: String) = update { it.copy(query = value, error = null) }
-    fun onFandomChange(value: String) = update { it.copy(fandom = value, error = null) }
-    fun onTagChange(value: String) = update { it.copy(tag = value, error = null) }
+    fun onFandomChange(value: String) {
+        update { it.copy(fandom = value, error = null) }
+        scheduleAutocomplete("fandom", value)
+    }
+    fun onTagChange(value: String) {
+        update { it.copy(tag = value, error = null) }
+        scheduleAutocomplete("tag", value)
+    }
+    fun onKnownTagsQueryChange(value: String) {
+        update { it.copy(knownTagsQuery = value) }
+        loadKnownTags(value)
+    }
+    fun pickSuggestion(entry: Ao3TagEntry) {
+        val kind = _state.value.tagSuggestionsKind
+        update {
+            it.copy(
+                fandom = if (kind == "fandom") entry.name else it.fandom,
+                tag = if (kind != "fandom") entry.name else it.tag,
+                tagSuggestions = emptyList(),
+                tagSuggestionsTerm = "",
+                tagSuggestionsSource = null,
+            )
+        }
+    }
+    fun dismissSuggestions() = update {
+        it.copy(tagSuggestions = emptyList(), tagSuggestionsTerm = "", tagSuggestionsSource = null)
+    }
+    fun fetchLiveSuggestions() {
+        val s = _state.value
+        val term = s.tagSuggestionsTerm.trim().ifEmpty {
+            if (s.tagSuggestionsKind == "fandom") s.fandom.trim() else s.tag.trim()
+        }
+        val kind = s.tagSuggestionsKind ?: "tag"
+        if (term.length < 2) return
+        autocompleteJob?.cancel()
+        autocompleteJob = viewModelScope.launch {
+            runAutocomplete(kind, term, live = true)
+        }
+    }
     fun onRatingSelected(rating: String?) = update { it.copy(rating = if (it.rating == rating) null else rating) }
     fun onSortSelected(sort: String?) = update { it.copy(sort = if (it.sort == sort) null else sort) }
     fun clearMessages() = update { it.copy(message = null, error = null) }
 
     fun clearFilters() {
-        update { it.copy(query = "", fandom = "", tag = "", rating = null, sort = null, page = 1) }
+        val active = _state.value.activeTag
+        update {
+            it.copy(
+                query = "",
+                fandom = "",
+                tag = "",
+                rating = null,
+                sort = null,
+                page = 1,
+                tagSuggestions = emptyList(),
+            )
+        }
+        if (active != null) browseTag(active, page = 1) else search(page = 1)
+    }
+
+    fun clearActiveTag() {
+        update { it.copy(activeTag = null, activeCanonicalTag = null, page = 1) }
+        loadKnownTags()
         search(page = 1)
+    }
+
+    private fun scheduleAutocomplete(kind: String, raw: String) {
+        autocompleteJob?.cancel()
+        val term = raw.trim()
+        if (term.length < 2) {
+            update { it.copy(tagSuggestions = emptyList(), tagSuggestionsTerm = "", tagSuggestionsSource = null) }
+            return
+        }
+        autocompleteJob = viewModelScope.launch {
+            delay(220)
+            runAutocomplete(kind, term, live = false)
+        }
+    }
+
+    private suspend fun runAutocomplete(kind: String, term: String, live: Boolean) {
+        update { it.copy(tagSuggestionsKind = kind, tagSuggestionsTerm = term, tagSuggestionsBusy = true) }
+        try {
+            val resp = api.ao3Autocomplete(kind = kind, term = term, live = if (live) true else null, limit = 10)
+            update {
+                it.copy(
+                    tagSuggestions = resp.hits,
+                    tagSuggestionsSource = resp.source,
+                    tagSuggestionsBusy = false,
+                )
+            }
+        } catch (_: ApiException) {
+            update { it.copy(tagSuggestionsBusy = false) }
+        }
+    }
+
+    fun loadKnownTags(query: String? = _state.value.knownTagsQuery) {
+        val q = query?.trim()?.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            update { it.copy(knownTagsBusy = true) }
+            try {
+                val resp = api.ao3KnownTags(q = q, limit = 30)
+                update {
+                    it.copy(
+                        knownTags = resp.tags,
+                        knownTagsTotal = resp.total,
+                        knownTagsBusy = false,
+                    )
+                }
+            } catch (_: ApiException) {
+                update { it.copy(knownTagsBusy = false) }
+            }
+        }
+    }
+
+    fun searchLiveTags() {
+        val q = _state.value.knownTagsQuery.trim()
+        if (q.isEmpty()) {
+            loadKnownTags(null)
+            return
+        }
+        viewModelScope.launch {
+            update { it.copy(knownTagsBusy = true, error = null) }
+            try {
+                val resp = api.ao3TagSearch(q = q, live = true, limit = 40)
+                update {
+                    it.copy(
+                        knownTags = resp.tags,
+                        knownTagsTotal = resp.tags.size.toLong(),
+                        knownTagsBusy = false,
+                        message = if (resp.source == "remote") {
+                            "Fetched ${resp.tags.size} live AO3 tag(s) for “$q” and cached locally."
+                        } else {
+                            resp.warning ?: "Showing cached tags for “$q”."
+                        },
+                    )
+                }
+            } catch (e: ApiException) {
+                update { it.copy(knownTagsBusy = false, error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun browseTag(tag: String, page: Int = 1, refresh: Boolean = false) {
+        val cleanTag = tag.trim()
+        if (cleanTag.isEmpty()) return
+        val s = _state.value
+        if (s.searchBusy) return
+        val targetPage = page.coerceAtLeast(1)
+        update {
+            it.copy(
+                activeTag = cleanTag,
+                searchBusy = true,
+                searchError = null,
+                searched = true,
+                page = targetPage,
+                tagSuggestions = emptyList(),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val params = buildMap {
+                    s.query.trim().takeIf { it.isNotBlank() }?.let { put("q", it) }
+                    s.tag.trim().takeIf { it.isNotBlank() }?.let { put("tag", it) }
+                    s.rating?.takeIf { it.isNotBlank() }?.let { put("rating", it) }
+                    s.sort?.takeIf { it.isNotBlank() }?.let { put("sort", it) }
+                    put("page", targetPage.toString())
+                    put("limit", "20")
+                    if (refresh) put("refresh", "true")
+                }
+                val resp = api.ao3TagWorks(cleanTag, params)
+                update {
+                    it.copy(
+                        searchBusy = false,
+                        activeCanonicalTag = resp.canonicalTag,
+                        results = Ao3SearchResponse(
+                            results = resp.results,
+                            page = resp.page,
+                            total = resp.total,
+                            source = resp.source,
+                            warning = resp.warning,
+                        ),
+                        searchError = null,
+                        page = resp.page,
+                    )
+                }
+            } catch (e: ApiException) {
+                update { it.copy(searchBusy = false, searchError = e.userMessage()) }
+            }
+        }
     }
 
     fun loadSession() {
@@ -257,10 +455,15 @@ class Ao3ViewModel @Inject constructor(
     }
 
     fun search(page: Int = 1) {
+        val active = _state.value.activeTag
+        if (active != null) {
+            browseTag(active, page = page)
+            return
+        }
         val s = _state.value
         if (s.searchBusy) return
         val targetPage = page.coerceAtLeast(1)
-        update { it.copy(searchBusy = true, searchError = null, searched = true, page = targetPage) }
+        update { it.copy(searchBusy = true, searchError = null, searched = true, page = targetPage, tagSuggestions = emptyList()) }
         viewModelScope.launch {
             try {
                 val query = Ao3SearchQuery(
@@ -274,6 +477,7 @@ class Ao3ViewModel @Inject constructor(
                 )
                 val response = api.ao3Search(query.toQueryMap())
                 update { it.copy(searchBusy = false, results = response, searchError = null, page = response.page) }
+                loadKnownTags()
             } catch (e: ApiException) {
                 update { it.copy(searchBusy = false, searchError = e.userMessage()) }
             }

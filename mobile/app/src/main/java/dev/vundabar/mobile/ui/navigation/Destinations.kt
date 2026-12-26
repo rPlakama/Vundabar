@@ -37,6 +37,7 @@ object Routes {
     const val READ_HISTORY = "read/history"
     const val READ_SEARCH = "read/search?q={q}"
     const val READ_AO3 = "read/ao3"
+    const val READ_AO3_TAG_PATTERN = "read/ao3/tag?tag={ao3Tag}"
     const val READ_AO3_WORK_PATTERN = "read/ao3/work/{ao3Id}"
     const val READ_TRANSLATIONS = "read/translations"
     const val READ_OPEN_PATTERN = "read/open/{workId}?atEnd={atEnd}&chapter={chapter}"
@@ -56,6 +57,7 @@ object Routes {
     fun readSeries(id: Long) = "read/series/$id"
     fun readCollection(id: Long) = "read/collections/$id"
     fun readAo3Work(ao3Id: String) = "read/ao3/work/${encodeQuery(ao3Id)}"
+    fun readAo3Tag(tag: String) = "read/ao3/tag?tag=${encodeQuery(tag)}"
     fun readSearch(query: String = "") = "read/search?q=${encodeQuery(query)}"
     fun readOpen(workId: Long, atEnd: Boolean = false, chapter: Int = -1) =
         "read/open/$workId?atEnd=$atEnd&chapter=$chapter"

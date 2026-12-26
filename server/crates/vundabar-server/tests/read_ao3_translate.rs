@@ -17,7 +17,8 @@ use common::TestApp;
 use read_ao3_support::*;
 use serde_json::json;
 use vundabar_types::{
-    Ao3ImportResponse, Ao3SearchResponse, Ao3SessionStatus, Ao3WorkDetail, ReadChapterContent,
+    Ao3AutocompleteResponse, Ao3ImportResponse, Ao3KnownTagsResponse, Ao3SearchResponse,
+    Ao3SessionStatus, Ao3TagSearchResponse, Ao3TagWorksResponse, Ao3WorkDetail, ReadChapterContent,
     ReadWorkDetail,
 };
 
@@ -529,4 +530,123 @@ async fn ao3_falls_back_to_cache_when_unreachable_and_blocks_loopback_without_fl
     let r = strict_bob.get("/api/v1/read/ao3/works/100").await;
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);
     assert!(live_mock.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ao3_live_tag_search_autocomplete_caching_and_clickable_tag_works() {
+    let (app, bob, _carol) = ao3_app().await;
+    let mock = spawn_ao3_mock().await;
+    configure_ao3(&app, &mock.base_url, true).await;
+
+    // 1. First autocomplete misses local cache, calls AO3 /autocomplete/freeform.json,
+    //    and harvests the returned tags into media.db:ao3_known_tags.
+    let r = bob
+        .get("/api/v1/read/ao3/autocomplete?kind=freeform&term=slow")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let ac1: Ao3AutocompleteResponse = r.json();
+    assert_eq!(ac1.source, "remote");
+    assert_eq!(ac1.hits.len(), 2);
+    assert_eq!(ac1.hits[0].name, "Slow Burn");
+    assert_eq!(mock.requests.lock().unwrap().len(), 1);
+    assert!(
+        mock.requests.lock().unwrap()[0]
+            .path
+            .starts_with("/autocomplete/freeform.json?term=slow")
+    );
+
+    // 2. Subsequent autocomplete (same term OR prefix) serves directly from
+    //    the local known-tags cache with ZERO upstream AO3 requests.
+    let r = bob
+        .get("/api/v1/read/ao3/autocomplete?kind=freeform&term=slo")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let ac2: Ao3AutocompleteResponse = r.json();
+    assert_eq!(ac2.source, "cache");
+    assert_eq!(ac2.hits.len(), 2);
+    assert_eq!(
+        mock.requests.lock().unwrap().len(),
+        1,
+        "cached autocomplete must not re-fetch AO3"
+    );
+
+    // 3. Live tag search fetches /tags/search, captures canonical flag + work counts,
+    //    and harvests into ao3_known_tags; subsequent non-live query uses cache.
+    let r = bob
+        .get("/api/v1/read/ao3/tags/search?q=slow&live=true")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let ts1: Ao3TagSearchResponse = r.json();
+    assert_eq!(ts1.source, "remote");
+    assert_eq!(ts1.tags.len(), 3);
+    let slow = ts1.tags.iter().find(|t| t.name == "Slow Burn").unwrap();
+    assert_eq!(slow.work_count, Some(12_345));
+    assert!(slow.canonical);
+    let reqs_after_live = mock.requests.lock().unwrap().len();
+    assert_eq!(reqs_after_live, 2);
+
+    let r = bob.get("/api/v1/read/ao3/tags/search?q=slow").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let ts2: Ao3TagSearchResponse = r.json();
+    assert_eq!(ts2.source, "cache");
+    assert!(
+        ts2.tags
+            .iter()
+            .any(|t| t.name == "Slow Burn" && t.work_count == Some(12_345))
+    );
+    assert_eq!(
+        mock.requests.lock().unwrap().len(),
+        reqs_after_live,
+        "repeat tag search must hit local cache"
+    );
+
+    // 4. Clickable tag works (`Alice/Bob` -> AO3 `/tags/Alice*s*Bob/works`):
+    //    first call hits AO3 and harvests `Found Family` into known-tags;
+    //    second call hits short-TTL cache; `refresh=true` bypasses cache.
+    let r = bob
+        .get("/api/v1/read/ao3/tags/Alice%2FBob/works?sort=kudos")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let tw1: Ao3TagWorksResponse = r.json();
+    assert_eq!(tw1.source, "remote");
+    assert_eq!(tw1.canonical_tag.as_deref(), Some("Alice/Bob"));
+    assert_eq!(tw1.total, Some(420));
+    assert_eq!(tw1.results.len(), 1);
+    let last_path = mock.requests.lock().unwrap().last().unwrap().path.clone();
+    assert!(
+        last_path.starts_with("/tags/Alice*s*Bob/works"),
+        "expected AO3 *s*-encoded tag path, got {last_path}"
+    );
+    let reqs_after_tw1 = mock.requests.lock().unwrap().len();
+
+    let r = bob
+        .get("/api/v1/read/ao3/tags/Alice%2FBob/works?sort=kudos")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let tw2: Ao3TagWorksResponse = r.json();
+    assert_eq!(tw2.source, "cache");
+    assert_eq!(tw2.results.len(), 1);
+    assert_eq!(
+        mock.requests.lock().unwrap().len(),
+        reqs_after_tw1,
+        "cached tag works must not re-fetch AO3"
+    );
+
+    let r = bob
+        .get("/api/v1/read/ao3/tags/Alice%2FBob/works?sort=kudos&refresh=true")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let tw3: Ao3TagWorksResponse = r.json();
+    assert_eq!(tw3.source, "remote");
+    assert_eq!(mock.requests.lock().unwrap().len(), reqs_after_tw1 + 1);
+
+    // 5. Known tags browser returns harvested tags (including `Found Family` from
+    //    tag_works) with per-kind counts and ZERO upstream calls.
+    let before_known = mock.requests.lock().unwrap().len();
+    let r = bob.get("/api/v1/read/ao3/known-tags?q=found").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let known: Ao3KnownTagsResponse = r.json();
+    assert!(known.tags.iter().any(|t| t.name == "Found Family"));
+    assert!(!known.counts.is_empty());
+    assert_eq!(mock.requests.lock().unwrap().len(), before_known);
 }

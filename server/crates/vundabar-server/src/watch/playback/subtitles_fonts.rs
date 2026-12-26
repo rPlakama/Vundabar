@@ -4,8 +4,8 @@
 //! library root) and served with a normalized font MIME type, `nosniff` and a
 //! private cache header.
 
-use std::path::Path as FsPath;
-use std::sync::Arc;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
 use axum::body::Body;
@@ -21,8 +21,19 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::watch::access::require_item_access;
 
-use super::extract::{attachment_extract_args, remove_tmp, run_ffmpeg};
+use super::extract::{
+    attachment_extract_args, batch_attachment_extract_args, remove_tmp, run_ffmpeg,
+};
 use super::media::{self, MediaFileRow, parse_id_i64, parse_index_i32};
+use super::singleflight::SingleFlight;
+
+/// Coalesces parallel cold-cache font requests (e.g. JASSUB fetching 20+
+/// embedded MKV fonts at once) onto one single-pass `-t 0` FFmpeg dump.
+static FONT_BATCH_FLIGHT: OnceLock<SingleFlight<i64, ()>> = OnceLock::new();
+
+fn font_batch_flight() -> &'static SingleFlight<i64, ()> {
+    FONT_BATCH_FLIGHT.get_or_init(SingleFlight::new)
+}
 
 /// Font attachment routes (mounted under `/api/v1`).
 pub(super) fn router() -> Router<Arc<AppState>> {
@@ -99,7 +110,22 @@ async fn get_font(
 
     let bytes = match tokio::fs::read(&cache_path).await {
         Ok(bytes) if !bytes.is_empty() => bytes,
-        _ => extract_attachment(&media, attachment_index, &dir, &cache_path).await?,
+        _ => {
+            // Batch-dump every missing attachment for this MKV in one `-t 0`
+            // FFmpeg pass so parallel JASSUB font fetches share a single dump.
+            if let Err(err) = ensure_fonts_extracted(&state, &media).await {
+                tracing::debug!(
+                    error = %err.message,
+                    media_file_id,
+                    attachment_index,
+                    "batch font extraction fell back to single attachment"
+                );
+            }
+            match tokio::fs::read(&cache_path).await {
+                Ok(bytes) if !bytes.is_empty() => bytes,
+                _ => extract_attachment(&media, attachment_index, &dir, &cache_path).await?,
+            }
+        }
     };
 
     let content_type = normalize_font_mime(&mime_type);
@@ -122,6 +148,129 @@ async fn get_font(
         HeaderValue::from_static("private, max-age=3600"),
     );
     Ok(response)
+}
+
+/// Extract every uncached MKV font attachment for `media` in a single `-t 0`
+/// FFmpeg pass, coalesced per `media_file_id` so concurrent font requests and
+/// playback pre-warming share one subprocess.
+pub(super) async fn ensure_fonts_extracted(
+    state: &AppState,
+    media: &MediaFileRow,
+) -> AppResult<()> {
+    let dir = state.config.cache_dir.join("fonts");
+    let rows = sqlx::query(
+        "SELECT attachment_index, file_name FROM watch_attachments WHERE media_file_id = ?1 ORDER BY attachment_index",
+    )
+    .bind(media.id)
+    .fetch_all(state.db.library())
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut specs: Vec<(i32, PathBuf)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let attachment_index: i32 = row.try_get("attachment_index")?;
+        let file_name: String = row.try_get("file_name")?;
+        let safe_name = sanitize_file_name(&file_name);
+        specs.push((
+            attachment_index,
+            dir.join(format!("{}-{attachment_index}-{safe_name}", media.id)),
+        ));
+    }
+    if all_cached(&specs).await {
+        return Ok(());
+    }
+    font_batch_flight()
+        .run(media.id, || async {
+            extract_missing_attachments_batch(media, &dir, &specs).await
+        })
+        .await
+}
+
+async fn all_cached(specs: &[(i32, PathBuf)]) -> bool {
+    for (_, path) in specs {
+        match tokio::fs::metadata(path).await {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+async fn extract_missing_attachments_batch(
+    media: &MediaFileRow,
+    dir: &FsPath,
+    specs: &[(i32, PathBuf)],
+) -> AppResult<()> {
+    let mut missing: Vec<(i32, PathBuf, PathBuf)> = Vec::new();
+    for (attachment_index, cache_path) in specs {
+        let cached = tokio::fs::metadata(cache_path)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if cached {
+            continue;
+        }
+        let tmp_path = dir.join(format!(
+            ".{}-{}.{}.tmp",
+            media.id,
+            attachment_index,
+            crate::auth::password::random_token(4)?
+        ));
+        missing.push((*attachment_index, tmp_path, cache_path.clone()));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(dir).await?;
+    let tmp_strings: Vec<(i32, String)> = missing
+        .iter()
+        .map(|(idx, tmp, _)| (*idx, tmp.to_string_lossy().into_owned()))
+        .collect();
+    let arg_refs: Vec<(i32, &str)> = tmp_strings
+        .iter()
+        .map(|(idx, tmp)| (*idx, tmp.as_str()))
+        .collect();
+    let args = batch_attachment_extract_args(&arg_refs, &media.fs_path);
+    let outcome = match run_ffmpeg(&args).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            for (_, tmp, _) in &missing {
+                remove_tmp(tmp).await;
+            }
+            return Err(err);
+        }
+    };
+    if !outcome.success {
+        for (_, tmp, _) in &missing {
+            remove_tmp(tmp).await;
+        }
+        tracing::warn!(
+            media_file_id = media.id,
+            count = missing.len(),
+            log = %outcome.stderr,
+            "batch font attachment extraction failed"
+        );
+        return Err(AppError::internal("failed to extract font attachments"));
+    }
+    for (_, tmp, cache_path) in &missing {
+        let non_empty = tokio::fs::metadata(tmp)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if !non_empty {
+            remove_tmp(tmp).await;
+            continue;
+        }
+        if let Err(err) = tokio::fs::rename(tmp, cache_path).await {
+            remove_tmp(tmp).await;
+            tracing::warn!(
+                error = %err,
+                media_file_id = media.id,
+                path = %cache_path.display(),
+                "cache batch-extracted font attachment"
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn extract_attachment(

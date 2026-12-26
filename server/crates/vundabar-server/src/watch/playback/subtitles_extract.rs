@@ -124,31 +124,62 @@ pub(super) fn raw_extract_args(
     format: &str,
     output: &str,
 ) -> Vec<String> {
+    batch_raw_extract_args(input, &[(stream_index, format, output)])
+}
+
+/// Build one single-pass FFmpeg command extracting multiple embedded subtitle
+/// streams (`(stream_index, muxer_format, output_path)`) untouched with
+/// `-c:s copy` and `-flush_packets 1`, so multi-GB MKVs are scanned once.
+pub(super) fn batch_raw_extract_args(input: &str, outputs: &[(i32, &str, &str)]) -> Vec<String> {
     let mut args = base_args();
     args.extend(["-i".to_owned(), input.to_owned()]);
-    args.extend(["-map".to_owned(), format!("0:{stream_index}")]);
-    args.extend(["-vn", "-an", "-dn", "-c:s", "copy", "-f", format].map(str::to_owned));
-    args.push(output.to_owned());
+    for &(stream_index, format, output) in outputs {
+        args.extend([
+            "-map".to_owned(),
+            format!("0:{stream_index}"),
+            "-vn".to_owned(),
+            "-an".to_owned(),
+            "-dn".to_owned(),
+            "-c:s".to_owned(),
+            "copy".to_owned(),
+            "-flush_packets".to_owned(),
+            "1".to_owned(),
+            "-f".to_owned(),
+            format.to_owned(),
+            output.to_owned(),
+        ]);
+    }
     args
 }
 
-/// Build FFmpeg args dumping one MKV attachment to `output`.
-///
-/// Attachment extraction keeps the existing `-f null -` sink without
-/// `-vn -an -dn`: disabling every stream makes ffmpeg reject the null output
-/// ("Output file does not contain any stream"), while the dump option alone
-/// already avoids decoding media packets.
+/// Build FFmpeg args dumping one MKV attachment to `output` with `-t 0` so
+/// FFmpeg exits immediately after reading the container header without
+/// decoding video or audio frames.
 pub(super) fn attachment_extract_args(
     attachment_index: i32,
     output: &str,
     input: &str,
 ) -> Vec<String> {
+    batch_attachment_extract_args(&[(attachment_index, output)], input)
+}
+
+/// Build one single-pass FFmpeg command dumping multiple MKV font attachments
+/// (`(attachment_index, output_path)`) from the container header using `-t 0`
+/// so zero video/audio packets are decoded.
+pub(super) fn batch_attachment_extract_args(
+    attachments: &[(i32, &str)],
+    input: &str,
+) -> Vec<String> {
     let mut args = base_args();
+    for &(attachment_index, output) in attachments {
+        args.push(format!("-dump_attachment:t:{attachment_index}"));
+        args.push(output.to_owned());
+    }
     args.extend([
-        format!("-dump_attachment:t:{attachment_index}"),
-        output.to_owned(),
         "-i".to_owned(),
         input.to_owned(),
+        "-t".to_owned(),
+        "0".to_owned(),
         "-f".to_owned(),
         "null".to_owned(),
         "-".to_owned(),
@@ -200,24 +231,72 @@ mod tests {
         assert!(has_seq(&args, &["-i", "/library/film.mkv"]), "{args:?}");
         assert!(has_seq(&args, &["-map", "0:4"]), "{args:?}");
         assert!(has_seq(&args, &["-vn", "-an", "-dn"]), "{args:?}");
-        assert!(has_seq(&args, &["-c:s", "copy", "-f", "ass"]), "{args:?}");
+        assert!(
+            has_seq(&args, &["-c:s", "copy", "-flush_packets", "1", "-f", "ass"]),
+            "{args:?}"
+        );
         assert_eq!(args.last().map(String::as_str), Some("/cache/out.raw.ass"));
     }
 
     #[test]
-    fn attachment_args_dump_the_requested_attachment() {
+    fn batch_raw_args_map_every_subtitle_stream_in_one_pass() {
+        let args = batch_raw_extract_args(
+            "/library/episode.mkv",
+            &[
+                (2, "ass", "/cache/2.raw.ass"),
+                (3, "srt", "/cache/3.raw.srt"),
+            ],
+        );
+        assert_eq!(args.iter().filter(|a| a.as_str() == "-i").count(), 1);
+        assert!(has_seq(&args, &["-map", "0:2"]), "{args:?}");
+        assert!(has_seq(&args, &["-map", "0:3"]), "{args:?}");
+        assert!(
+            has_seq(&args, &["-f", "ass", "/cache/2.raw.ass"]),
+            "{args:?}"
+        );
+        assert!(
+            has_seq(&args, &["-f", "srt", "/cache/3.raw.srt"]),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn attachment_args_dump_with_t_zero_to_skip_decoding() {
         let args = attachment_extract_args(0, "/cache/font.ttf", "/library/film.mkv");
         assert!(
             has_seq(&args, &["-dump_attachment:t:0", "/cache/font.ttf"]),
             "{args:?}"
         );
         assert!(has_seq(&args, &["-i", "/library/film.mkv"]), "{args:?}");
-        assert!(has_seq(&args, &["-f", "null", "-"]), "{args:?}");
+        assert!(has_seq(&args, &["-t", "0", "-f", "null", "-"]), "{args:?}");
         assert!(
             !args
                 .iter()
                 .any(|arg| matches!(arg.as_str(), "-vn" | "-an" | "-dn")),
             "attachment dump must not disable every stream: {args:?}"
+        );
+    }
+
+    #[test]
+    fn batch_attachment_args_dump_all_attachments_before_input() {
+        let args = batch_attachment_extract_args(
+            &[(0, "/cache/a.ttf"), (1, "/cache/b.otf")],
+            "/library/episode.mkv",
+        );
+        assert!(
+            has_seq(&args, &["-dump_attachment:t:0", "/cache/a.ttf"]),
+            "{args:?}"
+        );
+        assert!(
+            has_seq(&args, &["-dump_attachment:t:1", "/cache/b.otf"]),
+            "{args:?}"
+        );
+        assert!(
+            has_seq(
+                &args,
+                &["-i", "/library/episode.mkv", "-t", "0", "-f", "null", "-"]
+            ),
+            "{args:?}"
         );
     }
 

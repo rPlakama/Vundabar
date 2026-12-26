@@ -46,6 +46,18 @@ async fn playback_info(
     let item_id = parse_id_i64(&raw_id, "watch item")?;
     let request = parse_playback_request(&body)?;
     let info = plan_playback(&state, &auth, item_id, request).await?;
+    let warm_subs = info.subtitle_streams.iter().any(|stream| {
+        !stream.is_external && !codec::subtitle_codec_requires_burn_in(&stream.codec)
+    });
+    let warm_fonts = !info.fonts.is_empty();
+    if warm_subs || warm_fonts {
+        super::subtitles::spawn_media_prewarm(
+            Arc::clone(&state),
+            info.media_file_id,
+            warm_subs,
+            warm_fonts,
+        );
+    }
     Ok(Json(info))
 }
 

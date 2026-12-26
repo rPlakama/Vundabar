@@ -104,6 +104,63 @@ function resolveJassubCtor(mod) {
   return null;
 }
 
+function resolveTrackSetter(renderer) {
+  if (!renderer || typeof renderer !== 'object') return null;
+  if (renderer.renderer && typeof renderer.renderer.setTrack === 'function') {
+    return (content) => renderer.renderer.setTrack(content);
+  }
+  if (typeof renderer.setTrack === 'function') {
+    return (content) => renderer.setTrack(content);
+  }
+  return null;
+}
+
+function waitForPromise(promise, timeoutMs, signal) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = 0;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+      try {
+        if (signal && typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', onAbort);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const onAbort = () => finish(reject, makeAssError('aborted', 'ASS renderer was cancelled.'));
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      try {
+        if (typeof signal.addEventListener === 'function') signal.addEventListener('abort', onAbort, { once: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    Promise.resolve(promise).then(
+      (value) => finish(resolve, value),
+      () => finish(reject, makeAssError('error', 'ASS renderer failed to switch track.')),
+    );
+    timer = setTimeout(
+      () => finish(reject, makeAssError('timeout', 'ASS renderer did not switch tracks in time.')),
+      Math.max(1, Number(timeoutMs) || ASS_READY_TIMEOUT_MS),
+    );
+  });
+}
+
 function defaultLoadModule() {
   return import(ASS_MODULE_URL);
 }
@@ -222,6 +279,11 @@ export class AssRenderer {
     return this._ready && !this._destroyed && !!this._renderer;
   }
 
+  /** True when the live JASSUB worker supports in-place track swapping. */
+  get canReuseTrack() {
+    return this.isActive && resolveTrackSetter(this._renderer) !== null;
+  }
+
   get offsetMs() {
     return this._offsetMs;
   }
@@ -315,6 +377,29 @@ export class AssRenderer {
       throw makeAssError('aborted', 'ASS renderer was cancelled.');
     }
     this._ready = true;
+    return this;
+  }
+
+  /**
+   * Swap the ASS script inside the already-running JASSUB worker without
+   * tearing down WASM or re-fetching embedded MKV fonts.
+   */
+  async setTrack(subContent, { offsetMs, signal } = {}) {
+    if (!this.isActive || !this._renderer) {
+      throw makeAssError('init', 'ASS renderer is not active.');
+    }
+    const setter = resolveTrackSetter(this._renderer);
+    if (!setter) {
+      throw makeAssError('unsupported', 'ASS renderer does not support in-place track switching.');
+    }
+    if (signal && signal.aborted) throw makeAssError('aborted', 'ASS renderer was cancelled.');
+    const token = this._loadToken;
+    const text = typeof subContent === 'string' ? subContent : '';
+    await waitForPromise(setter(text), this._readyTimeoutMs, signal);
+    if (this._destroyed || token !== this._loadToken || (signal && signal.aborted)) {
+      throw makeAssError('aborted', 'ASS renderer was cancelled.');
+    }
+    this.setOffset(offsetMs !== undefined ? offsetMs : this._offsetMs);
     return this;
   }
 

@@ -351,7 +351,9 @@ export class TrackController {
    */
   select(index, options = {}) {
     if (this._destroyed) return null;
-    if (options && typeof options === 'object' && !Array.isArray(options) && Object.prototype.hasOwnProperty.call(options, 'fonts')) {
+    const fontsProvided =
+      options && typeof options === 'object' && !Array.isArray(options) && Object.prototype.hasOwnProperty.call(options, 'fonts');
+    if (fontsProvided) {
       this.setFonts(options.fonts);
     }
     const target = normalizeSelection(this.tracks, index);
@@ -373,7 +375,9 @@ export class TrackController {
       }
       return target;
     }
-    this._cancelActive();
+    const nextTrack = target === null ? null : this.tracks.find((entry) => Number(entry.index) === target) || null;
+    const preserveAss = !fontsProvided && nextTrack !== null && trackKind(nextTrack) === 'ass' && this._canReuseActiveAss();
+    this._cancelActive({ preserveAss });
     this.selected = target;
     if (target !== null) this._startSelected();
     return target;
@@ -477,6 +481,26 @@ export class TrackController {
       });
       if (epoch !== this._epoch || this._destroyed) return;
       const offsetAtStart = this.cueOffsetMs;
+      if (this._canReuseActiveAss()) {
+        try {
+          await this._activeAss.setTrack(rawText, { offsetMs: offsetAtStart, signal });
+          if (epoch !== this._epoch || this._destroyed) return;
+          this._activeAssIndex = index;
+          if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(this._activeAss, this.cueOffsetMs);
+          this._finishLoading(index, epoch);
+          return;
+        } catch (reuseError) {
+          if (epoch !== this._epoch || this._destroyed) return;
+          if (isAbortError(reuseError)) {
+            this._finishLoading(index, epoch);
+            return;
+          }
+          // Worker crashed or rejected swap: tear down and fall back to a fresh instance.
+          this._destroyAssRenderer();
+        }
+      } else if (this._activeAss) {
+        this._destroyAssRenderer();
+      }
       const renderer = await this._loadAssRenderer({
         video: this.video,
         subContent: rawText,
@@ -500,6 +524,7 @@ export class TrackController {
         this._finishLoading(index, epoch);
         return;
       }
+      this._destroyAssRenderer();
       assError = error;
     }
     // ASS failed (raw fetch or jassub init): fall back to WebVTT cues.
@@ -668,7 +693,7 @@ export class TrackController {
 
   // --- Internal lifecycle ----------------------------------------------------
 
-  _cancelActive({ notify = true } = {}) {
+  _cancelActive({ notify = true, preserveAss = false } = {}) {
     this._epoch += 1;
     const abort = this._abort;
     this._abort = null;
@@ -685,12 +710,18 @@ export class TrackController {
       for (const index of pending) this._notifyLoading(index, false);
     }
     this._activeVtt = null;
-    this._destroyAssRenderer();
+    if (!preserveAss) this._destroyAssRenderer();
     for (const entry of this._textTracks.values()) {
       clearTextTrackCues(entry.track);
       setTrackMode(entry.track, 'disabled');
     }
     this._applyTextModes();
+  }
+
+  _canReuseActiveAss() {
+    const active = this._activeAss;
+    if (!active || typeof active !== 'object' || typeof active.setTrack !== 'function') return false;
+    return active.canReuseTrack !== false && active.isActive !== false;
   }
 
   _destroyAssRenderer() {

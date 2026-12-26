@@ -21,6 +21,7 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::Deserialize;
 use sqlx::Row;
+use tokio::sync::Semaphore;
 use vundabar_types::ApiKeyScope;
 
 use crate::auth::acl::LibraryRow;
@@ -42,8 +43,8 @@ mod singleflight;
 mod vtt;
 
 use extract::{
-    MAX_SUBTITLE_BYTES, raw_extract_args, raw_subtitle_spec, remove_tmp, run_ffmpeg,
-    vtt_extract_args,
+    MAX_SUBTITLE_BYTES, batch_raw_extract_args, raw_extract_args, raw_subtitle_spec, remove_tmp,
+    run_ffmpeg, vtt_extract_args,
 };
 use singleflight::SingleFlight;
 use vtt::sanitize_webvtt;
@@ -52,6 +53,11 @@ use vtt::sanitize_webvtt;
 static VTT_FLIGHT: OnceLock<SingleFlight<PathBuf, String>> = OnceLock::new();
 /// In-flight raw subtitle extractions keyed by their cache path.
 static RAW_FLIGHT: OnceLock<SingleFlight<PathBuf, Vec<u8>>> = OnceLock::new();
+/// Single-pass batch extraction of all embedded text subtitle tracks for a
+/// media file, keyed by `media_file_id`.
+static RAW_BATCH_FLIGHT: OnceLock<SingleFlight<i64, ()>> = OnceLock::new();
+/// Bounds concurrent background pre-warm tasks spawned from `PlaybackInfo`.
+static PREWARM_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 fn vtt_flight() -> &'static SingleFlight<PathBuf, String> {
     VTT_FLIGHT.get_or_init(SingleFlight::new)
@@ -59,6 +65,50 @@ fn vtt_flight() -> &'static SingleFlight<PathBuf, String> {
 
 fn raw_flight() -> &'static SingleFlight<PathBuf, Vec<u8>> {
     RAW_FLIGHT.get_or_init(SingleFlight::new)
+}
+
+fn raw_batch_flight() -> &'static SingleFlight<i64, ()> {
+    RAW_BATCH_FLIGHT.get_or_init(SingleFlight::new)
+}
+
+fn prewarm_semaphore() -> Arc<Semaphore> {
+    Arc::clone(PREWARM_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(4))))
+}
+
+/// Spawn a bounded background task to pre-warm MKV font attachments (`-t 0`)
+/// and embedded text subtitle tracks (single-pass batch demux) when playback
+/// starts, sharing the exact same single-flight registries as HTTP requests.
+pub fn spawn_media_prewarm(
+    state: Arc<AppState>,
+    media_file_id: i64,
+    warm_subs: bool,
+    warm_fonts: bool,
+) {
+    if !warm_subs && !warm_fonts {
+        return;
+    }
+    let Ok(permit) = prewarm_semaphore().try_acquire_owned() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let _permit = permit;
+        let Ok(media) = media::load_media_file(&state.db, media_file_id).await else {
+            return;
+        };
+        if warm_fonts && let Err(err) = fonts::ensure_fonts_extracted(&state, &media).await {
+            tracing::debug!(error = %err.message, media_file_id, "prewarm fonts skipped");
+        }
+        if warm_subs {
+            let Ok(streams) = load_streams(&state.db, media.id).await else {
+                return;
+            };
+            let media_path = PathBuf::from(&media.fs_path);
+            let tracks = collect_subtitle_tracks(&streams, &media_path).await;
+            if let Err(err) = ensure_embedded_raw_extracted(&state, &media, &tracks).await {
+                tracing::debug!(error = %err.message, media_file_id, "prewarm subtitles skipped");
+            }
+        }
+    });
 }
 
 /// Subtitle + font attachment routes (mounted under `/api/v1`).
@@ -96,6 +146,19 @@ fn subtitle_cache_path(state: &AppState, media_file_id: i64, stream_index: i32) 
         .cache_dir
         .join("subtitles")
         .join(format!("{media_file_id}-{stream_index}.vtt"))
+}
+
+fn raw_subtitle_cache_path(
+    state: &AppState,
+    media_file_id: i64,
+    stream_index: i32,
+    ext: &str,
+) -> PathBuf {
+    state
+        .config
+        .cache_dir
+        .join("subtitles")
+        .join(format!("{media_file_id}-{stream_index}.raw.{ext}"))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -137,7 +200,11 @@ async fn get_subtitle(
     let media_path = PathBuf::from(&media.fs_path);
     let streams = load_streams(&state.db, media.id).await?;
     let tracks = collect_subtitle_tracks(&streams, &media_path).await;
-    let Some(track) = tracks.into_iter().find(|track| track.index == stream_index) else {
+    let Some(track) = tracks
+        .iter()
+        .find(|track| track.index == stream_index)
+        .cloned()
+    else {
         return Err(AppError::not_found("subtitle track not found"));
     };
     if query
@@ -145,10 +212,10 @@ async fn get_subtitle(
         .as_deref()
         .is_some_and(|fmt| fmt.eq_ignore_ascii_case("raw"))
     {
-        let (bytes, mime) = resolve_subtitle_raw(&state, &media, &library, &track).await?;
+        let (bytes, mime) = resolve_subtitle_raw(&state, &media, &library, &track, &tracks).await?;
         return Ok(raw_response(bytes, mime));
     }
-    let vtt = resolve_subtitle_vtt(&state, &media, &library, &track).await?;
+    let vtt = resolve_subtitle_vtt(&state, &media, &library, &track, &tracks).await?;
     Ok(vtt_response(vtt))
 }
 
@@ -157,6 +224,7 @@ async fn resolve_subtitle_raw(
     media: &MediaFileRow,
     library: &LibraryRow,
     track: &SubtitleTrack,
+    all_tracks: &[SubtitleTrack],
 ) -> AppResult<(Vec<u8>, &'static str)> {
     let (ext, format, mime) = raw_subtitle_spec(&track.codec);
     if track.is_external {
@@ -169,15 +237,26 @@ async fn resolve_subtitle_raw(
             .map_err(|_| AppError::internal("failed to read subtitle file"))?;
         return Ok((bytes, mime));
     }
-    let cache_path = state
-        .config
-        .cache_dir
-        .join("subtitles")
-        .join(format!("{}-{}.raw.{ext}", media.id, track.index));
+    let cache_path = raw_subtitle_cache_path(state, media.id, track.index, ext);
     if let Ok(bytes) = tokio::fs::read(&cache_path).await
         && !bytes.is_empty()
     {
         return Ok((bytes, mime));
+    }
+    if !track.requires_burn_in() {
+        if let Err(err) = ensure_embedded_raw_extracted(state, media, all_tracks).await {
+            tracing::debug!(
+                error = %err.message,
+                media_file_id = media.id,
+                stream_index = track.index,
+                "batch raw subtitle extraction fell back to single stream"
+            );
+        }
+        if let Ok(bytes) = tokio::fs::read(&cache_path).await
+            && !bytes.is_empty()
+        {
+            return Ok((bytes, mime));
+        }
     }
     let bytes = raw_flight()
         .run(cache_path.clone(), || async {
@@ -185,6 +264,124 @@ async fn resolve_subtitle_raw(
         })
         .await?;
     Ok((bytes, mime))
+}
+
+/// Extract every uncached embedded text subtitle track for `media` in a single
+/// FFmpeg demux pass so subsequent track switches hit the disk cache instantly.
+async fn ensure_embedded_raw_extracted(
+    state: &AppState,
+    media: &MediaFileRow,
+    tracks: &[SubtitleTrack],
+) -> AppResult<()> {
+    let embedded: Vec<(i32, &'static str, PathBuf)> = tracks
+        .iter()
+        .filter(|track| !track.is_external && !track.requires_burn_in())
+        .map(|track| {
+            let (ext, format, _) = raw_subtitle_spec(&track.codec);
+            (
+                track.index,
+                format,
+                raw_subtitle_cache_path(state, media.id, track.index, ext),
+            )
+        })
+        .collect();
+    if embedded.is_empty() {
+        return Ok(());
+    }
+    let mut all_present = true;
+    for (_, _, path) in &embedded {
+        let cached = tokio::fs::metadata(path)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if !cached {
+            all_present = false;
+            break;
+        }
+    }
+    if all_present {
+        return Ok(());
+    }
+    let cache_dir = state.config.cache_dir.join("subtitles");
+    raw_batch_flight()
+        .run(media.id, || async {
+            extract_missing_raw_batch(media, &cache_dir, &embedded).await
+        })
+        .await
+}
+
+async fn extract_missing_raw_batch(
+    media: &MediaFileRow,
+    cache_dir: &FsPath,
+    embedded: &[(i32, &'static str, PathBuf)],
+) -> AppResult<()> {
+    let mut missing: Vec<(i32, &'static str, PathBuf, PathBuf)> = Vec::new();
+    for &(stream_index, format, ref cache_path) in embedded {
+        let cached = tokio::fs::metadata(cache_path)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if cached {
+            continue;
+        }
+        let tmp_path = cache_dir.join(format!(
+            ".{}-{stream_index}.raw.{}.tmp",
+            media.id,
+            crate::auth::password::random_token(4)?
+        ));
+        missing.push((stream_index, format, tmp_path, cache_path.clone()));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(cache_dir).await?;
+    let tmp_strings: Vec<(i32, &'static str, String)> = missing
+        .iter()
+        .map(|(idx, fmt, tmp, _)| (*idx, *fmt, tmp.to_string_lossy().into_owned()))
+        .collect();
+    let arg_refs: Vec<(i32, &str, &str)> = tmp_strings
+        .iter()
+        .map(|(idx, fmt, tmp)| (*idx, *fmt, tmp.as_str()))
+        .collect();
+    let args = batch_raw_extract_args(&media.fs_path, &arg_refs);
+    let outcome = match run_ffmpeg(&args).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            for (_, _, tmp, _) in &missing {
+                remove_tmp(tmp).await;
+            }
+            return Err(err);
+        }
+    };
+    if !outcome.success {
+        for (_, _, tmp, _) in &missing {
+            remove_tmp(tmp).await;
+        }
+        tracing::warn!(
+            media_file_id = media.id,
+            count = missing.len(),
+            log = %outcome.stderr,
+            "batch raw subtitle extraction failed"
+        );
+        return Err(AppError::internal("failed to extract subtitle tracks"));
+    }
+    for (_, _, tmp, cache_path) in &missing {
+        let non_empty = tokio::fs::metadata(tmp)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if !non_empty {
+            remove_tmp(tmp).await;
+            continue;
+        }
+        if let Err(err) = tokio::fs::rename(tmp, cache_path).await {
+            remove_tmp(tmp).await;
+            tracing::warn!(
+                error = %err,
+                media_file_id = media.id,
+                path = %cache_path.display(),
+                "cache batch-extracted raw subtitle"
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn extract_raw_subtitle(
@@ -257,6 +454,7 @@ async fn resolve_subtitle_vtt(
     media: &MediaFileRow,
     library: &LibraryRow,
     track: &SubtitleTrack,
+    all_tracks: &[SubtitleTrack],
 ) -> AppResult<String> {
     if track.is_external {
         let Some(raw_path) = track.path.as_deref() else {
@@ -281,8 +479,38 @@ async fn resolve_subtitle_vtt(
         return cached_convert_vtt(state, media.id, track, &cache_path, &path, None).await;
     }
 
-    let media_path = FsPath::new(&media.fs_path);
     let cache_path = subtitle_cache_path(state, media.id, track.index);
+    if let Some(vtt) = read_cached_subtitle(state, media.id, track.index, &cache_path).await? {
+        return Ok(vtt);
+    }
+
+    // Prefer converting from the small cached raw subtitle file (populating
+    // every embedded text track in a single MKV pass on a cold cache) rather
+    // than re-scanning the multi-GB video container for WebVTT.
+    if !track.requires_burn_in() {
+        let (ext, _, _) = raw_subtitle_spec(&track.codec);
+        let raw_cache = raw_subtitle_cache_path(state, media.id, track.index, ext);
+        let has_raw = tokio::fs::metadata(&raw_cache)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if !has_raw && let Err(err) = ensure_embedded_raw_extracted(state, media, all_tracks).await
+        {
+            tracing::debug!(
+                error = %err.message,
+                media_file_id = media.id,
+                stream_index = track.index,
+                "batch raw pre-extract before VTT conversion fell back to direct demux"
+            );
+        }
+        if tokio::fs::metadata(&raw_cache)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        {
+            return cached_convert_vtt(state, media.id, track, &cache_path, &raw_cache, None).await;
+        }
+    }
+
+    let media_path = FsPath::new(&media.fs_path);
     cached_convert_vtt(
         state,
         media.id,

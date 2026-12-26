@@ -579,3 +579,55 @@ test('destroy swallows rejecting async renderer teardown', async () => {
   await tick(5); // rejection must be swallowed, not become an unhandled rejection
   assert.equal(controller.setTracks(makeTracks(), 4), null);
 });
+
+test('switching between ASS tracks reuses the live JASSUB renderer via setTrack without reloading fonts', async () => {
+  const video = new FakeVideo();
+  const loaderCalls = [];
+  const swapped = [];
+  let destroyed = 0;
+  const controller = new TrackController(video, {
+    loadAssRenderer: async (params) => {
+      loaderCalls.push(params);
+      return {
+        isActive: true,
+        canReuseTrack: true,
+        offsetMs: params.offsetMs,
+        timeOffset: params.offsetMs ? -params.offsetMs / 1000 : 0,
+        async setTrack(subContent, opts) {
+          swapped.push({ subContent, opts });
+        },
+        setOffset(ms) {
+          this.offsetMs = ms;
+          this.timeOffset = ms ? -ms / 1000 : 0;
+        },
+        destroy() {
+          destroyed += 1;
+        },
+      };
+    },
+    fetchImpl: async (url) => {
+      if (url.includes('/4')) return response(200, '[Script Info]\nTitle: EN');
+      return response(200, '[Script Info]\nTitle: PT-BR');
+    },
+    sleepImpl: async () => {},
+  });
+  const tracks = [
+    { index: 4, language: 'en', title: 'CR_English', codec: 'ass', url: '/api/v1/watch/subtitles/1/4', raw_url: '/api/v1/watch/subtitles/1/4?format=raw' },
+    { index: 5, language: 'pt', title: 'CR_Portuguese', codec: 'ass', url: '/api/v1/watch/subtitles/1/5', raw_url: '/api/v1/watch/subtitles/1/5?format=raw' },
+  ];
+  controller.setTracks(tracks, 4, { fonts: ['/api/v1/watch/fonts/1/0'] });
+  await flush();
+  assert.equal(loaderCalls.length, 1);
+  assert.equal(destroyed, 0);
+
+  controller.select(5);
+  await flush();
+  assert.equal(loaderCalls.length, 1, 'must reuse worker instead of recreating JASSUB');
+  assert.equal(destroyed, 0, 'active worker must remain alive');
+  assert.equal(swapped.length, 1);
+  assert.equal(swapped[0].subContent, '[Script Info]\nTitle: PT-BR');
+  assert.equal(controller.selected, 5);
+  assert.equal(controller.loading.size, 0);
+  controller.destroy();
+  assert.equal(destroyed, 1);
+});

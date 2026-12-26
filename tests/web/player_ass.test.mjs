@@ -449,3 +449,27 @@ test('supports a _loaded promise fallback for builds/fakes without a public read
   renderer.destroy();
   assert.equal(instances[0].destroyed, 1);
 });
+
+test('AssRenderer.setTrack swaps script in-place via worker proxy without recreating JASSUB', async () => {
+  const { instances, module } = makeFakeJassub({
+    onConstruct(inst) {
+      inst.setTrackCalls = [];
+      inst.renderer = {
+        setTrack: async (content) => {
+          inst.setTrackCalls.push(content);
+        },
+      };
+    },
+  });
+  const renderer = new AssRenderer({ loadModule: async () => module });
+  await renderer.load({ video: fakeVideo(), subContent: '[Script Info]\nTitle: EN', offsetMs: 200 });
+  assert.equal(renderer.canReuseTrack, true);
+  assert.equal(instances.length, 1);
+
+  await renderer.setTrack('[Script Info]\nTitle: PT-BR', { offsetMs: 400 });
+  assert.equal(instances.length, 1, 'must reuse existing worker instance');
+  assert.deepEqual(instances[0].setTrackCalls, ['[Script Info]\nTitle: PT-BR']);
+  assert.equal(instances[0].timeOffset, -0.4);
+  assert.ok(instances[0].manualRenderCalls.length >= 1, 'must trigger immediate repaint after swap');
+  renderer.destroy();
+});

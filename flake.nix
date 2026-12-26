@@ -18,7 +18,7 @@
           # `unrar` is the only nixpkgs package shipping the RAR CLI/lib
           # (unfree RARLab redistributable); allow exactly that package.
           allowUnfreePredicate =
-            pkg: builtins.match "(unrar|android.*|platform.*|build-tools.*|cmdline-tools.*|sources.*|emulator.*|tools.*)"
+            pkg: builtins.match "(unrar|android.*|platform.*|build-tools.*|cmdline-tools.*|sources.*|emulator.*|system-image.*|tools.*)"
               (lib.getName pkg) != null;
           android_sdk.accept_license = true;
         };
@@ -328,9 +328,17 @@
         }).config;
 
       # ---------------------------------------------------------------------
-      # Waydroid runners + NixOS module (Android & Google TV release clients).
-      # Runners are defined once in nix/waydroid/runners.nix and shared by the
-      # flake apps/packages and nixosModules.waydroid. See docs/waydroid.md.
+      # KVM Android Emulator runners (`nix run .#android`, `.#google-tv`).
+      # Zero host setup (no Waydroid, no root/sudo, no NixOS config); uses
+      # pinned API 36 `google_apis` (phone) and `android-tv` (Google TV)
+      # x86_64 system images directly from nixpkgs.
+      # ---------------------------------------------------------------------
+      emulatorRunners = import ./nix/emulator/runners.nix {
+        inherit pkgs lib;
+      };
+
+      # ---------------------------------------------------------------------
+      # Waydroid runners + NixOS module (optional container workflow).
       # ---------------------------------------------------------------------
       waydroidRunners = import ./nix/waydroid/runners.nix {
         inherit pkgs lib;
@@ -339,14 +347,18 @@
       waydroidModule = import ./nix/waydroid/module.nix { inherit self; };
 
       # Existing hardening contract + pure-eval Waydroid module contract +
-      # container-free runner tests (stub CLI; never builds the Android
-      # client or touches binder/Waydroid).
+      # container/KVM-free runner tests (stub SDK/CLI; never builds the Android
+      # client or downloads emulator system images).
       checks =
         (import ./server/nix/checks-module.nix { inherit pkgs lib evalModule; })
         // (import ./nix/waydroid/checks.nix {
           inherit pkgs lib;
           waydroidModule = waydroidModule;
           testsDir = ./tests/waydroid;
+        })
+        // (import ./nix/emulator/checks.nix {
+          inherit pkgs lib;
+          testsDir = ./tests/emulator;
         });
 
     in
@@ -361,10 +373,10 @@
         web-vendor-assets = webVendorAssets;
         localLibTest = localLibTestRunner;
         inherit (mobileNix) mobile mobile-release mobile-tests;
-        # Waydroid runner derivations (binary names are `vundabar-waydroid*`
-        # so they never collide with the `waydroid` CLI; the attribute names
-        # mirror the flake apps below).
-        inherit (waydroidRunners) waydroid android google-tv;
+        # KVM Android & Google TV emulator runners (unprivileged, zero host setup).
+        inherit (emulatorRunners) android google-tv;
+        # Optional Waydroid session helper (`vundabar-waydroid`).
+        inherit (waydroidRunners) waydroid;
       };
 
       apps.${system} = {
@@ -395,17 +407,17 @@
             }
             }/bin/publish-mobile-release";
         };
-        waydroid = {
-          type = "app";
-          program = "${waydroidRunners.waydroid}/bin/vundabar-waydroid";
-        };
         android = {
           type = "app";
-          program = "${waydroidRunners.android}/bin/vundabar-waydroid-android";
+          program = "${emulatorRunners.android}/bin/vundabar-android";
         };
         google-tv = {
           type = "app";
-          program = "${waydroidRunners.google-tv}/bin/vundabar-waydroid-google-tv";
+          program = "${emulatorRunners.google-tv}/bin/vundabar-google-tv";
+        };
+        waydroid = {
+          type = "app";
+          program = "${waydroidRunners.waydroid}/bin/vundabar-waydroid";
         };
       };
 

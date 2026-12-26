@@ -27,26 +27,11 @@
 }:
 let
   cfg = config.vundabar.waydroid;
-  system = pkgs.stdenv.hostPlatform.system;
-  flakePackages = self.packages.${system};
-  # Prefer the exact derivations exposed as flake apps/packages so that
-  # `nix run .#android` / `.#google-tv` and the system profile run identical
-  # binaries. Only when `releasesDir` is overridden do we build runner variants
-  # with the consumer's nixpkgs and baked fallback directory.
-  flakeRunnersAvailable =
-    flakePackages ? waydroid && flakePackages ? android && flakePackages ? google-tv;
-  customRunners = import ./runners.nix {
+  runners = import ./runners.nix {
     inherit pkgs lib;
     waydroidPackage = config.virtualisation.waydroid.package;
     defaultReleasesDir = if cfg.releasesDir == null then "" else cfg.releasesDir;
   };
-  runners =
-    if cfg.releasesDir == null && flakeRunnersAvailable then
-      {
-        inherit (flakePackages) waydroid android google-tv;
-      }
-    else
-      customRunners;
 in
 {
   options.vundabar.waydroid = {

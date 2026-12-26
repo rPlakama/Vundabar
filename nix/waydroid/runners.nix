@@ -26,7 +26,9 @@
 }:
 let
   scriptsDir = ./scripts;
-  readScript = name: builtins.readFile (scriptsDir + "/${name}");
+  readScript =
+    part:
+    if builtins.isPath part then builtins.readFile part else builtins.readFile (scriptsDir + "/${part}");
   baseSubstitutions = {
     "@FALLBACK_WAYDROID@" = lib.escapeShellArg "${waydroidPackage}/bin/waydroid";
     "@DEFAULT_RELEASES_DIR@" = lib.escapeShellArg defaultReleasesDir;
@@ -91,6 +93,7 @@ in
     };
     parts = [
       "common.sh"
+      ../android/apk-resolve.sh
       "apk.sh"
       "android-shell.sh"
       "server-hint.sh"
@@ -110,6 +113,7 @@ in
     parts = [
       "common.sh"
       "session-stop.sh"
+      ../android/apk-resolve.sh
       "apk.sh"
       "android-shell.sh"
       "server-hint.sh"

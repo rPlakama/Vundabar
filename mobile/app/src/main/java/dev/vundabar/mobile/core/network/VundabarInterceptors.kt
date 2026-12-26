@@ -1,5 +1,6 @@
 package dev.vundabar.mobile.core.network
 
+import dev.vundabar.mobile.BuildConfig
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
 import dev.vundabar.mobile.core.auth.ServerOrigin
@@ -11,7 +12,7 @@ import okhttp3.Response
 
 /** Pure auth-header construction shared by the API client, image loader and SSE stream. */
 object AuthHeaders {
-    const val USER_AGENT = "Vundabar-Android/0.1.0"
+    val USER_AGENT: String = "Vundabar-Android/${BuildConfig.VERSION_NAME}"
     const val HEADER_CSRF = "X-CSRF-Token"
     const val COOKIE_SESSION = "vundabar_session"
     const val COOKIE_CSRF = "vundabar_csrf"

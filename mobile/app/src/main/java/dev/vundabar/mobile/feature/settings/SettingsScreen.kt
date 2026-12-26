@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.vundabar.mobile.BuildConfig
 import dev.vundabar.mobile.core.auth.AuthMode
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
@@ -290,7 +291,7 @@ fun SettingsScreen(
             item { SettingsSectionTitle("About") }
             item {
                 Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Vundabar Mobile 0.1.0", style = MaterialTheme.typography.bodyMedium)
+                    Text("Vundabar Mobile ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
                     Text(
                         "Native Jetpack Compose / Material 3 client — near 1:1 parity with the Web Shell.",
                         style = MaterialTheme.typography.bodySmall,

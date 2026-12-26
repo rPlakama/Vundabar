@@ -12,6 +12,7 @@ import {
   scanPhaseLabel, scanPhaseTone, spaceLabel, kindLabel, kindsForSpace,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
+import { createAutoScanCard, createAutoScanToggle } from './auto_scan.js';
 
 const REFRESH_THROTTLE_MS = 500;
 
@@ -61,6 +62,7 @@ export async function mount(container, ctx = {}) {
     onClick: () => load({ manual: true }),
   });
   const alertNode = alertRegion('admin-libraries-error');
+  const autoScan = createAutoScanCard({ isDisposed: () => state.disposed });
   const body = el('div', { class: 'admin-libraries-body', id: 'admin-libraries-body' });
   const toolbar = el('div', { class: 'admin-toolbar' },
     el('div', { class: 'admin-toolbar-info' }, summaryEl, updatedEl),
@@ -269,7 +271,9 @@ export async function mount(container, ctx = {}) {
         el('strong', { class: 'admin-strong' }, name),
         el('span', { class: 'admin-row-scan-badge', dataset: { scanBadge: key } })),
       opts.trickplay_enabled ? el('span', { class: 'admin-sub muted' }, 'Trickplay previews on') : null,
-      autoMatchToggle),
+      el('div', { class: 'admin-inline-checks' },
+        createAutoScanToggle(lib, { isDisposed: () => state.disposed }),
+        autoMatchToggle)),
     el('td', { class: 'admin-cell-space' }, badge(spaceLabel(lib.space), lib.space === 'read' ? 'read' : 'watch')),
     el('td', { class: 'admin-cell-kind' }, kindLabel(lib.kind)),
     el('td', { class: 'admin-cell-path' }, el('code', { class: 'admin-path', title: lib.root_path || '' }, lib.root_path || '—')),
@@ -351,6 +355,7 @@ export async function mount(container, ctx = {}) {
     }
     body.replaceChildren(
       el('div', { class: 'admin-scan-progress', id: 'admin-scan-progress', role: 'region', 'aria-label': 'Active scan progress' }, ...buildScanCards()),
+      autoScan.node,
       buildMain());
     syncAllRows();
     restoreFocus(body, focusId);
@@ -775,6 +780,7 @@ export async function mount(container, ctx = {}) {
     }
     offScan();
     offLibrary();
+    autoScan.dispose();
   }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(dispose);
 

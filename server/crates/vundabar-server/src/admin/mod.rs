@@ -26,6 +26,7 @@ pub mod backup;
 pub mod backup_restore;
 pub mod libraries;
 pub mod overview;
+pub mod schedule;
 pub mod settings;
 pub mod task_worker;
 pub mod tasks;

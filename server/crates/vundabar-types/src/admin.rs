@@ -189,6 +189,18 @@ pub struct AdminApiKeyDto {
     pub last_used: Option<i64>,
 }
 
+fn default_schedule_mode() -> String {
+    "interval".to_owned()
+}
+
+const fn default_day_of_week() -> u8 {
+    7
+}
+
+const fn default_hour() -> u8 {
+    3
+}
+
 /// Scheduled task definition + last run status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledTaskDto {
@@ -202,6 +214,27 @@ pub struct ScheduledTaskDto {
     pub last_status: Option<String>,
     pub last_message: Option<String>,
     pub updated_at: i64,
+    /// Schedule cadence mode: `"interval"`, `"daily"`, `"weekly"`, or `"biweekly"`.
+    #[serde(default = "default_schedule_mode")]
+    pub schedule_mode: String,
+    /// ISO-8601 day of week (`1` = Monday .. `7` = Sunday) for weekly/biweekly modes.
+    #[serde(default = "default_day_of_week")]
+    pub day_of_week: u8,
+    /// Local hour (`0..=23`) for wall-clock modes.
+    #[serde(default = "default_hour")]
+    pub hour: u8,
+    /// Local minute (`0..=59`) for wall-clock modes.
+    #[serde(default)]
+    pub minute: u8,
+    /// Local `YYYY-MM-DD` anchor date for biweekly 14-day parity.
+    #[serde(default)]
+    pub anchor_date: Option<String>,
+    /// Whether to also trigger one run shortly after server startup when enabled.
+    #[serde(default)]
+    pub run_on_startup: bool,
+    /// Human-readable server local timezone label (e.g. `"America/Sao_Paulo (UTC-03:00)"`).
+    #[serde(default)]
+    pub server_timezone: String,
 }
 
 /// Update a scheduled task (`PATCH /api/v1/admin/tasks/:id`).
@@ -213,6 +246,16 @@ pub struct UpdateTaskRequest {
     pub interval_secs: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub schedule_mode: Option<String>,
+    #[serde(default)]
+    pub day_of_week: Option<u8>,
+    #[serde(default)]
+    pub hour: Option<u8>,
+    #[serde(default)]
+    pub minute: Option<u8>,
+    #[serde(default)]
+    pub run_on_startup: Option<bool>,
 }
 
 /// A persisted task run (`GET /api/v1/admin/tasks/runs`).

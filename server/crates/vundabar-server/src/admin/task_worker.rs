@@ -29,6 +29,8 @@ use crate::auth::acl::list_library_rows;
 use crate::db::now_ms;
 use crate::state::AppState;
 
+use super::schedule::{self, ScheduleMode, SystemLocalTz, TaskSchedule};
+
 /// Poll period while waiting for background scans to finish.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Upper bound for waiting on a `library_scan` run (24h) so a wedged scanner
@@ -248,8 +250,9 @@ fn is_terminal_status(raw: &str) -> bool {
 
 /// Refresh `scheduled_tasks.last_*` / `next_run_at` for a finished run.
 ///
-/// `next_run_at` = finish + interval when the task is still enabled, else
-/// `None` (disabled tasks are not rescheduled).
+/// Computes `next_run_at` via the task's configured schedule (interval or
+/// wall-clock) when still enabled, else `None` (disabled tasks are not
+/// rescheduled).
 async fn update_task_row(
     state: &Arc<AppState>,
     task: &ScheduledTaskDto,
@@ -257,20 +260,30 @@ async fn update_task_row(
     message: &str,
     now: i64,
 ) {
-    let current: Option<(i64, i64)> =
-        sqlx::query_as("SELECT enabled, interval_secs FROM scheduled_tasks WHERE id = ?1")
-            .bind(task.id)
-            .fetch_optional(state.db.library())
-            .await
-            .unwrap_or(None);
-    let Some((enabled, interval_secs)) = current else {
+    type ScheduleRow = (i64, i64, String, i64, i64, i64, Option<String>);
+    let current: Option<ScheduleRow> = sqlx::query_as(
+        "SELECT enabled, interval_secs, schedule_mode, day_of_week, hour, minute, anchor_date
+         FROM scheduled_tasks WHERE id = ?1",
+    )
+    .bind(task.id)
+    .fetch_optional(state.db.library())
+    .await
+    .unwrap_or(None);
+    let Some((enabled, interval_secs, mode_raw, day_raw, hour_raw, minute_raw, anchor_date)) =
+        current
+    else {
         return;
     };
-    let next_run_at: Option<i64> = if enabled != 0 {
-        Some(now.saturating_add(interval_secs.saturating_mul(1000)))
-    } else {
-        None
+    let spec = TaskSchedule {
+        enabled: enabled != 0,
+        mode: ScheduleMode::parse(&mode_raw).unwrap_or(ScheduleMode::Interval),
+        interval_secs,
+        day_of_week: u8::try_from(day_raw.clamp(1, 7)).unwrap_or(7),
+        hour: u8::try_from(hour_raw.clamp(0, 23)).unwrap_or(3),
+        minute: u8::try_from(minute_raw.clamp(0, 59)).unwrap_or(0),
+        anchor_date,
     };
+    let next_run_at = schedule::next_run_ms(&spec, now, &SystemLocalTz);
     let _ = sqlx::query(
         "UPDATE scheduled_tasks
          SET last_status = ?1, last_message = ?2, next_run_at = ?3, updated_at = ?4
@@ -285,7 +298,7 @@ async fn update_task_row(
     .await;
 }
 
-/// `library_scan`: scan every library, poll to completion.
+/// `library_scan`: scan every library opted into auto-scan, poll to completion.
 async fn run_library_scan(
     state: &Arc<AppState>,
     task: &ScheduledTaskDto,
@@ -307,10 +320,31 @@ async fn run_library_scan(
         );
     }
 
+    let mut eligible = Vec::with_capacity(libraries.len());
+    let mut opted_out: usize = 0;
+    for library in libraries {
+        let auto_scan = library
+            .options
+            .get("auto_scan")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if auto_scan {
+            eligible.push(library);
+        } else {
+            opted_out += 1;
+        }
+    }
+    if eligible.is_empty() {
+        return (
+            RunStatus::Completed,
+            format!("all {opted_out} library(ies) opted out of auto-scan"),
+        );
+    }
+
     let mut scan_ids: Vec<String> = Vec::new();
     let mut spawn_errors: Vec<String> = Vec::new();
     let mut already_running: usize = 0;
-    for library in &libraries {
+    for library in &eligible {
         if state.jobs.scan_running_for(library.id) {
             already_running += 1;
             continue;
@@ -325,9 +359,16 @@ async fn run_library_scan(
     }
     if scan_ids.is_empty() {
         if spawn_errors.is_empty() {
+            let suffix = if opted_out > 0 {
+                format!(" ({opted_out} opted out)")
+            } else {
+                String::new()
+            };
             return (
                 RunStatus::Completed,
-                format!("all {already_running} library scan(s) already running; nothing to do"),
+                format!(
+                    "all {already_running} library scan(s) already running; nothing to do{suffix}"
+                ),
             );
         }
         return (
@@ -403,6 +444,9 @@ async fn run_library_scan(
             )];
             if already_running > 0 {
                 parts.push(format!("{already_running} already running"));
+            }
+            if opted_out > 0 {
+                parts.push(format!("{opted_out} opted out"));
             }
             if !spawn_errors.is_empty() {
                 parts.push(format!("spawn errors: {}", spawn_errors.join("; ")));

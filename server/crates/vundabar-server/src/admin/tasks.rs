@@ -36,9 +36,12 @@ use crate::http::extract::ApiQuery;
 use crate::state::AppState;
 
 use super::OptionalApiJson;
+use super::schedule::{self, ScheduleMode, SystemLocalTz, TaskSchedule};
 
 /// Scheduler tick period (~25s as per the implementation contract).
 pub const SCHEDULER_TICK_SECS: u64 = 25;
+/// Short settle delay before triggering tasks with `run_on_startup = true`.
+const STARTUP_SETTLE_SECS: u64 = 5;
 /// Minimum task interval (1 minute).
 pub const MIN_INTERVAL_SECS: i64 = 60;
 /// Maximum task interval (30 days).
@@ -50,7 +53,7 @@ const MAX_RUNS_LIMIT: i64 = 100;
 /// Longest task name accepted.
 const MAX_NAME_LEN: usize = 64;
 
-const TASK_COLUMNS: &str = "id, name, kind, interval_secs, enabled, last_run_at, next_run_at, last_status, last_message, updated_at";
+const TASK_COLUMNS: &str = "id, name, kind, interval_secs, enabled, last_run_at, next_run_at, last_status, last_message, updated_at, schedule_mode, day_of_week, hour, minute, anchor_date, run_on_startup";
 const TASK_RUN_COLUMNS: &str =
     "id, task_id, task_name, kind, status, message, started_at, finished_at, triggered_by";
 
@@ -63,8 +66,24 @@ pub struct TaskRunsQuery {
     pub limit: Option<i64>,
 }
 
+/// Build a [`TaskSchedule`] from a [`ScheduledTaskDto`].
+pub(crate) fn task_schedule(task: &ScheduledTaskDto) -> TaskSchedule {
+    TaskSchedule {
+        enabled: task.enabled,
+        mode: ScheduleMode::parse(&task.schedule_mode).unwrap_or(ScheduleMode::Interval),
+        interval_secs: task.interval_secs,
+        day_of_week: task.day_of_week,
+        hour: task.hour,
+        minute: task.minute,
+        anchor_date: task.anchor_date.clone(),
+    }
+}
+
 /// Decode one `scheduled_tasks` row.
 pub(crate) fn task_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ScheduledTaskDto> {
+    let day_raw: i64 = row.try_get("day_of_week")?;
+    let hour_raw: i64 = row.try_get("hour")?;
+    let minute_raw: i64 = row.try_get("minute")?;
     Ok(ScheduledTaskDto {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
@@ -76,6 +95,13 @@ pub(crate) fn task_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<Schedule
         last_status: row.try_get("last_status")?,
         last_message: row.try_get("last_message")?,
         updated_at: row.try_get("updated_at")?,
+        schedule_mode: row.try_get("schedule_mode")?,
+        day_of_week: u8::try_from(day_raw.clamp(1, 7)).unwrap_or(7),
+        hour: u8::try_from(hour_raw.clamp(0, 23)).unwrap_or(3),
+        minute: u8::try_from(minute_raw.clamp(0, 59)).unwrap_or(0),
+        anchor_date: row.try_get("anchor_date")?,
+        run_on_startup: row.try_get::<i64, _>("run_on_startup")? != 0,
+        server_timezone: schedule::server_timezone_label(now_ms().div_euclid(1000)),
     })
 }
 
@@ -180,29 +206,118 @@ pub async fn patch_task(
         None => current.interval_secs,
     };
 
+    let schedule_mode = match req.schedule_mode {
+        Some(raw) => ScheduleMode::parse(&raw).ok_or_else(|| {
+            AppError::validation("schedule_mode must be one of: interval, daily, weekly, biweekly")
+                .with_details(json!({ "field": "schedule_mode" }))
+        })?,
+        None if req.interval_secs.is_some()
+            && req.day_of_week.is_none()
+            && req.hour.is_none()
+            && req.minute.is_none() =>
+        {
+            ScheduleMode::Interval
+        }
+        None => ScheduleMode::parse(&current.schedule_mode).unwrap_or(ScheduleMode::Interval),
+    };
+    let day_of_week = match req.day_of_week {
+        Some(day) if (1..=7).contains(&day) => day,
+        Some(_) => {
+            return Err(AppError::validation(
+                "day_of_week must be between 1 (Monday) and 7 (Sunday)",
+            )
+            .with_details(json!({ "field": "day_of_week", "min": 1, "max": 7 })));
+        }
+        None => current.day_of_week,
+    };
+    let hour = match req.hour {
+        Some(h) if h <= 23 => h,
+        Some(_) => {
+            return Err(AppError::validation("hour must be between 0 and 23")
+                .with_details(json!({ "field": "hour", "min": 0, "max": 23 })));
+        }
+        None => current.hour,
+    };
+    let minute = match req.minute {
+        Some(m) if m <= 59 => m,
+        Some(_) => {
+            return Err(AppError::validation("minute must be between 0 and 59")
+                .with_details(json!({ "field": "minute", "min": 0, "max": 59 })));
+        }
+        None => current.minute,
+    };
+    let run_on_startup = req.run_on_startup.unwrap_or(current.run_on_startup);
+
     let enabled = req.enabled.unwrap_or(current.enabled);
+    let current_mode =
+        ScheduleMode::parse(&current.schedule_mode).unwrap_or(ScheduleMode::Interval);
+    let wall_clock_changed = schedule_mode != current_mode
+        || day_of_week != current.day_of_week
+        || hour != current.hour
+        || minute != current.minute;
     let interval_changed = interval_secs != current.interval_secs;
-    // Enabling a task with no next run (or changing its interval) schedules the
-    // next run one interval from now; disabling clears it so the scheduler skips
-    // the task immediately.
+
+    let anchor_date = if schedule_mode == ScheduleMode::Biweekly {
+        if current_mode != ScheduleMode::Biweekly
+            || current.anchor_date.is_none()
+            || wall_clock_changed
+            || (enabled && !current.enabled)
+        {
+            schedule::compute_anchor_date(
+                now.div_euclid(1000),
+                day_of_week,
+                hour,
+                minute,
+                &SystemLocalTz,
+            )
+            .map(schedule::format_date)
+        } else {
+            current.anchor_date.clone()
+        }
+    } else {
+        None
+    };
+
+    let spec = TaskSchedule {
+        enabled,
+        mode: schedule_mode,
+        interval_secs,
+        day_of_week,
+        hour,
+        minute,
+        anchor_date: anchor_date.clone(),
+    };
+
+    let needs_recompute = current.next_run_at.is_none()
+        || !current.enabled
+        || wall_clock_changed
+        || (schedule_mode == ScheduleMode::Interval && interval_changed);
     let next_run_at: Option<i64> = if !enabled {
         None
-    } else if current.next_run_at.is_none() || interval_changed || !current.enabled {
-        Some(now.saturating_add(interval_secs.saturating_mul(1000)))
+    } else if needs_recompute {
+        schedule::next_run_ms(&spec, now, &SystemLocalTz)
     } else {
         current.next_run_at
     };
 
     let result = sqlx::query(
         "UPDATE scheduled_tasks
-         SET name = ?1, interval_secs = ?2, enabled = ?3, next_run_at = ?4, updated_at = ?5
-         WHERE id = ?6",
+         SET name = ?1, interval_secs = ?2, enabled = ?3, next_run_at = ?4, updated_at = ?5,
+             schedule_mode = ?6, day_of_week = ?7, hour = ?8, minute = ?9,
+             anchor_date = ?10, run_on_startup = ?11
+         WHERE id = ?12",
     )
     .bind(&name)
     .bind(interval_secs)
     .bind(i64::from(enabled))
     .bind(next_run_at)
     .bind(now)
+    .bind(schedule_mode.as_str())
+    .bind(i64::from(day_of_week))
+    .bind(i64::from(hour))
+    .bind(i64::from(minute))
+    .bind(&anchor_date)
+    .bind(i64::from(run_on_startup))
     .bind(id)
     .execute(state.db.library())
     .await?;
@@ -213,7 +328,10 @@ pub async fn patch_task(
     log_admin(
         &state.db,
         "admin.task_updated",
-        &format!("scheduled task '{name}' updated (enabled={enabled}, interval={interval_secs}s)"),
+        &format!(
+            "scheduled task '{name}' updated (enabled={enabled}, mode={}, startup={run_on_startup})",
+            schedule_mode.as_str()
+        ),
         &auth.account,
         None,
     )
@@ -323,7 +441,7 @@ pub async fn trigger_task(
     let job_id = format!("task-{run_id}");
 
     let next_run_at: Option<i64> = if task.enabled {
-        Some(now.saturating_add(task.interval_secs.saturating_mul(1000)))
+        schedule::next_run_ms(&task_schedule(task), now, &SystemLocalTz)
     } else {
         task.next_run_at
     };
@@ -443,7 +561,7 @@ pub async fn cancel_task(
     }
     if runs_marked > 0 {
         let next_run_at: Option<i64> = if task.enabled {
-            Some(now.saturating_add(task.interval_secs.saturating_mul(1000)))
+            schedule::next_run_ms(&task_schedule(&task), now, &SystemLocalTz)
         } else {
             None
         };
@@ -512,14 +630,15 @@ async fn scheduler_tick(state: &Arc<AppState>) -> AppResult<()> {
             Err(err) => {
                 tracing::warn!(task = %task.name, error = %err, "scheduled task trigger failed");
                 if err.code == ErrorCode::Conflict {
-                    // Already running: defer the next attempt by one interval so
+                    // Already running: defer to the next scheduled slot so
                     // the tick stays cheap and does not retry every 25s.
-                    let next = now_ms().saturating_add(task.interval_secs.saturating_mul(1000));
+                    let now = now_ms();
+                    let next = schedule::next_run_ms(&task_schedule(&task), now, &SystemLocalTz);
                     let _ = sqlx::query(
                         "UPDATE scheduled_tasks SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3",
                     )
                     .bind(next)
-                    .bind(now_ms())
+                    .bind(now)
                     .bind(task.id)
                     .execute(state.db.library())
                     .await;
@@ -530,12 +649,71 @@ async fn scheduler_tick(state: &Arc<AppState>) -> AppResult<()> {
     Ok(())
 }
 
-/// Spawn the periodic scheduler loop. Called once from `state.rs`; every ~25s
-/// it triggers enabled tasks whose `next_run_at` is NULL or in the past.
-/// Errors are logged and never terminate the loop. The first tick runs
-/// immediately, so tasks that came due while the server was down start promptly.
+/// Startup reconciliation for enabled tasks:
+/// * Advances overdue wall-clock (`daily`/`weekly`/`biweekly`) tasks to their
+///   next strictly future slot so downtime never causes a surprise I/O burst.
+/// * Returns enabled tasks with `run_on_startup = true` so the scheduler can
+///   trigger them once after a brief settle delay.
+pub async fn reconcile_startup_schedules(
+    state: &Arc<AppState>,
+) -> AppResult<Vec<ScheduledTaskDto>> {
+    let now = now_ms();
+    let sql = format!("SELECT {TASK_COLUMNS} FROM scheduled_tasks WHERE enabled = 1 ORDER BY id");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(state.db.library())
+        .await?;
+    let tasks = rows
+        .iter()
+        .map(task_from_row)
+        .collect::<AppResult<Vec<_>>>()?;
+    let mut startup_tasks = Vec::new();
+    for task in tasks {
+        let spec = task_schedule(&task);
+        if spec.mode.is_wall_clock() && task.next_run_at.is_none_or(|ts| ts <= now) {
+            let next = schedule::next_run_ms(&spec, now, &SystemLocalTz);
+            sqlx::query(
+                "UPDATE scheduled_tasks SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3",
+            )
+            .bind(next)
+            .bind(now)
+            .bind(task.id)
+            .execute(state.db.library())
+            .await?;
+            state.db.bump_write_epoch();
+        }
+        if task.run_on_startup {
+            startup_tasks.push(task);
+        }
+    }
+    Ok(startup_tasks)
+}
+
+/// Spawn the periodic scheduler loop. Called once from `state.rs`; reconciles
+/// wall-clock schedules on startup, triggers any `run_on_startup` tasks after a
+/// short settle delay, and then polls every ~25s for due tasks.
 pub fn spawn_scheduler(state: Arc<AppState>) {
     tokio::spawn(async move {
+        match reconcile_startup_schedules(&state).await {
+            Ok(startup_tasks) if !startup_tasks.is_empty() => {
+                let startup_state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(STARTUP_SETTLE_SECS)).await;
+                    for task in startup_tasks {
+                        if let Err(err) = trigger_task(&startup_state, &task, None).await {
+                            tracing::warn!(
+                                task = %task.name,
+                                error = %err,
+                                "startup scheduled task trigger failed"
+                            );
+                        }
+                    }
+                });
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "startup schedule reconciliation failed");
+            }
+        }
         let mut ticker = tokio::time::interval(Duration::from_secs(SCHEDULER_TICK_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {

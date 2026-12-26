@@ -10,6 +10,7 @@ import {
   fmtDateTime, fmtInterval, fmtDurationMs, jobStatusLabel, jobStatusTone,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
+import { formatTaskSchedule } from './auto_scan.js';
 
 const RUN_LIMIT = 50;
 const MIN_INTERVAL = 60;
@@ -482,7 +483,11 @@ export async function mount(container, ctx = {}) {
           running ? badge('Running', 'primary') : null),
         el('code', { class: 'admin-code admin-kind-code admin-task-kind', title: `Task kind: ${task.kind || 'unknown'}` }, task.kind || 'unknown'),
         progressNode),
-      el('td', { class: 'admin-cell-interval' }, el('span', { title: `${task.interval_secs ?? '—'} seconds` }, fmtInterval(task.interval_secs))),
+      el('td', { class: 'admin-cell-interval' }, el('span', {
+        title: task.schedule_mode && task.schedule_mode !== 'interval'
+          ? `Server time: ${task.server_timezone || 'local'}`
+          : `${task.interval_secs ?? '—'} seconds`,
+      }, formatTaskSchedule(task))),
       el('td', { class: 'admin-cell-toggle' },
         adminButton({
           id: `task-toggle-${key}`, action: 'toggle', label: task.enabled ? 'Enabled' : 'Disabled',
@@ -528,7 +533,7 @@ export async function mount(container, ctx = {}) {
           el('caption', { class: 'visually-hidden' }, 'Scheduled tasks'),
           el('thead', {}, el('tr', {},
             el('th', { scope: 'col' }, 'Name'),
-            el('th', { scope: 'col' }, 'Interval'), el('th', { scope: 'col' }, 'Enabled'),
+            el('th', { scope: 'col' }, 'Schedule'), el('th', { scope: 'col' }, 'Enabled'),
             el('th', { scope: 'col' }, 'Last run'), el('th', { scope: 'col' }, 'Next run'),
             el('th', { scope: 'col' }, 'Actions'))),
           el('tbody', {}, ...state.tasks.map((task) => taskRow(task, runningIds)))))

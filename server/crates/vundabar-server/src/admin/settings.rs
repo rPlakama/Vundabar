@@ -97,7 +97,10 @@ pub async fn patch_library_options(
     let existing = get_library(&state.db, id).await?;
     let mut map = existing.options.as_object().cloned().unwrap_or_default();
     for (k, v) in patch {
-        if matches!(k.as_str(), "auto_match_metadata" | "trickplay_enabled") {
+        if matches!(
+            k.as_str(),
+            "auto_match_metadata" | "trickplay_enabled" | "auto_scan"
+        ) {
             map.insert(k, v);
         }
     }

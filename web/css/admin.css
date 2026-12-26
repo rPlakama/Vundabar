@@ -727,3 +727,46 @@ body input.admin-color[type="color"] {
   .admin-dialog-actions { flex-direction: column-reverse; align-items: stretch; }
   .admin-dialog-actions .admin-action-btn { width: 100%; }
 }
+
+/* --- Auto-Library-Scan card & inline library toggles ----------------------- */
+
+.admin-inline-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.875rem; margin-top: 0.25rem; }
+.admin-auto-scan-body { display: flex; flex-direction: column; gap: 0.875rem; }
+.admin-auto-scan-controls { display: flex; flex-direction: column; gap: 0.75rem; }
+.admin-auto-scan-controls.is-disabled { opacity: 0.6; }
+.admin-auto-scan-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem 1rem; }
+.admin-cadence-group { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.admin-cadence-chip {
+  min-height: 40px;
+  padding: 0.375rem 0.875rem;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.admin-cadence-chip.is-selected {
+  border-color: transparent;
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
+}
+.admin-cadence-chip:focus-visible { outline: 2px solid var(--vnd-focus-ring); outline-offset: 2px; }
+.admin-cadence-chip:disabled { cursor: not-allowed; }
+.admin-time-pair { display: inline-flex; align-items: center; gap: 0.375rem; }
+.admin-auto-scan-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.admin-auto-scan-meta { display: flex; flex-direction: column; gap: 0.25rem; flex: 1 1 16rem; min-width: 0; }
+.admin-auto-scan-summary { margin: 0; font-size: 0.875rem; color: var(--md-sys-color-on-surface); }
+.admin-auto-scan-times { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; font-size: 0.8125rem; }
+.admin-auto-scan-last { display: inline-flex; align-items: center; gap: 0.375rem; }

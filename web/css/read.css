@@ -108,8 +108,18 @@
 /* Series view                                                         */
 /* ------------------------------------------------------------------ */
 .read-order-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.read-series-works-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem; min-width: 0; }
+.read-series-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.read-chapter-row { display: flex; align-items: center; gap: 0.375rem; min-width: 0; }
+.read-chapter-row .read-chapter-link { flex: 1 1 auto; min-width: 0; }
+.read-chapter-link.is-read { opacity: 0.78; }
+.read-chapter-mark { flex: none; }
 .read-order-item { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem 0.75rem; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); background-color: var(--md-sys-color-surface-container-low); }
 .read-order-item.is-current { border-color: var(--md-sys-color-primary); background-color: var(--md-sys-color-surface-container); }
+.read-order-item.is-selected { border-color: var(--md-sys-color-primary); background-color: var(--md-sys-color-surface-container-high); }
+.read-order-select { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 -0.25rem; border-radius: 50%; cursor: pointer; }
+.read-order-select:hover { background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+.read-order-checkbox { width: 1.125rem; height: 1.125rem; accent-color: var(--md-sys-color-primary); cursor: pointer; }
 .read-order-index { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font-size: 0.8125rem; font-weight: 700; }
 .read-order-main { display: flex; flex-direction: column; gap: 0.25rem; flex: 1 1 12rem; min-width: 0; }
 .read-order-title { color: var(--md-sys-color-on-surface); font-size: 0.9375rem; font-weight: 600; line-height: 1.375rem; text-decoration: none; overflow-wrap: anywhere; }

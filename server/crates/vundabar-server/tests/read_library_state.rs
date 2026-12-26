@@ -120,6 +120,21 @@ async fn progress_upsert_keeps_missing_fields_and_clamps_pct() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // DELETE /api/v1/read/works/{id}/progress clears progress and enforces ACL.
+    let r = bob
+        .delete(&format!("/api/v1/read/works/{}/progress", s.w5))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = bob
+        .delete(&format!("/api/v1/read/works/{}/progress", s.w1))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let history: ReadListDto = bob.get("/api/v1/read/history").await.json();
+    assert!(
+        history.works.iter().all(|w| w.id != s.w1),
+        "deleted progress must be cleared from history"
+    );
 }
 
 #[tokio::test]

@@ -304,12 +304,13 @@ export function mediaCard({ href, title, subtitle, posterUrl, paletteSeed, progr
 
   const pct = Number(progressPct);
   const pctFinite = progressPct !== null && progressPct !== undefined && Number.isFinite(pct);
-  const hasProgress = pctFinite && pct > 0 && pct < 100;
+  const completedPct = pctFinite && pct >= 99.5;
+  const hasProgress = pctFinite && pct > 0 && !completedPct;
   let badgeText = badge !== undefined && badge !== null && badge !== '' ? String(badge) : '';
-  if (!badgeText && pctFinite && pct >= 100) badgeText = 'Watched';
+  if (!badgeText && completedPct) badgeText = kind === 'read' ? 'Read' : 'Watched';
   if (badgeText) {
-    const watched = /watch/i.test(badgeText);
-    poster.appendChild(el('span', { class: 'media-card-badge' }, watched ? icon('check', { size: 14 }) : null, badgeText));
+    const done = /\b(watched|read)\b/i.test(badgeText);
+    poster.appendChild(el('span', { class: 'media-card-badge' }, done ? icon('check', { size: 14 }) : null, badgeText));
   }
   if (hasProgress) {
     const clamped = Math.min(100, Math.max(0, pct));

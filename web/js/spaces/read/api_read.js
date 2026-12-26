@@ -244,6 +244,11 @@ export function updateProgress(workId, payload) {
   return api.post(`${READ}/works/${seg(workId)}/progress`, payload);
 }
 
+/** `DELETE /read/works/:id/progress` → `{ok:true}` (clears progress / marks unread). */
+export function clearProgress(workId) {
+  return api.del(`${READ}/works/${seg(workId)}/progress`);
+}
+
 /** `POST /read/works/:id/like` `{liked}` → `{liked}` (or `{ok:true}`; caller keeps intended state). */
 export async function setLike(workId, liked) {
   const wanted = Boolean(liked);
@@ -648,14 +653,15 @@ export function readExtendedTabs({ active = 'local', navigate } = {}) {
 export function workCard(work, { href, downloaded = false, badge, subtitle, kind = 'read', progressPct, onFavorite } = {}) {
   if (!work || typeof work !== 'object') return el('div', { class: 'read-card-missing' });
   const format = formatLabel(work.format);
-  const badgeParts = [badge !== undefined ? badge : format];
-  if (downloaded) badgeParts.push('Downloaded');
   const progress =
     progressPct !== undefined
       ? progressPct
       : typeof work.progress_pct === 'number' && work.progress_pct > 0
         ? work.progress_pct
         : 0;
+  const completed = Number(progress) >= 99.5;
+  const badgeParts = [badge !== undefined ? badge : completed ? 'Read' : format];
+  if (downloaded) badgeParts.push('Downloaded');
   const subtitleText =
     subtitle !== undefined
       ? subtitle

@@ -23,19 +23,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -124,6 +135,9 @@ fun ReadDetailScreen(
                     actionError = state.actionError,
                     onBack = onBack,
                     onRead = { chapterIdx -> onOpenReader(detail.work.id, chapterIdx) },
+                    onMarkRead = viewModel::markRead,
+                    onMarkUnread = viewModel::markUnread,
+                    onMarkReadUpTo = viewModel::markReadUpTo,
                     onToggleLike = viewModel::toggleLike,
                     onTranslate = viewModel::translate,
                     onDownload = viewModel::download,
@@ -160,6 +174,9 @@ private fun ReadDetailContent(
     actionError: String?,
     onBack: () -> Unit,
     onRead: (chapterIdx: Int) -> Unit,
+    onMarkRead: () -> Unit,
+    onMarkUnread: () -> Unit,
+    onMarkReadUpTo: (Int) -> Unit,
     onToggleLike: () -> Unit,
     onTranslate: () -> Unit,
     onDownload: () -> Unit,
@@ -169,13 +186,16 @@ private fun ReadDetailContent(
 ) {
     val work = detail.work
     val progress = work.progress
-    val resumable = progress != null && (progress.chapterIdx > 0 || progress.pageIdx > 0 || progress.pct > 0.0)
+    val completed = work.progressPct >= 99.5 || (progress?.pct ?: 0.0) >= 0.995
+    val resumable = !completed && progress != null && (progress.chapterIdx > 0 || progress.pageIdx > 0 || progress.pct > 0.0)
     val readLabel = when {
+        completed -> "Read again"
         !resumable -> "Read"
-        work.readerKind == ReaderKind.FixedPage -> "Resume · page ${progress!!.pageIdx + 1}"
-        progress!!.chapterIdx > 0 -> "Resume · Ch. ${progress.chapterIdx + 1}"
+        work.readerKind == ReaderKind.FixedPage -> "Resume · page ${progress.pageIdx + 1}"
+        progress.chapterIdx > 0 -> "Resume · Ch. ${progress.chapterIdx + 1}"
         else -> "Resume"
     }
+    var readMenuOpen by remember { mutableStateOf(false) }
     val heroHeight = rememberHeroHeight()
     WideContent(maxWidth = 960.dp) {
     LazyColumn(
@@ -254,10 +274,43 @@ private fun ReadDetailContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(onClick = { onRead(-1) }) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(readLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Box {
+                        SplitButtonLayout(
+                            leadingButton = {
+                                SplitButtonDefaults.LeadingButton(onClick = { onRead(-1) }) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(readLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            },
+                            trailingButton = {
+                                SplitButtonDefaults.TrailingButton(
+                                    checked = readMenuOpen,
+                                    onCheckedChange = { readMenuOpen = it },
+                                    enabled = !busy,
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Reading actions", modifier = Modifier.size(SplitButtonDefaults.TrailingIconSize))
+                                }
+                            },
+                        )
+                        DropdownMenu(expanded = readMenuOpen, onDismissRequest = { readMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Mark as read") },
+                                leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null) },
+                                onClick = {
+                                    readMenuOpen = false
+                                    onMarkRead()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (completed) "Mark as unread" else "Reset progress") },
+                                leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                onClick = {
+                                    readMenuOpen = false
+                                    onMarkUnread()
+                                },
+                            )
+                        }
                     }
                     FilledTonalButton(onClick = onToggleLike, enabled = !busy) {
                         Icon(
@@ -349,34 +402,48 @@ private fun ReadDetailContent(
                 )
             }
             items(detail.chapters, key = { "ch-${it.index}" }) { chapter ->
+                val chRead = completed || (progress != null && progress.chapterIdx > chapter.index)
                 FocusableSurface(
                     onClick = { onRead(chapter.index.toInt()) },
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
                 ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "${chapter.index + 1}",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (chRead) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.width(32.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = chapter.title.ifBlank { "Chapter ${chapter.index + 1}" },
                                 style = MaterialTheme.typography.titleSmall,
+                                color = if (chRead) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${chapter.wordCount} words" + if (chapter.hasTranslation) " · translation cached" else "",
+                                "${chapter.wordCount} words" +
+                                    (if (chRead) " · read" else "") +
+                                    (if (chapter.hasTranslation) " · translation cached" else ""),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (chapter.hasTranslation) {
                             StatusChip(text = "Translated")
+                        }
+                        IconButton(
+                            onClick = { onMarkReadUpTo(chapter.index.toInt()) },
+                            enabled = !busy,
+                        ) {
+                            Icon(
+                                imageVector = if (chRead) Icons.Rounded.Check else Icons.Rounded.DoneAll,
+                                contentDescription = "Mark read up to chapter ${chapter.index + 1}",
+                                tint = if (chRead) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -502,6 +569,18 @@ fun ReadSeriesScreen(
                             )
                         }
                     }
+                    if (state.message != null) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            ) {
+                                Text(state.message.orEmpty(), modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     val resume = detail.resumeWork
                     if (resume != null) {
                         item {
@@ -515,24 +594,101 @@ fun ReadSeriesScreen(
                             }
                         }
                     }
-                    items(detail.works, key = { it.id }) { work: ReadWorkCard ->
-                        ListThumbRow(
-                            title = work.title,
-                            subtitle = buildString {
-                                work.author?.takeIf { it.isNotBlank() }?.let { append(it).append(" · ") }
-                                append(work.kind.label)
-                                if (work.progressPct > 0.0) append(" · ${formatPct(work.progressPct)} read")
-                            },
-                            artworkPath = work.coverUrl,
-                            seed = work.paletteSeed,
-                            onClick = { onOpenWork(work.id) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            trailing = {
-                                if (work.liked) {
-                                    Icon(Icons.Rounded.Favorite, contentDescription = "Liked", tint = MaterialTheme.colorScheme.primary)
+                    if (detail.works.isNotEmpty()) {
+                        item {
+                            val allSelected = state.selectedIds.size == detail.works.size
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedButton(onClick = viewModel::toggleSelectAll, enabled = !state.busy) {
+                                    Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (allSelected) "Deselect all" else "Select all")
                                 }
-                            },
-                        )
+                                if (state.selectedIds.isNotEmpty()) {
+                                    FilledTonalButton(onClick = { viewModel.markSelected(true) }, enabled = !state.busy) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Mark read (${state.selectedIds.size})")
+                                    }
+                                    OutlinedButton(onClick = { viewModel.markSelected(false) }, enabled = !state.busy) {
+                                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Reset (${state.selectedIds.size})")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    items(detail.works, key = { it.id }) { work: ReadWorkCard ->
+                        val completed = work.progressPct >= 99.5
+                        val checked = work.id in state.selectedIds
+                        var rowMenuOpen by remember(work.id) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { viewModel.toggleSelect(work.id) },
+                                enabled = !state.busy,
+                            )
+                            ListThumbRow(
+                                title = work.title,
+                                subtitle = buildString {
+                                    work.author?.takeIf { it.isNotBlank() }?.let { append(it).append(" · ") }
+                                    append(work.kind.label)
+                                    if (completed) append(" · Read")
+                                    else if (work.progressPct > 0.0) append(" · ${formatPct(work.progressPct)} read")
+                                },
+                                artworkPath = work.coverUrl,
+                                seed = work.paletteSeed,
+                                onClick = { onOpenWork(work.id) },
+                                modifier = Modifier.weight(1f),
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (completed) {
+                                            Icon(Icons.Rounded.Check, contentDescription = "Read", tint = MaterialTheme.colorScheme.primary)
+                                        } else if (work.liked) {
+                                            Icon(Icons.Rounded.Favorite, contentDescription = "Liked", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Box {
+                                            IconButton(onClick = { rowMenuOpen = true }, enabled = !state.busy) {
+                                                Icon(Icons.Rounded.MoreVert, contentDescription = "Work reading actions")
+                                            }
+                                            DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Mark as read") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null) },
+                                                    onClick = {
+                                                        rowMenuOpen = false
+                                                        viewModel.markWork(work, true)
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Mark read up to here") },
+                                                    leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
+                                                    onClick = {
+                                                        rowMenuOpen = false
+                                                        viewModel.markReadUpTo(work)
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(if (completed) "Mark as unread" else "Reset progress") },
+                                                    leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                                    onClick = {
+                                                        rowMenuOpen = false
+                                                        viewModel.markWork(work, false)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
                 }

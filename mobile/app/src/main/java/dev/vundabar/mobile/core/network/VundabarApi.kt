@@ -243,6 +243,9 @@ interface VundabarApi {
     @POST("api/v1/read/works/{id}/progress")
     suspend fun readProgress(@Path("id") id: Long, @Body body: ReadProgressUpdate): ReadProgressDto
 
+    @DELETE("api/v1/read/works/{id}/progress")
+    suspend fun clearReadProgress(@Path("id") id: Long): JsonElement
+
     @POST("api/v1/read/works/{id}/like")
     suspend fun readLike(@Path("id") id: Long, @Body body: LikeRequest): JsonElement
 

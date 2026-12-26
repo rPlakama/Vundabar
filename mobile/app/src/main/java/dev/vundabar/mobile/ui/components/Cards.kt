@@ -192,10 +192,18 @@ fun ReadCard(
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
-            if (work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3) {
-                StatusChip(text = "AO3", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
+            val completed = work.progressPct >= 99.5
+            if (completed || work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3) {
+                val chipText = when {
+                    completed && work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3 -> "AO3 · Read"
+                    completed -> "Read"
+                    else -> "AO3"
+                }
+                StatusChip(text = chipText, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
             }
-            CardProgressBar(progressPct = work.progressPct, modifier = Modifier.align(Alignment.BottomCenter))
+            if (!completed) {
+                CardProgressBar(progressPct = work.progressPct, modifier = Modifier.align(Alignment.BottomCenter))
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(

@@ -30,7 +30,10 @@ use crate::state::AppState;
 /// Routes for progress/likes/lists.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/v1/read/works/{id}/progress", post(post_progress))
+        .route(
+            "/api/v1/read/works/{id}/progress",
+            post(post_progress).delete(delete_progress),
+        )
         .route("/api/v1/read/works/{id}/like", post(post_like))
         .route("/api/v1/read/likes", get(get_likes))
         .route("/api/v1/read/history", get(get_history))
@@ -131,6 +134,26 @@ async fn post_progress(
         page_idx,
         updated_at,
     }))
+}
+
+/// `DELETE /api/v1/read/works/:id/progress` — clears the caller's reading
+/// progress row for the work (marks unread / removes from Continue & History).
+async fn delete_progress(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(work_id): Path<i64>,
+) -> AppResult<Json<OkResponse>> {
+    auth.require_scope(ApiKeyScope::WriteProgress)?;
+    auth.require_csrf(&headers)?;
+    let (work, _library) = require_work_access(&state.db, &auth, work_id).await?;
+    sqlx::query("DELETE FROM read_progress WHERE account_id = ?1 AND work_id = ?2")
+        .bind(auth.account.id)
+        .bind(work.id)
+        .execute(state.db.library())
+        .await?;
+    state.db.bump_write_epoch();
+    Ok(Json(OkResponse::ok()))
 }
 
 /// `POST /api/v1/read/works/:id/like` — idempotent like/unlike toggle.

@@ -25,6 +25,7 @@ import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { ledger } from '../../core/offline_ledger.js';
 import * as theme from '../../core/theme.js';
 import * as read from './api_read.js';
+import { isChapterRead, isWorkRead, markReadUpToChapter, markWorkRead, markWorkUnread } from './read_actions.js';
 
 function initials(title) {
   const words = String(title || '')
@@ -52,6 +53,12 @@ export async function mount(root, ctx) {
   let disposed = false;
   let heroEl = null;
   let guard = null;
+
+  function clearHero() {
+    if (!heroEl) return;
+    try { theme.clearCoverPalette(heroEl); } catch { /* ignore */ }
+    heroEl = null;
+  }
 
   function renderLoading() {
     page.textContent = '';
@@ -172,7 +179,9 @@ export async function mount(root, ctx) {
     const bodyEl = el('div', { class: 'hero-body read-hero-main' }, eyebrow, titleEl, subtitleEl);
 
     const badges = el('div', { class: 'read-badge-row' });
-    if (progressPct > 0) badges.appendChild(el('span', { class: 'read-pill' }, `${formatPct(progressPct)} read`));
+    const completed = isWorkRead(work);
+    if (completed) badges.appendChild(el('span', { class: 'read-pill read-pill--accent' }, icon('check', { size: 14 }), 'Read'));
+    else if (progressPct > 0) badges.appendChild(el('span', { class: 'read-pill' }, `${formatPct(progressPct)} read`));
     if (liked) badges.appendChild(el('span', { class: 'read-pill' }, 'Liked'));
     const downloadedPill = el('span', { class: 'read-pill read-pill--offline', id: 'read-downloaded-pill', hidden: true }, 'Downloaded');
     badges.appendChild(downloadedPill);
@@ -201,15 +210,35 @@ export async function mount(root, ctx) {
       initialQuery: identifyQuery,
       onApplied: () => load(),
     });
+    let progressBusy = false;
+    async function runProgressAction(action, successMsg) {
+      if (progressBusy) return;
+      progressBusy = true;
+      try {
+        await action();
+        if (disposed) return;
+        showSnackbar(successMsg, { variant: 'success' });
+        clearHero();
+        await renderDetail(detail);
+      } catch (err) {
+        if (!disposed) showSnackbar(read.errorMessage(err, 'Could not update reading progress.'), { variant: 'error' });
+      } finally {
+        progressBusy = false;
+      }
+    }
+
     const resumeBtn = splitLinkButton({
       href: resumeHref,
-      label: resumeLabel,
+      label: completed ? 'Read again' : resumeLabel,
       icon: 'read',
       variant: 'filled',
       id: 'read-resume',
       className: 'read-cta',
-      menuLabel: 'Metadata actions',
+      menuLabel: 'Reading & metadata actions',
       menuItems: () => [
+        { label: 'Mark as Read', icon: 'check', onSelect: () => { void runProgressAction(() => markWorkRead(work), 'Marked as read.'); } },
+        { label: completed ? 'Mark as Unread' : 'Reset Progress', icon: 'refresh', onSelect: () => { void runProgressAction(() => markWorkUnread(work), completed ? 'Marked as unread.' : 'Reading progress cleared.'); } },
+        { separator: true },
         {
           label: 'Review / match metadata',
           icon: 'search',
@@ -218,14 +247,25 @@ export async function mount(root, ctx) {
             else openManualIdentify();
           },
         },
-        {
-          label: 'Manual identify / lock…',
-          icon: 'edit',
-          onSelect: openManualIdentify,
-        },
+        { label: 'Manual identify / lock…', icon: 'edit', onSelect: openManualIdentify },
       ],
     });
     actions.appendChild(resumeBtn);
+
+    actions.appendChild(
+      button({
+        label: completed ? 'Mark unread' : 'Mark as Read',
+        icon: completed ? 'refresh' : 'check',
+        variant: 'outlined',
+        id: 'read-mark-read',
+        onClick: () => {
+          void runProgressAction(
+            () => (completed ? markWorkUnread(work) : markWorkRead(work)),
+            completed ? 'Marked as unread.' : 'Marked as read.',
+          );
+        },
+      }),
+    );
 
     const likeBtn = button({
       label: liked ? 'Liked' : 'Like',
@@ -299,21 +339,30 @@ export async function mount(root, ctx) {
       const list = el('ol', { class: 'read-chapter-list' });
       for (const chapter of chapters) {
         const idx = Number.isFinite(Number(chapter.index)) ? Number(chapter.index) : 0;
-        const current = progress && Number(progress.chapter_idx) === idx;
+        const current = !completed && progress && Number(progress.chapter_idx) === idx;
+        const chRead = isChapterRead(work, idx);
         const words = Number(chapter.word_count) || 0;
         const link = el(
           'a',
-          {
-            class: 'read-chapter-link',
-            href: read.openRoute(workId, { chapter: idx }),
-            'aria-current': current ? 'true' : undefined,
-          },
+          { class: `read-chapter-link${chRead ? ' is-read' : ''}`, href: read.openRoute(workId, { chapter: idx }), 'aria-current': current ? 'true' : undefined },
           el('span', { class: 'read-chapter-num' }, `Ch. ${idx + 1}`),
           el('span', { class: 'read-chapter-title' }, chapter.title || `Chapter ${idx + 1}`),
+          chRead ? el('span', { class: 'read-pill' }, icon('check', { size: 12 }), 'Read') : null,
           chapter.has_translation ? el('span', { class: 'read-pill read-pill--accent' }, 'Translated') : null,
           words > 0 ? el('span', { class: 'read-chapter-meta' }, `${words.toLocaleString()} words`) : null,
         );
-        list.appendChild(el('li', {}, link));
+        const markUpToBtn = el(
+          'button',
+          {
+            type: 'button',
+            class: 'icon-btn read-chapter-mark',
+            title: `Mark read up to chapter ${idx + 1}`,
+            'aria-label': `Mark read up to chapter ${idx + 1}`,
+            onClick: () => { void runProgressAction(() => markReadUpToChapter(work, idx, chapters.length), `Marked read up to chapter ${idx + 1}.`); },
+          },
+          icon('check', { size: 18 }),
+        );
+        list.appendChild(el('li', { class: 'read-chapter-row' }, link, markUpToBtn));
       }
       section.appendChild(list);
       article.appendChild(section);
@@ -718,10 +767,6 @@ export async function mount(root, ctx) {
       return dialogApi;
     }
 
-    if (typeof detail.palette === 'object' && detail.palette) {
-      /* palette applied above */
-    }
-
     // Initial offline-download state (preload once).
     downloaded = await ledger.isDownloaded(workId).catch(() => false);
     if (!disposed) {
@@ -734,19 +779,9 @@ export async function mount(root, ctx) {
 
   ctx.onDispose(() => {
     disposed = true;
-    if (heroEl) {
-      try {
-        theme.clearCoverPalette(heroEl);
-      } catch {
-        /* ignore */
-      }
-    }
+    clearHero();
     if (guard) {
-      try {
-        guard();
-      } catch {
-        /* ignore */
-      }
+      try { guard(); } catch { /* ignore */ }
     }
   });
 }

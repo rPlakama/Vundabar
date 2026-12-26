@@ -24,11 +24,13 @@ import {
   icon,
   linkButton,
   renderSkeleton,
+  showSnackbar,
   splitLinkButton,
 } from '../../core/components.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import * as read from './api_read.js';
+import { bulkMarkWorks, isWorkRead } from './read_actions.js';
 
 function clampPct(value) {
   const n = Number(value);
@@ -82,11 +84,12 @@ function progressBar(pct, title) {
 }
 
 /** One ordered work row; returns null when the wire item has no id. */
-function workRow(work, index, currentId) {
+function workRow(work, index, currentId, { selected, busy, onToggleSelect, onMarkRead, onMarkUpTo, onMarkUnread }) {
   if (!work || work.id === undefined || work.id === null) return null;
   const id = work.id;
   const title = work.title || 'Untitled';
   const pct = workPct(work);
+  const completed = isWorkRead(work);
   const isCurrent = currentId !== null && Number(id) === Number(currentId);
   const hasProgress = pct > 0 || Boolean(work.progress);
   const kindFormat = [read.workKindLabel(work.kind), read.formatLabel(work.format)].filter(Boolean).join(' · ');
@@ -94,27 +97,44 @@ function workRow(work, index, currentId) {
     'div',
     { class: 'read-order-meta' },
     kindFormat ? el('span', {}, kindFormat) : null,
-    el('span', {}, pct > 0 ? `${formatPct(pct)} read` : 'Not started'),
+    el('span', {}, completed ? 'Read' : pct > 0 ? `${formatPct(pct)} read` : 'Not started'),
+    completed ? el('span', { class: 'read-pill read-pill--accent' }, icon('check', { size: 12 }), 'Read') : null,
     isCurrent ? el('span', { class: 'read-pill read-pill--accent' }, 'Current') : null,
   );
-  const actionLabel = hasProgress ? 'Resume' : 'Read';
+  const checkbox = el('input', {
+    type: 'checkbox',
+    class: 'read-order-checkbox',
+    'aria-label': `Select ${title}`,
+  });
+  checkbox.checked = !!selected;
+  checkbox.disabled = !!busy;
+  checkbox.addEventListener('change', () => onToggleSelect(Number(id), checkbox.checked));
+
+  const actionLabel = completed ? 'Read again' : hasProgress ? 'Resume' : 'Read';
   const actions = el(
     'div',
     { class: 'read-order-actions' },
-    el(
-      'a',
-      {
-        class: 'btn btn--tonal',
-        href: read.openRoute(id),
-        'aria-label': `${actionLabel} ${title}`,
-      },
-      icon('book', { size: 18 }),
-      el('span', {}, actionLabel),
-    ),
+    splitLinkButton({
+      href: read.openRoute(id),
+      label: actionLabel,
+      icon: 'book',
+      variant: 'tonal',
+      ariaLabel: `${actionLabel} ${title}`,
+      menuLabel: `Reading actions for ${title}`,
+      menuItems: () => [
+        { label: 'Mark as Read', icon: 'check', onSelect: () => onMarkRead(work) },
+        { label: `Mark read up to #${index + 1}`, icon: 'check', onSelect: () => onMarkUpTo(index) },
+        { label: completed ? 'Mark as Unread' : 'Reset Progress', icon: 'refresh', onSelect: () => onMarkUnread(work) },
+      ],
+    }),
   );
   return el(
     'li',
-    { class: `read-order-item${isCurrent ? ' is-current' : ''}`, 'data-work-id': String(id) },
+    {
+      class: `read-order-item${isCurrent ? ' is-current' : ''}${completed ? ' is-read' : ''}${selected ? ' is-selected' : ''}`,
+      'data-work-id': String(id),
+    },
+    el('label', { class: 'read-order-select' }, checkbox),
     el('span', { class: 'read-order-index' }, String(index + 1)),
     el(
       'div',
@@ -127,7 +147,7 @@ function workRow(work, index, currentId) {
   );
 }
 
-function buildHero(series, works, resumeWork, ctx, onReload) {
+function buildHero(series, works, resumeWork, ctx, { onReload, onMarkAll }) {
   const title = series.title || 'Series';
   const hero = el('header', {
     class: 'hero hero-palette read-hero',
@@ -184,8 +204,11 @@ function buildHero(series, works, resumeWork, ctx, onReload) {
       icon: 'book',
       variant: 'filled',
       ariaLabel: `${label} ${resumeTitle}`,
-      menuLabel: `Metadata actions for ${title}`,
+      menuLabel: `Actions for ${title}`,
       menuItems: [
+        { label: 'Mark all read', icon: 'check', onSelect: () => onMarkAll(true) },
+        { label: 'Reset all progress', icon: 'refresh', onSelect: () => onMarkAll(false) },
+        { separator: true },
         {
           label: 'Review / match metadata',
           icon: 'search',
@@ -246,6 +269,9 @@ export async function mount(root, ctx = {}) {
 
   let disposed = false;
   let heroEl = null;
+  let currentData = null;
+  const selectedIds = new Set();
+  let bulkBusy = false;
 
   function clearHero() {
     if (heroEl) {
@@ -300,20 +326,57 @@ export async function mount(root, ctx = {}) {
     );
   }
 
+  function recomputeResume(works) {
+    const inProgress = works.find((w) => !isWorkRead(w) && workPct(w) > 0);
+    const unread = works.find((w) => !isWorkRead(w));
+    return inProgress || unread || works[0] || null;
+  }
+
+  async function runBulkMark(targetWorks, markRead) {
+    if (bulkBusy || !targetWorks.length) return;
+    bulkBusy = true;
+    renderDetail(currentData);
+    try {
+      const { total, succeeded, failed } = await bulkMarkWorks(targetWorks, markRead, {
+        isDisposed: () => disposed,
+      });
+      if (disposed) return;
+      selectedIds.clear();
+      if (currentData && Array.isArray(currentData.works)) {
+        currentData.resume_work = recomputeResume(currentData.works);
+      }
+      if (succeeded > 0 && failed === 0) {
+        const subject = total === 1 ? targetWorks[0].title || 'work' : `${succeeded} works`;
+        showSnackbar(markRead ? `Marked ${subject} as read.` : `Reset progress for ${subject}.`, { variant: 'success' });
+      } else if (succeeded > 0) {
+        showSnackbar(`Updated ${succeeded} of ${total} works (${failed} failed).`, { variant: 'error' });
+      } else {
+        showSnackbar('Could not update reading progress. Please try again.', { variant: 'error' });
+      }
+    } finally {
+      bulkBusy = false;
+      if (!disposed && currentData) renderDetail(currentData);
+    }
+  }
+
   function renderDetail(data) {
+    currentData = data || {};
     clearHero();
     clearChildren(page);
     setBusy(false);
-    const series = (data && data.series) || {};
-    const works = Array.isArray(data && data.works) ? data.works : [];
-    const resumeWork = (data && data.resume_work) || works[0] || null;
+    const series = (currentData && currentData.series) || {};
+    const works = Array.isArray(currentData && currentData.works) ? currentData.works : [];
+    const resumeWork = (currentData && currentData.resume_work) || recomputeResume(works);
     const title = series.title || 'Series';
     ctx.setTitle?.(title);
 
-    const hero = buildHero(series, works, resumeWork, ctx, () => { void load(); });
+    const hero = buildHero(series, works, resumeWork, ctx, {
+      onReload: () => { void load(); },
+      onMarkAll: (markRead) => { void runBulkMark(works, markRead); },
+    });
     heroEl = hero;
     page.append(hero);
-    if (data && data.palette) applyCoverPalette(hero, data.palette);
+    if (currentData && currentData.palette) applyCoverPalette(hero, currentData.palette);
 
     if (!works.length) {
       page.append(
@@ -330,10 +393,61 @@ export async function mount(root, ctx = {}) {
       return;
     }
 
+    const workIds = works.map((w) => Number(w.id));
+    const selectedCount = workIds.filter((id) => selectedIds.has(id)).length;
+    const allSelected = selectedCount > 0 && selectedCount === workIds.length;
+    const bulkBar = el('div', { class: 'read-series-bulk', id: 'read-series-bulk' });
+    bulkBar.append(
+      button({
+        id: 'read-series-select-all',
+        label: allSelected ? 'Deselect all' : 'Select all',
+        icon: 'check',
+        variant: allSelected ? 'tonal' : 'outlined',
+        disabled: bulkBusy,
+        onClick: () => {
+          selectedIds.clear();
+          if (!allSelected) for (const id of workIds) selectedIds.add(id);
+          renderDetail(currentData);
+        },
+      }),
+    );
+    if (selectedCount > 0) {
+      const chosen = works.filter((w) => selectedIds.has(Number(w.id)));
+      bulkBar.append(
+        button({
+          id: 'read-series-mark-read',
+          label: `Mark as Read (${selectedCount})`,
+          icon: 'check',
+          variant: 'tonal',
+          disabled: bulkBusy,
+          onClick: () => { void runBulkMark(chosen, true); },
+        }),
+        button({
+          id: 'read-series-reset-progress',
+          label: `Reset Progress (${selectedCount})`,
+          icon: 'refresh',
+          variant: 'outlined',
+          disabled: bulkBusy,
+          onClick: () => { void runBulkMark(chosen, false); },
+        }),
+      );
+    }
+
     const list = el('ol', { class: 'read-order-list', id: 'read-series-works' });
     const currentId = resumeWork && resumeWork.id !== undefined && resumeWork.id !== null ? resumeWork.id : null;
     works.forEach((work, index) => {
-      const row = workRow(work, index, currentId);
+      const row = workRow(work, index, currentId, {
+        selected: selectedIds.has(Number(work.id)),
+        busy: bulkBusy,
+        onToggleSelect: (id, checked) => {
+          if (checked) selectedIds.add(id);
+          else selectedIds.delete(id);
+          renderDetail(currentData);
+        },
+        onMarkRead: (w) => { void runBulkMark([w], true); },
+        onMarkUpTo: (idx) => { void runBulkMark(works.slice(0, idx + 1), true); },
+        onMarkUnread: (w) => { void runBulkMark([w], false); },
+      });
       if (row) list.append(row);
     });
     page.append(
@@ -342,9 +456,14 @@ export async function mount(root, ctx = {}) {
         { class: 'read-detail-section read-series-works-section', 'aria-labelledby': 'read-series-works-title' },
         el(
           'div',
-          { class: 'section-header' },
-          el('h2', { class: 'read-detail-section-title', id: 'read-series-works-title' }, 'Works in this series'),
-          el('p', { class: 'read-order-meta muted' }, `${works.length} ${works.length === 1 ? 'work' : 'works'} in reading order`),
+          { class: 'read-series-works-header' },
+          el(
+            'div',
+            { class: 'section-header' },
+            el('h2', { class: 'read-detail-section-title', id: 'read-series-works-title' }, 'Works in this series'),
+            el('p', { class: 'read-order-meta muted' }, `${works.length} ${works.length === 1 ? 'work' : 'works'} in reading order`),
+          ),
+          bulkBar,
         ),
         list,
       ),

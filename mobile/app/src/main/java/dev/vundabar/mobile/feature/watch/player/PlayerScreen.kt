@@ -13,41 +13,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,8 +45,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -102,7 +73,6 @@ import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
-import dev.vundabar.mobile.ui.components.formatDuration
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
@@ -151,6 +121,8 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsLocked by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialTab by remember { mutableStateOf(PlayerSettingsTab.Tracks) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var gestureOsd by remember { mutableStateOf<Pair<String, Float?>?>(null) }
@@ -498,6 +470,8 @@ fun PlayerScreen(
         }
     }
 
+    PlayerImmersiveEffect(activity = activity)
+
     val leave: () -> Unit = {
         if (durationMs > 0L) {
             viewModel.reportProgress(currentAbsolutePos(), durationMs, force = true)
@@ -505,7 +479,22 @@ fun PlayerScreen(
         viewModel.stopSession()
         onBack()
     }
-    BackHandler(onBack = leave)
+    BackHandler {
+        when {
+            showSettingsSheet -> showSettingsSheet = false
+            controlsLocked -> showOsd("Controls locked — tap lock icon to unlock")
+            isPlaying && !state.ended -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBackPressMs <= 2_000L) {
+                    leave()
+                } else {
+                    lastBackPressMs = now
+                    showOsd("Back again to exit")
+                }
+            }
+            else -> leave()
+        }
+    }
 
     val playback = state.playback
     when {
@@ -676,15 +665,16 @@ fun PlayerScreen(
                     )
                 }
 
-                if (!inPipMode && controlsVisible) {
+                if (!inPipMode) {
                     PlayerHudOverlay(
+                        visible = controlsVisible,
                         state = state,
                         plan = plan,
                         chapter = chapter,
-                        intro = intro,
                         nextChapterStart = nextChapterStart,
                         positionMs = positionMs,
                         durationMs = durationMs,
+                        bufferedAheadMs = bufferedAheadMs,
                         fraction = fraction,
                         previewPosMs = previewPosMs,
                         isPlaying = isPlaying,
@@ -706,10 +696,6 @@ fun PlayerScreen(
                             seekToAbsolute(0L)
                             resumePlayback()
                         },
-                        onSkipIntro = { endMs ->
-                            seekToAbsolute(endMs)
-                            viewModel.reportProgress(endMs, durationMs, force = true)
-                        },
                         onSeekTo = ::seekToAbsolute,
                         onScrubChange = { scrubFraction = it },
                         onScrubFinish = {
@@ -720,7 +706,22 @@ fun PlayerScreen(
                             scrubFraction = null
                         },
                         onTogglePlayback = ::togglePlayback,
-                        onOpenSettings = { showSettingsSheet = true },
+                        onOpenSettingsTab = { tab ->
+                            settingsInitialTab = tab
+                            showSettingsSheet = true
+                        },
+                    )
+
+                    FloatingSkipIntroPill(
+                        visible = intro != null && !controlsLocked && !state.ended,
+                        hudVisible = controlsVisible,
+                        onSkip = {
+                            intro?.let { seg ->
+                                seekToAbsolute(seg.endMs)
+                                viewModel.reportProgress(seg.endMs, durationMs, force = true)
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
             }
@@ -729,6 +730,7 @@ fun PlayerScreen(
                 TrackAndSettingsSheet(
                     playback = plan,
                     isOffline = state.isOfflinePlayback,
+                    initialTab = settingsInitialTab,
                     selectedAudio = state.selectedAudioIndex,
                     selectedSubtitleIndex = state.selectedSubtitle?.index,
                     qualityCap = state.qualityCap,

@@ -1,22 +1,32 @@
 package dev.vundabar.mobile.feature.watch.player
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
@@ -27,13 +37,16 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -50,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -260,11 +274,24 @@ fun RustSubtitleCueOverlay(
     }
 }
 
-/** Modal bottom sheet for audio, subtitles, quality cap, playback speed, aspect ratio, and stats. */
+/** Category tabs inside the adaptive Player Settings & Tracks panel. */
+enum class PlayerSettingsTab(val label: String) {
+    Tracks("Tracks"),
+    Playback("Playback"),
+    Display("Display"),
+}
+
+/**
+ * Adaptive player settings & track picker:
+ * - In landscape: right-edge Material 3 Modal Side Sheet (~360dp wide, full height,
+ *   smooth LazyColumn scrolling, zero swipe-to-dismiss conflict with Android gestures).
+ * - In portrait: full-expanded Material 3 ModalBottomSheet (`skipPartiallyExpanded = true`).
+ */
 @Composable
 fun TrackAndSettingsSheet(
     playback: PlaybackInfo,
     isOffline: Boolean,
+    initialTab: PlayerSettingsTab = PlayerSettingsTab.Tracks,
     selectedAudio: Int?,
     selectedSubtitleIndex: Int?,
     qualityCap: PlayerQualityCap,
@@ -279,99 +306,206 @@ fun TrackAndSettingsSheet(
     onToggleStats: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState()
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        configuration.screenWidthDp > configuration.screenHeightDp
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(200)
+    LaunchedEffect(activeTab) {
+        delay(180)
         runCatching { firstFocus.requestFocus() }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (!isOffline) {
-                SectionLabel(Icons.Rounded.HighQuality, "Quality")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlayerQualityCap.entries.forEach { cap ->
-                        FilterChip(
-                            selected = qualityCap == cap,
-                            onClick = { onSelectQuality(cap) },
-                            label = { Text(cap.label) },
-                        )
-                    }
+
+    val panelContent: @Composable (Modifier) -> Unit = { contentModifier ->
+        Column(modifier = contentModifier) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Player settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close settings")
                 }
             }
-
-            SectionLabel(Icons.Rounded.Speed, "Playback speed")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                PlayerMediaFactory.PLAYBACK_SPEEDS.forEach { spd ->
-                    FilterChip(
-                        selected = kotlin.math.abs(playbackSpeed - spd) < 0.01f,
-                        onClick = { onSelectSpeed(spd) },
-                        label = { Text("%.2g×".format(spd)) },
+            SecondaryTabRow(selectedTabIndex = activeTab.ordinal) {
+                PlayerSettingsTab.entries.forEach { tab ->
+                    Tab(
+                        selected = activeTab == tab,
+                        onClick = { activeTab = tab },
+                        text = { Text(tab.label) },
                     )
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            HorizontalDivider()
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = isLandscape),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Aspect ratio", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                FilterChip(selected = true, onClick = onCycleAspect, label = { Text(aspectMode.label) })
-            }
+                when (activeTab) {
+                    PlayerSettingsTab.Tracks -> {
+                        item(key = "audio-header") {
+                            SectionLabel(Icons.Rounded.Audiotrack, "Audio")
+                        }
+                        if (playback.audioStreams.isEmpty()) {
+                            item(key = "audio-default") {
+                                Text(
+                                    "Default audio stream",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = playback.audioStreams,
+                                key = { _, stream -> "audio-${stream.index}" },
+                            ) { index, stream ->
+                                TrackChoiceRow(
+                                    icon = Icons.Rounded.Audiotrack,
+                                    label = stream.displayLabel,
+                                    selected = stream.index == selectedAudio,
+                                    onClick = { onSelectAudio(stream.index) },
+                                    modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                                )
+                            }
+                        }
+                        item(key = "sub-header") {
+                            Spacer(Modifier.height(4.dp))
+                            SectionLabel(Icons.Rounded.Subtitles, "Subtitles")
+                        }
+                        item(key = "sub-off") {
+                            TrackChoiceRow(
+                                icon = Icons.Rounded.Subtitles,
+                                label = "Off",
+                                selected = selectedSubtitleIndex == null,
+                                onClick = { onSelectSubtitle(null) },
+                                modifier = if (playback.audioStreams.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
+                            )
+                        }
+                        itemsIndexed(
+                            items = playback.subtitleTracks,
+                            key = { _, track -> "sub-${track.index}" },
+                        ) { _, track ->
+                            TrackChoiceRow(
+                                icon = Icons.Rounded.Subtitles,
+                                label = track.displayLabel,
+                                selected = track.index == selectedSubtitleIndex,
+                                onClick = { onSelectSubtitle(track) },
+                            )
+                        }
+                    }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Stats for Nerds", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                Switch(checked = showStats, onCheckedChange = { onToggleStats() })
-            }
+                    PlayerSettingsTab.Playback -> {
+                        if (!isOffline) {
+                            item(key = "quality") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SectionLabel(Icons.Rounded.HighQuality, "Quality")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        PlayerQualityCap.entries.forEach { cap ->
+                                            FilterChip(
+                                                selected = qualityCap == cap,
+                                                onClick = { onSelectQuality(cap) },
+                                                label = { Text(cap.label) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "speed") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SectionLabel(Icons.Rounded.Speed, "Playback speed")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    PlayerMediaFactory.PLAYBACK_SPEEDS.forEach { spd ->
+                                        FilterChip(
+                                            selected = kotlin.math.abs(playbackSpeed - spd) < 0.01f,
+                                            onClick = { onSelectSpeed(spd) },
+                                            label = { Text("%.2g×".format(spd)) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-            SectionLabel(Icons.Rounded.Audiotrack, "Audio")
-            if (playback.audioStreams.isEmpty()) {
-                Text(
-                    "Default audio stream",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    PlayerSettingsTab.Display -> {
+                        item(key = "aspect") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("Aspect ratio", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                FilterChip(selected = true, onClick = onCycleAspect, label = { Text(aspectMode.label) })
+                            }
+                        }
+                        item(key = "stats") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("Stats for Nerds", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                Switch(checked = showStats, onCheckedChange = { onToggleStats() })
+                            }
+                        }
+                    }
+                }
             }
-            playback.audioStreams.forEachIndexed { index, stream ->
-                TrackChoiceRow(
-                    icon = Icons.Rounded.Audiotrack,
-                    label = stream.displayLabel,
-                    selected = stream.index == selectedAudio,
-                    onClick = { onSelectAudio(stream.index) },
-                    modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
-                )
-            }
+        }
+    }
 
-            SectionLabel(Icons.Rounded.Subtitles, "Subtitles")
-            TrackChoiceRow(
-                icon = Icons.Rounded.Subtitles,
-                label = "Off",
-                selected = selectedSubtitleIndex == null,
-                onClick = { onSelectSubtitle(null) },
-                modifier = if (playback.audioStreams.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
+    if (isLandscape) {
+        BackHandler(onBack = onDismiss)
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Dimmed backdrop — tap outside to close without leaving the player.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
             )
-            playback.subtitleTracks.forEach { track ->
-                TrackChoiceRow(
-                    icon = Icons.Rounded.Subtitles,
-                    label = track.displayLabel,
-                    selected = track.index == selectedSubtitleIndex,
-                    onClick = { onSelectSubtitle(track) },
-                )
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 2.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(360.dp)
+                    .displayCutoutPadding()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                panelContent(Modifier.fillMaxSize())
             }
+        }
+    } else {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+            panelContent(Modifier.fillMaxWidth().padding(bottom = 16.dp))
         }
     }
 }

@@ -22,6 +22,15 @@ use crate::error::{AppError, AppResult};
 use crate::jobs::JobRegistry;
 use crate::state::AppState;
 
+/// True when a library's `options.auto_match_metadata` flag is enabled.
+#[must_use]
+pub fn library_auto_match_enabled(options: &serde_json::Value) -> bool {
+    options
+        .get("auto_match_metadata")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// Global cap on concurrent library scans so multi-library bursts cannot stack
 /// multiple probe/index/artwork memory spikes simultaneously.
 fn scan_semaphore() -> &'static Semaphore {
@@ -179,9 +188,81 @@ pub fn spawn_library_scan(
             Some(task_library.id),
         )
         .await;
+
+        // Post-scan metadata auto-match: when the library has
+        // `options.auto_match_metadata = true` and this scan added new entries,
+        // automatically enqueue a metadata match sweep for the newly added items.
+        if matches!(phase, ScanPhase::Completed)
+            && snapshot.items_created > 0
+            && library_auto_match_enabled(&task_library.options)
+        {
+            maybe_trigger_post_scan_auto_match(
+                Arc::clone(&task_state),
+                &task_library,
+                snapshot.items_created,
+            )
+            .await;
+        }
     });
 
     Ok(progress)
+}
+
+async fn maybe_trigger_post_scan_auto_match(
+    state: Arc<AppState>,
+    library: &LibraryRow,
+    items_created: u64,
+) {
+    let settings = match crate::settings::load_settings(&state.db, &state.config).await {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!(library = %library.name, error = %err, "post-scan auto-match: failed to load settings");
+            return;
+        }
+    };
+    if !settings.metadata_providers.iter().any(|p| p.enabled) {
+        return;
+    }
+    let limit = u32::try_from(items_created).unwrap_or(100).clamp(1, 100);
+    let result = match library.space {
+        MediaSpace::Watch => {
+            crate::watch::metadata_api::trigger_watch_library_auto_match(
+                state,
+                library.id,
+                library.kind.as_str(),
+                limit,
+                None,
+            )
+            .await
+        }
+        MediaSpace::Read => {
+            crate::read::metadata_review::trigger_read_library_auto_match(
+                state,
+                library.id,
+                limit,
+                None,
+            )
+            .await
+        }
+    };
+    match result {
+        Ok(Some(accepted)) => {
+            tracing::info!(
+                library = %library.name,
+                job_id = %accepted.job_id,
+                count = accepted.works,
+                "post-scan metadata auto-match queued for newly scanned additions"
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(
+                library = %library.name,
+                error = %err,
+                "post-scan metadata auto-match failed to enqueue"
+            );
+        }
+    }
 }
 
 /// Cancel a scan by id; returns true if it was running.
@@ -194,6 +275,18 @@ pub fn cancel_scan(state: &AppState, scan_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn library_auto_match_enabled_reads_option_flag() {
+        assert!(library_auto_match_enabled(
+            &serde_json::json!({ "auto_match_metadata": true })
+        ));
+        assert!(!library_auto_match_enabled(
+            &serde_json::json!({ "auto_match_metadata": false })
+        ));
+        assert!(!library_auto_match_enabled(&serde_json::json!({})));
+        assert!(!library_auto_match_enabled(&serde_json::Value::Null));
+    }
 
     #[tokio::test]
     async fn scan_on_missing_library_fails_gracefully_and_reports_terminal_phase() {

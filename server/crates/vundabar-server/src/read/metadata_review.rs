@@ -303,7 +303,7 @@ async fn match_start(
             lib.kind.as_str(),
             body.rematch,
             limit,
-            auth.account.id,
+            Some(auth.account.id),
         )
         .await?;
         return Ok(Json(accepted));
@@ -378,6 +378,80 @@ async fn match_start(
         tracing::warn!(error = %err, "activity log write failed");
     }
     Ok(Json(MetadataMatchAccepted {
+        job_id,
+        works: u32::try_from(selected).unwrap_or(u32::MAX),
+    }))
+}
+
+/// Trigger a post-scan Read metadata auto-match sweep for newly added works in
+/// `library_id`. Returns `Ok(None)` when no eligible unmatched works exist or
+/// no metadata providers are enabled for their kind.
+pub async fn trigger_read_library_auto_match(
+    state: Arc<AppState>,
+    library_id: i64,
+    limit: u32,
+    actor: Option<i64>,
+) -> AppResult<Option<MetadataMatchAccepted>> {
+    let settings = load_settings(&state.db, &state.config).await?;
+    if !settings
+        .metadata_providers
+        .iter()
+        .any(|provider| provider.enabled)
+    {
+        return Ok(None);
+    }
+    let capped = limit.clamp(1, 100);
+    let fetch_limit = i64::from(capped.saturating_mul(3).min(300));
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {WORK_COLUMNS} FROM read_works WHERE library_id = ?1 ORDER BY id DESC LIMIT ?2"
+    )))
+    .bind(library_id)
+    .bind(fetch_limit)
+    .fetch_all(state.db.library())
+    .await?;
+    let mut works: Vec<ReadWorkRow> = Vec::new();
+    for row in &rows {
+        let work = work_from_row(row)?;
+        if work.library_id.is_none() || is_locked(&work) || has_external_metadata(&work) {
+            continue;
+        }
+        let configs = provider_configs_for(&settings, work.work_kind(), None);
+        if !configs.iter().any(|config| config.enabled) {
+            continue;
+        }
+        works.push(work);
+        if works.len() >= capped as usize {
+            break;
+        }
+    }
+    if works.is_empty() {
+        return Ok(None);
+    }
+    let job_id = format!("metadata-match-{}", uuid::Uuid::now_v7());
+    let selected = works.len();
+    let mut job = new_job(&job_id, "metadata_match", "Metadata auto-match");
+    job.pct = Some(0);
+    job.message = Some(format!("matching {selected} new work(s)"));
+    state.jobs.upsert_job(&state.events, job);
+    let state_clone = Arc::clone(&state);
+    let job_id_clone = job_id.clone();
+    let actor_id = actor.unwrap_or(0);
+    tokio::spawn(async move {
+        run_match_job(state_clone, job_id_clone, actor_id, works).await;
+    });
+    if let Err(err) = log_activity(
+        &state.db,
+        "metadata.auto_match",
+        "info",
+        &format!("started post-scan metadata auto-match for {selected} work(s) (job {job_id})"),
+        actor,
+        Some(library_id),
+    )
+    .await
+    {
+        tracing::warn!(error = %err, "activity log write failed");
+    }
+    Ok(Some(MetadataMatchAccepted {
         job_id,
         works: u32::try_from(selected).unwrap_or(u32::MAX),
     }))

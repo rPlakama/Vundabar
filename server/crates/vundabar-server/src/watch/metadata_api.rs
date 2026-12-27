@@ -595,7 +595,7 @@ pub async fn batch_match_watch_library(
     library_kind: &str,
     rematch: bool,
     limit: u32,
-    actor: i64,
+    actor: Option<i64>,
 ) -> AppResult<MetadataMatchAccepted> {
     let limit_i64 = i64::from(limit.clamp(1, 100));
     let mut targets: Vec<WatchBatchTarget> = Vec::new();
@@ -612,7 +612,7 @@ pub async fn batch_match_watch_library(
                     (SELECT mf.fs_path FROM watch_media_files mf
                      JOIN watch_items wi ON wi.id = mf.item_id
                      WHERE wi.series_id = s.id ORDER BY wi.id ASC LIMIT 1) AS path_hint
-             FROM watch_series s WHERE s.library_id = ?1 AND (s.overview IS NULL OR trim(s.overview) = '') ORDER BY s.id ASC LIMIT ?2"
+             FROM watch_series s WHERE s.library_id = ?1 AND (s.overview IS NULL OR trim(s.overview) = '') ORDER BY s.id DESC LIMIT ?2"
         };
         let rows = sqlx::query(sql)
             .bind(library_id)
@@ -637,7 +637,7 @@ pub async fn batch_match_watch_library(
         } else {
             "SELECT wi.id, wi.title, wi.year,
                     (SELECT mf.fs_path FROM watch_media_files mf WHERE mf.item_id = wi.id ORDER BY mf.id ASC LIMIT 1) AS path_hint
-             FROM watch_items wi WHERE wi.library_id = ?1 AND wi.series_id IS NULL AND (wi.overview IS NULL OR trim(wi.overview) = '') ORDER BY wi.id ASC LIMIT ?2"
+             FROM watch_items wi WHERE wi.library_id = ?1 AND wi.series_id IS NULL AND (wi.overview IS NULL OR trim(wi.overview) = '') ORDER BY wi.id DESC LIMIT ?2"
         };
         let rows = sqlx::query(sql)
             .bind(library_id)
@@ -730,7 +730,7 @@ pub async fn batch_match_watch_library(
         },
         "info",
         &format!("started watch metadata match for {selected} item(s) (job {job_id})"),
-        Some(actor),
+        actor,
         Some(library_id),
     )
     .await
@@ -742,4 +742,20 @@ pub async fn batch_match_watch_library(
         works: u32::try_from(selected).unwrap_or(u32::MAX),
     })
     .0)
+}
+
+/// Trigger a post-scan Watch metadata auto-match sweep if any unmatched entries
+/// exist. Returns `Ok(None)` when nothing needs matching.
+pub async fn trigger_watch_library_auto_match(
+    state: Arc<AppState>,
+    library_id: i64,
+    library_kind: &str,
+    limit: u32,
+    actor: Option<i64>,
+) -> AppResult<Option<MetadataMatchAccepted>> {
+    match batch_match_watch_library(state, library_id, library_kind, false, limit, actor).await {
+        Ok(accepted) => Ok(Some(accepted)),
+        Err(err) if matches!(err.status(), axum::http::StatusCode::CONFLICT) => Ok(None),
+        Err(err) => Err(err),
+    }
 }

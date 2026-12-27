@@ -26,6 +26,7 @@ const SNAPSHOT_READ_HOME: &str = "read_home";
 pub enum AuthMode {
     None,
     ApiKey,
+    Session,
 }
 
 impl AuthMode {
@@ -34,6 +35,7 @@ impl AuthMode {
         match self {
             Self::None => "none",
             Self::ApiKey => "api_key",
+            Self::Session => "session",
         }
     }
 
@@ -41,6 +43,7 @@ impl AuthMode {
     pub fn parse(value: &str) -> Self {
         match value.trim() {
             "api_key" => Self::ApiKey,
+            "session" => Self::Session,
             _ => Self::None,
         }
     }

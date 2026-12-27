@@ -1,13 +1,24 @@
 //! Disposable GPUI window child (`vundabar-desktop-ui`).
 //!
 //! Connects to the core daemon's `daemon.sock`, binds desktop keyboard
-//! shortcuts (`1` Watch, `2` Read, `r` Refresh, `ctrl-q` Quit Core), and opens
-//! a single Material Design 3 window. Closing the window exits this child
-//! process while leaving `vundabar-desktop --daemon` running in the background.
+//! shortcuts (`1` Watch, `2` Read, `/` Search, `alt-left` Back, `r` Refresh,
+//! `ctrl-q` Quit Core), and opens a single Material Design 3 window. Closing
+//! the window exits this child process while leaving `vundabar-desktop --daemon`
+//! running in the background.
 
 pub mod bridge;
+pub mod components;
+pub mod loaders;
+pub mod route;
 pub mod shell;
+pub mod state;
+pub mod text_input;
 pub mod theme;
+pub mod views_ao3;
+pub mod views_global;
+pub mod views_read;
+pub mod views_reader;
+pub mod views_watch;
 
 use std::path::PathBuf;
 
@@ -18,7 +29,9 @@ use gpui::{
 
 use crate::trace;
 use crate::ui::bridge::DaemonBridge;
-use crate::ui::shell::{QuitCore, RefreshHome, ShellView, SwitchToRead, SwitchToWatch};
+use crate::ui::shell::{
+    FocusSearch, GoBack, QuitCore, RefreshHome, ShellView, SwitchToRead, SwitchToWatch,
+};
 
 /// Launch the GPUI event loop connected to `daemon_socket`.
 pub fn run_ui(daemon_socket: PathBuf) {
@@ -29,11 +42,13 @@ pub fn run_ui(daemon_socket: PathBuf) {
         cx.bind_keys([
             KeyBinding::new("1", SwitchToWatch, None),
             KeyBinding::new("2", SwitchToRead, None),
+            KeyBinding::new("/", FocusSearch, None),
+            KeyBinding::new("alt-left", GoBack, None),
             KeyBinding::new("r", RefreshHome, None),
             KeyBinding::new("ctrl-q", QuitCore, None),
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
         let bridge_for_window = bridge.clone();
         let _ = cx.open_window(
             WindowOptions {

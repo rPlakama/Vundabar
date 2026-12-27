@@ -23,8 +23,11 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 
 use crate::client::{ApiClientError, VundabarClient, normalize_origin};
+use crate::covers::CoverCache;
+use crate::daemon_rpc::handle_rpc;
 use crate::paths::{DesktopPaths, ENV_API_KEY, ENV_SERVER_URL};
 use crate::peercred::{bind_private_socket, verify_same_uid};
+use crate::player::DesktopPlayer;
 use crate::protocol::{
     ClientRole, DaemonFrame, DesktopSpace, DesktopStateSnapshot, MAX_IPC_LINE_BYTES, PROTO_VERSION,
     ServerConnectivity, UiRequest, read_frame, write_frame,
@@ -38,19 +41,26 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const UI_BINARY_NAME: &str = "vundabar-desktop-ui";
 
 /// Shared live core state guarded for multi-client daemon access.
-struct CoreInner {
-    paths: DesktopPaths,
-    store: DesktopStore,
-    profile: RwLock<ServerProfile>,
-    snapshot: RwLock<DesktopStateSnapshot>,
-    events: broadcast::Sender<DaemonFrame>,
-    shutdown_tx: watch::Sender<bool>,
+pub(crate) struct CoreInner {
+    pub(crate) paths: DesktopPaths,
+    pub(crate) store: DesktopStore,
+    pub(crate) covers: CoverCache,
+    pub(crate) player: DesktopPlayer,
+    pub(crate) profile: RwLock<ServerProfile>,
+    pub(crate) snapshot: RwLock<DesktopStateSnapshot>,
+    pub(crate) events: broadcast::Sender<DaemonFrame>,
+    pub(crate) shutdown_tx: watch::Sender<bool>,
     ui_child: Mutex<Option<tokio::process::Child>>,
     auto_spawn_ui: bool,
 }
 
 impl CoreInner {
-    async fn next_snapshot(&self, mut mutate: impl FnMut(&mut DesktopStateSnapshot)) {
+    pub(crate) async fn client(&self) -> Result<VundabarClient, String> {
+        let profile = self.profile.read().await.clone();
+        VundabarClient::from_profile(&profile).map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn next_snapshot(&self, mutate: impl FnOnce(&mut DesktopStateSnapshot)) {
         let frame = {
             let mut snap = self.snapshot.write().await;
             snap.seq = snap.seq.saturating_add(1);
@@ -60,7 +70,7 @@ impl CoreInner {
         let _ = self.events.send(frame);
     }
 
-    async fn refresh_from_server(&self) {
+    pub(crate) async fn refresh_from_server(&self) {
         let profile = self.profile.read().await.clone();
         let ledger = self.store.ledger_summary().await.unwrap_or_default();
         let client = match VundabarClient::from_profile(&profile) {
@@ -109,6 +119,7 @@ impl CoreInner {
                     s.connectivity = ServerConnectivity::Online;
                     s.authenticated = true;
                     s.username = Some(me.account.username.clone());
+                    s.role = Some(me.account.role);
                     s.offline_permanent_count = ledger.permanent_count;
                     s.offline_cache_bytes = ledger.cache_bytes;
                     if let Some(ref wh) = watch_home {
@@ -179,57 +190,6 @@ impl CoreInner {
             Err(err) => Err(format!("failed to spawn {}: {err}", ui_bin.display())),
         }
     }
-
-    async fn handle_ui_request(&self, req: UiRequest) -> (bool, Option<String>) {
-        match req {
-            UiRequest::SetSpace { space } => {
-                {
-                    let mut p = self.profile.write().await;
-                    p.active_space = space;
-                    let _ = self.store.save_profile(&p).await;
-                }
-                self.next_snapshot(|s| s.active_space = space).await;
-                (true, Some(format!("space={}", space.as_str())))
-            }
-            UiRequest::RefreshHome => {
-                self.refresh_from_server().await;
-                (true, Some("refreshed".to_owned()))
-            }
-            UiRequest::SetServer {
-                server_url,
-                api_key,
-            } => {
-                let origin = match normalize_origin(&server_url) {
-                    Ok(o) => o,
-                    Err(e) => return (false, Some(e.to_string())),
-                };
-                {
-                    let mut p = self.profile.write().await;
-                    p.server_url = origin;
-                    if let Some(key) = api_key {
-                        let trimmed = key.trim().to_owned();
-                        if trimmed.is_empty() {
-                            p.auth_mode = AuthMode::None;
-                            p.credential = SecretString::default();
-                        } else {
-                            p.auth_mode = AuthMode::ApiKey;
-                            p.credential = SecretString::new(trimmed);
-                        }
-                    }
-                    let _ = self.store.save_profile(&p).await;
-                }
-                self.refresh_from_server().await;
-                (true, Some("server updated".to_owned()))
-            }
-            UiRequest::QuitCore => {
-                let _ = self.events.send(DaemonFrame::Bye {
-                    reason: "quit".to_owned(),
-                });
-                let _ = self.shutdown_tx.send(true);
-                (true, Some("quitting".to_owned()))
-            }
-        }
-    }
 }
 
 /// Resolve sibling `vundabar-desktop-ui` next to the current executable, falling back to `PATH`.
@@ -282,10 +242,12 @@ pub async fn run_daemon(paths: DesktopPaths, auto_spawn_ui: bool) -> io::Result<
         active_space: profile.active_space,
         authenticated: profile.auth_mode != AuthMode::None,
         username: (!profile.username.is_empty()).then(|| profile.username.clone()),
+        role: None,
         offline_permanent_count: ledger.permanent_count,
         offline_cache_bytes: ledger.cache_bytes,
         watch_home: cached_watch,
         read_home: cached_read,
+        now_playing: None,
         last_error: None,
     };
 
@@ -298,6 +260,8 @@ pub async fn run_daemon(paths: DesktopPaths, auto_spawn_ui: bool) -> io::Result<
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let core = Arc::new(CoreInner {
+        covers: CoverCache::new(&paths.cache_dir),
+        player: DesktopPlayer::new(&paths.config_dir),
         paths: paths.clone(),
         store,
         profile: RwLock::new(profile),
@@ -434,7 +398,7 @@ async fn handle_ipc_connection(mut stream: UnixStream, core: Arc<CoreInner>) {
     let _ = writer_half.flush().await;
 }
 
-async fn dispatch_ipc_command(raw: &str, core: &CoreInner) -> String {
+async fn dispatch_ipc_command(raw: &str, core: &Arc<CoreInner>) -> String {
     let mut parts = raw.split_whitespace();
     let Some(verb) = parts.next() else {
         return r#"{"ok":false,"error":"empty command"}"#.to_owned();
@@ -467,13 +431,13 @@ async fn dispatch_ipc_command(raw: &str, core: &CoreInner) -> String {
         }
         "space" => match DesktopSpace::parse(arg) {
             Some(space) => {
-                let (ok, msg) = core.handle_ui_request(UiRequest::SetSpace { space }).await;
-                serde_json::json!({ "ok": ok, "message": msg }).to_string()
+                let rep = handle_rpc(core, UiRequest::SetSpace { space }).await;
+                serde_json::json!({ "ok": rep.ok, "message": rep.message }).to_string()
             }
             None => r#"{"ok":false,"error":"usage: space watch|read"}"#.to_owned(),
         },
         "quit" => {
-            let _ = core.handle_ui_request(UiRequest::QuitCore).await;
+            let _ = handle_rpc(core, UiRequest::QuitCore).await;
             r#"{"ok":true,"quitting":true}"#.to_owned()
         }
         _ => serde_json::json!({ "ok": false, "error": format!("unknown command: {verb}") })
@@ -585,8 +549,19 @@ async fn handle_daemon_client(stream: UnixStream, core: Arc<CoreInner>) {
             incoming = read_frame(&mut reader) => {
                 match incoming {
                     Ok(DaemonFrame::Request { id, request }) => {
-                        let (ok, message) = core.handle_ui_request(request).await;
-                        if write_frame(&mut writer, &DaemonFrame::Reply { id, ok, message }).await.is_err() {
+                        let rep = handle_rpc(&core, request).await;
+                        if write_frame(
+                            &mut writer,
+                            &DaemonFrame::Reply {
+                                id,
+                                ok: rep.ok,
+                                message: rep.message,
+                                payload: rep.payload,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
                             break;
                         }
                     }

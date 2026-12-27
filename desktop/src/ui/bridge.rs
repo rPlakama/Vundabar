@@ -2,20 +2,31 @@
 //!
 //! Runs a dedicated lightweight single-thread Tokio worker that owns the
 //! framed Unix socket connection (`Hello` -> `Welcome`, `Ping` -> `Pong`,
-//! `StateSnapshot`, `Activate`, `Bye`) so the GPUI render loop never blocks.
+//! `StateSnapshot`, `Activate`, `Bye`, and typed request/reply RPCs + cached
+//! local artwork paths) so the GPUI render loop never blocks.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::protocol::{
     ClientRole, DaemonFrame, DesktopStateSnapshot, PROTO_VERSION, UiRequest, read_frame,
     write_frame,
 };
+
+/// Result of a single request/reply RPC over `daemon.sock`.
+#[derive(Debug, Clone)]
+pub struct RpcResult {
+    pub ok: bool,
+    pub message: Option<String>,
+    pub payload: Option<serde_json::Value>,
+}
 
 /// Latest state mirrored from the headless core daemon into the GPUI view.
 #[derive(Debug, Clone, Default)]
@@ -23,16 +34,25 @@ pub struct BridgeState {
     pub connected: bool,
     pub should_exit: bool,
     pub activate_seq: u64,
+    pub cover_seq: u64,
     pub core_version: Option<String>,
     pub toast: Option<String>,
     pub snapshot: DesktopStateSnapshot,
 }
 
-/// Handle held by the GPUI root view to read live snapshots and send intents.
+struct OutboundReq {
+    request: UiRequest,
+    reply_tx: Option<oneshot::Sender<RpcResult>>,
+}
+
+/// Handle held by the GPUI root view to read live snapshots, request RPCs, and
+/// resolve server artwork paths into cached local files.
 #[derive(Clone)]
 pub struct DaemonBridge {
     shared: Arc<Mutex<BridgeState>>,
-    tx: mpsc::UnboundedSender<UiRequest>,
+    covers: Arc<Mutex<HashMap<String, PathBuf>>>,
+    covers_pending: Arc<Mutex<HashSet<String>>>,
+    tx: mpsc::UnboundedSender<OutboundReq>,
 }
 
 impl DaemonBridge {
@@ -40,6 +60,8 @@ impl DaemonBridge {
     #[must_use]
     pub fn connect(daemon_socket: PathBuf) -> Self {
         let shared = Arc::new(Mutex::new(BridgeState::default()));
+        let covers = Arc::new(Mutex::new(HashMap::new()));
+        let covers_pending = Arc::new(Mutex::new(HashSet::new()));
         let (tx, rx) = mpsc::unbounded_channel();
         let bg_shared = Arc::clone(&shared);
         let _ = thread::Builder::new()
@@ -52,7 +74,12 @@ impl DaemonBridge {
                     rt.block_on(run_bridge_loop(daemon_socket, bg_shared, rx));
                 }
             });
-        Self { shared, tx }
+        Self {
+            shared,
+            covers,
+            covers_pending,
+            tx,
+        }
     }
 
     /// Copy the current mirrored state for one GPUI paint pass.
@@ -64,9 +91,98 @@ impl DaemonBridge {
             .unwrap_or_default()
     }
 
-    /// Dispatch a typed intent to the core daemon.
+    /// Fire-and-forget intent to the core daemon.
     pub fn send(&self, request: UiRequest) {
-        let _ = self.tx.send(request);
+        let _ = self.tx.send(OutboundReq {
+            request,
+            reply_tx: None,
+        });
+    }
+
+    /// Send an RPC and receive its typed [`RpcResult`] asynchronously.
+    pub fn call_raw(&self, request: UiRequest) -> oneshot::Receiver<RpcResult> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self.tx.send(OutboundReq {
+            request,
+            reply_tx: Some(reply_tx),
+        });
+        reply_rx
+    }
+
+    /// Send an RPC and decode its JSON payload into `T`.
+    pub async fn call<T: DeserializeOwned>(&self, request: UiRequest) -> Result<T, String> {
+        let res = self
+            .call_raw(request)
+            .await
+            .map_err(|_| "core daemon disconnected".to_owned())?;
+        if !res.ok {
+            return Err(res.message.unwrap_or_else(|| "request failed".to_owned()));
+        }
+        let payload = res
+            .payload
+            .ok_or_else(|| "empty response payload".to_owned())?;
+        serde_json::from_value(payload).map_err(|e| format!("decode reply: {e}"))
+    }
+
+    /// Return the cached local file path for a server-relative cover/page URL,
+    /// or kick off an async fetch through the core daemon if not yet cached.
+    #[must_use]
+    pub fn cover_path(&self, asset_url: Option<&str>) -> Option<PathBuf> {
+        let raw = asset_url?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Ok(map) = self.covers.lock()
+            && let Some(found) = map.get(raw)
+        {
+            return Some(found.clone());
+        }
+        let should_fetch = self
+            .covers_pending
+            .lock()
+            .map(|mut set| set.insert(raw.to_owned()))
+            .unwrap_or(false);
+        if should_fetch {
+            let key = raw.to_owned();
+            let covers = Arc::clone(&self.covers);
+            let pending = Arc::clone(&self.covers_pending);
+            let shared = Arc::clone(&self.shared);
+            let rx = self.call_raw(UiRequest::FetchAsset { path: key.clone() });
+            let _ = thread::Builder::new()
+                .name("vundabar-cover-wait".to_owned())
+                .spawn(move || {
+                    if let Ok(res) = rx.blocking_recv()
+                        && res.ok
+                        && let Some(path_str) = res
+                            .payload
+                            .as_ref()
+                            .and_then(|v| v.get("path"))
+                            .and_then(|v| v.as_str())
+                    {
+                        if let Ok(mut map) = covers.lock() {
+                            map.insert(key.clone(), PathBuf::from(path_str));
+                        }
+                        update_shared(&shared, |s| {
+                            s.cover_seq = s.cover_seq.saturating_add(1);
+                        });
+                    }
+                    if let Ok(mut set) = pending.lock() {
+                        set.remove(&key);
+                    }
+                });
+        }
+        None
+    }
+
+    /// Clear transient toast banner.
+    pub fn clear_toast(&self) {
+        update_shared(&self.shared, |s| s.toast = None);
+    }
+
+    /// Show a local UI toast banner.
+    pub fn set_toast(&self, msg: impl Into<String>) {
+        let text = msg.into();
+        update_shared(&self.shared, |s| s.toast = Some(text));
     }
 }
 
@@ -79,7 +195,7 @@ fn update_shared(shared: &Arc<Mutex<BridgeState>>, mutate: impl FnOnce(&mut Brid
 async fn run_bridge_loop(
     daemon_socket: PathBuf,
     shared: Arc<Mutex<BridgeState>>,
-    mut rx: mpsc::UnboundedReceiver<UiRequest>,
+    mut rx: mpsc::UnboundedReceiver<OutboundReq>,
 ) {
     let stream = match UnixStream::connect(&daemon_socket).await {
         Ok(s) => s,
@@ -131,6 +247,7 @@ async fn run_bridge_loop(
     }
 
     let req_seq = AtomicU64::new(1);
+    let mut pending: HashMap<u64, oneshot::Sender<RpcResult>> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -140,6 +257,11 @@ async fn run_bridge_loop(
                         update_shared(&shared, |s| {
                             s.snapshot = *snap;
                         });
+                    }
+                    Ok(DaemonFrame::Reply { id, ok, message, payload }) => {
+                        if let Some(tx) = pending.remove(&id) {
+                            let _ = tx.send(RpcResult { ok, message, payload });
+                        }
                     }
                     Ok(DaemonFrame::Ping { nonce }) => {
                         if write_frame(&mut writer, &DaemonFrame::Pong { nonce }).await.is_err() {
@@ -168,18 +290,21 @@ async fn run_bridge_loop(
                         | DaemonFrame::Welcome { .. }
                         | DaemonFrame::Reject { .. }
                         | DaemonFrame::Pong { .. }
-                        | DaemonFrame::Request { .. }
-                        | DaemonFrame::Reply { .. },
+                        | DaemonFrame::Request { .. },
                     ) => {}
                 }
             }
             outgoing = rx.recv() => {
-                let Some(request) = outgoing else {
+                let Some(item) = outgoing else {
                     let _ = write_frame(&mut writer, &DaemonFrame::Bye { reason: "window_closed".to_owned() }).await;
                     break;
                 };
                 let id = req_seq.fetch_add(1, Ordering::Relaxed);
-                if write_frame(&mut writer, &DaemonFrame::Request { id, request }).await.is_err() {
+                if let Some(reply_tx) = item.reply_tx {
+                    pending.insert(id, reply_tx);
+                }
+                if write_frame(&mut writer, &DaemonFrame::Request { id, request: item.request }).await.is_err() {
+                    pending.remove(&id);
                     break;
                 }
             }

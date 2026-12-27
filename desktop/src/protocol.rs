@@ -5,13 +5,13 @@
 //! ```text
 //! u32 payload_len | u8 kind | u8 flags | u16 reserved | payload[payload_len]
 //! ```
-//! Payloads are capped at [`MAX_FRAME_PAYLOAD`] (4 MiB). Handshake version
-//! mismatches are rejected loudly with [`DaemonFrame::Reject`] before closing.
+//! Payloads are capped at [`MAX_FRAME_PAYLOAD`] (16 MiB for large chapters/pages).
+//! Handshake version mismatches are rejected loudly with [`DaemonFrame::Reject`].
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use vundabar_types::{ReadHomeDto, WatchHomeDto};
+use vundabar_types::{AccountRole, MediaSpace, ReadHomeDto, WatchHomeDto};
 
 /// Current framed core/UI protocol version.
 pub const PROTO_VERSION: u16 = 1;
@@ -19,8 +19,8 @@ pub const PROTO_VERSION: u16 = 1;
 /// Fixed frame header size in bytes (`u32 + u8 + u8 + u16`).
 pub const FRAME_HEADER_LEN: usize = 8;
 
-/// Maximum allowed frame payload length (4 MiB).
-pub const MAX_FRAME_PAYLOAD: usize = 4 * 1024 * 1024;
+/// Maximum allowed frame payload length (16 MiB).
+pub const MAX_FRAME_PAYLOAD: usize = 16 * 1024 * 1024;
 
 /// Maximum line length accepted on the text `ipc.sock` control socket (64 KiB).
 pub const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
@@ -40,6 +40,14 @@ impl DesktopSpace {
         match self {
             Self::Watch => "watch",
             Self::Read => "read",
+        }
+    }
+
+    #[must_use]
+    pub fn to_media_space(self) -> MediaSpace {
+        match self {
+            Self::Watch => MediaSpace::Watch,
+            Self::Read => MediaSpace::Read,
         }
     }
 
@@ -64,6 +72,16 @@ pub enum ServerConnectivity {
     AuthRequired,
 }
 
+/// Live native `mpv` playback state mirrored to the GPUI UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NowPlayingState {
+    pub item_id: i64,
+    pub title: String,
+    pub paused: bool,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+}
+
 /// Published desktop state snapshot rendered by `vundabar-desktop-ui`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DesktopStateSnapshot {
@@ -74,10 +92,14 @@ pub struct DesktopStateSnapshot {
     pub active_space: DesktopSpace,
     pub authenticated: bool,
     pub username: Option<String>,
+    #[serde(default)]
+    pub role: Option<AccountRole>,
     pub offline_permanent_count: i64,
     pub offline_cache_bytes: i64,
     pub watch_home: Option<WatchHomeDto>,
     pub read_home: Option<ReadHomeDto>,
+    #[serde(default)]
+    pub now_playing: Option<NowPlayingState>,
     pub last_error: Option<String>,
 }
 
@@ -89,10 +111,11 @@ pub enum ClientRole {
     Control,
 }
 
-/// Typed intent dispatched from the UI child to the core daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Typed intent / RPC dispatched from the UI child to the core daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum UiRequest {
+    // --- Shell & Auth ---
     SetSpace {
         space: DesktopSpace,
     },
@@ -101,7 +124,144 @@ pub enum UiRequest {
         server_url: String,
         api_key: Option<String>,
     },
+    Login {
+        server_url: String,
+        username: String,
+        password: String,
+    },
+    Logout,
     QuitCore,
+
+    // --- Artwork / Page Asset Cache ---
+    FetchAsset {
+        path: String,
+    },
+
+    // --- Universal Search ---
+    Search {
+        query: String,
+        limit: u32,
+    },
+
+    // --- Watch Space ---
+    GetWatchLibraryItems {
+        library_id: i64,
+        sort: Option<String>,
+        unwatched: Option<bool>,
+        cursor: Option<String>,
+    },
+    GetWatchLibrarySeries {
+        library_id: i64,
+    },
+    GetWatchItem {
+        item_id: i64,
+    },
+    GetWatchSeries {
+        series_id: i64,
+    },
+    SetWatchFavorite {
+        item_id: i64,
+        favorite: bool,
+    },
+    SetWatchPlayed {
+        item_id: i64,
+        played: bool,
+    },
+    GetWatchLikes,
+    GetWatchHistory,
+    GetWatchCollections,
+    GetWatchCollectionDetail {
+        collection_id: i64,
+    },
+    PlayWatchItem {
+        item_id: i64,
+        start_secs: f64,
+    },
+    PlayerTogglePause,
+    PlayerSeek {
+        delta_secs: f64,
+    },
+    PlayerStop,
+
+    // --- Read Space ---
+    GetReadLibraryWorks {
+        library_id: i64,
+        sort: Option<String>,
+        unread: Option<bool>,
+        cursor: Option<String>,
+    },
+    GetReadLibrarySeries {
+        library_id: i64,
+    },
+    GetReadWork {
+        work_id: i64,
+    },
+    GetReadSeries {
+        series_id: i64,
+    },
+    GetReadPages {
+        work_id: i64,
+    },
+    GetReadChapter {
+        work_id: i64,
+        chapter_idx: i64,
+        original: bool,
+    },
+    SetReadLike {
+        work_id: i64,
+        liked: bool,
+    },
+    UpdateReadProgress {
+        work_id: i64,
+        chapter_idx: Option<i64>,
+        page: Option<i64>,
+        pct: Option<f64>,
+        completed: Option<bool>,
+    },
+    GetReadLikes,
+    GetReadHistory,
+    GetReadCollections,
+    GetReadCollectionDetail {
+        collection_id: i64,
+    },
+    Ao3Search {
+        query: String,
+        page: u32,
+    },
+    Ao3Import {
+        ao3_work_id: i64,
+    },
+
+    // --- Collections Mutation ---
+    CreateCollection {
+        space: MediaSpace,
+        name: String,
+    },
+    AddToCollection {
+        collection_id: i64,
+        space: MediaSpace,
+        entry_id: i64,
+    },
+    DeleteCollection {
+        collection_id: i64,
+    },
+
+    // --- Account & Admin ---
+    ListApiKeys,
+    CreateApiKey {
+        name: String,
+    },
+    RevokeApiKey {
+        key_id: i64,
+    },
+    ListSessions,
+    GetAdminOverview,
+    GetAdminLibraries,
+    TriggerLibraryScan {
+        library_id: i64,
+    },
+    GetAdminUsers,
+    GetAdminTasks,
 }
 
 /// Wire frame kind discriminant (`u8` in the 8-byte header).
@@ -176,6 +336,8 @@ pub enum DaemonFrame {
         id: u64,
         ok: bool,
         message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<serde_json::Value>,
     },
     Event {
         kind: String,
@@ -279,7 +441,6 @@ mod tests {
             assert_eq!(decoded, original);
         }
 
-        // Reject an oversized header immediately without allocating beyond cap.
         let mut bad_header = [0u8; FRAME_HEADER_LEN];
         let too_big = (MAX_FRAME_PAYLOAD as u32) + 1;
         bad_header[0..4].copy_from_slice(&too_big.to_le_bytes());

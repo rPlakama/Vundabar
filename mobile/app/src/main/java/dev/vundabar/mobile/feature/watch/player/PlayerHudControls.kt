@@ -1,5 +1,8 @@
 package dev.vundabar.mobile.feature.watch.player
 
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.ViewGroup
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
@@ -7,8 +10,10 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -54,9 +59,15 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
+import dev.vundabar.mobile.core.rust.RustPlayerBridge
 import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
 import dev.vundabar.mobile.ui.components.focusHighlight
+import dev.vundabar.mobile.ui.tv.PlayerFocusTier
 import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
 import dev.vundabar.mobile.ui.tv.RemoteKey
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
@@ -71,6 +82,77 @@ class PlayerFocusRefs {
     val auxiliary = FocusRequester()
     val scrubber = FocusRequester()
     val bottomFirst = FocusRequester()
+
+    fun requesterFor(tier: PlayerFocusTier): FocusRequester = when (tier) {
+        PlayerFocusTier.TOP_BAR -> topBack
+        PlayerFocusTier.CENTER_TRANSPORT -> centerPlay
+        PlayerFocusTier.AUXILIARY -> auxiliary
+        PlayerFocusTier.SCRUBBER -> scrubber
+        PlayerFocusTier.BOTTOM_ACTIONS -> bottomFirst
+    }
+}
+
+/** Non-focusable video surface hosting either the native Rust SurfaceView or Media3 PlayerView. */
+@Composable
+internal fun BoxScope.PlayerVideoSurface(
+    useRustNative: Boolean,
+    rustHandle: Long,
+    rustSnapshot: RustPlayerSnapshot?,
+    exoPlayer: ExoPlayer?,
+    aspectMode: PlayerAspectMode,
+    subtitlePrefs: SubtitlePrefs,
+    controlsVisible: Boolean,
+) {
+    if (useRustNative) {
+        AndroidView(
+            factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, holder.surface)
+                        }
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, null)
+                        }
+                    })
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        RustSubtitleCueOverlay(
+            cues = rustSnapshot?.activeSubtitles?.map { it.text }.orEmpty(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (controlsVisible) 128.dp else 28.dp),
+        )
+    } else {
+        val resizeMode = when (aspectMode) {
+            PlayerAspectMode.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            PlayerAspectMode.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            PlayerAspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        }
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    this.resizeMode = resizeMode
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    subtitlePrefs.applyTo(subtitleView)
+                    player = exoPlayer
+                }
+            },
+            update = { view ->
+                view.player = exoPlayer
+                view.resizeMode = resizeMode
+                subtitlePrefs.applyTo(view.subtitleView)
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
 
 /** Handles root-level D-pad / remote presses on [PlayerScreen] without stealing HUD button navigation. */
@@ -81,13 +163,15 @@ internal fun handlePlayerRemoteKey(
     rootFocused: Boolean,
     isPlaying: Boolean,
     focusRefs: PlayerFocusRefs,
-    onRevealControls: () -> Unit,
+    onInteraction: () -> Unit,
+    onRevealControls: (PlayerFocusTier) -> Unit,
     onStepSeek: (Long) -> Unit,
     onTogglePlayback: () -> Unit,
     onShowOsd: (String) -> Unit,
 ): Boolean {
     if (event.type != KeyEventType.KeyDown || showSettingsSheet) return false
     val remote = event.key.toRemoteKey() ?: return false
+    if (controlsVisible) onInteraction()
     if (remote == RemoteKey.BACK) return false
     if (!controlsVisible) {
         when (remote) {
@@ -97,11 +181,8 @@ internal fun handlePlayerRemoteKey(
                 onTogglePlayback()
                 onShowOsd(if (isPlaying) "Paused" else "Playing")
             }
-            RemoteKey.UP, RemoteKey.DOWN -> {
-                onRevealControls()
-                val target = if (remote == RemoteKey.DOWN) focusRefs.scrubber else focusRefs.centerPlay
-                runCatching { target.requestFocus() }
-            }
+            RemoteKey.UP -> onRevealControls(PlayerFocusTier.CENTER_TRANSPORT)
+            RemoteKey.DOWN -> onRevealControls(PlayerFocusTier.SCRUBBER)
             RemoteKey.BACK -> Unit
         }
         return true
@@ -322,6 +403,7 @@ internal fun BottomActionBar(
     focusRefs: PlayerFocusRefs,
     onSeekTo: (Long) -> Unit,
     onOpenSettingsTab: (PlayerSettingsTab) -> Unit,
+    onDismissHud: () -> Unit,
 ) {
     val subtitlesFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
@@ -332,7 +414,19 @@ internal fun BottomActionBar(
     val effectiveSubtitlesFocus = if (firstSubtitles) focusRefs.bottomFirst else subtitlesFocus
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                if (
+                    event.type == KeyEventType.KeyDown &&
+                    TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.BOTTOM_ACTIONS, event.key.toRemoteKey())
+                ) {
+                    onDismissHud()
+                    true
+                } else {
+                    false
+                }
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

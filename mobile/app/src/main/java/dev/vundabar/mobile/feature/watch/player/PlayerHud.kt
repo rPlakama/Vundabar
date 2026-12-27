@@ -129,6 +129,7 @@ fun PlayerHudOverlay(
     onScrubFinish: () -> Unit,
     onTogglePlayback: () -> Unit,
     onOpenSettingsTab: (PlayerSettingsTab) -> Unit,
+    onDismissHud: () -> Unit,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -322,6 +323,7 @@ fun PlayerHudOverlay(
                             focusRefs = focusRefs,
                             onSeekTo = onSeekTo,
                             onOpenSettingsTab = onOpenSettingsTab,
+                            onDismissHud = onDismissHud,
                         )
                     }
                 }

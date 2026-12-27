@@ -133,6 +133,18 @@ class TvSupportTest {
         assertFalse(shouldShowFocusHighlight(isFocused = false, hasFocus = true, matchDescendants = false))
     }
 
+    @Test
+    fun downFromBottomPlayerBarRetractsHudAndIdleTimeoutIsFiveSeconds() {
+        assertEquals(5_000L, TvKeyMapper.PLAYER_HUD_IDLE_TIMEOUT_MS)
+        assertTrue(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.DOWN))
+        assertFalse(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.UP))
+        assertFalse(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.LEFT))
+        assertFalse(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.RIGHT))
+        assertFalse(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.CENTER))
+        assertFalse(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.SCRUBBER, RemoteKey.DOWN))
+        assertFalse(TvKeyMapper.shouldDismissPlayerHudOnKey(PlayerFocusTier.CENTER_TRANSPORT, RemoteKey.DOWN))
+    }
+
     // ---- Reader D-pad mapping: paged LTR ---------------------------------
 
     @Test

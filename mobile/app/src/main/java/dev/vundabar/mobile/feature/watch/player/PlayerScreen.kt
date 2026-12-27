@@ -5,8 +5,6 @@ import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.util.Rational
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -45,7 +43,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,8 +59,6 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import dev.vundabar.mobile.PipStateHolder
 import dev.vundabar.mobile.core.network.AuthHeaders
 import dev.vundabar.mobile.core.network.dto.PlaybackTier
@@ -73,6 +68,8 @@ import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.tv.PlayerFocusTier
+import dev.vundabar.mobile.ui.tv.TvKeyMapper
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -131,6 +128,18 @@ fun PlayerScreen(
     val focusRefs = remember { PlayerFocusRefs() }
     var rootFocused by remember { mutableStateOf(false) }
     var wasSettingsOpen by remember { mutableStateOf(false) }
+    var hudInteractionTick by remember { mutableLongStateOf(0L) }
+    var pendingHudFocus by remember { mutableStateOf<PlayerFocusTier?>(null) }
+
+    fun noteHudInteraction() {
+        hudInteractionTick += 1L
+    }
+
+    fun dismissHud() {
+        pendingHudFocus = null
+        controlsVisible = false
+        runCatching { rootFocus.requestFocus() }
+    }
 
     fun showOsd(label: String, fraction: Float? = null) {
         gestureOsd = label to fraction
@@ -144,10 +153,23 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, showSettingsSheet, scrubFraction, tv) {
-        if (controlsVisible && isPlaying && !showSettingsSheet && scrubFraction == null && !tv) {
-            delay(4_000)
-            controlsVisible = false
+    LaunchedEffect(controlsVisible, isPlaying, showSettingsSheet, scrubFraction, hudInteractionTick) {
+        if (controlsVisible && isPlaying && !showSettingsSheet && scrubFraction == null) {
+            delay(TvKeyMapper.PLAYER_HUD_IDLE_TIMEOUT_MS)
+            dismissHud()
+        }
+    }
+
+    LaunchedEffect(controlsVisible, pendingHudFocus) {
+        if (!controlsVisible) {
+            runCatching { rootFocus.requestFocus() }
+        } else {
+            val tier = pendingHudFocus ?: return@LaunchedEffect
+            delay(80)
+            if (runCatching { focusRefs.requesterFor(tier).requestFocus() }.isFailure) {
+                runCatching { focusRefs.centerPlay.requestFocus() }
+            }
+            pendingHudFocus = null
         }
     }
 
@@ -478,8 +500,11 @@ fun PlayerScreen(
             wasSettingsOpen = true
         } else if (wasSettingsOpen) {
             wasSettingsOpen = false
+            noteHudInteraction()
             delay(120)
-            if (runCatching { focusRefs.bottomFirst.requestFocus() }.isFailure) runCatching { focusRefs.centerPlay.requestFocus() }
+            if (controlsVisible) {
+                if (runCatching { focusRefs.bottomFirst.requestFocus() }.isFailure) runCatching { focusRefs.centerPlay.requestFocus() }
+            }
         }
     }
 
@@ -491,9 +516,20 @@ fun PlayerScreen(
             rootFocused = rootFocused,
             isPlaying = isPlaying,
             focusRefs = focusRefs,
-            onRevealControls = { controlsVisible = true },
-            onStepSeek = ::stepSeek,
-            onTogglePlayback = ::togglePlayback,
+            onInteraction = ::noteHudInteraction,
+            onRevealControls = { tier ->
+                pendingHudFocus = tier
+                controlsVisible = true
+                noteHudInteraction()
+            },
+            onStepSeek = { delta ->
+                noteHudInteraction()
+                stepSeek(delta)
+            },
+            onTogglePlayback = {
+                noteHudInteraction()
+                togglePlayback()
+            },
             onShowOsd = { showOsd(it) },
         )
     }
@@ -562,7 +598,10 @@ fun PlayerScreen(
                     .pointerInput(controlsLocked, tv, viewportSize) {
                         if (tv) return@pointerInput
                         detectTapGestures(
-                            onTap = { controlsVisible = !controlsVisible },
+                            onTap = {
+                                controlsVisible = !controlsVisible
+                                if (controlsVisible) noteHudInteraction()
+                            },
                             onDoubleTap = { offset ->
                                 if (controlsLocked) return@detectTapGestures
                                 val w = viewportSize.width.coerceAtLeast(1)
@@ -612,56 +651,15 @@ fun PlayerScreen(
                         )
                     },
             ) {
-                if (useRustNative) {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                isFocusable = false
-                                isFocusableInTouchMode = false
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, holder.surface)
-                                    }
-                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, null)
-                                    }
-                                })
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    RustSubtitleCueOverlay(
-                        cues = rustSnapshot?.activeSubtitles?.map { it.text }.orEmpty(),
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (controlsVisible) 128.dp else 28.dp),
-                    )
-                } else {
-                    val resizeMode = when (state.aspectMode) {
-                        PlayerAspectMode.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        PlayerAspectMode.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        PlayerAspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    }
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                useController = false
-                                isFocusable = false
-                                isFocusableInTouchMode = false
-                                descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                                this.resizeMode = resizeMode
-                                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                                state.subtitlePrefs.applyTo(subtitleView)
-                                player = exoPlayer
-                            }
-                        },
-                        update = { view ->
-                            view.player = exoPlayer
-                            view.resizeMode = resizeMode
-                            state.subtitlePrefs.applyTo(view.subtitleView)
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                PlayerVideoSurface(
+                    useRustNative = useRustNative,
+                    rustHandle = rustHandle,
+                    rustSnapshot = rustSnapshot,
+                    exoPlayer = exoPlayer,
+                    aspectMode = state.aspectMode,
+                    subtitlePrefs = state.subtitlePrefs,
+                    controlsVisible = controlsVisible,
+                )
 
                 if (isBuffering && !inPipMode) {
                     CircularProgressIndicator(
@@ -722,21 +720,36 @@ fun PlayerScreen(
                             seekToAbsolute(0L)
                             resumePlayback()
                         },
-                        onSeekTo = ::seekToAbsolute,
-                        onStepSeek = ::stepSeek,
-                        onScrubChange = { scrubFraction = it },
+                        onSeekTo = { target ->
+                            noteHudInteraction()
+                            seekToAbsolute(target)
+                        },
+                        onStepSeek = { delta ->
+                            noteHudInteraction()
+                            stepSeek(delta)
+                        },
+                        onScrubChange = {
+                            noteHudInteraction()
+                            scrubFraction = it
+                        },
                         onScrubFinish = {
+                            noteHudInteraction()
                             val target = scrubFraction
                             if (target != null && durationMs > 0L) {
                                 seekToAbsolute((target * durationMs).toLong())
                             }
                             scrubFraction = null
                         },
-                        onTogglePlayback = ::togglePlayback,
+                        onTogglePlayback = {
+                            noteHudInteraction()
+                            togglePlayback()
+                        },
                         onOpenSettingsTab = { tab ->
+                            noteHudInteraction()
                             settingsInitialTab = tab
                             showSettingsSheet = true
                         },
+                        onDismissHud = ::dismissHud,
                     )
 
                     FloatingSkipIntroPill(

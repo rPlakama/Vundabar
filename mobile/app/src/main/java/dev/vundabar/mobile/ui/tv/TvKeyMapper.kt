@@ -24,12 +24,23 @@ enum class ReaderRemoteAction { PAGE_PREVIOUS, PAGE_NEXT, SCROLL_UP, SCROLL_DOWN
  * Webtoon/scroll-mode behaviour) is JVM-testable.
  */
 object TvKeyMapper {
+    /** Default idle timeout before the Watch player HUD retracts during playback. */
+    const val PLAYER_HUD_IDLE_TIMEOUT_MS: Long = 5_000L
+
     fun playerAction(key: RemoteKey?): PlayerRemoteAction? = when (key) {
         RemoteKey.LEFT -> PlayerRemoteAction.SEEK_BACK
         RemoteKey.RIGHT -> PlayerRemoteAction.SEEK_FORWARD
         RemoteKey.CENTER -> PlayerRemoteAction.TOGGLE_PLAY
         else -> null
     }
+
+    /**
+     * Pressing DOWN from the lowest player HUD tier ([PlayerFocusTier.BOTTOM_ACTIONS],
+     * e.g. Subtitles/Audio/Settings) would otherwise go nowhere, so it retracts
+     * the HUD instead.
+     */
+    fun shouldDismissPlayerHudOnKey(tier: PlayerFocusTier, key: RemoteKey?): Boolean =
+        tier == PlayerFocusTier.BOTTOM_ACTIONS && key == RemoteKey.DOWN
 
     /**
      * Vertical D-pad tier navigation in the player HUD.

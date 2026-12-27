@@ -6,11 +6,11 @@
 
 - `vundabar-0.0.6-mobile-release.apk` — **signed** R8-minified,
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
-  `6`, versionName `0.0.6`, 3,464,404 bytes).
+  `6`, versionName `0.0.6`, 3,480,788 bytes).
 - `vundabar-0.0.6-mobile-release.apk.sha256` — SHA-256
-  `f6eb8389cef67a8b5b77c503db3bc555a9967f74609829db8172175629e981bd`.
+  `1e5b1f93fd9a1f1fbd71f3c6708c58ecca71cc32dafb9491a4c819bdd0c14bf6`.
 
-Built with `nix build .#mobile-release` (`/nix/store/8djlps9ml6mcp3k4pknr6gvphw2i2b3i-vundabar-mobile-release-0.0.6`),
+Built with `nix build .#mobile-release` (`/nix/store/9a0z0f0h0h1s0lgqb0n2xip4ygq8yszz-vundabar-mobile-release-0.0.6`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26) using the local release keystore.
 

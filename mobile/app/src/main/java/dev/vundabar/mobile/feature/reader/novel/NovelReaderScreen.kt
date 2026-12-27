@@ -1,8 +1,14 @@
 package dev.vundabar.mobile.feature.reader.novel
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +65,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -339,6 +346,8 @@ fun NovelReaderScreen(
                 canNext = state.canNext,
             )
 
+            var chromeVisible by remember { mutableStateOf(true) }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -347,11 +356,20 @@ fun NovelReaderScreen(
                     .focusRequester(rootFocus)
                     .focusable(),
             ) {
-            val scrollableModifier = if (scrollMode) {
-                Modifier.fillMaxSize().nestedScroll(nestedScroll)
-            } else {
-                Modifier.fillMaxSize().nestedScroll(nestedScroll)
-            }
+            val scrollableModifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(nestedScroll)
+                .pointerInput(scrollMode) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            if (size.width <= 0) return@detectTapGestures
+                            val relX = offset.x / size.width.toFloat()
+                            if (relX in 0.25f..0.75f) {
+                                chromeVisible = !chromeVisible
+                            }
+                        },
+                    )
+                }
 
             if (scrollMode) {
                 LazyColumn(
@@ -380,7 +398,13 @@ fun NovelReaderScreen(
 
             StretchyChapterEdgeOverlay(controller = edgeController, labels = labels, modifier = Modifier.fillMaxSize())
 
-            // Top chrome: back + title/chapter pill.
+            // Top chrome: back + title/chapter pill (retracts on center tap).
+            AnimatedVisibility(
+                visible = chromeVisible || tv,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -452,6 +476,7 @@ fun NovelReaderScreen(
                     }
                 }
             }
+            }
 
             if (state.message != null) {
                 Surface(
@@ -469,7 +494,13 @@ fun NovelReaderScreen(
             // The page counter is only in the top bar and translated state is
             // in the top subtitle, so the bottom band is exactly the 64dp pill:
             // 12dp margin + 64dp pill + 48dp nav bar = NovelLayout.CONTENT_BOTTOM_DP.
-            ReaderHudBottomBar(modifier = Modifier.align(Alignment.BottomCenter)) {
+            AnimatedVisibility(
+                visible = chromeVisible || tv,
+                enter = fadeIn() + slideInVertically { it },
+                exit = fadeOut() + slideOutVertically { it },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+            ReaderHudBottomBar {
                 NovelHudPill(
                     scrollMode = scrollMode,
                     prevEnabled = hudPrevEnabled,
@@ -484,6 +515,7 @@ fun NovelReaderScreen(
                     onOpenSettings = { showSettings = true },
                     onToggleTranslation = onToggleTranslation,
                 )
+            }
             }
 
             if (showToc) {

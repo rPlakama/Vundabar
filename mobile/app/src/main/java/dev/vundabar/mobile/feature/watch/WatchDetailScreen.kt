@@ -31,15 +31,19 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -279,48 +283,100 @@ private fun WatchDetailContent(
                         Spacer(Modifier.width(6.dp))
                         Text(playLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    FilledTonalButton(onClick = onToggleFavorite, enabled = !busy) {
-                        Icon(
-                            imageVector = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                    var actionsMenuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        SplitButtonLayout(
+                            leadingButton = {
+                                SplitButtonDefaults.TonalLeadingButton(
+                                    onClick = onToggleFavorite,
+                                    enabled = !busy,
+                                ) {
+                                    Icon(
+                                        imageVector = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (favorite) "Liked" else "Like")
+                                }
+                            },
+                            trailingButton = {
+                                SplitButtonDefaults.TonalTrailingButton(
+                                    checked = actionsMenuOpen,
+                                    onCheckedChange = { actionsMenuOpen = it },
+                                    enabled = !busy,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "More actions",
+                                        modifier = Modifier.size(SplitButtonDefaults.TrailingIconSize),
+                                    )
+                                }
+                            },
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (favorite) "Liked" else "Like")
-                    }
-                    FilledTonalButton(onClick = onTogglePlayed, enabled = !busy) {
-                        Icon(
-                            imageVector = if (played) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (played) "Watched" else "Mark")
-                    }
-                    IconButton(onClick = onOpenPicker, enabled = !busy) {
-                        Icon(Icons.Rounded.Collections, contentDescription = "Add to collection")
-                    }
-                    if (detail.playable && detail.mediaFile != null) {
-                        if (download?.status == "completed") {
-                            FilledTonalButton(onClick = onDeleteDownload, enabled = !busy) {
-                                Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Offline (${download.qualityLabel})")
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download", modifier = Modifier.size(16.dp))
-                            }
-                        } else {
-                            FilledTonalButton(onClick = onRequestDownload, enabled = !busy && !downloading) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    if (downloading) {
-                                        val pct = ((download?.progressPct ?: 0f) * 100).toInt()
-                                        if (pct > 0) "Downloading $pct%" else "Downloading…"
-                                    } else {
-                                        "Download"
-                                    },
-                                )
+                        DropdownMenu(
+                            expanded = actionsMenuOpen,
+                            onDismissRequest = { actionsMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (played) "Mark unplayed" else "Mark played") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (played) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    actionsMenuOpen = false
+                                    onTogglePlayed()
+                                },
+                                enabled = !busy,
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add to collection") },
+                                leadingIcon = { Icon(Icons.Rounded.Collections, contentDescription = null) },
+                                onClick = {
+                                    actionsMenuOpen = false
+                                    onOpenPicker()
+                                },
+                                enabled = !busy,
+                            )
+                            if (detail.playable && detail.mediaFile != null) {
+                                if (download?.status == "completed") {
+                                    DropdownMenuItem(
+                                        text = { Text("Remove offline (${download.qualityLabel})") },
+                                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
+                                        onClick = {
+                                            actionsMenuOpen = false
+                                            onDeleteDownload()
+                                        },
+                                        enabled = !busy,
+                                    )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (downloading) {
+                                                    val pct = ((download?.progressPct ?: 0f) * 100).toInt()
+                                                    if (pct > 0) "Downloading $pct%" else "Downloading…"
+                                                } else {
+                                                    "Download"
+                                                },
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (downloading) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            actionsMenuOpen = false
+                                            onRequestDownload()
+                                        },
+                                        enabled = !busy && !downloading,
+                                    )
+                                }
                             }
                         }
                     }

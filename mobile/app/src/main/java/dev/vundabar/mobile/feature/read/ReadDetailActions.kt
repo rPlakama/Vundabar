@@ -11,7 +11,6 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -30,19 +29,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 /**
- * Menu-only M3 tonal split button for the secondary Read work actions:
- * Like/Liked, Translate, Download for offline, and Collection.
- *
- * There is no single default action to promote, so both halves open the same
- * [DropdownMenu]: the leading half toggles it and mirrors the open state in
- * semantics, while the trailing half uses M3's checked toggle button. The
- * tonal variant keeps Resume as the only filled primary CTA (matching the
- * previous `FilledTonalButton` emphasis).
- *
- * Item availability mirrors the previous standalone buttons: Like, Translate
- * and Collection wait on [busy]; Download waits on [downloading] only, so the
- * menu still opens while a download is running and only that item is disabled.
- * Every item closes the menu before firing its callback.
+ * M3 tonal split button for the secondary Read work actions:
+ * the leading half toggles Like/Liked directly, and the trailing chevron opens
+ * the [DropdownMenu] with Translate, Download for offline, and Collection.
  */
 @Composable
 internal fun ReadDetailActionsSplit(
@@ -60,19 +49,19 @@ internal fun ReadDetailActionsSplit(
         SplitButtonLayout(
             leadingButton = {
                 SplitButtonDefaults.TonalLeadingButton(
-                    onClick = { actionsMenuOpen = !actionsMenuOpen },
+                    onClick = onToggleLike,
                     enabled = !busy,
                     modifier = Modifier.semantics {
-                        stateDescription = if (actionsMenuOpen) "Expanded" else "Collapsed"
+                        stateDescription = if (liked) "Liked" else "Not liked"
                     },
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
+                        imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = null,
                         modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Actions")
+                    Text(if (liked) "Liked" else "Like")
                 }
             },
             trailingButton = {
@@ -93,20 +82,6 @@ internal fun ReadDetailActionsSplit(
             expanded = actionsMenuOpen,
             onDismissRequest = { actionsMenuOpen = false },
         ) {
-            DropdownMenuItem(
-                text = { Text(if (liked) "Liked" else "Like") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = null,
-                    )
-                },
-                onClick = {
-                    actionsMenuOpen = false
-                    onToggleLike()
-                },
-                enabled = !busy,
-            )
             DropdownMenuItem(
                 text = { Text("Translate") },
                 leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },

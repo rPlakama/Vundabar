@@ -680,7 +680,7 @@ mod tests {
                     &DaemonFrame::Hello {
                         proto: PROTO_VERSION,
                         role: ClientRole::Ui,
-                        client_version: "0.0.9".to_owned(),
+                        client_version: "0.1.0".to_owned(),
                     },
                 )
                 .await

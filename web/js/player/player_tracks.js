@@ -1,29 +1,7 @@
 // Vundabar Web Shell — subtitle track controller (VTTCue + lazy JASSUB + burn-in).
-//
-// Replaces `<track src>` elements:
-//   - WebVTT/SRT tracks: `fetch` with retry/backoff (`subtitle_fetch.js`) ->
-//     `parseWebVtt` -> `video.addTextTrack('subtitles', label, lang)` +
-//     `new VTTCue(...)`. Abortable on track switch/exit; transient failures
-//     never permanently lock a track out (re-selecting or `setTracks` retries).
-//   - ASS/SSA tracks: fetch raw ASS (`raw_url || url + '?format=raw'`) and
-//     render through lazily loaded `AssRenderer` (jassub); on any ASS failure
-//     automatically fall back to WebVTT cues from `track.url`.
-//   - Image tracks (`requires_burn_in`): never fetched / no text track; the
-//     engine renegotiates a server-side burn-in transcode and only records the
-//     selected index here.
-//
-// Public contract:
-//   new TrackController(video, { onError, onLoading, loadAssRenderer?,
-//     fetchImpl?, sleepImpl?, fonts?, loadModule?, assReadyTimeoutMs? })
-//   controller.setTracks(tracks, selected, { fonts }?) -> normalized selected
-//   controller.select(index) -> normalized selected (same index = no-op)
-//   controller.clear(), controller.setCueOffset(ms), controller.destroy()
-//   properties: errors (Map<index, message>), loading (Set<index>), selected
-//
-// `onError(index, message)` fires once per failed load; `onLoading(index, bool)`
-// brackets real text/ASS loading only (burn-in and Off never set loading).
-// Every load is epoch-guarded: switching tracks aborts the old fetch and late
-// results/failures are discarded.
+// WebVTT/SRT fetches + builds VTTCues; ASS/SSA lazy-loads AssRenderer with VTT
+// fallback; burn-in tracks are recorded without client fetching. Every load is
+// epoch-guarded and abortable.
 
 import { AssRenderer, normalizeFontUrls } from './ass_renderer.js';
 import {
@@ -265,19 +243,6 @@ function applyCueSettings(cue, settings) {
 }
 
 export class TrackController {
-  /**
-   * @param {HTMLVideoElement} video
-   * @param {{
-   *   onError?: (index: number, message: string) => void,
-   *   onLoading?: (index: number, loading: boolean) => void,
-   *   loadAssRenderer?: (params: {video: any, subContent: string, fontUrls: string[], offsetMs: number}) => Promise<any>,
-   *   fetchImpl?: typeof fetch,
-   *   sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>,
-   *   fonts?: any[],
-   *   loadModule?: () => Promise<any>,
-   *   assReadyTimeoutMs?: number,
-   * }} options
-   */
   constructor(video, options = {}) {
     const {
       onError,
@@ -297,6 +262,7 @@ export class TrackController {
     this.errors = new Map();
     this.loading = new Set();
     this.cueOffsetMs = 0;
+    this.timelineShiftMs = 0;
     this._preferPlainSubtitles = !!preferPlainSubtitles;
     this._subtitlePosition = subtitlePosition === 'top' || subtitlePosition === 'lower' ? subtitlePosition : 'bottom';
     this._onError = typeof onError === 'function' ? onError : () => {};
@@ -327,11 +293,7 @@ export class TrackController {
     return this._fontUrls;
   }
 
-  /**
-   * Replace the subtitle track list and selection. Resets errors/loading and
-   * stops any previous fetch/renderer before loading the selected text/ASS
-   * track (burn-in and Off never load). Returns the normalized selection.
-   */
+  /** Replace the subtitle track list and selection; returns normalized selection. */
   setTracks(subtitleTracks, selected, options = {}) {
     if (this._destroyed) return null;
     if (Array.isArray(options)) this.setFonts(options);
@@ -346,26 +308,14 @@ export class TrackController {
     return this.selected;
   }
 
-  /**
-   * Select a track by stream index (or `null`/invalid for Off). Burn-in indices
-   * are accepted without fetching/rendering. Selecting an already-rendering or
-   * loading track is a no-op (never refetches); selecting a failed/unrendered
-   * text or ASS track retries it (transient failures never lock a track out).
-   * Returns the normalized selection.
-   */
+  /** Select a track by stream index (or `null` for Off); retries failed tracks. */
   select(index, options = {}) {
     if (this._destroyed) return null;
     const fontsProvided =
       options && typeof options === 'object' && !Array.isArray(options) && Object.prototype.hasOwnProperty.call(options, 'fonts');
-    if (fontsProvided) {
-      this.setFonts(options.fonts);
-    }
+    if (fontsProvided) this.setFonts(options.fonts);
     const target = normalizeSelection(this.tracks, index);
     if (target === this.selected) {
-      // Re-selecting a text/ASS track that previously failed (or that is
-      // selected but no longer rendering and not loading) retries it: transient
-      // failures must never permanently lock a track out. Burn-in tracks are
-      // passive (the engine renegotiates) and never start a load here.
       const current = target === null ? null : this.tracks.find((entry) => Number(entry.index) === target) || null;
       const rendering =
         target !== null &&
@@ -394,40 +344,49 @@ export class TrackController {
     this.selected = null;
   }
 
-  /**
-   * Shift cue timing (positive = subtitles later) by at most ±10 s in 100 ms
-   * steps. Rebuilds the active VTT cues and updates the ASS renderer offset.
-   * @returns {number} clamped offset in ms
-   */
   setCueOffset(offsetMs) {
     const next = normalizeCueOffset(offsetMs);
     this.cueOffsetMs = next;
     if (!this._destroyed) {
       if (this._activeVtt) this._rebuildActiveVtt();
-      if (this._activeAss) this._applyAssOffset(this._activeAss, next);
+      if (this._activeAss) this._applyAssOffset(this._activeAss);
     }
     return next;
   }
 
   /**
-   * Synchronize the currently rendered subtitle track (ASS or WebVTT) to the
-   * video's live playback position so newly applied tracks match the content
-   * immediately (even while paused or right after a seek).
+   * Compensate for an HLS timeline shift (`realMovieMs - videoCurrentTimeMs`,
+   * e.g. from hls.js `INIT_PTS_FOUND` after a mid-file keyframe snap) without
+   * modifying the user-visible `cueOffsetMs`.
    */
+  setTimelineShift(shiftMs) {
+    const raw = Number(shiftMs);
+    const next = Number.isFinite(raw) ? Math.round(raw) : 0;
+    const normalized = next === 0 ? 0 : next;
+    if (normalized === this.timelineShiftMs) return normalized;
+    this.timelineShiftMs = normalized;
+    if (!this._destroyed) {
+      if (this._activeVtt) {
+        this._rebuildActiveVtt();
+        this.sync();
+      }
+      if (this._activeAss) this._applyAssShift(this._activeAss);
+    }
+    return normalized;
+  }
+
   sync() {
     if (this._destroyed) return false;
     if (this._activeAss) {
       if (typeof this._activeAss.syncToMedia === 'function') {
         return !!this._activeAss.syncToMedia();
       }
-      this._applyAssOffset(this._activeAss, this.cueOffsetMs);
+      this._applyAssOffset(this._activeAss);
       return true;
     }
     if (this._activeVtt) {
       const entry = this._textTracks.get(this._activeVtt.index);
       if (entry && entry.track) {
-        // Flipping hidden -> showing forces browsers to re-evaluate cues that
-        // span the current `video.currentTime` without waiting for a seek.
         setTrackMode(entry.track, 'hidden');
         setTrackMode(entry.track, 'showing');
         return true;
@@ -453,9 +412,13 @@ export class TrackController {
 
   // --- Internal loading ------------------------------------------------------
 
-  _defaultLoadAssRenderer({ video, subContent, fontUrls, offsetMs, signal }) {
+  _defaultLoadAssRenderer({ video, subContent, fontUrls, offsetMs, timelineShiftMs, signal }) {
     const renderer = new AssRenderer(this._assModuleOptions);
-    return renderer.load({ video, subContent, fontUrls, offsetMs, signal }).then(() => renderer);
+    return renderer.load({ video, subContent, fontUrls, offsetMs, timelineShiftMs, signal }).then(() => renderer);
+  }
+
+  _effectiveVttOffsetMs() {
+    return this.cueOffsetMs - this.timelineShiftMs;
   }
 
   _startSelected() {
@@ -489,7 +452,7 @@ export class TrackController {
       });
       if (epoch !== this._epoch || this._destroyed) return;
       const parsed = parseWebVtt(text);
-      const cues = buildVttCues(parsed, this.cueOffsetMs);
+      const cues = buildVttCues(parsed, this._effectiveVttOffsetMs());
       this._showVttCues(index, track, parsed, cues);
       this._finishLoading(index, epoch);
     } catch (error) {
@@ -512,13 +475,15 @@ export class TrackController {
       });
       if (epoch !== this._epoch || this._destroyed) return;
       const offsetAtStart = this.cueOffsetMs;
+      const shiftAtStart = this.timelineShiftMs;
       if (this._canReuseActiveAss()) {
         try {
-          await this._activeAss.setTrack(rawText, { offsetMs: offsetAtStart, signal });
+          await this._activeAss.setTrack(rawText, { offsetMs: offsetAtStart, timelineShiftMs: shiftAtStart, signal });
           if (epoch !== this._epoch || this._destroyed) return;
           this._activeAssIndex = index;
-          if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(this._activeAss, this.cueOffsetMs);
-          else this.sync();
+          if (this.timelineShiftMs !== shiftAtStart) this._applyAssShift(this._activeAss);
+          if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(this._activeAss);
+          else if (this.timelineShiftMs === shiftAtStart) this.sync();
           this._finishLoading(index, epoch);
           return;
         } catch (reuseError) {
@@ -538,6 +503,7 @@ export class TrackController {
         subContent: rawText,
         fontUrls: this._fontUrls.slice(),
         offsetMs: offsetAtStart,
+        timelineShiftMs: shiftAtStart,
         signal,
       });
       if (epoch !== this._epoch || this._destroyed) {
@@ -547,8 +513,9 @@ export class TrackController {
       if (!renderer || typeof renderer !== 'object') throw new Error('ASS renderer was not created.');
       this._activeAss = renderer;
       this._activeAssIndex = index;
-      if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(renderer, this.cueOffsetMs);
-      else this.sync();
+      if (this.timelineShiftMs !== shiftAtStart) this._applyAssShift(renderer);
+      if (this.cueOffsetMs !== offsetAtStart) this._applyAssOffset(renderer);
+      else if (this.timelineShiftMs === shiftAtStart) this.sync();
       this._finishLoading(index, epoch);
       return;
     } catch (error) {
@@ -573,7 +540,7 @@ export class TrackController {
       });
       if (epoch !== this._epoch || this._destroyed) return;
       const parsed = parseWebVtt(text);
-      const cues = buildVttCues(parsed, this.cueOffsetMs);
+      const cues = buildVttCues(parsed, this._effectiveVttOffsetMs());
       this._showVttCues(index, track, parsed, cues);
       this._finishLoading(index, epoch);
     } catch (fallbackError) {
@@ -642,7 +609,7 @@ export class TrackController {
     const entry = this._textTracks.get(active.index);
     if (!entry || !entry.track) return;
     try {
-      const cues = buildVttCues(active.parsed, this.cueOffsetMs);
+      const cues = buildVttCues(active.parsed, this._effectiveVttOffsetMs());
       this._replaceCues(entry.track, active.parsed, cues);
     } catch {
       /* keep the track state consistent even if rebuilding fails */
@@ -767,18 +734,33 @@ export class TrackController {
     destroyRenderer(renderer);
   }
 
-  _applyAssOffset(renderer, offsetMs) {
+  _applyAssOffset(renderer) {
     if (!renderer) return;
+    const value = typeof renderer.setTimelineShift === 'function' ? this.cueOffsetMs : this._effectiveVttOffsetMs();
     try {
       if (typeof renderer.setOffset === 'function') {
-        const result = renderer.setOffset(offsetMs);
+        const result = renderer.setOffset(value);
         if (result && typeof result.catch === 'function') result.catch(() => {});
         return;
       }
-      renderer.timeOffset = offsetMs === 0 ? 0 : -offsetMs / 1000;
+      renderer.timeOffset = value === 0 ? 0 : -value / 1000;
     } catch {
       /* ignore */
     }
+  }
+
+  _applyAssShift(renderer) {
+    if (!renderer) return;
+    try {
+      if (typeof renderer.setTimelineShift === 'function') {
+        const result = renderer.setTimelineShift(this.timelineShiftMs);
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+        return;
+      }
+    } catch {
+      /* ignore */
+    }
+    this._applyAssOffset(renderer);
   }
 
   _finishLoading(index, epoch) {

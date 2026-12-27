@@ -232,7 +232,7 @@ fun PlayerScreen(
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setDefaultRequestProperties(headers)
                 .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(30_000)
+                .setReadTimeoutMs(120_000)
                 .setAllowCrossProtocolRedirects(true)
             val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
             val audioAttrs = AudioAttributes.Builder()

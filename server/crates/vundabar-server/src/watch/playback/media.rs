@@ -10,7 +10,7 @@ use vundabar_types::WatchStreamDto;
 
 use crate::db::{Db, now_ms};
 use crate::error::{AppError, AppResult};
-use crate::watch::scanner_persist::insert_probed_streams;
+use crate::watch::scanner_persist::{insert_probed_streams, write_attachments};
 
 /// Raw `watch_media_files` row joined with nothing else.
 #[derive(Debug, Clone)]
@@ -193,6 +193,11 @@ pub async fn ensure_fresh_probe(db: &Db, media: &mut MediaFileRow) -> AppResult<
         .execute(&mut *tx)
         .await?;
     insert_probed_streams(&mut tx, &probed, media.id).await?;
+    sqlx::query("DELETE FROM watch_attachments WHERE media_file_id = ?1")
+        .bind(media.id)
+        .execute(&mut *tx)
+        .await?;
+    write_attachments(&mut tx, &probed, media.id).await?;
     sqlx::query(
         "UPDATE watch_media_files SET probe_version = ?1, bit_rate = COALESCE(?2, bit_rate), probed_at = ?3
          WHERE id = ?4",

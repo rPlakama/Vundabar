@@ -12,6 +12,7 @@ import {
   abortError,
   buildHlsConfig,
   classifyHlsError,
+  computeInitPtsShiftMs,
   hlsErrorStatus,
   isAbortName,
   playbackErrorFromHls,
@@ -74,7 +75,7 @@ function createFakeHlsModule({ supported = true } = {}) {
   return {
     default: FakeHls,
     Hls: FakeHls,
-    Events: { ERROR: 'hlsError', FRAG_BUFFERED: 'hlsFragBuffered' },
+    Events: { ERROR: 'hlsError', FRAG_BUFFERED: 'hlsFragBuffered', INIT_PTS_FOUND: 'hlsInitPtsFound' },
     instances,
   };
 }
@@ -487,4 +488,28 @@ test('load() rejects missing playlist URLs and recovers the adapter after a medi
   second.destroy();
   assert.equal(second.isRecovering, false);
   assert.equal(errors.length, 0);
+});
+
+test('INIT_PTS_FOUND reports main timeline shifts, ignores auxiliary tracks and unsubscribes on destroy', async () => {
+  assert.equal(computeInitPtsShiftMs({ id: 'main', initPTS: -30592, timescale: 16000 }), -1912);
+  assert.equal(computeInitPtsShiftMs({ id: 'audio', initPTS: -30592, timescale: 16000 }), null);
+  assert.equal(computeInitPtsShiftMs({ id: 'main', initPTS: 0, timescale: 90000 }), 0);
+  assert.equal(computeInitPtsShiftMs({ id: 'main', initPTS: 100, timescale: 0 }), null);
+
+  const shifts = [];
+  const { adapter, module } = makeAdapter({
+    adapter: { onTimelineShift: (shiftMs) => shifts.push(shiftMs) },
+  });
+  await adapter.load('/s/stream.m3u8', 90);
+  const hls = module.instances[0];
+  hls.emit('hlsInitPtsFound', { id: 'main', initPTS: -30592, timescale: 16000 });
+  hls.emit('hlsInitPtsFound', { id: 'main', initPTS: -30592, timescale: 16000 });
+  hls.emit('hlsInitPtsFound', { id: 'audio', initPTS: 90000, timescale: 90000 });
+  hls.emit('hlsInitPtsFound', { id: 'main', initPTS: 0, timescale: 16000 });
+  assert.deepEqual(shifts, [-1912, 0]);
+
+  adapter.destroy();
+  assert.equal(hls.listenerCount('hlsInitPtsFound'), 0);
+  hls.emit('hlsInitPtsFound', { id: 'main', initPTS: -16000, timescale: 16000 });
+  assert.deepEqual(shifts, [-1912, 0]);
 });

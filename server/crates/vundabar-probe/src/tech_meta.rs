@@ -12,7 +12,7 @@ use crate::ffprobe::StreamKind;
 /// Schema version stored in `watch_media_files.probe_version`.
 /// Bumping this triggers automatic incremental re-probing on scan and lazy
 /// re-probing on playback for pre-existing rows.
-pub const PROBE_SCHEMA_VERSION: i32 = 2;
+pub const PROBE_SCHEMA_VERSION: i32 = 3;
 
 /// Extended per-stream technical metadata persisted in `watch_streams`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

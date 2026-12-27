@@ -521,7 +521,10 @@ async fn write_chapters_and_segments(
     Ok(())
 }
 
-async fn write_attachments(
+/// Insert all probed attachment streams (embedded subtitle fonts, covers)
+/// into `watch_attachments`. Shared by the watch scanner and lazy playback
+/// re-probe backfill.
+pub async fn write_attachments(
     conn: &mut sqlx::SqliteConnection,
     probe: &ProbeOutput,
     media_file_id: i64,

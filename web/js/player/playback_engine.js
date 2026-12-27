@@ -636,9 +636,10 @@ export class PlaybackEngine {
     this._needsReconnectOnPlay = false;
     this._sessionExpired = false;
     this._pendingTargetMs = null;
-    if (this._tracks && typeof this._tracks.clear === 'function') {
+    if (this._tracks) {
       try {
-        this._tracks.clear();
+        if (typeof this._tracks.setTimelineShift === 'function') this._tracks.setTimelineShift(0);
+        if (typeof this._tracks.clear === 'function') this._tracks.clear();
       } catch {
         /* ignore */
       }

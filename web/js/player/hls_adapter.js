@@ -215,6 +215,21 @@ export function playbackErrorFromHls(data) {
 }
 
 /**
+ * Compute the real-movie-time shift (ms) from an hls.js `INIT_PTS_FOUND`
+ * event (`realMovieSec = video.currentTime + initPTS / timescale`). Returns
+ * `null` for auxiliary tracks or invalid numbers.
+ */
+export function computeInitPtsShiftMs(data) {
+  if (!data || typeof data !== 'object') return null;
+  if (data.id && data.id !== 'main') return null;
+  const initPts = Number(data.initPTS);
+  const timescale = Number(data.timescale);
+  if (!Number.isFinite(initPts) || !Number.isFinite(timescale) || timescale <= 0) return null;
+  const shiftMs = Math.round((initPts / timescale) * 1000);
+  return shiftMs === 0 ? 0 : shiftMs;
+}
+
+/**
  * Thin hls.js lifecycle wrapper. `load(playlistUrl, startSec)` attaches the
  * video element and starts the VOD stream; `destroy()` detaches and removes
  * listeners. `onError` receives a typed `playbackError(...)` exactly once for
@@ -225,13 +240,15 @@ export class HlsJsAdapter {
    * @param {{
    *   video: HTMLVideoElement,
    *   onError?: (error: Error) => void,
+   *   onTimelineShift?: (shiftMs: number) => void,
    *   loadModule?: () => Promise<any>,
    *   hlsModule?: any,
    * }} options
    */
-  constructor({ video, onError, loadModule, hlsModule } = {}) {
+  constructor({ video, onError, onTimelineShift, loadModule, hlsModule } = {}) {
     this.video = video;
     this._onError = typeof onError === 'function' ? onError : () => {};
+    this._onTimelineShift = typeof onTimelineShift === 'function' ? onTimelineShift : null;
     this._loadModule = typeof loadModule === 'function' ? loadModule : () => import(HLS_MODULE_URL);
     this._injectedModule = hlsModule || null;
     this.hls = null;
@@ -241,10 +258,13 @@ export class HlsJsAdapter {
     this._recoverTimer = 0;
     this._mediaRecoveries = 0;
     this._nonFatalErrors = 0;
+    this._lastTimelineShiftMs = null;
     this._errorEvent = 'hlsError';
     this._bufferedEvent = 'hlsFragBuffered';
+    this._initPtsEvent = 'hlsInitPtsFound';
     this._onHlsError = (_event, data) => this._handleError(data);
     this._onHlsBuffered = () => this._endMediaRecovery();
+    this._onInitPtsFound = (_event, data) => this._handleInitPts(data);
   }
 
   /** True once the adapter was destroyed, reported a fatal error, or never loaded. */
@@ -285,6 +305,7 @@ export class HlsJsAdapter {
     const Events = (mod && mod.Events) || Hls.Events || {};
     this._errorEvent = Events.ERROR || this._errorEvent;
     this._bufferedEvent = Events.FRAG_BUFFERED || this._bufferedEvent;
+    this._initPtsEvent = Events.INIT_PTS_FOUND || this._initPtsEvent;
     let hls;
     try {
       hls = new Hls(buildHlsConfig({ startSec }));
@@ -294,7 +315,11 @@ export class HlsJsAdapter {
     this.hls = hls;
     this._closed = false;
     this._mediaRecoveries = 0;
-    if (typeof hls.on === 'function') hls.on(this._errorEvent, this._onHlsError);
+    this._lastTimelineShiftMs = null;
+    if (typeof hls.on === 'function') {
+      hls.on(this._errorEvent, this._onHlsError);
+      hls.on(this._initPtsEvent, this._onInitPtsFound);
+    }
     try {
       hls.attachMedia(this.video);
       hls.loadSource(url);
@@ -314,6 +339,18 @@ export class HlsJsAdapter {
     }
     if (result.action === 'recover-media' && this._recoverMediaOnce()) return;
     this._report(result);
+  }
+
+  _handleInitPts(data) {
+    if (this._destroyed || this._closed || !this._onTimelineShift) return;
+    const shiftMs = computeInitPtsShiftMs(data);
+    if (shiftMs === null || shiftMs === this._lastTimelineShiftMs) return;
+    this._lastTimelineShiftMs = shiftMs;
+    try {
+      this._onTimelineShift(shiftMs);
+    } catch {
+      /* a listener must never break the adapter */
+    }
   }
 
   _recoverMediaOnce() {
@@ -376,6 +413,7 @@ export class HlsJsAdapter {
       if (typeof hls.off === 'function') {
         try {
           hls.off(this._errorEvent, this._onHlsError);
+          hls.off(this._initPtsEvent, this._onInitPtsFound);
         } catch {
           /* ignore */
         }

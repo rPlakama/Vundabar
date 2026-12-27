@@ -156,6 +156,17 @@ pub fn push_video_encode_args_with_filters(
     for_hls: bool,
     external_filter: bool,
 ) {
+    push_video_encode_args_for_segment(args, hw, scale_height, for_hls, external_filter, 0);
+}
+
+fn push_video_encode_args_for_segment(
+    args: &mut Vec<String>,
+    hw: Option<HwKind>,
+    scale_height: Option<i32>,
+    for_hls: bool,
+    external_filter: bool,
+    start_seconds: u64,
+) {
     let scale = scale_height.map(|height| format!("scale=-2:{height}"));
     let push_scale_filter = |args: &mut Vec<String>| {
         if !external_filter && let Some(scale) = scale.as_ref() {
@@ -172,13 +183,21 @@ pub fn push_video_encode_args_with_filters(
                 .map(str::to_owned),
             );
             if for_hls {
+                // With `-ss <start_seconds> -copyts`, `t` starts at `start_seconds`,
+                // so anchoring `force_key_frames` avoids bursting `start_segment`
+                // consecutive IDRs at the start of a seeked software transcode.
+                let kf_expr = if start_seconds > 0 {
+                    format!("expr:gte(t,{start_seconds}+n_forced*{HLS_SEGMENT_SECONDS})")
+                } else {
+                    format!("expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})")
+                };
                 args.extend([
                     "-sc_threshold".to_owned(),
                     "0".to_owned(),
                     "-x264-params".to_owned(),
                     "open_gop=0".to_owned(),
                     "-force_key_frames".to_owned(),
-                    format!("expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})"),
+                    kf_expr,
                 ]);
             }
         }
@@ -389,12 +408,15 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
             }
         }
         VideoMode::Sw | VideoMode::Hw(_) => {
-            push_video_encode_args_with_filters(
+            let start_seconds =
+                u64::from(start_segment).saturating_mul(u64::from(HLS_SEGMENT_SECONDS));
+            push_video_encode_args_for_segment(
                 &mut args,
                 hw,
                 plan.scale_height,
                 true,
                 custom_video_filter,
+                start_seconds,
             );
             if tonemap_backend.is_some() {
                 super::ffmpeg_compat::push_sdr_color_metadata_args(&mut args);
@@ -615,6 +637,21 @@ mod tests {
         assert!(has_pair(&sw, "-force_key_frames", "expr:gte(t,n_forced*6)"));
         assert!(!sw.contains(&"-g".to_owned()));
         assert!(has_pair(&sw, "-fps_mode", "passthrough"));
+
+        let seeked = build_hls_ffmpeg_args_at(
+            &sample_plan(
+                VideoMode::Sw,
+                AudioMode::Transcode(AudioTarget::default()),
+                90_000,
+            ),
+            "/tmp/s",
+            15,
+        );
+        assert!(has_pair(
+            &seeked,
+            "-force_key_frames",
+            "expr:gte(t,90+n_forced*6)"
+        ));
     }
 
     #[test]

@@ -36,38 +36,61 @@ internal object PlayerTrackSelection {
         subtitle: SubtitleTrackDto?,
         tracks: Tracks = player.currentTracks,
     ) {
-        val builder = player.trackSelectionParameters
-            .buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-        if (subtitle == null) {
-            player.trackSelectionParameters = builder
+        val current = player.trackSelectionParameters
+        val existingTextOverrides = current.overrides.values.filter { it.type == C.TRACK_TYPE_TEXT }
+        val textDisabled = current.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val group = subtitle?.let {
+            findSideLoadedGroup(
+                tracks = tracks,
+                trackId = PlayerMediaFactory.sideLoadedSubtitleId(it.index),
+            )
+        }
+        if (group == null) {
+            // Image-based burn-in tracks are rendered by the server transcode,
+            // Off disables all text tracks, and side-loaded groups not yet
+            // published will be retried when onTracksChanged fires again.
+            if (textDisabled && existingTextOverrides.isEmpty()) return
+            player.trackSelectionParameters = current
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
             return
         }
-        val group = findSideLoadedGroup(
-            tracks = tracks,
-            trackId = PlayerMediaFactory.sideLoadedSubtitleId(subtitle.index),
-        )
-        player.trackSelectionParameters = if (group != null) {
-            builder
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                .build()
-        } else {
-            // Image-based burn-in tracks are rendered by the server
-            // transcode; keep any container text tracks disabled. The selected
-            // side-loaded group may also simply not be published yet, in which
-            // case onTracksChanged retries this once it is.
-            builder
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .build()
-        }
+        val desiredOverride = TrackSelectionOverride(group.mediaTrackGroup, 0)
+        if (!textDisabled && existingTextOverrides == listOf(desiredOverride)) return
+        player.trackSelectionParameters = current
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(desiredOverride)
+            .build()
+    }
+
+    /**
+     * Match a side-loaded subtitle format ID across Media3's `MergingMediaPeriod`.
+     *
+     * `DefaultMediaSourceFactory` merges side-loaded subtitle sources as child
+     * periods `1..N` alongside the main media period (`0`) and rewrites every
+     * child format ID to `"<childPeriodIndex>:<originalId>"`. Requiring either
+     * an exact match or a positive (`>= 1`) decimal period prefix prevents
+     * embedded container tracks in period `0` from ever matching.
+     */
+    internal fun matchesSideLoadedSubtitleId(formatId: String?, trackId: String): Boolean {
+        if (formatId.isNullOrEmpty()) return false
+        if (formatId == trackId) return true
+        val suffix = ":$trackId"
+        if (!formatId.endsWith(suffix)) return false
+        val prefix = formatId.substring(0, formatId.length - suffix.length)
+        val periodIndex = prefix.toIntOrNull() ?: return false
+        return periodIndex >= 1 && periodIndex.toString() == prefix
     }
 
     private fun findSideLoadedGroup(tracks: Tracks, trackId: String): Tracks.Group? =
         tracks.groups.firstOrNull { group ->
             group.type == C.TRACK_TYPE_TEXT &&
-                (0 until group.length).any { index -> group.getTrackFormat(index).id == trackId }
+                (0 until group.length).any { index ->
+                    matchesSideLoadedSubtitleId(group.getTrackFormat(index).id, trackId)
+                }
         }
 }

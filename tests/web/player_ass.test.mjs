@@ -17,6 +17,7 @@ import {
   ASS_WORKER_URL,
   AssRenderer,
   buildJassubOptions,
+  computeAssTimeOffset,
   normalizeFontUrls,
 } from '../../web/js/player/ass_renderer.js';
 
@@ -42,6 +43,7 @@ function makeFakeJassub({
   destroyRejects = false,
   withSetCurrentTime = false,
   setCurrentTimeRejects = false,
+  lastDemandTime = { expectedDisplayTime: 12, width: 1920, height: 1080, mediaTime: 10 },
   onConstruct = null,
 } = {}) {
   const instances = [];
@@ -51,7 +53,7 @@ function makeFakeJassub({
       if (ctorThrows) throw new Error('worker failed to start: /vendor/jassub-worker.js');
       this.options = options;
       this.timeOffset = options.timeOffset ?? 0;
-      this._lastDemandTime = { expectedDisplayTime: 12, width: 1920, height: 1080, mediaTime: 10 };
+      this._lastDemandTime = lastDemandTime;
       this.destroyed = 0;
       this.manualRenderCalls = [];
       this.setCurrentTimeCalls = [];
@@ -152,7 +154,7 @@ test('buildJassubOptions returns exactly the JASSUB 2.x option set with the nega
   assert.equal(options.defaultFont, 'liberation sans');
   assert.equal(options.queryFonts, false);
   assert.equal(options.debug, false);
-  assert.deepEqual(options.fonts, ['/api/v1/watch/fonts/9/0', '/api/v1/watch/fonts/9/1']);
+  assert.deepEqual(options.fonts, ['/api/v1/watch/fonts/9/0', '/api/v1/watch/fonts/9/1', ASS_FALLBACK_FONT_URL]);
   // Positive offset (subtitles later) => NEGATIVE JASSUB timeOffset.
   assert.equal(options.timeOffset, -0.5);
   for (const absent of ['fallbackFont', 'useLocalFonts', 'onDemandRender', 'offscreenRender', 'subUrl']) {
@@ -189,7 +191,7 @@ test('AssRenderer loads via the injected fake module and applies ready + options
   assert.equal(instance.options.modernWasmUrl, '/vendor/jassub-worker-modern.wasm');
   assert.equal(instance.options.wasmWorkerUrl, '/vendor/jassub-worker-legacy.js');
   assert.equal(instance.options.modernWasmWorkerUrl, '/vendor/jassub-worker-modern.js');
-  assert.deepEqual(instance.options.fonts, ['/api/v1/watch/fonts/9/0']);
+  assert.deepEqual(instance.options.fonts, ['/api/v1/watch/fonts/9/0', ASS_FALLBACK_FONT_URL]);
   assert.equal(instance.options.queryFonts, false);
   assert.equal(instance.options.defaultFont, 'liberation sans');
   assert.equal(instance.timeOffset, -0.5);
@@ -476,5 +478,37 @@ test('AssRenderer.setTrack swaps script in-place via worker proxy without recrea
   assert.deepEqual(instances[0].setTrackCalls, ['[Script Info]\nTitle: PT-BR']);
   assert.equal(instances[0].timeOffset, -0.4);
   assert.ok(instances[0].manualRenderCalls.length >= 1, 'must trigger immediate repaint after swap');
+  renderer.destroy();
+});
+
+test('setTimelineShift compensates HLS keyframe snap independently of user offset and guards unready video dimensions', async () => {
+  assert.equal(computeAssTimeOffset(0, -1912), -1.912);
+  assert.equal(computeAssTimeOffset(500, -1912), -2.412);
+  assert.ok(Object.is(computeAssTimeOffset(0, 0), 0));
+
+  const { instances, module } = makeFakeJassub({ lastDemandTime: null });
+  const video = fakeVideo({ currentTime: 95.182, videoWidth: 0, videoHeight: 0 });
+  const renderer = new AssRenderer({ loadModule: async () => module });
+  await renderer.load({ video, subContent: 'x', offsetMs: 0, timelineShiftMs: -1912 });
+  const instance = instances[0];
+  assert.equal(instance.timeOffset, -1.912);
+  assert.equal(renderer.offsetMs, 0);
+  assert.equal(renderer.timelineShiftMs, -1912);
+  // Before video dimensions or RVFC metadata arrive, manualRender must not be
+  // invoked with 0x0 or CSS layout dimensions.
+  assert.equal(instance.manualRenderCalls.length, 0);
+
+  video.videoWidth = 1920;
+  video.videoHeight = 1080;
+  assert.equal(renderer.setOffset(500), -2.412);
+  assert.equal(instance.timeOffset, -2.412);
+  assert.equal(instance.manualRenderCalls.length, 1);
+  assert.equal(instance.manualRenderCalls[0].data.width, 1920);
+  assert.equal(instance.manualRenderCalls[0].data.height, 1080);
+
+  assert.equal(renderer.setTimelineShift(0), -0.5);
+  assert.equal(instance.timeOffset, -0.5);
+  assert.equal(renderer.offsetMs, 500);
+  assert.equal(renderer.timelineShiftMs, 0);
   renderer.destroy();
 });

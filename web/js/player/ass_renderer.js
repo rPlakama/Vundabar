@@ -64,10 +64,24 @@ export function normalizeFontUrls(fontUrls) {
   return out;
 }
 
-/** Build the JASSUB 2.x constructor options for an ASS track. Pure helper. */
-export function buildJassubOptions({ video, subContent, fontUrls = [], offsetMs = 0, debug = false } = {}) {
+/**
+ * Compute JASSUB `timeOffset` (seconds) from user cue offset (positive = later)
+ * and HLS media timeline shift (`realMovieMs - videoCurrentTimeMs`).
+ * JASSUB evaluates `mediaTime + timeOffset`.
+ */
+export function computeAssTimeOffset(offsetMs = 0, timelineShiftMs = 0) {
   const rawOffset = Number(offsetMs);
   const safeOffset = Number.isFinite(rawOffset) ? rawOffset : 0;
+  const rawShift = Number(timelineShiftMs);
+  const safeShift = Number.isFinite(rawShift) ? rawShift : 0;
+  const net = (safeShift - safeOffset) / 1000;
+  return net === 0 ? 0 : net;
+}
+
+/** Build the JASSUB 2.x constructor options for an ASS track. Pure helper. */
+export function buildJassubOptions({ video, subContent, fontUrls = [], offsetMs = 0, timelineShiftMs = 0, debug = false } = {}) {
+  const fonts = normalizeFontUrls(fontUrls);
+  if (!fonts.includes(ASS_FALLBACK_FONT_URL)) fonts.push(ASS_FALLBACK_FONT_URL);
   return {
     video,
     subContent: typeof subContent === 'string' ? subContent : '',
@@ -76,10 +90,10 @@ export function buildJassubOptions({ video, subContent, fontUrls = [], offsetMs 
     modernWasmUrl: ASS_MODERN_WASM_URL,
     wasmWorkerUrl: ASS_WASM_WORKER_URL,
     modernWasmWorkerUrl: ASS_MODERN_WASM_WORKER_URL,
-    fonts: normalizeFontUrls(fontUrls),
+    fonts,
     availableFonts: { [ASS_FALLBACK_FONT_NAME]: ASS_FALLBACK_FONT_URL },
     defaultFont: ASS_FALLBACK_FONT_NAME,
-    timeOffset: safeOffset === 0 ? 0 : -safeOffset / 1000,
+    timeOffset: computeAssTimeOffset(offsetMs, timelineShiftMs),
     debug: !!debug,
     // 2.x defaults `queryFonts` to 'local' (local-font permission prompts /
     // console noise); embedded MKV fonts + the fallback font are enough here.
@@ -270,6 +284,7 @@ export class AssRenderer {
     this._ready = false;
     this._destroyed = false;
     this._offsetMs = 0;
+    this._timelineShiftMs = 0;
     this._waitAbort = null;
     this._loadToken = 0;
   }
@@ -288,11 +303,15 @@ export class AssRenderer {
     return this._offsetMs;
   }
 
+  get timelineShiftMs() {
+    return this._timelineShiftMs;
+  }
+
   /**
    * Load an ASS document into a fresh JASSUB instance.
-   * @param {{ video?: any, subContent?: string, fontUrls?: any[], offsetMs?: number, debug?: boolean, signal?: AbortSignal }} params
+   * @param {{ video?: any, subContent?: string, fontUrls?: any[], offsetMs?: number, timelineShiftMs?: number, debug?: boolean, signal?: AbortSignal }} params
    */
-  async load({ video, subContent, fontUrls = [], offsetMs = 0, debug = false, signal } = {}) {
+  async load({ video, subContent, fontUrls = [], offsetMs = 0, timelineShiftMs = 0, debug = false, signal } = {}) {
     if (this._renderer || this._ready || this._waitAbort) this.destroy();
     const token = (this._loadToken += 1);
     this._destroyed = false;
@@ -300,8 +319,18 @@ export class AssRenderer {
     if (signal && signal.aborted) throw makeAssError('aborted', 'ASS renderer was cancelled.');
     const rawOffset = Number(offsetMs);
     const safeOffset = Number.isFinite(rawOffset) ? rawOffset : 0;
+    const rawShift = Number(timelineShiftMs);
+    const safeShift = Number.isFinite(rawShift) ? Math.round(rawShift) : 0;
     this._offsetMs = safeOffset;
-    const options = buildJassubOptions({ video, subContent, fontUrls, offsetMs: safeOffset, debug });
+    this._timelineShiftMs = safeShift === 0 ? 0 : safeShift;
+    const options = buildJassubOptions({
+      video,
+      subContent,
+      fontUrls,
+      offsetMs: safeOffset,
+      timelineShiftMs: this._timelineShiftMs,
+      debug,
+    });
 
     let Jassub = null;
     try {
@@ -389,8 +418,7 @@ export class AssRenderer {
   syncToMedia() {
     const renderer = this._renderer;
     if (!renderer) return false;
-    const safe = Number.isFinite(this._offsetMs) ? this._offsetMs : 0;
-    const timeOffset = safe === 0 ? 0 : -safe / 1000;
+    const timeOffset = computeAssTimeOffset(this._offsetMs, this._timelineShiftMs);
     try {
       renderer.timeOffset = timeOffset;
     } catch {
@@ -407,20 +435,18 @@ export class AssRenderer {
         swallow(renderer.setCurrentTime(paused, time + timeOffset, Number.isFinite(rate) && rate > 0 ? rate : 1));
         return true;
       }
-      // 2.x: force an immediate repaint at the live mediaTime even when
-      // `_lastDemandTime` has not been populated by RVFC yet.
+      // 2.x: force an immediate repaint once frame dimensions are known.
       if (typeof renderer.manualRender === 'function') {
         const last = renderer._lastDemandTime && typeof renderer._lastDemandTime === 'object' ? renderer._lastDemandTime : null;
         const width =
           (last && Number(last.width) > 0 && Number(last.width)) ||
           (video && Number(video.videoWidth) > 0 && Number(video.videoWidth)) ||
-          (video && Number(video.clientWidth) > 0 && Number(video.clientWidth)) ||
           0;
         const height =
           (last && Number(last.height) > 0 && Number(last.height)) ||
           (video && Number(video.videoHeight) > 0 && Number(video.videoHeight)) ||
-          (video && Number(video.clientHeight) > 0 && Number(video.clientHeight)) ||
           0;
+        if (!last && (width <= 0 || height <= 0)) return false;
         const frameData = last ? { ...last, mediaTime: time } : { mediaTime: time, width, height };
         if (width > 0 && !frameData.width) frameData.width = width;
         if (height > 0 && !frameData.height) frameData.height = height;
@@ -437,7 +463,7 @@ export class AssRenderer {
    * Swap the ASS script inside the already-running JASSUB worker without
    * tearing down WASM or re-fetching embedded MKV fonts.
    */
-  async setTrack(subContent, { offsetMs, signal } = {}) {
+  async setTrack(subContent, { offsetMs, timelineShiftMs, signal } = {}) {
     if (!this.isActive || !this._renderer) {
       throw makeAssError('init', 'ASS renderer is not active.');
     }
@@ -452,6 +478,11 @@ export class AssRenderer {
     if (this._destroyed || token !== this._loadToken || (signal && signal.aborted)) {
       throw makeAssError('aborted', 'ASS renderer was cancelled.');
     }
+    if (timelineShiftMs !== undefined) {
+      const rawShift = Number(timelineShiftMs);
+      const safeShift = Number.isFinite(rawShift) ? Math.round(rawShift) : 0;
+      this._timelineShiftMs = safeShift === 0 ? 0 : safeShift;
+    }
     this.setOffset(offsetMs !== undefined ? offsetMs : this._offsetMs);
     return this;
   }
@@ -465,10 +496,22 @@ export class AssRenderer {
   setOffset(offsetMs) {
     const raw = Number(offsetMs);
     const safe = Number.isFinite(raw) ? raw : 0;
-    const timeOffset = safe === 0 ? 0 : -safe / 1000;
     this._offsetMs = safe;
     this.syncToMedia();
-    return timeOffset;
+    return computeAssTimeOffset(this._offsetMs, this._timelineShiftMs);
+  }
+
+  /**
+   * Update the HLS media timeline shift (`realMovieMs - videoCurrentTimeMs`)
+   * without altering the user-configured subtitle offset.
+   * @returns {number} the JASSUB `timeOffset` in seconds
+   */
+  setTimelineShift(shiftMs) {
+    const raw = Number(shiftMs);
+    const safe = Number.isFinite(raw) ? Math.round(raw) : 0;
+    this._timelineShiftMs = safe === 0 ? 0 : safe;
+    this.syncToMedia();
+    return computeAssTimeOffset(this._offsetMs, this._timelineShiftMs);
   }
 
   /** Terminate the worker, remove listeners/canvas and drop references. */

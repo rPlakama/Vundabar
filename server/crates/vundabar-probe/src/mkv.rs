@@ -20,7 +20,7 @@ const ID_SEEK_POSITION: u32 = 0x53AC;
 const ID_INFO: u32 = 0x1549_A966;
 const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_CHAPTERS: u32 = 0x1043_A770;
-const ID_ATTACHMENTS: u32 = 0x1941_A469;
+pub(crate) const ID_ATTACHMENTS: u32 = 0x1941_A469;
 const ID_CLUSTER: u32 = 0x1F43_B675;
 
 const MAX_SEEK_READ: usize = 2 * 1024 * 1024;
@@ -55,11 +55,27 @@ pub fn probe_mkv_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<P
     let mut streams: Vec<ProbeStream> = Vec::new();
     let mut chapters: Vec<ProbeChapter> = Vec::new();
     let mut seek_targets: Vec<(u32, u64)> = Vec::new();
+    let mut truncated_attachments_offset: Option<u64> = None;
 
-    iter_elements(&head[seg_data_start..], |id, payload| {
+    let seg_head = &head[seg_data_start..];
+    let mut pos = 0usize;
+    while pos < seg_head.len() {
+        let Some((id, size, start)) = read_element_header(seg_head, pos) else {
+            break;
+        };
         if id == ID_CLUSTER {
-            return false;
+            break;
         }
+        let end_opt = usize::try_from(size)
+            .ok()
+            .and_then(|s| start.checked_add(s));
+        let Some(end) = end_opt.filter(|&e| e <= seg_head.len()) else {
+            if id == ID_ATTACHMENTS {
+                truncated_attachments_offset = (seg_data_start as u64).checked_add(pos as u64);
+            }
+            break;
+        };
+        let payload = &seg_head[start..end];
         match id {
             ID_SEEK_HEAD => parse_seek_head(payload, &mut seek_targets),
             ID_INFO => info = Some(parse_info(payload)),
@@ -68,17 +84,18 @@ pub fn probe_mkv_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<P
             ID_ATTACHMENTS => parse_attachments(payload, &mut streams),
             _ => {}
         }
-        true
-    });
+        pos = end;
+    }
 
-    // If Info/Tracks/Chapters/Attachments sat past the initial 256 KiB window,
-    // fetch only those exact elements via SeekHead + pread.
+    // If Info/Tracks/Chapters/Attachments sat past (or extended past) the initial
+    // 256 KiB window, fetch them via SeekHead + pread; Attachments are streamed
+    // header-by-header so multi-megabyte font blocks never hit MAX_SEEK_READ.
     let need_any = info.is_none()
         || streams.is_empty()
         || chapters.is_empty()
         || !streams.iter().any(|s| s.kind == StreamKind::Attachment);
     if need_any
-        && !seek_targets.is_empty()
+        && (!seek_targets.is_empty() || truncated_attachments_offset.is_some())
         && let Ok(file) = File::open(path)
     {
         for (target_id, rel_offset) in seek_targets {
@@ -93,15 +110,21 @@ pub fn probe_mkv_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<P
             let Some(abs_offset) = (seg_data_start as u64).checked_add(rel_offset) else {
                 continue;
             };
-            if let Some(payload) = read_element_at(&file, abs_offset, target_id) {
+            if target_id == ID_ATTACHMENTS {
+                crate::mkv_attach::parse_attachments_from_file(&file, abs_offset, &mut streams);
+            } else if let Some(payload) = read_element_at(&file, abs_offset, target_id) {
                 match target_id {
                     ID_INFO => info = Some(parse_info(&payload)),
                     ID_TRACKS => parse_tracks(&payload, &mut streams),
                     ID_CHAPTERS => parse_chapters(&payload, &mut chapters),
-                    ID_ATTACHMENTS => parse_attachments(&payload, &mut streams),
                     _ => {}
                 }
             }
+        }
+        if !streams.iter().any(|s| s.kind == StreamKind::Attachment)
+            && let Some(abs_offset) = truncated_attachments_offset
+        {
+            crate::mkv_attach::parse_attachments_from_file(&file, abs_offset, &mut streams);
         }
     }
 
@@ -218,7 +241,7 @@ fn read_vint_size(buf: &[u8], pos: usize) -> Option<(u64, usize)> {
     Some((if val == unknown { u64::MAX } else { val }, pos + len))
 }
 
-fn read_element_header(buf: &[u8], pos: usize) -> Option<(u32, u64, usize)> {
+pub(crate) fn read_element_header(buf: &[u8], pos: usize) -> Option<(u32, u64, usize)> {
     let (id, next) = read_vint_id(buf, pos)?;
     let (size, payload_start) = read_vint_size(buf, next)?;
     Some((id, size, payload_start))
@@ -243,7 +266,7 @@ fn read_float(bytes: &[u8]) -> Option<f64> {
     }
 }
 
-fn read_utf8(bytes: &[u8]) -> Option<String> {
+pub(crate) fn read_utf8(bytes: &[u8]) -> Option<String> {
     let trimmed = std::str::from_utf8(bytes)
         .ok()?
         .trim_end_matches('\0')
@@ -610,6 +633,13 @@ fn parse_attached_file(buf: &[u8]) -> Option<ProbeStream> {
         }
         true
     });
+    build_attachment_stream(file_name, mime_type)
+}
+
+pub(crate) fn build_attachment_stream(
+    file_name: Option<String>,
+    mime_type: Option<String>,
+) -> Option<ProbeStream> {
     if file_name.is_none() && mime_type.is_none() {
         return None;
     }

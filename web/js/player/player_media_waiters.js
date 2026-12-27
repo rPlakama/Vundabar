@@ -309,6 +309,13 @@ export async function startHlsJsSource(engine, startMs, token, epoch) {
     video: engine.video,
     loadModule: engine._hlsLoadModule,
     hlsModule: engine._hlsModule,
+    onTimelineShift: (shiftMs) => {
+      if (engine.destroyed || engine._isStale(token)) return;
+      if (engine._hlsAdapter !== adapter) return;
+      if (engine._tracks && typeof engine._tracks.setTimelineShift === 'function') {
+        engine._tracks.setTimelineShift(shiftMs);
+      }
+    },
     onError: (error) => {
       if (engine.destroyed || engine._isStale(token)) return;
       if (engine._hlsAdapter !== adapter) return;

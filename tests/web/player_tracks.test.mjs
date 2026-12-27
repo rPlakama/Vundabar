@@ -615,3 +615,32 @@ test('destroy during a pending VTT fetch aborts it, ignores the late response an
   assert.equal(video.textTracks.length, 0);
   assert.equal(controller.loading.size, 0);
 });
+
+test('setTimelineShift compensates HLS keyframe snap for WebVTT cues without altering user cueOffsetMs', async () => {
+  const video = new FakeVideo();
+  const controller = new TrackController(video, {
+    fetchImpl: async () => response(200, VTT_SAMPLE),
+    sleepImpl: async () => {},
+  });
+  controller.setTracks(makeTracks(), 2);
+  await flush();
+  const track = video.textTracks[0];
+  assert.equal(track.cues[0].startTime, 1);
+  assert.equal(track.cues[0].endTime, 2);
+
+  // Real movie time lags video.currentTime by 1.912s -> VTT cues shift +1.912s.
+  assert.equal(controller.setTimelineShift(-1912), -1912);
+  assert.equal(controller.cueOffsetMs, 0);
+  assert.ok(Math.abs(track.cues[0].startTime - 2.912) < 1e-6);
+  assert.ok(Math.abs(track.cues[0].endTime - 3.912) < 1e-6);
+
+  // User offset (+500 ms later) composes cleanly on top of the HLS shift.
+  controller.setCueOffset(500);
+  assert.equal(controller.cueOffsetMs, 500);
+  assert.ok(Math.abs(track.cues[0].startTime - 3.412) < 1e-6);
+  assert.ok(Math.abs(track.cues[0].endTime - 4.412) < 1e-6);
+
+  controller.setTimelineShift(0);
+  assert.ok(Math.abs(track.cues[0].startTime - 1.5) < 1e-6);
+  controller.destroy();
+});

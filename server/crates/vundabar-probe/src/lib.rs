@@ -24,6 +24,7 @@
 pub mod dovi;
 pub mod ffprobe;
 pub mod mkv;
+mod mkv_attach;
 pub mod mp4;
 pub mod naming;
 pub mod pipeline;

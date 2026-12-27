@@ -97,4 +97,21 @@ class PlayerSubtitleSelectionTest {
             PlayerMediaFactory.sideLoadedSubtitleId(3),
         )
     }
+
+    @Test
+    fun mergedMedia3SideLoadedSubtitleIdsMatchOnlyPositiveChildPeriods() {
+        val trackId = PlayerMediaFactory.sideLoadedSubtitleId(2)
+        assertTrue(PlayerTrackSelection.matchesSideLoadedSubtitleId(trackId, trackId))
+        assertTrue(PlayerTrackSelection.matchesSideLoadedSubtitleId("1:$trackId", trackId))
+        assertTrue(PlayerTrackSelection.matchesSideLoadedSubtitleId("12:$trackId", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("0:$trackId", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("01:$trackId", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("-1:$trackId", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("abc:$trackId", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId(":$trackId", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("1:vundabar-subtitle:20", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("1:vundabar-subtitle:3", trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId(null, trackId))
+        assertFalse(PlayerTrackSelection.matchesSideLoadedSubtitleId("", trackId))
+    }
 }

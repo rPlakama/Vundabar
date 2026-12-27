@@ -200,10 +200,34 @@ object PlayerMediaFactory {
         }
     }
 
-    /** The default subtitle chosen when playback starts (first default/forced track, else none). */
-    fun defaultSubtitle(playback: PlaybackInfo): SubtitleTrackDto? {
+    /** The default subtitle chosen when playback starts, honoring user selection mode & preferred language. */
+    fun defaultSubtitle(
+        playback: PlaybackInfo,
+        prefs: SubtitlePrefs = SubtitlePrefs(),
+    ): SubtitleTrackDto? {
         val tracks = playback.subtitleTracks
-        return tracks.firstOrNull { it.isDefault } ?: tracks.firstOrNull { it.isForced }
+        if (tracks.isEmpty()) return null
+        val prefLang = prefs.preferredLanguage.trim().lowercase()
+        fun matchesLang(t: SubtitleTrackDto): Boolean {
+            if (prefLang.isEmpty()) return false
+            val code = t.language?.trim()?.lowercase().orEmpty()
+            return code == prefLang || code.startsWith("$prefLang-") || prefLang.startsWith("$code-")
+        }
+        return when (prefs.selectionMode) {
+            SubtitleSelectionMode.None -> null
+            SubtitleSelectionMode.ForcedOnly ->
+                tracks.firstOrNull { it.isForced && matchesLang(it) }
+                    ?: tracks.firstOrNull { it.isForced }
+            SubtitleSelectionMode.Always ->
+                tracks.firstOrNull { matchesLang(it) }
+                    ?: tracks.firstOrNull { it.isDefault }
+                    ?: tracks.firstOrNull()
+            SubtitleSelectionMode.Smart, SubtitleSelectionMode.Default ->
+                tracks.firstOrNull { matchesLang(it) && it.isDefault }
+                    ?: tracks.firstOrNull { matchesLang(it) }
+                    ?: tracks.firstOrNull { it.isDefault }
+                    ?: tracks.firstOrNull { it.isForced }
+        }
     }
 
     /** Find the current intro/recap segment for the Skip Intro pill, if the playhead is inside it. */

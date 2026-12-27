@@ -17,6 +17,8 @@ import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.core.sync.OfflineStore
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
+import dev.vundabar.mobile.feature.watch.player.SubtitlePrefs
+import dev.vundabar.mobile.feature.watch.player.SubtitlePrefsStore
 import dev.vundabar.mobile.ui.theme.AppThemeMode
 import dev.vundabar.mobile.ui.theme.AppearancePrefs
 import dev.vundabar.mobile.ui.theme.AppearanceStore
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val credentials: ServerCredentials? = null,
     val appearance: AppearancePrefs = AppearancePrefs(),
+    val subtitles: SubtitlePrefs = SubtitlePrefs(),
     val sessions: List<SessionDto> = emptyList(),
     val apiKeys: List<ApiKeyDto> = emptyList(),
     val downloads: List<DownloadedWork> = emptyList(),
@@ -60,6 +63,7 @@ class SettingsViewModel @Inject constructor(
     private val credentials: ServerCredentialsStore,
     private val api: VundabarApi,
     private val appearance: AppearanceStore,
+    private val subtitlePrefs: SubtitlePrefsStore,
     private val sync: ProgressSyncManager,
     private val offlineStore: OfflineStore,
     private val watchDownloads: WatchDownloadManager,
@@ -74,6 +78,9 @@ class SettingsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             appearance.state.collect { prefs -> update { it.copy(appearance = prefs) } }
+        }
+        viewModelScope.launch {
+            subtitlePrefs.state.collect { prefs -> update { it.copy(subtitles = prefs) } }
         }
         viewModelScope.launch {
             sync.pendingCount.collect { count -> update { it.copy(pendingCount = count) } }
@@ -122,6 +129,8 @@ class SettingsViewModel @Inject constructor(
     fun setUserAccentHex(hex: String?) = appearance.setUserAccentHex(hex)
     fun setAudioDecodePreference(pref: AudioDecodePreference) = appearance.setAudioDecodePreference(pref)
     fun setAudioNightMode(enabled: Boolean) = appearance.setAudioNightMode(enabled)
+    fun updateSubtitlePrefs(transform: (SubtitlePrefs) -> SubtitlePrefs) = subtitlePrefs.update(transform)
+    fun resetSubtitlePrefs() = subtitlePrefs.reset()
 
     // ---- Fields ------------------------------------------------------------
 

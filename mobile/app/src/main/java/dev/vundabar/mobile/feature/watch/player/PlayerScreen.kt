@@ -618,12 +618,14 @@ fun PlayerScreen(
                                 useController = false
                                 this.resizeMode = resizeMode
                                 setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                state.subtitlePrefs.applyTo(subtitleView)
                                 player = exoPlayer
                             }
                         },
                         update = { view ->
                             view.player = exoPlayer
                             view.resizeMode = resizeMode
+                            state.subtitlePrefs.applyTo(view.subtitleView)
                         },
                         modifier = Modifier.fillMaxSize(),
                     )

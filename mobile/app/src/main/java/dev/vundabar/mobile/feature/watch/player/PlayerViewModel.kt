@@ -50,6 +50,7 @@ data class PlayerUiState(
     val qualityCap: PlayerQualityCap = PlayerQualityCap.Original,
     val audioDecodePreference: AudioDecodePreference = AudioDecodePreference.Auto,
     val audioNightMode: Boolean = false,
+    val subtitlePrefs: SubtitlePrefs = SubtitlePrefs(),
     val playbackSpeed: Float = 1.0f,
     val aspectMode: PlayerAspectMode = PlayerAspectMode.Fit,
     val showStats: Boolean = false,
@@ -80,6 +81,7 @@ class PlayerViewModel @Inject constructor(
     private val sync: ProgressSyncManager,
     private val watchDownloads: WatchDownloadManager,
     private val appearance: AppearanceStore,
+    private val subtitlePrefsStore: SubtitlePrefsStore,
 ) : ViewModel() {
     val itemId: Long = savedStateHandle.get<Long>("itemId") ?: 0L
 
@@ -440,7 +442,7 @@ class PlayerViewModel @Inject constructor(
 
         val resolvedSub = keepSubtitle?.let { sel ->
             plan.subtitleTracks.firstOrNull { it.index == sel.index }
-        } ?: PlayerMediaFactory.defaultSubtitle(plan)
+        } ?: PlayerMediaFactory.defaultSubtitle(plan, subtitlePrefsStore.current())
 
         _state.value = _state.value.copy(
             loading = false,
@@ -450,6 +452,7 @@ class PlayerViewModel @Inject constructor(
             localFilePath = null,
             selectedAudioIndex = plan.selectedAudioIndex,
             selectedSubtitle = resolvedSub,
+            subtitlePrefs = subtitlePrefsStore.current(),
             startPositionMs = resumeAt,
             hlsStartMs = plan.hlsStartMs ?: 0L,
             authHeaders = PlayerMediaFactory.authHeaders(creds),

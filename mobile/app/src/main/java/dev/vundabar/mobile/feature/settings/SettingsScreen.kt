@@ -304,6 +304,14 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                            item { SettingsSectionTitle("Subtitles") }
+                            item {
+                                SubtitleSettingsSection(
+                                    prefs = state.subtitles,
+                                    onUpdate = viewModel::updateSubtitlePrefs,
+                                    onReset = viewModel::resetSubtitlePrefs,
+                                )
+                            }
                             item { SettingsSectionTitle("Offline downloads") }
                             if (state.downloads.isEmpty() && state.watchDownloads.isEmpty()) {
                                 item {

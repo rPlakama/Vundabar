@@ -28,6 +28,7 @@ import {
   openDialog,
   renderSkeleton,
   showSnackbar,
+  splitButton,
   splitLinkButton,
 } from '../../core/components.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
@@ -204,29 +205,15 @@ export async function mount(root, ctx = {}) {
       el('span', {}, playCta()),
       el('span', { class: 'visually-hidden' }, ` ${title}`),
     );
-    if (playedBtn) {
-      playedBtn.replaceChildren(icon(local.watched ? 'refresh' : 'check', { size: 20 }), el('span', {}, local.watched ? 'Mark unplayed' : 'Mark played'));
-      playedBtn.setAttribute('aria-pressed', local.watched ? 'true' : 'false');
-      playedBtn.setAttribute('aria-label', local.watched ? `Mark ${title} as unplayed` : `Mark ${title} as played`);
-      if (busy.played) playedBtn.setAttribute('aria-busy', 'true');
-      else playedBtn.removeAttribute('aria-busy');
-    }
     if (favoriteBtn) {
       favoriteBtn.replaceChildren(
-        icon(local.favorite ? 'heart-filled' : 'heart', { size: 20 }),
-        el('span', {}, local.favorite ? 'Favorited' : 'Favorite'),
+        icon(local.favorite ? 'heart-filled' : 'heart', { size: 18 }),
+        el('span', {}, local.favorite ? 'Liked' : 'Like'),
       );
       favoriteBtn.setAttribute('aria-pressed', local.favorite ? 'true' : 'false');
-      favoriteBtn.setAttribute('aria-label', local.favorite ? `Remove ${title} from favorites` : `Add ${title} to favorites`);
+      favoriteBtn.setAttribute('aria-label', local.favorite ? `Remove like from ${title}` : `Like ${title}`);
       if (busy.favorite) favoriteBtn.setAttribute('aria-busy', 'true');
       else favoriteBtn.removeAttribute('aria-busy');
-    }
-    if (collectionBtn) {
-      const n = local.collections.length;
-      collectionBtn.replaceChildren(
-        icon('collections', { size: 20 }),
-        el('span', {}, n > 0 ? `Collections (${n})` : 'Add to collection'),
-      );
     }
   }
 
@@ -642,15 +629,38 @@ export async function mount(root, ctx = {}) {
       },
     });
     playLink = playSplit.mainLink;
-    playedBtn = el('button', { id: 'watch-played', type: 'button', class: 'btn btn--tonal watch-action-btn', onClick: () => onTogglePlayed() });
-    favoriteBtn = el('button', { id: 'watch-favorite', type: 'button', class: 'btn btn--outlined watch-action-btn', onClick: () => onToggleFavorite() });
-    collectionBtn = el('button', { id: 'watch-collection', type: 'button', class: 'btn btn--outlined watch-action-btn', onClick: () => openCollectionDialog() });
-    collectionBtn.setAttribute('aria-haspopup', 'dialog');
+    playedBtn = null;
+    collectionBtn = null;
+    const likeSplit = splitButton({
+      label: local.favorite ? 'Liked' : 'Like',
+      icon: local.favorite ? 'heart-filled' : 'heart',
+      variant: 'outlined',
+      id: 'watch-favorite',
+      className: 'watch-action-btn',
+      menuLabel: 'More actions',
+      onClick: () => { void onToggleFavorite(); },
+      menuItems: () => [
+        {
+          label: local.watched ? 'Mark unplayed' : 'Mark played',
+          icon: local.watched ? 'refresh' : 'check',
+          id: 'watch-played',
+          disabled: busy.played,
+          onSelect: () => { void onTogglePlayed(); },
+        },
+        {
+          label: local.collections.length > 0 ? `Collections (${local.collections.length})` : 'Add to collection',
+          icon: 'collections',
+          id: 'watch-collection',
+          onSelect: () => { void openCollectionDialog(); },
+        },
+      ],
+    });
+    favoriteBtn = likeSplit.mainBtn;
     collectionsRow = el('div', { class: 'watch-collections-row', id: 'watch-collections-row' });
     refreshActions();
     refreshCollections();
     body.append(
-      el('div', { class: 'detail-actions watch-hero-actions' }, playSplit, playedBtn, favoriteBtn, collectionBtn),
+      el('div', { class: 'detail-actions watch-hero-actions' }, playSplit, likeSplit),
       collectionsRow,
     );
 

@@ -236,30 +236,23 @@ export async function mount(root, ctx) {
     });
     actions.appendChild(resumeBtn);
 
-    // Like / Translate / Add to collection / Download for offline live in one
-    // Actions split menu (menu-only split: leading and trailing both open it).
-    // `menuItems` is re-evaluated on every open so labels/icons reflect the
-    // latest `liked` / `downloaded` / `downloadBusy` state. Item order matches
-    // the Android Read detail Actions menu: Like, Translate, Download, Collection.
+    // Like/Liked is the leading action on the secondary split button; the
+    // trailing chevron opens Translate, Download for offline, and Add to
+    // collection. `menuItems` is re-evaluated on every open so labels/icons
+    // reflect the latest `downloaded` / `downloadBusy` state.
     function downloadLabel() {
       if (downloadBusy) return downloaded ? 'Removing…' : 'Downloading…';
       return downloaded ? 'Remove download' : 'Download for offline';
     }
 
-    const actionsBtn = splitButton({
-      label: 'Actions',
-      icon: 'more',
+    const likeSplit = splitButton({
+      label: liked ? 'Liked' : 'Like',
+      icon: liked ? 'heart-filled' : 'heart',
       variant: 'outlined',
-      id: 'read-actions',
+      id: 'read-like',
       menuLabel: 'More actions',
-      mainOpensMenu: true,
+      onClick: () => { void toggleLike(); },
       menuItems: () => [
-        {
-          label: liked ? 'Liked' : 'Like',
-          icon: liked ? 'heart-filled' : 'heart',
-          id: 'read-like',
-          onSelect: () => { void toggleLike(); },
-        },
         { label: 'Translate', icon: 'translate', id: 'read-translate', onSelect: () => openTranslateDialog() },
         {
           label: downloadLabel(),
@@ -271,7 +264,8 @@ export async function mount(root, ctx) {
         { label: 'Add to collection', icon: 'collections', id: 'read-collection', onSelect: () => openCollectionDialog() },
       ],
     });
-    actions.appendChild(actionsBtn);
+    likeSplit.mainBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    actions.appendChild(likeSplit);
 
     bodyEl.appendChild(actions);
 
@@ -379,7 +373,14 @@ export async function mount(root, ctx) {
 
     // --- behaviour ----------------------------------------------------------------------
     function paintLike() {
-      // The Actions menu reads `liked` live when opened; mirror it in the hero badge.
+      if (likeSplit && likeSplit.mainBtn) {
+        likeSplit.mainBtn.replaceChildren(
+          icon(liked ? 'heart-filled' : 'heart', { size: 18 }),
+          el('span', {}, liked ? 'Liked' : 'Like'),
+        );
+        likeSplit.mainBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
+        likeSplit.mainBtn.setAttribute('aria-label', liked ? `Remove like from ${title}` : `Like ${title}`);
+      }
       const existing = badges.querySelector('.read-pill--liked');
       if (liked && !existing) badges.appendChild(el('span', { class: 'read-pill read-pill--liked' }, 'Liked'));
       if (!liked && existing) existing.remove();

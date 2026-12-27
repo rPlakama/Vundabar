@@ -168,6 +168,9 @@
   padding: 0.25rem 0.5rem;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   min-height: 52px;
+  transition:
+    transform var(--md-sys-motion-duration-medium1) var(--md-sys-easing-standard),
+    opacity var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
 }
 
 /* Floating bottom pill: centered over the reserved canvas band, clear of the
@@ -192,6 +195,36 @@
   background-color: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface);
   box-shadow: var(--md-sys-elevation-level2);
+  transition:
+    transform var(--md-sys-motion-duration-medium1) var(--md-sys-easing-standard),
+    opacity var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
+}
+
+.reader-stage[data-hud-hidden="true"] {
+  padding-block-end: 0;
+}
+
+.reader-stage[data-hud-hidden="true"] .reader-hud--top {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 6;
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reader-stage[data-hud-hidden="true"] .reader-hud--bottom {
+  transform: translateY(calc(100% + var(--reader-hud-bottom-margin) + var(--reader-hud-safe-bottom) + 12px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-hud--top,
+  .reader-hud--bottom {
+    transition: none;
+  }
 }
 
 .reader-icon-btn {

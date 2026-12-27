@@ -70,7 +70,7 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
   const stage = el('div', {
     class: 'reader-stage',
     id: 'reader-stage',
-    dataset: { readerKind: kind, offline: 'false' },
+    dataset: { readerKind: kind, offline: 'false', hudHidden: 'false' },
     role: 'region',
     'aria-label': `Reader: ${title}`,
   });
@@ -190,6 +190,59 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
 
   stage.append(topHud, body, noticeEl, bottomHud, announcer);
 
+  let hudHidden = false;
+  function setHudHidden(next) {
+    const hidden = Boolean(next);
+    if (hidden === hudHidden) return;
+    hudHidden = hidden;
+    stage.dataset.hudHidden = hidden ? 'true' : 'false';
+    topHud.inert = hidden;
+    bottomHud.inert = hidden;
+    topHud.setAttribute('aria-hidden', hidden ? 'true' : 'false');
+    bottomHud.setAttribute('aria-hidden', hidden ? 'true' : 'false');
+  }
+  function toggleHud() {
+    setHudHidden(!hudHidden);
+  }
+
+  // Clicking or tapping the center band of the reading canvas retracts / restores
+  // the floating top and bottom HUD bars without interfering with text selection,
+  // pan/swipe gestures, dialogs, or interactive controls.
+  let downX = 0;
+  let downY = 0;
+  let downValid = false;
+  body.addEventListener('pointerdown', (event) => {
+    if (event.button && event.button !== 0) {
+      downValid = false;
+      return;
+    }
+    downX = event.clientX;
+    downY = event.clientY;
+    downValid = true;
+  });
+  body.addEventListener('click', (event) => {
+    if (!downValid) return;
+    downValid = false;
+    if (isDialogOpen() || hasActiveSelection()) return;
+    const dx = Math.abs(event.clientX - downX);
+    const dy = Math.abs(event.clientY - downY);
+    if (dx > 10 || dy > 10) return;
+    const target = event.target;
+    if (
+      target &&
+      typeof target.closest === 'function' &&
+      target.closest('a, button, input, select, textarea, label, summary, [role="button"], .novel-annot-bar, .reader-hud, .reader-notice')
+    ) {
+      return;
+    }
+    const rect = body.getBoundingClientRect();
+    if (!rect.width) return;
+    const relX = (event.clientX - rect.left) / rect.width;
+    if (relX >= 0.25 && relX <= 0.75) {
+      toggleHud();
+    }
+  });
+
   function announce(text) {
     if (!announcer) return;
     announcer.textContent = '';
@@ -284,6 +337,9 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
       offlineChip.hidden = !visible;
       stage.dataset.offline = visible ? 'true' : 'false';
     },
+    setHudHidden,
+    toggleHud,
+    isHudHidden: () => hudHidden,
   };
 }
 

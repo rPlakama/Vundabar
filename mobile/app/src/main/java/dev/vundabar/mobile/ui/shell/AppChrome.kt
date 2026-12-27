@@ -4,8 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -53,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +67,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
@@ -112,8 +113,10 @@ import dev.vundabar.mobile.feature.watch.WatchListMode
 import dev.vundabar.mobile.feature.watch.WatchListsScreen
 import dev.vundabar.mobile.feature.watch.WatchSeriesScreen
 import dev.vundabar.mobile.feature.watch.player.PlayerScreen
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.LocalServerBaseUrl
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.navigation.NavDest
 import dev.vundabar.mobile.ui.navigation.Routes
 import dev.vundabar.mobile.ui.navigation.activeDestinationId
@@ -197,7 +200,7 @@ private fun SpaceSwitcherTab(
     tv: Boolean,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val interactions = remember { MutableInteractionSource() }
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.onSecondaryContainer
@@ -210,20 +213,17 @@ private fun SpaceSwitcherTab(
     Row(
         modifier = Modifier
             .heightIn(min = 40.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .focusHighlight(CircleShape, matchDescendants = false)
             .clip(CircleShape)
-            .then(
-                if (tv && focused) {
-                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                } else {
-                    Modifier
-                },
-            )
             .semantics {
                 this.selected = selected
                 role = Role.Tab
             }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactions,
+                indication = ripple(),
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -269,7 +269,7 @@ internal fun ShellTopBar(
             title = { SpaceSwitcher(activeSpace = activeSpace, onSpaceSelected = onSpaceSelected) },
             navigationIcon = {
                 if (showMenuButton) {
-                    IconButton(onClick = onMenu) {
+                    IconButton(onClick = onMenu, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.Rounded.Menu, contentDescription = "Open navigation")
                     }
                 }
@@ -283,11 +283,11 @@ internal fun ShellTopBar(
                 } else if (pendingCount > 0) {
                     StatusChip(text = "$pendingCount sync", modifier = Modifier.padding(end = 4.dp))
                 }
-                IconButton(onClick = onSearch) {
+                IconButton(onClick = onSearch, modifier = Modifier.focusHighlight(CircleShape)) {
                     Icon(Icons.Rounded.Search, contentDescription = "Search")
                 }
                 Box {
-                    IconButton(onClick = { menuOpen = true }) {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -407,14 +407,14 @@ internal fun DrawerContent(
             icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
             selected = false,
             onClick = onSettings,
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp).focusHighlight(FocusHighlightDefaults.ButtonShape),
         )
         NavigationDrawerItem(
             label = { Text("Sign out") },
             icon = { Icon(Icons.Rounded.MoreVert, contentDescription = null) },
             selected = false,
             onClick = onSignOut,
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp).focusHighlight(FocusHighlightDefaults.ButtonShape),
         )
         Spacer(Modifier.height(12.dp))
         Text(
@@ -434,7 +434,7 @@ private fun DrawerDestination(dest: NavDest, selected: Boolean, onClick: () -> U
         icon = { Icon(dest.icon, contentDescription = null) },
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.padding(horizontal = 12.dp),
+        modifier = Modifier.padding(horizontal = 12.dp).focusHighlight(FocusHighlightDefaults.ButtonShape),
     )
 }
 

@@ -5,8 +5,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
@@ -63,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -78,7 +79,9 @@ import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
 import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.formatDuration
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
 import kotlinx.coroutines.delay
@@ -124,7 +127,10 @@ fun PlayerStatsOverlay(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(48.dp).focusHighlight(CircleShape),
+                ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close stats", modifier = Modifier.size(18.dp))
                 }
             }
@@ -362,7 +368,10 @@ fun TrackAndSettingsSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.focusHighlight(CircleShape),
+                ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close settings")
                 }
             }
@@ -372,6 +381,7 @@ fun TrackAndSettingsSheet(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
                         text = { Text(tab.label) },
+                        modifier = Modifier.focusHighlight(RoundedCornerShape(8.dp)),
                     )
                 }
             }
@@ -445,11 +455,14 @@ fun TrackAndSettingsSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        PlayerQualityCap.entries.forEach { cap ->
+                                        PlayerQualityCap.entries.forEachIndexed { idx, cap ->
                                             FilterChip(
                                                 selected = qualityCap == cap,
                                                 onClick = { onSelectQuality(cap) },
                                                 label = { Text(cap.label) },
+                                                modifier = Modifier
+                                                    .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                                                    .focusHighlight(FocusHighlightDefaults.ChipShape),
                                             )
                                         }
                                     }
@@ -463,11 +476,14 @@ fun TrackAndSettingsSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    PlayerMediaFactory.PLAYBACK_SPEEDS.forEach { spd ->
+                                    PlayerMediaFactory.PLAYBACK_SPEEDS.forEachIndexed { idx, spd ->
                                         FilterChip(
                                             selected = kotlin.math.abs(playbackSpeed - spd) < 0.01f,
                                             onClick = { onSelectSpeed(spd) },
                                             label = { Text("%.2g×".format(spd)) },
+                                            modifier = Modifier
+                                                .then(if (isOffline && idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                                                .focusHighlight(FocusHighlightDefaults.ChipShape),
                                         )
                                     }
                                 }
@@ -485,26 +501,37 @@ fun TrackAndSettingsSheet(
                                             selected = audioDecodePreference == pref,
                                             onClick = { onSelectAudioDecode(pref) },
                                             label = { Text(pref.label) },
+                                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ChipShape),
                                         )
                                     }
                                 }
                             }
                         }
                         item(key = "audio-night-mode") {
-                            Row(
+                            FocusableSurface(
+                                onClick = { onToggleAudioNightMode(!audioNightMode) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Night mode (DRC)", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "Compress loud peaks when transcoding audio.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Night mode (DRC)", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "Compress loud peaks when transcoding audio.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = audioNightMode,
+                                        onCheckedChange = null,
                                     )
                                 }
-                                Switch(checked = audioNightMode, onCheckedChange = onToggleAudioNightMode)
                             }
                         }
                     }
@@ -518,18 +545,32 @@ fun TrackAndSettingsSheet(
                             ) {
                                 Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Text("Aspect ratio", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                FilterChip(selected = true, onClick = onCycleAspect, label = { Text(aspectMode.label) })
+                                FilterChip(
+                                    selected = true,
+                                    onClick = onCycleAspect,
+                                    label = { Text(aspectMode.label) },
+                                    modifier = Modifier
+                                        .focusRequester(firstFocus)
+                                        .focusHighlight(FocusHighlightDefaults.ChipShape),
+                                )
                             }
                         }
                         item(key = "stats") {
-                            Row(
+                            FocusableSurface(
+                                onClick = onToggleStats,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text("Stats for Nerds", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                Switch(checked = showStats, onCheckedChange = { onToggleStats() })
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text("Stats for Nerds", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                    Switch(checked = showStats, onCheckedChange = null)
+                                }
                             }
                         }
                     }
@@ -541,16 +582,12 @@ fun TrackAndSettingsSheet(
     if (isLandscape) {
         BackHandler(onBack = onDismiss)
         Box(modifier = Modifier.fillMaxSize()) {
-            // Dimmed backdrop — tap outside to close without leaving the player.
+            // Dimmed backdrop — tap outside to close without letting D-pad focus escape the sheet.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
+                    .pointerInput(Unit) { detectTapGestures { onDismiss() } },
             )
             Surface(
                 shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),

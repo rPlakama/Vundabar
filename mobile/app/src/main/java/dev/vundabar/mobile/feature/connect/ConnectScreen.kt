@@ -49,6 +49,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.ui.components.ErrorBanner
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.StatusChip
 
 /**
@@ -350,7 +352,14 @@ private fun PrimaryActionButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .focusHighlight(FocusHighlightDefaults.ButtonShape),
+    ) {
         if (busy) {
             CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),

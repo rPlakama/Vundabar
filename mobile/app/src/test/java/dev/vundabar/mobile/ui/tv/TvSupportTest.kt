@@ -1,6 +1,7 @@
 package dev.vundabar.mobile.ui.tv
 
 import android.content.res.Configuration
+import dev.vundabar.mobile.ui.components.shouldShowFocusHighlight
 import dev.vundabar.mobile.ui.theme.isTelevisionMode
 import dev.vundabar.mobile.ui.theme.isTelevisionViewport
 import org.junit.Assert.assertEquals
@@ -69,6 +70,67 @@ class TvSupportTest {
         assertNull(TvKeyMapper.playerAction(RemoteKey.UP))
         assertNull(TvKeyMapper.playerAction(RemoteKey.DOWN))
         assertNull(TvKeyMapper.playerAction(RemoteKey.BACK))
+    }
+
+    @Test
+    fun playerVerticalTiersReachScrubberAndBottomActionsBelowProgressBar() {
+        assertEquals(
+            PlayerFocusTier.CENTER_TRANSPORT,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.TOP_BAR, RemoteKey.DOWN, hasAuxiliary = false),
+        )
+        assertEquals(
+            PlayerFocusTier.SCRUBBER,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.CENTER_TRANSPORT, RemoteKey.DOWN, hasAuxiliary = false),
+        )
+        assertEquals(
+            PlayerFocusTier.BOTTOM_ACTIONS,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.SCRUBBER, RemoteKey.DOWN, hasAuxiliary = false),
+        )
+        assertNull(
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.DOWN, hasAuxiliary = false),
+        )
+        assertEquals(
+            PlayerFocusTier.SCRUBBER,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.BOTTOM_ACTIONS, RemoteKey.UP, hasAuxiliary = false),
+        )
+        assertEquals(
+            PlayerFocusTier.CENTER_TRANSPORT,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.SCRUBBER, RemoteKey.UP, hasAuxiliary = false),
+        )
+        assertEquals(
+            PlayerFocusTier.TOP_BAR,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.CENTER_TRANSPORT, RemoteKey.UP, hasAuxiliary = false),
+        )
+    }
+
+    @Test
+    fun playerVerticalTiersIncludeAuxiliaryRowWhenVisible() {
+        assertEquals(
+            PlayerFocusTier.AUXILIARY,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.CENTER_TRANSPORT, RemoteKey.DOWN, hasAuxiliary = true),
+        )
+        assertEquals(
+            PlayerFocusTier.SCRUBBER,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.AUXILIARY, RemoteKey.DOWN, hasAuxiliary = true),
+        )
+        assertEquals(
+            PlayerFocusTier.AUXILIARY,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.SCRUBBER, RemoteKey.UP, hasAuxiliary = true),
+        )
+        assertEquals(
+            PlayerFocusTier.CENTER_TRANSPORT,
+            TvKeyMapper.nextPlayerTier(PlayerFocusTier.AUXILIARY, RemoteKey.UP, hasAuxiliary = true),
+        )
+    }
+
+    @Test
+    fun focusHighlightRuleMatchesDirectAndDescendantFocusAppropriately() {
+        assertTrue(shouldShowFocusHighlight(isFocused = true, hasFocus = true, matchDescendants = true))
+        assertTrue(shouldShowFocusHighlight(isFocused = false, hasFocus = true, matchDescendants = true))
+        assertFalse(shouldShowFocusHighlight(isFocused = false, hasFocus = false, matchDescendants = true))
+
+        assertTrue(shouldShowFocusHighlight(isFocused = true, hasFocus = true, matchDescendants = false))
+        assertFalse(shouldShowFocusHighlight(isFocused = false, hasFocus = true, matchDescendants = false))
     }
 
     // ---- Reader D-pad mapping: paged LTR ---------------------------------

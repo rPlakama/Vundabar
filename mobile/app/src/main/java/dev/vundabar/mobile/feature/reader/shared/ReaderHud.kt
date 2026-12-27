@@ -1,6 +1,5 @@
 package dev.vundabar.mobile.feature.reader.shared
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -16,19 +15,14 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.components.focusHighlight
 
 /**
  * Shared floating-HUD tokens for the mobile readers (M3 floating toolbar):
@@ -102,15 +96,12 @@ fun ReaderHudIconButton(
     enabled: Boolean = true,
     tint: Color? = null,
 ) {
-    val tv = LocalIsTelevision.current
-    var focused by remember { mutableStateOf(false) }
     IconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
             .size(ReaderHudTokens.TouchTarget)
-            .onFocusChanged { focused = it.isFocused }
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier),
+            .focusHighlight(CircleShape),
     ) {
         Icon(
             imageVector = icon,

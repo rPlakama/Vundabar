@@ -63,7 +63,9 @@ import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CollectionPickerDialog
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
@@ -211,7 +213,7 @@ private fun ReadDetailContent(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -269,7 +271,10 @@ private fun ReadDetailContent(
                     Box {
                         SplitButtonLayout(
                             leadingButton = {
-                                SplitButtonDefaults.LeadingButton(onClick = { onRead(-1) }) {
+                                SplitButtonDefaults.LeadingButton(
+                                    onClick = { onRead(-1) },
+                                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                                ) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize))
                                     Spacer(Modifier.width(6.dp))
                                     Text(readLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -280,6 +285,7 @@ private fun ReadDetailContent(
                                     checked = readMenuOpen,
                                     onCheckedChange = { readMenuOpen = it },
                                     enabled = !busy,
+                                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 ) {
                                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Reading actions", modifier = Modifier.size(SplitButtonDefaults.TrailingIconSize))
                                 }

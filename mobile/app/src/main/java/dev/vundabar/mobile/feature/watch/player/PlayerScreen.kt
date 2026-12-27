@@ -39,10 +39,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -76,9 +73,6 @@ import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
-import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
-import dev.vundabar.mobile.ui.tv.TvKeyMapper
-import dev.vundabar.mobile.ui.tv.toRemoteKey
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -134,7 +128,9 @@ fun PlayerScreen(
     val currentVm by rememberUpdatedState(viewModel)
     val tv = LocalIsTelevision.current
     val rootFocus = remember { FocusRequester() }
+    val focusRefs = remember { PlayerFocusRefs() }
     var rootFocused by remember { mutableStateOf(false) }
+    var wasSettingsOpen by remember { mutableStateOf(false) }
 
     fun showOsd(label: String, fraction: Float? = null) {
         gestureOsd = label to fraction
@@ -464,24 +460,42 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(tv, exoPlayer, rustHandle) {
-        if (tv) {
-            delay(150)
-            runCatching { rootFocus.requestFocus() }
+    fun stepSeek(deltaMs: Long) {
+        seekToAbsolute(positionMs + deltaMs)
+        showOsd(if (deltaMs < 0L) "−${-deltaMs / 1000L}s" else "+${deltaMs / 1000L}s")
+    }
+
+    LaunchedEffect(tv, state.playback != null, exoPlayer, rustHandle) {
+        if (tv && state.playback != null && !showSettingsSheet) {
+            delay(160)
+            val target = if (controlsVisible && !controlsLocked) focusRefs.centerPlay else rootFocus
+            if (runCatching { target.requestFocus() }.isFailure) runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(showSettingsSheet) {
+        if (showSettingsSheet) {
+            wasSettingsOpen = true
+        } else if (wasSettingsOpen) {
+            wasSettingsOpen = false
+            delay(120)
+            if (runCatching { focusRefs.bottomFirst.requestFocus() }.isFailure) runCatching { focusRefs.centerPlay.requestFocus() }
         }
     }
 
     val onRemoteKey: (KeyEvent) -> Boolean = { event ->
-        if (!tv || !rootFocused || event.type != KeyEventType.KeyDown) {
-            false
-        } else {
-            when (TvKeyMapper.playerAction(event.key.toRemoteKey())) {
-                PlayerRemoteAction.SEEK_BACK -> { seekToAbsolute(positionMs - 10_000L); true }
-                PlayerRemoteAction.SEEK_FORWARD -> { seekToAbsolute(positionMs + 10_000L); true }
-                PlayerRemoteAction.TOGGLE_PLAY -> { togglePlayback(); true }
-                null -> false
-            }
-        }
+        handlePlayerRemoteKey(
+            event = event,
+            showSettingsSheet = showSettingsSheet,
+            controlsVisible = controlsVisible,
+            rootFocused = rootFocused,
+            isPlaying = isPlaying,
+            focusRefs = focusRefs,
+            onRevealControls = { controlsVisible = true },
+            onStepSeek = ::stepSeek,
+            onTogglePlayback = ::togglePlayback,
+            onShowOsd = { showOsd(it) },
+        )
     }
 
     PlayerImmersiveEffect(activity = activity)
@@ -602,6 +616,8 @@ fun PlayerScreen(
                     AndroidView(
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
+                                isFocusable = false
+                                isFocusableInTouchMode = false
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(holder: SurfaceHolder) {
                                         if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, holder.surface)
@@ -629,6 +645,9 @@ fun PlayerScreen(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
                                 useController = false
+                                isFocusable = false
+                                isFocusableInTouchMode = false
+                                descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                                 this.resizeMode = resizeMode
                                 setShutterBackgroundColor(android.graphics.Color.BLACK)
                                 state.subtitlePrefs.applyTo(subtitleView)
@@ -658,39 +677,8 @@ fun PlayerScreen(
                 }
 
                 if (state.showStats && !inPipMode) {
-                    val video = plan.videoStreams.firstOrNull()
-                    val audio = plan.audioStreams.firstOrNull { it.index == state.selectedAudioIndex } ?: plan.audioStreams.firstOrNull()
-                    val snap = rustSnapshot
-                    val pipeline = plan.pipeline
-                    val hdrSummary = buildList {
-                        pipeline?.effectiveHdrFormat?.takeIf { it.isNotBlank() }?.let { eff ->
-                            val src = pipeline.sourceHdrFormat?.takeIf { it.isNotBlank() && it != eff }
-                            add(if (src != null) "$src → $eff" else eff)
-                        }
-                        pipeline?.dvProfile?.let { add("DV P$it") }
-                        if (pipeline?.requiresToneMapping == true) add("Tone-map")
-                    }.joinToString(" · ").takeIf { it.isNotBlank() }
                     PlayerStatsOverlay(
-                        stats = PlayerStatsInfo(
-                            engine = if (useRustNative) "Rust Native (AMediaCodec/AAudio)" else "Media3 ExoPlayer",
-                            tier = state.tierLabel.ifBlank { plan.tier.label },
-                            fallbackRung = state.fallbackRung.label,
-                            resolution = if (snap != null && snap.videoWidth > 0) "${snap.videoWidth}×${snap.videoHeight}"
-                            else if (video?.width != null && video.height != null) "${video.width}×${video.height}" else "—",
-                            videoCodec = snap?.videoCodec?.ifBlank { video?.codec.orEmpty() } ?: video?.codec.orEmpty(),
-                            audioCodec = snap?.audioCodec?.ifBlank { audio?.codec.orEmpty() } ?: audio?.codec.orEmpty(),
-                            bufferedAheadMs = bufferedAheadMs,
-                            droppedFrames = snap?.droppedFrames ?: 0L,
-                            speed = state.playbackSpeed,
-                            aspectMode = state.aspectMode.label,
-                            hlsSessionId = plan.sessionId ?: plan.hls?.sessionId,
-                            hdrFormat = hdrSummary,
-                            videoDelivery = pipeline?.videoDelivery,
-                            audioDelivery = pipeline?.audioDelivery,
-                            audioOutputChannels = pipeline?.audioOutputChannels,
-                            badges = pipeline?.badges.orEmpty(),
-                            warning = pipeline?.warning,
-                        ),
+                        stats = buildPlayerStatsInfo(plan, state, rustSnapshot, useRustNative, bufferedAheadMs),
                         onClose = viewModel::toggleStats,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -701,6 +689,7 @@ fun PlayerScreen(
                 }
 
                 if (!inPipMode) {
+                    val showSkipIntro = intro != null && !controlsLocked && !state.ended
                     PlayerHudOverlay(
                         visible = controlsVisible,
                         state = state,
@@ -717,6 +706,8 @@ fun PlayerScreen(
                         tv = tv,
                         canEnterPip = activity != null,
                         playerError = playerError,
+                        hasSkipIntro = showSkipIntro,
+                        focusRefs = focusRefs,
                         onBack = leave,
                         onEnterPip = { PipStateHolder.requestEnterPip(activity) },
                         onToggleLock = { controlsLocked = !controlsLocked },
@@ -732,6 +723,7 @@ fun PlayerScreen(
                             resumePlayback()
                         },
                         onSeekTo = ::seekToAbsolute,
+                        onStepSeek = ::stepSeek,
                         onScrubChange = { scrubFraction = it },
                         onScrubFinish = {
                             val target = scrubFraction
@@ -748,8 +740,11 @@ fun PlayerScreen(
                     )
 
                     FloatingSkipIntroPill(
-                        visible = intro != null && !controlsLocked && !state.ended,
+                        visible = showSkipIntro,
                         hudVisible = controlsVisible,
+                        focusRequester = if (showSkipIntro && playerError == null && !state.ended) focusRefs.auxiliary else null,
+                        upTarget = focusRefs.centerPlay,
+                        downTarget = focusRefs.scrubber,
                         onSkip = {
                             intro?.let { seg ->
                                 seekToAbsolute(seg.endMs)

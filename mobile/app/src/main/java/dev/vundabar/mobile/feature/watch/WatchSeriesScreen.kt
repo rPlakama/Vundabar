@@ -61,7 +61,9 @@ import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CollectionPickerDialog
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.ListThumbRow
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
@@ -188,7 +190,7 @@ private fun WatchSeriesContent(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
                     ) {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = onBack, modifier = Modifier.focusHighlight(CircleShape)) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                         }
                     }
@@ -234,6 +236,7 @@ private fun WatchSeriesContent(
                                         SplitButtonDefaults.LeadingButton(
                                             onClick = { onOpenItem(primaryEpisode.id) },
                                             enabled = !busy,
+                                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                         ) {
                                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize))
                                             Spacer(Modifier.width(6.dp))
@@ -245,6 +248,7 @@ private fun WatchSeriesContent(
                                             checked = heroMenuOpen,
                                             onCheckedChange = { heroMenuOpen = it },
                                             enabled = !busy,
+                                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                         ) {
                                             Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Series watch actions", modifier = Modifier.size(SplitButtonDefaults.TrailingIconSize))
                                         }
@@ -280,7 +284,11 @@ private fun WatchSeriesContent(
                                 }
                             }
                         }
-                        FilledTonalButton(onClick = onOpenPicker, enabled = !busy) {
+                        FilledTonalButton(
+                            onClick = onOpenPicker,
+                            enabled = !busy,
+                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                        ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Collection")
@@ -302,6 +310,7 @@ private fun WatchSeriesContent(
                             FilterChip(
                                 selected = index == selectedSeason,
                                 onClick = { onSelectSeason(index) },
+                                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ChipShape),
                                 label = {
                                     Text(
                                         season.title.ifBlank { "Season ${season.seasonNumber}" },

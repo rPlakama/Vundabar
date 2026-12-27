@@ -94,7 +94,10 @@ fun EmptyState(
             )
         }
         if (actionLabel != null && onAction != null) {
-            FilledTonalButton(onClick = onAction) { Text(actionLabel) }
+            FilledTonalButton(
+                onClick = onAction,
+                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+            ) { Text(actionLabel) }
         }
     }
 }
@@ -126,7 +129,10 @@ fun ErrorState(
             textAlign = TextAlign.Center,
         )
         if (onRetry != null) {
-            Button(onClick = onRetry) {
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+            ) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Retry")
@@ -171,7 +177,10 @@ fun SectionHeader(
             }
         }
         if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) { Text(actionLabel) }
+            TextButton(
+                onClick = onAction,
+                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+            ) { Text(actionLabel) }
         }
     }
 }

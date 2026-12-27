@@ -3,8 +3,17 @@ package dev.vundabar.mobile.ui.tv
 /** Platform-agnostic remote/keyboard direction (mapped from Compose `Key` in `TvKeyEvents.kt`). */
 enum class RemoteKey { UP, DOWN, LEFT, RIGHT, CENTER, BACK }
 
-/** What a player remote press does while the player surface itself holds D-pad focus. */
+/** What a player remote press does while the player surface or timeline scrubber holds D-pad focus. */
 enum class PlayerRemoteAction { SEEK_BACK, SEEK_FORWARD, TOGGLE_PLAY }
+
+/** Vertical focus tiers inside the Watch player HUD (ordered top-to-bottom). */
+enum class PlayerFocusTier {
+    TOP_BAR,
+    CENTER_TRANSPORT,
+    AUXILIARY,
+    SCRUBBER,
+    BOTTOM_ACTIONS,
+}
 
 /** What a reader remote press does: page turn in paged modes, viewport scroll in scroll modes. */
 enum class ReaderRemoteAction { PAGE_PREVIOUS, PAGE_NEXT, SCROLL_UP, SCROLL_DOWN }
@@ -19,6 +28,39 @@ object TvKeyMapper {
         RemoteKey.LEFT -> PlayerRemoteAction.SEEK_BACK
         RemoteKey.RIGHT -> PlayerRemoteAction.SEEK_FORWARD
         RemoteKey.CENTER -> PlayerRemoteAction.TOGGLE_PLAY
+        else -> null
+    }
+
+    /**
+     * Vertical D-pad tier navigation in the player HUD.
+     * Ensures pressing DOWN from center transport always reaches the progress
+     * bar ([PlayerFocusTier.SCRUBBER]) and pressing DOWN again always reaches
+     * the buttons below it ([PlayerFocusTier.BOTTOM_ACTIONS]: Subtitles, Audio,
+     * Speed, Aspect, Settings, Next chapter). When an auxiliary row (Skip intro
+     * or Ended actions) is visible, vertical traversal passes through it so no
+     * visible control is ever unreachable.
+     */
+    fun nextPlayerTier(
+        current: PlayerFocusTier,
+        key: RemoteKey?,
+        hasAuxiliary: Boolean,
+    ): PlayerFocusTier? = when (key) {
+        RemoteKey.DOWN -> when (current) {
+            PlayerFocusTier.TOP_BAR -> PlayerFocusTier.CENTER_TRANSPORT
+            PlayerFocusTier.CENTER_TRANSPORT ->
+                if (hasAuxiliary) PlayerFocusTier.AUXILIARY else PlayerFocusTier.SCRUBBER
+            PlayerFocusTier.AUXILIARY -> PlayerFocusTier.SCRUBBER
+            PlayerFocusTier.SCRUBBER -> PlayerFocusTier.BOTTOM_ACTIONS
+            PlayerFocusTier.BOTTOM_ACTIONS -> null
+        }
+        RemoteKey.UP -> when (current) {
+            PlayerFocusTier.TOP_BAR -> null
+            PlayerFocusTier.CENTER_TRANSPORT -> PlayerFocusTier.TOP_BAR
+            PlayerFocusTier.AUXILIARY -> PlayerFocusTier.CENTER_TRANSPORT
+            PlayerFocusTier.SCRUBBER ->
+                if (hasAuxiliary) PlayerFocusTier.AUXILIARY else PlayerFocusTier.CENTER_TRANSPORT
+            PlayerFocusTier.BOTTOM_ACTIONS -> PlayerFocusTier.SCRUBBER
+        }
         else -> null
     }
 

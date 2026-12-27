@@ -27,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
+import dev.vundabar.mobile.ui.components.focusHighlight
 
 /**
  * M3 tonal split button for the secondary Read work actions:
@@ -51,9 +53,11 @@ internal fun ReadDetailActionsSplit(
                 SplitButtonDefaults.TonalLeadingButton(
                     onClick = onToggleLike,
                     enabled = !busy,
-                    modifier = Modifier.semantics {
-                        stateDescription = if (liked) "Liked" else "Not liked"
-                    },
+                    modifier = Modifier
+                        .focusHighlight(FocusHighlightDefaults.ButtonShape)
+                        .semantics {
+                            stateDescription = if (liked) "Liked" else "Not liked"
+                        },
                 ) {
                     Icon(
                         imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -69,6 +73,7 @@ internal fun ReadDetailActionsSplit(
                     checked = actionsMenuOpen,
                     onCheckedChange = { actionsMenuOpen = it },
                     enabled = !busy,
+                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,

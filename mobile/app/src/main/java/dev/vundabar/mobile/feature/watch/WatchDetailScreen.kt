@@ -67,7 +67,9 @@ import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CollectionPickerDialog
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.FocusableSurface
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
@@ -216,7 +218,7 @@ private fun WatchDetailContent(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -278,6 +280,7 @@ private fun WatchDetailContent(
                     Button(
                         onClick = onPlay,
                         enabled = detail.playable && !busy,
+                        modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -290,6 +293,7 @@ private fun WatchDetailContent(
                                 SplitButtonDefaults.TonalLeadingButton(
                                     onClick = onToggleFavorite,
                                     enabled = !busy,
+                                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 ) {
                                     Icon(
                                         imageVector = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -305,6 +309,7 @@ private fun WatchDetailContent(
                                     checked = actionsMenuOpen,
                                     onCheckedChange = { actionsMenuOpen = it },
                                     enabled = !busy,
+                                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.KeyboardArrowDown,

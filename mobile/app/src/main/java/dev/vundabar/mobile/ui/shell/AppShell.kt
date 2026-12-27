@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
@@ -94,6 +95,7 @@ import dev.vundabar.mobile.feature.watch.WatchSeriesScreen
 import dev.vundabar.mobile.feature.watch.player.PlayerScreen
 import dev.vundabar.mobile.ui.components.LocalServerBaseUrl
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.navigation.NavDest
 import dev.vundabar.mobile.ui.navigation.Routes
 import dev.vundabar.mobile.ui.navigation.activeDestinationId
@@ -320,6 +322,7 @@ private fun MainShell(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             },
+                                            modifier = Modifier.focusHighlight(RoundedCornerShape(14.dp)),
                                         )
                                     }
                                 }
@@ -349,6 +352,7 @@ private fun MainShell(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         },
+                                        modifier = Modifier.focusHighlight(RoundedCornerShape(14.dp)),
                                     )
                                 }
                             }

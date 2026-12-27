@@ -2,6 +2,7 @@ package dev.vundabar.mobile.ui.theme
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -11,6 +12,7 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -24,6 +26,7 @@ import com.materialkolor.rememberDynamicColorScheme
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.vundabar.mobile.core.network.dto.PaletteRolesDto
 import dev.vundabar.mobile.core.network.dto.PaletteSchemeDto
+import dev.vundabar.mobile.ui.components.FocusHighlightIndication
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -334,10 +337,18 @@ fun VundabarTheme(
         motionScheme = MotionScheme.expressive(),
         shapes = VundabarShapes,
     ) {
+        val focusIndication = remember(base.primary, base.surface) {
+            FocusHighlightIndication(
+                delegate = ripple(),
+                ringColor = base.primary,
+                haloColor = base.surface,
+            )
+        }
         CompositionLocalProvider(
             LocalIsDarkTheme provides dark,
             LocalDynamicCoverPalette provides appearance.dynamicCoverPalette,
             LocalIsTelevision provides tv,
+            LocalIndication provides focusIndication,
             content = content,
         )
     }
@@ -376,7 +387,16 @@ fun CoverThemeScope(
     // preserving the current typography/shapes from the expressive root theme.
     val typography = MaterialTheme.typography
     val shapes = MaterialTheme.shapes
-    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
+    val focusIndication = remember(scheme.primary, scheme.surface) {
+        FocusHighlightIndication(
+            delegate = ripple(),
+            ringColor = scheme.primary,
+            haloColor = scheme.surface,
+        )
+    }
+    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes) {
+        CompositionLocalProvider(LocalIndication provides focusIndication, content = content)
+    }
 }
 
 private fun amoled(scheme: ColorScheme): ColorScheme = scheme.copy(

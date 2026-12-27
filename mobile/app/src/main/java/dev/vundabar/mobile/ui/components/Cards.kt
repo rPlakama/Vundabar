@@ -1,7 +1,7 @@
 package dev.vundabar.mobile.ui.components
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,15 +28,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -62,14 +59,18 @@ fun WatchCard(
     onFavorite: (() -> Unit)? = null,
 ) {
     val tv = LocalIsTelevision.current
-    var focused by remember { mutableStateOf(false) }
+    val interactions = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .width(if (tv) 160.dp else 136.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .focusHighlight(PosterCardShape, matchDescendants = false)
             .clip(PosterCardShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PosterCardShape) else Modifier)
+            .clickable(
+                interactionSource = interactions,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { contentDescription = "Open ${item.title}" },
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {
@@ -153,14 +154,18 @@ fun ReadCard(
     onLike: (() -> Unit)? = null,
 ) {
     val tv = LocalIsTelevision.current
-    var focused by remember { mutableStateOf(false) }
+    val interactions = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .width(if (tv) 160.dp else 136.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .focusHighlight(PosterCardShape, matchDescendants = false)
             .clip(PosterCardShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, PosterCardShape) else Modifier)
+            .clickable(
+                interactionSource = interactions,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { contentDescription = "Open ${work.title}" },
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {

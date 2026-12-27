@@ -108,7 +108,7 @@ internal fun NovelSettingsSheet(
                     FilterChip(
                         selected = selected,
                         onClick = { onChange(prefs.copy(font = font)) },
-                        label = { Text(font.label) },
+                        label = { Text(font.label, fontFamily = fontFamilyFor(font)) },
                         leadingIcon = if (selected) {
                             { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         } else {

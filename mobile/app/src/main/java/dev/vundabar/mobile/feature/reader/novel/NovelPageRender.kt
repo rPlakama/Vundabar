@@ -21,12 +21,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.dto.ReadChapterSummary
 import dev.vundabar.mobile.ui.components.FocusableSurface
 
@@ -287,10 +289,48 @@ private fun PageSlice.sliceOf(text: String): String {
 private fun listItemText(block: NovelBlock.ListItem): String =
     (if (block.ordered) "${block.number}. " else "• ") + block.text
 
-private fun fontFamilyFor(font: ReadingFont): FontFamily = when (font) {
-    ReadingFont.Serif, ReadingFont.Slab -> FontFamily.Serif
-    ReadingFont.Sans, ReadingFont.Humanist, ReadingFont.Dyslexic -> FontFamily.SansSerif
-    ReadingFont.Mono -> FontFamily.Monospace
+private val SerifFontFamily = FontFamily(
+    Font(R.font.reader_serif_regular, FontWeight.Normal),
+    Font(R.font.reader_serif_bold, FontWeight.Bold),
+    Font(R.font.reader_serif_italic, FontWeight.Normal, FontStyle.Italic),
+)
+
+private val SansFontFamily = FontFamily(
+    Font(R.font.reader_sans_regular, FontWeight.Normal),
+    Font(R.font.reader_sans_bold, FontWeight.Bold),
+)
+
+private val HumanistFontFamily = FontFamily(
+    Font(R.font.reader_humanist_regular, FontWeight.Normal),
+    Font(R.font.reader_humanist_bold, FontWeight.Bold),
+    Font(R.font.reader_humanist_italic, FontWeight.Normal, FontStyle.Italic),
+)
+
+private val LiteraryFontFamily = FontFamily(
+    Font(R.font.reader_literary_regular, FontWeight.Normal),
+    Font(R.font.reader_literary_bold, FontWeight.Bold),
+    Font(R.font.reader_literary_italic, FontWeight.Normal, FontStyle.Italic),
+)
+
+private val MonoFontFamily = FontFamily(
+    Font(R.font.reader_mono_regular, FontWeight.Normal),
+    Font(R.font.reader_mono_bold, FontWeight.Bold),
+    Font(R.font.reader_mono_italic, FontWeight.Normal, FontStyle.Italic),
+)
+
+private val DyslexicFontFamily = FontFamily(
+    Font(R.font.reader_dyslexic_regular, FontWeight.Normal),
+    Font(R.font.reader_dyslexic_bold, FontWeight.Bold),
+    Font(R.font.reader_dyslexic_italic, FontWeight.Normal, FontStyle.Italic),
+)
+
+internal fun fontFamilyFor(font: ReadingFont): FontFamily = when (font) {
+    ReadingFont.Serif -> SerifFontFamily
+    ReadingFont.Sans -> SansFontFamily
+    ReadingFont.Humanist -> HumanistFontFamily
+    ReadingFont.Slab -> LiteraryFontFamily
+    ReadingFont.Mono -> MonoFontFamily
+    ReadingFont.Dyslexic -> DyslexicFontFamily
 }
 
 @Composable

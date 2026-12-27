@@ -10,7 +10,7 @@ import {
   emptyState,
   errorState,
   icon,
-  mediaCard,
+  initials,
   renderSkeleton,
 } from './components.js';
 import { api } from './api.js';
@@ -32,13 +32,6 @@ function syncUrl(query) {
   } catch {
     /* history unavailable */
   }
-}
-
-function initials(label) {
-  const words = String(label || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return 'V';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
 }
 
 function hitBadge(hit) {
@@ -68,29 +61,67 @@ function hitHref(hit) {
     : `/watch/item/${encodeURIComponent(hit && hit.entry_id)}`;
 }
 
-function searchCard(hit) {
+function searchRow(hit) {
   const title = (hit && hit.title) || 'Untitled';
-  const matched = Array.isArray(hit && hit.matched_tags)
-    ? hit.matched_tags.map((tag) => formatTagToken(tag))
-    : [];
-  const subtitle = [
+  const spaceLabel = hit && hit.space === 'read' ? 'Read' : 'Watch';
+  const cover = el('div', { class: 'search-result-cover' });
+  const fallback = el('span', { class: 'search-result-fallback', 'aria-hidden': 'true' }, initials(title));
+  if (hit && hit.poster_url) {
+    const img = el('img', {
+      class: 'search-result-cover-img',
+      src: String(hit.poster_url),
+      alt: '',
+      loading: 'lazy',
+      decoding: 'async',
+    });
+    img.addEventListener('error', () => {
+      img.remove();
+      cover.append(fallback);
+    });
+    cover.append(img);
+  } else {
+    cover.append(fallback);
+  }
+
+  const metaText = [
     hit && hit.subtitle,
     hit && hit.year ? String(hit.year) : '',
     hit && hit.library_name,
-    ...matched,
   ]
     .filter(Boolean)
     .join(' · ');
-  return mediaCard({
-    href: hitHref(hit),
-    title,
-    subtitle,
-    posterUrl: (hit && hit.poster_url) || null,
-    paletteSeed: hit && hit.palette_seed,
-    badge: hitBadge(hit),
-    kind: hit && hit.space === 'read' ? 'read' : 'watch',
-    fallbackLabel: initials(title),
-  });
+
+  const matched = Array.isArray(hit && hit.matched_tags)
+    ? hit.matched_tags.map((tag) => formatTagToken(tag)).filter(Boolean)
+    : [];
+
+  const info = el(
+    'div',
+    { class: 'search-result-info' },
+    el(
+      'div',
+      { class: 'search-result-head' },
+      el('span', { class: 'search-result-title' }, title),
+      el('span', { class: 'search-result-badge' }, hitBadge(hit)),
+      el('span', { class: 'search-result-space' }, spaceLabel),
+    ),
+    metaText ? el('p', { class: 'search-result-meta' }, metaText) : null,
+    matched.length
+      ? el(
+          'div',
+          { class: 'search-result-tags' },
+          ...matched.map((token) => el('span', { class: 'search-result-tag' }, token)),
+        )
+      : null,
+  );
+
+  return el(
+    'a',
+    { class: 'search-result-row', href: hitHref(hit), role: 'listitem' },
+    cover,
+    info,
+    el('span', { class: 'search-result-chevron', 'aria-hidden': 'true' }, icon('chevron-right', { size: 18 })),
+  );
 }
 
 function searchErrorMessage(error) {
@@ -137,15 +168,21 @@ export async function mount(root, ctx = {}) {
   clearBtn.hidden = true;
   const submitBtn = el(
     'button',
-    { id: 'search-submit', type: 'submit', class: 'btn btn-filled' },
+    { id: 'search-submit', type: 'submit', class: 'btn btn--filled watch-search-submit' },
     icon('search', { size: 18 }),
     el('span', {}, 'Search'),
   );
   const form = el(
     'form',
     { class: 'watch-search-form', role: 'search' },
-    el('div', { class: 'watch-search-box' }, icon('search', { size: 20 }), input, clearBtn),
-    submitBtn,
+    el(
+      'div',
+      { class: 'watch-search-field' },
+      el('span', { class: 'watch-search-field-icon', 'aria-hidden': 'true' }, icon('search', { size: 20 })),
+      input,
+      clearBtn,
+      submitBtn,
+    ),
   );
   const tagsRow = el('div', { id: 'search-tags', class: 'cluster watch-search-tags', hidden: true });
   const noticeBox = el('div', { class: 'watch-search-notice', hidden: true });
@@ -213,7 +250,7 @@ export async function mount(root, ctx = {}) {
   function renderLoading() {
     clearChildren(resultsHost);
     resultsHost.setAttribute('aria-busy', 'true');
-    resultsHost.append(renderSkeleton({ kind: 'card', count: 8 }));
+    resultsHost.append(renderSkeleton({ kind: 'table', count: 6 }));
   }
 
   async function runSearch(raw, { syncInput = false } = {}) {
@@ -265,13 +302,14 @@ export async function mount(root, ctx = {}) {
             icon: 'search',
             title: 'No matches',
             message: `Nothing matched “${q}”. Try fewer tags or a different phrase.`,
-            action: { label: 'Clear search', onClick: () => runSearch('', { syncInput: true }) },
+            actionLabel: 'Clear search',
+            onAction: () => runSearch('', { syncInput: true }),
           }),
         );
         return;
       }
-      const grid = el('div', { class: 'media-grid' }, ...hits.map(searchCard));
-      resultsHost.append(grid);
+      const list = el('div', { class: 'search-results-list', role: 'list' }, ...hits.map(searchRow));
+      resultsHost.append(list);
     } catch (err) {
       if (disposed || seq !== requestSeq || (err && err.name === 'AbortError')) return;
       resultsHost.removeAttribute('aria-busy');

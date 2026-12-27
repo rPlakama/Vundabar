@@ -3122,7 +3122,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vundabar-ao3"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-metadata"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "image",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-probe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "io-uring",
  "libc",
@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-theme"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "material-colors",
  "vundabar-types",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-types"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3252,7 +3252,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",

@@ -1,6 +1,6 @@
 [package]
 name = "vundabar-mobile-core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "In-house native Rust player (MKV/MP4/HLS demuxer, AMediaCodec/AAudio NDK bridge, subtitle engine) and SQLite/HTTP2 backend for Vundabar Android"
 

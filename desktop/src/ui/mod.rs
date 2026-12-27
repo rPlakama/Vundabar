@@ -7,6 +7,7 @@
 //! running in the background.
 
 pub mod bridge;
+pub mod chrome;
 pub mod components;
 pub mod loaders;
 pub mod route;
@@ -19,6 +20,7 @@ pub mod views_global;
 pub mod views_read;
 pub mod views_reader;
 pub mod views_watch;
+pub mod views_watch_extra;
 
 use std::path::PathBuf;
 
@@ -52,6 +54,7 @@ pub fn run_ui(daemon_socket: PathBuf) {
         let bridge_for_window = bridge.clone();
         let _ = cx.open_window(
             WindowOptions {
+                app_id: Some("vundabar-desktop".to_owned()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Vundabar".into()),

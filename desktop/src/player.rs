@@ -29,6 +29,15 @@ struct ActiveSession {
     state: NowPlayingState,
 }
 
+/// Parameters for launching one native `mpv` playback session.
+pub struct PlayLaunch {
+    pub item_id: i64,
+    pub title: String,
+    pub stream_url: String,
+    pub auth_header: Option<String>,
+    pub start_secs: f64,
+}
+
 /// Core-owned native `mpv` playback manager.
 #[derive(Clone)]
 pub struct DesktopPlayer {
@@ -52,17 +61,20 @@ impl DesktopPlayer {
         guard.as_ref().map(|s| s.state.clone())
     }
 
-    /// Launch `mpv` for `item_id` streaming from `stream_url` with optional auth header and resume offset.
+    /// Launch `mpv` for `launch` with optional auth header and resume offset.
     pub async fn play(
         &self,
         client: VundabarClient,
-        item_id: i64,
-        title: String,
-        stream_url: String,
-        auth_header: Option<String>,
-        start_secs: f64,
+        launch: PlayLaunch,
         on_update: Arc<dyn Fn(Option<NowPlayingState>) + Send + Sync>,
     ) -> Result<NowPlayingState, String> {
+        let PlayLaunch {
+            item_id,
+            title,
+            stream_url,
+            auth_header,
+            start_secs,
+        } = launch;
         self.stop().await;
         let _ = tokio::fs::remove_file(&self.ipc_path).await;
 

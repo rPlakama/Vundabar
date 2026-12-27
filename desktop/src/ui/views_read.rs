@@ -34,7 +34,9 @@ impl ShellView {
             ));
         };
 
+        let mut has_any = false;
         if !home.continue_reading.is_empty() {
+            has_any = true;
             col = col.child(section_header("Continue Reading", None, t));
             let mut row = div().flex().flex_wrap().gap(px(12.0));
             for work in &home.continue_reading {
@@ -44,6 +46,7 @@ impl ShellView {
         }
 
         if !home.libraries.is_empty() {
+            has_any = true;
             col = col.child(section_header("Libraries", None, t));
             let mut row = div().flex().flex_wrap().gap(px(10.0));
             for lib in &home.libraries {
@@ -73,12 +76,21 @@ impl ShellView {
         }
 
         if !home.recently_added.is_empty() {
+            has_any = true;
             col = col.child(section_header("Recently Added", None, t));
             let mut row = div().flex().flex_wrap().gap(px(12.0));
             for work in home.recently_added.iter().take(18) {
                 row = row.child(self.read_card_el("rra", work, t, cx));
             }
             col = col.child(row);
+        }
+
+        if !has_any {
+            col = col.child(empty_state(
+                "Your Read library is empty",
+                "Add a Manga, Novels, or Books library in Admin, or browse AO3 Hub to import works.",
+                t,
+            ));
         }
 
         for shelf in &home.library_shelves {

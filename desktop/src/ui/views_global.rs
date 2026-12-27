@@ -8,8 +8,8 @@ use vundabar_types::MediaSpace;
 use crate::protocol::UiRequest;
 use crate::ui::bridge::BridgeState;
 use crate::ui::components::{
-    empty_state, error_state, filled_btn, filter_chip, format_bytes, loading_state, outlined_btn,
-    pill_badge, search_result_row, section_header, tonal_btn,
+    SearchRowProps, empty_state, error_state, filled_btn, filter_chip, format_bytes, loading_state,
+    outlined_btn, pill_badge, search_result_row, section_header, tonal_btn,
 };
 use crate::ui::route::{AdminTab, Route, SettingsTab};
 use crate::ui::shell::ShellView;
@@ -158,15 +158,18 @@ impl ShellView {
                     }
                 }
             });
+            let meta_joined = meta_parts.join(" · ");
             list = list.child(
                 search_result_row(
                     format!("sr-{idx}-{}", hit.entry_id),
-                    &hit.title,
-                    &hit.kind,
-                    space_badge,
-                    &meta_parts.join(" · "),
-                    &hit.matched_tags,
-                    cover,
+                    SearchRowProps {
+                        title: &hit.title,
+                        kind_badge: &hit.kind,
+                        space_badge,
+                        meta: &meta_joined,
+                        tags: &hit.matched_tags,
+                        cover,
+                    },
                     t,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {

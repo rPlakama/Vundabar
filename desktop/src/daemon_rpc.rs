@@ -309,11 +309,13 @@ pub(crate) async fn handle_rpc(core: &Arc<CoreInner>, req: UiRequest) -> RpcRepl
                 core.player
                     .play(
                         client,
-                        item_id,
-                        detail.item.title,
-                        full_url,
-                        auth_header,
-                        resume_secs,
+                        crate::player::PlayLaunch {
+                            item_id,
+                            title: detail.item.title,
+                            stream_url: full_url,
+                            auth_header,
+                            start_secs: resume_secs,
+                        },
                         on_update,
                     )
                     .await,

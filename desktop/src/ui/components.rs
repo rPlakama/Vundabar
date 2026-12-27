@@ -289,17 +289,30 @@ pub fn media_card(
     card
 }
 
+/// Props for one 1:1 Universal Search `<cover> <info>` row.
+pub struct SearchRowProps<'a> {
+    pub title: &'a str,
+    pub kind_badge: &'a str,
+    pub space_badge: &'a str,
+    pub meta: &'a str,
+    pub tags: &'a [String],
+    pub cover: Option<PathBuf>,
+}
+
 /// 1:1 Universal Search `<cover> <info>` horizontal row (capped 56×84 cover).
 pub fn search_result_row(
     id: impl Into<SharedString>,
-    title: &str,
-    kind_badge: &str,
-    space_badge: &str,
-    meta: &str,
-    tags: &[String],
-    cover: Option<PathBuf>,
+    props: SearchRowProps<'_>,
     t: DesktopTheme,
 ) -> Stateful<Div> {
+    let SearchRowProps {
+        title,
+        kind_badge,
+        space_badge,
+        meta,
+        tags,
+        cover,
+    } = props;
     let mut info = div()
         .flex()
         .flex_col()

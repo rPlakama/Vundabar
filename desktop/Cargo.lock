@@ -6481,7 +6481,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-desktop"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "gpui",
  "libc",
@@ -6497,7 +6497,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-theme"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "material-colors",
  "vundabar-types",
@@ -6505,7 +6505,7 @@ dependencies = [
 
 [[package]]
 name = "vundabar-types"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "serde",
  "serde_json",

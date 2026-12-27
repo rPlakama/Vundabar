@@ -1,6 +1,6 @@
 [package]
 name = "vundabar-desktop"
-version = "0.0.8"
+version = "0.0.9"
 edition = "2024"
 rust-version = "1.97"
 description = "Vundabar Linux Desktop client — headless core daemon + disposable GPUI window (Musika lineage)"

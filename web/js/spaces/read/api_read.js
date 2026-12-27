@@ -650,7 +650,7 @@ export function readExtendedTabs({ active = 'local', navigate } = {}) {
  * progress bar and liked state. `downloaded` appends an offline badge.
  * `href` defaults to the work detail route; pass `openRoute(id)` for resume.
  */
-export function workCard(work, { href, downloaded = false, badge, subtitle, kind = 'read', progressPct, onFavorite } = {}) {
+export function workCard(work, { href, coverHref, downloaded = false, badge, subtitle, kind = 'read', progressPct, onFavorite } = {}) {
   if (!work || typeof work !== 'object') return el('div', { class: 'read-card-missing' });
   const format = formatLabel(work.format);
   const progress =
@@ -666,8 +666,12 @@ export function workCard(work, { href, downloaded = false, badge, subtitle, kind
     subtitle !== undefined
       ? subtitle
       : [work.author, work.series_title, workKindLabel(work.kind)].filter(Boolean).join(' · ');
+  const detailHref = href || workRoute(work.id);
+  const readHref = coverHref !== undefined ? coverHref : openRoute(work.id);
   return mediaCard({
-    href: href || workRoute(work.id),
+    href: detailHref,
+    coverHref: readHref,
+    coverLabel: `Read ${work.title || 'Untitled'}`,
     title: work.title || 'Untitled',
     subtitle: subtitleText || format,
     posterUrl: work.cover_url || null,

@@ -382,8 +382,15 @@ input.toggle[type="checkbox"]:checked::after,
   border-radius: var(--md-sys-shape-corner-medium);
   transition: color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
 }
-.media-card:hover .media-card-title { text-decoration: underline; text-decoration-thickness: 0.08em; text-underline-offset: 0.18em; }
-.media-card:focus-visible { outline-offset: 2px; }
+.media-card:hover .media-card-title,
+.media-card-title-link:hover .media-card-title { text-decoration: underline; text-decoration-thickness: 0.08em; text-underline-offset: 0.18em; }
+.media-card:focus-visible,
+.media-card-cover-link:focus-visible,
+.media-card-title-link:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; border-radius: var(--md-sys-shape-corner-medium); }
+.media-card-poster-wrap { position: relative; display: block; width: 100%; }
+.media-card-cover-link { color: inherit; text-decoration: none; }
+.media-card-cover-link:hover img { filter: brightness(1.06); }
+.media-card-title-link { color: inherit; text-decoration: none; border-radius: var(--md-sys-shape-corner-small); }
 .media-card-poster {
   position: relative; display: block; width: 100%; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--md-sys-shape-corner-medium);
   background-color: var(--md-sys-color-surface-container-high);

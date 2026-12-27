@@ -127,8 +127,9 @@ export async function mount(root, ctx) {
     const article = el('article', { class: 'read-detail' });
 
     // --- hero ------------------------------------------------------------------
+    const resumeHref = read.openRoute(workId);
     heroEl = el('header', { class: 'hero hero-palette read-hero' });
-    const poster = el('div', { class: 'hero-poster read-hero-poster' });
+    const poster = el('a', { class: 'hero-poster read-hero-poster', href: resumeHref, 'aria-label': `Read ${title}` });
     if (work.cover_url) {
       poster.appendChild(el('img', { src: work.cover_url, alt: `Cover of ${title}`, loading: 'eager', decoding: 'async' }));
     } else {
@@ -184,8 +185,15 @@ export async function mount(root, ctx) {
     // --- actions -----------------------------------------------------------------
     const actions = el('div', { class: 'detail-actions read-hero-actions' });
 
-    const resumeHref = read.openRoute(workId);
-    const resumeLabel = hasProgress ? 'Resume' : 'Read';
+    const resumeLabel = completed
+      ? 'Read again'
+      : hasProgress && progressPct > 0
+        ? fixed
+          ? `Continue P. ${(Number(progress?.page_idx) || 0) + 1} · ${Math.round(progressPct)}%`
+          : `Continue Ch. ${(Number(progress?.chapter_idx) || 0) + 1} · ${Math.round(progressPct)}%`
+        : hasProgress
+          ? 'Resume'
+          : 'Start reading';
     const identifyQuery = (detail.series && detail.series.title) || title;
     const openManualIdentify = () => openIdentifyDialog({
       kind: 'read_work',
@@ -213,15 +221,21 @@ export async function mount(root, ctx) {
 
     const resumeBtn = splitLinkButton({
       href: resumeHref,
-      label: completed ? 'Read again' : resumeLabel,
+      label: resumeLabel,
       icon: 'read',
       variant: 'filled',
       id: 'read-resume',
       className: 'read-cta',
       menuLabel: 'Reading & metadata actions',
       menuItems: () => [
-        { label: 'Mark as Read', icon: 'check', onSelect: () => { void runProgressAction(() => markWorkRead(work), 'Marked as read.'); } },
-        { label: completed ? 'Mark as Unread' : 'Reset Progress', icon: 'refresh', onSelect: () => { void runProgressAction(() => markWorkUnread(work), completed ? 'Marked as unread.' : 'Reading progress cleared.'); } },
+        {
+          label: fixed ? 'Start from Page 1' : 'Start from Chapter 1',
+          icon: 'read',
+          onSelect: () => ctx.navigate(fixed ? read.openRoute(workId, { page: 0 }) : read.openRoute(workId, { chapter: 0 })),
+        },
+        ...(!completed && hasProgress
+          ? [{ label: 'Reset Progress', icon: 'refresh', onSelect: () => { void runProgressAction(() => markWorkUnread(work), 'Reading progress cleared.'); } }]
+          : []),
         { separator: true },
         {
           label: 'Review / match metadata',
@@ -235,6 +249,22 @@ export async function mount(root, ctx) {
       ],
     });
     actions.appendChild(resumeBtn);
+
+    const markReadBtn = button({
+      id: 'read-mark-toggle',
+      label: completed ? 'Read' : 'Mark read',
+      icon: 'check',
+      variant: completed ? 'tonal' : 'outlined',
+      ariaLabel: completed ? `Mark ${title} as unread` : `Mark ${title} as read`,
+      onClick: () => {
+        void runProgressAction(
+          () => (completed ? markWorkUnread(work) : markWorkRead(work)),
+          completed ? 'Marked as unread.' : 'Marked as read.',
+        );
+      },
+    });
+    markReadBtn.setAttribute('aria-pressed', completed ? 'true' : 'false');
+    actions.appendChild(markReadBtn);
 
     // Like/Liked is the leading action on the secondary split button; the
     // trailing chevron opens Translate, Download for offline, and Add to

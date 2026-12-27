@@ -40,6 +40,14 @@
   touch-action: none;
 }
 
+.manga-stage[data-night="true"] {
+  background-color: #08070a;
+}
+
+.manga-stage[data-night="true"] .manga-canvas {
+  filter: brightness(0.82) contrast(1.04) sepia(0.22) saturate(0.92);
+}
+
 /* --- Continuous Webtoon -------------------------------------------------- */
 .manga-webtoon {
   position: absolute;
@@ -49,7 +57,7 @@
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   background-color: var(--md-sys-color-surface-container-lowest);
-  padding: 0.5rem 0 1rem;
+  padding: 4rem 0 6rem;
   touch-action: pan-y;
 }
 
@@ -101,7 +109,7 @@
 
 @media (max-width: 599px) {
   .manga-webtoon {
-    padding: 0 0 0.75rem;
+    padding: 3.75rem 0 5.5rem;
   }
 
   .manga-webtoon-page {
@@ -124,11 +132,9 @@
 /* Reader shell: stage, HUD, notice, offline chip, boot/error          */
 /* ------------------------------------------------------------------ */
 .reader-stage {
-  /* Floating bottom HUD geometry, shared by the stage's bottom band and the
-     pill itself. 64px pill + 8px clearance + 16px viewport margin + device
-     safe-area inset. Reserving the band on the stage keeps the reading
-     canvas (novel pages, manga page, webtoon strip) above the pill and lets
-     `.reader-notice` sit in-flow directly above it instead of under it. */
+  /* Truly floating top + bottom HUD overlays: the reading canvas fills 100% of
+     the stage height regardless of whether the HUD is expanded or retracted so
+     toggling menus never resizes pages or re-paginates novels. */
   --reader-hud-height: 64px;
   --reader-hud-gap: 8px;
   --reader-hud-bottom-margin: 16px;
@@ -136,10 +142,6 @@
   --reader-hud-inset: calc(
     var(--reader-hud-height) + var(--reader-hud-gap) + var(--reader-hud-bottom-margin) + var(--reader-hud-safe-bottom)
   );
-  /* The global elevation tokens intentionally flatten static surfaces (tonal
-     hierarchy). The floating HUD is the one reader control that sits above
-     the reading canvas, so it carries M3 elevation level 2; scoped to the
-     reader stage so no other surface gains a shadow. */
   --md-sys-elevation-level2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.15);
   position: fixed;
   inset: 0;
@@ -148,7 +150,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding-block-end: var(--reader-hud-inset);
+  padding-block-end: 0;
   background-color: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
 }
@@ -161,22 +163,26 @@
 }
 
 .reader-hud--top {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 6;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.125rem 0.5rem;
-  padding: 0.25rem 0.5rem;
+  padding: max(0.25rem, env(safe-area-inset-top, 0px)) 0.5rem 0.25rem;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   min-height: 52px;
+  box-shadow: var(--md-sys-elevation-level2);
   transition:
     transform var(--md-sys-motion-duration-medium1) var(--md-sys-easing-standard),
     opacity var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
 }
 
-/* Floating bottom pill: centered over the reserved canvas band, clear of the
-   content area and above `.reader-notice`. 1px outline + 7px padding = 8px
-   inset, which keeps the 48px end buttons concentric with the 32px pill caps
-   and the pill exactly 64px tall. */
+/* Floating bottom pill: overlays the reading surface without reserving layout
+   height. 1px outline + 7px padding = 8px inset, keeping 48px end buttons
+   concentric with the 32px pill caps and the pill 64px tall. */
 .reader-hud--bottom {
   position: absolute;
   inset-inline: 0;
@@ -200,15 +206,7 @@
     opacity var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
 }
 
-.reader-stage[data-hud-hidden="true"] {
-  padding-block-end: 0;
-}
-
 .reader-stage[data-hud-hidden="true"] .reader-hud--top {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline: 0;
-  z-index: 6;
   transform: translateY(-100%);
   opacity: 0;
   pointer-events: none;
@@ -218,6 +216,10 @@
   transform: translateY(calc(100% + var(--reader-hud-bottom-margin) + var(--reader-hud-safe-bottom) + 12px));
   opacity: 0;
   pointer-events: none;
+}
+
+.reader-stage[data-hud-hidden="true"] .reader-notice {
+  inset-block-end: calc(var(--reader-hud-bottom-margin) + var(--reader-hud-safe-bottom));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -384,15 +386,22 @@
 }
 
 .reader-notice {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(var(--reader-hud-inset) + 4px);
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  flex: none;
+  width: min(560px, calc(100% - 24px));
+  margin-inline: auto;
   padding: 0.5rem 0.75rem;
-  border-top: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-medium);
   background-color: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
+  box-shadow: var(--md-sys-elevation-level2);
   font-size: 0.875rem;
   line-height: 1.25rem;
 }
@@ -429,6 +438,27 @@
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+}
+
+.reader-indicator-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 0.5rem;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.reader-indicator-btn:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+}
+
+.reader-indicator-btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
 }
 
 .reader-pct {

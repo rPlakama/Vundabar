@@ -321,11 +321,30 @@ function monogram(title, fallbackLabel, kind) {
  * reveals the monogram fallback. Optional favorite button (stops navigation),
  * progress bar (0 < pct < 100), watched/badge pill.
  */
-export function mediaCard({ href, title, subtitle, posterUrl, paletteSeed, progressPct, badge, favorite, onFavorite, kind = 'watch', fallbackLabel } = {}) {
+export function mediaCard({
+  href,
+  coverHref,
+  coverLabel,
+  title,
+  subtitle,
+  posterUrl,
+  paletteSeed,
+  progressPct,
+  badge,
+  favorite,
+  onFavorite,
+  kind = 'watch',
+  fallbackLabel,
+} = {}) {
   const titleText = title === undefined || title === null || title === '' ? (fallbackLabel || 'Untitled') : String(title);
-  const link = el('a', { class: `media-card media-card--${kind === 'read' ? 'read' : 'watch'}`, href: href || '#' });
-  if (paletteSeed !== undefined && paletteSeed !== null) link.dataset.paletteSeed = String(paletteSeed);
-  const poster = el('span', { class: 'media-card-poster' });
+  const splitTarget = Boolean(coverHref && coverHref !== href);
+  const card = splitTarget
+    ? el('article', { class: `media-card media-card--${kind === 'read' ? 'read' : 'watch'} media-card--split` })
+    : el('a', { class: `media-card media-card--${kind === 'read' ? 'read' : 'watch'}`, href: href || '#' });
+  if (paletteSeed !== undefined && paletteSeed !== null) card.dataset.paletteSeed = String(paletteSeed);
+  const poster = splitTarget
+    ? el('a', { class: 'media-card-poster media-card-cover-link', href: String(coverHref), 'aria-label': coverLabel || `Read ${titleText}` })
+    : el('span', { class: 'media-card-poster' });
   const fallback = el('span', { class: 'media-card-fallback', 'aria-hidden': 'true' }, monogram(titleText, fallbackLabel, kind));
   poster.appendChild(fallback);
   if (posterUrl) {
@@ -365,9 +384,10 @@ export function mediaCard({ href, title, subtitle, posterUrl, paletteSeed, progr
     track.appendChild(fill);
     poster.appendChild(track);
   }
+  let favBtn = null;
   if (typeof onFavorite === 'function') {
     const isFav = Boolean(favorite);
-    const favBtn = el('button', {
+    favBtn = el('button', {
       class: 'media-card-favorite',
       type: 'button',
       'aria-pressed': isFav ? 'true' : 'false',
@@ -383,15 +403,19 @@ export function mediaCard({ href, title, subtitle, posterUrl, paletteSeed, progr
       favBtn.replaceChildren(icon(next ? 'heart-filled' : 'heart', { size: 20 }));
       invokeCallback(onFavorite, next, event);
     });
-    poster.appendChild(favBtn);
   }
 
-  const body = el('span', { class: 'media-card-body' }, el('span', { class: 'media-card-title' }, titleText));
+  const posterNode = splitTarget
+    ? el('div', { class: 'media-card-poster-wrap' }, poster, favBtn)
+    : (favBtn && poster.appendChild(favBtn), poster);
+  const body = splitTarget
+    ? el('a', { class: 'media-card-body media-card-title-link', href: href || '#' }, el('span', { class: 'media-card-title' }, titleText))
+    : el('span', { class: 'media-card-body' }, el('span', { class: 'media-card-title' }, titleText));
   if (subtitle !== undefined && subtitle !== null && subtitle !== '') {
     body.appendChild(el('span', { class: 'media-card-subtitle' }, String(subtitle)));
   }
-  link.append(poster, body);
-  return link;
+  card.append(posterNode, body);
+  return card;
 }
 
 /**

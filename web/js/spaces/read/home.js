@@ -85,7 +85,6 @@ export async function mount(root, ctx) {
             const pct = Math.max(0, Math.min(100, Number(work.progress_pct) || 0));
             const subtitleParts = [work.author, pct > 0 ? `Resume · ${formatPct(pct)}` : 'Resume'].filter(Boolean);
             return read.workCard(work, {
-              href: read.openRoute(work.id),
               badge: 'Resume',
               subtitle: subtitleParts.join(' · '),
               onFavorite: (next) => handleCardLike(work, next),

@@ -21,12 +21,35 @@ export function clamp01(value) {
  * Translate the column track so `page` is in view.
  * LTR → negative translateX; RTL → positive. Returns the applied px value.
  */
-export function applyPageTransform({ content, page = 0, pageCount = 0, contentWidth = 0, columnGap = 0, rtl = false } = {}) {
+export function applyPageTransform({
+  content,
+  page = 0,
+  pageCount = 0,
+  contentWidth = 0,
+  columnGap = 0,
+  pageStride = 0,
+  rtl = false,
+  instant = false,
+} = {}) {
   if (!content) return 0;
-  const x = pageTranslateX({ page, pageCount, contentWidth, columnGap, rtl });
+  let x;
+  if (finite(pageStride, 0) > 0) {
+    const count = Math.max(0, Math.floor(finite(pageCount, 0)));
+    const clamped = count > 0 ? Math.max(0, Math.min(count - 1, Math.floor(finite(page, 0)))) : 0;
+    const offset = clamped * finite(pageStride, 0);
+    x = rtl ? offset : -offset;
+    if (x === 0) x = 0;
+  } else {
+    x = pageTranslateX({ page, pageCount, contentWidth, columnGap, rtl });
+  }
   try {
-    content.style.transform = `translateX(${x}px)`;
+    if (instant && content.classList) content.classList.add('is-instant');
+    content.style.transform = `translate3d(${x}px, 0, 0)`;
     content.style.setProperty('--novel-translate-x', `${x}px`);
+    if (instant && content.classList) {
+      void content.offsetWidth;
+      content.classList.remove('is-instant');
+    }
   } catch {
     /* layout still valid without transform */
   }

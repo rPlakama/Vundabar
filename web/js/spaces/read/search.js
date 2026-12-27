@@ -68,8 +68,11 @@ function searchCard(hit) {
     ? hit.matched_tags.map((tag) => formatTagToken(tag))
     : [];
   const subtitle = [hit && hit.subtitle, hit && hit.library_name, ...matched].filter(Boolean).join(' · ');
+  const isSeries = String((hit && hit.kind) || '').toLowerCase() === 'series';
   return mediaCard({
     href: hitHref(hit),
+    coverHref: !isSeries && hit && hit.entry_id !== undefined ? read.openRoute(hit.entry_id) : undefined,
+    coverLabel: !isSeries ? `Read ${title}` : undefined,
     title,
     subtitle,
     posterUrl: (hit && hit.poster_url) || undefined,

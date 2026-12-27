@@ -1,19 +1,9 @@
 // Vundabar Reflowable Novel / Book / AO3 Reader engine.
-//
-// Native CSS multi-column pagination: the chapter HTML is laid out once per
-// resize / typography change into a column track (one column per page) and page
-// turns translate the track with `vundabar-wasm` geometry; continuous scroll
-// mode lays the same HTML out as a single column. Content-anchored progress
-// (`chapter_idx`, `block_idx`, `char_offset`, `pct`, `page_idx`) restores the
-// reading position across resizes and font-size changes.
-//
-// Also owns: chapter loading/caching (`ledger`), next/prev chapter prefetch,
-// Original/Translated toggle (no refetch), bookmarks, highlights/notes
-// (via `novel_annotations.js`), TOC & typography dialogs, and edge-pull
-// chapter/work transitions.
+// Native CSS multi-column pagination (1- or 2-column spread) + continuous
+// scroll with exact DOM Range character-level anchor preservation, offline
+// chapter cache, `/` search, bookmarks, annotations and edge-pull navigation.
 
-import { el, openMenu, showSnackbar } from '../core/components.js';
-import { ledger } from '../core/offline_ledger.js';
+import { el } from '../core/components.js';
 import * as apiRead from '../spaces/read/api_read.js';
 import { renderChapterHtml, chapterHasTranslation } from './novel_canvas.js';
 import {
@@ -23,11 +13,8 @@ import {
   computeNovelGeometry,
   applyNovelVariables,
   measureNovelPages,
-  pageForBlock,
-  firstBlockOnPage,
-  firstBlockAtScroll,
-  scrollToBlock,
-  blockExcerpt,
+  sampleVisibleAnchor,
+  locateAnchorPosition,
 } from './novel_measure.js';
 import {
   applyPageTransform,
@@ -36,12 +23,25 @@ import {
   scrollToProgress,
   scrollToBottom,
   clampPage,
-  scrubberState,
-  scrubberTarget,
 } from './novel_pager.js';
-import { openTocDialog, openTypographyDialog, chapterLabel } from './novel_chrome.js';
+import {
+  openTocDialog,
+  openTypographyDialog,
+  openJumpToPageDialog,
+  openNovelModeMenu,
+  syncNovelHud,
+  syncNovelScrubber,
+  chapterLabel,
+} from './novel_chrome.js';
 import { createAnnotationLayer } from './novel_annotations.js';
-import { createNovelSource } from './novel_flow.js';
+import {
+  buildNovelEdgeConfig,
+  createNovelSource,
+  normalizeChapters,
+  resolveNovelStart,
+  saveNovelBookmark,
+} from './novel_flow.js';
+import { createNovelSearch } from './novel_search.js';
 
 function finite(value, fallback = 0) {
   const n = Number(value);
@@ -57,26 +57,6 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, finite(value, 0)));
 }
 
-function normalizeChapters(manifest, work) {
-  const raw = Array.isArray(manifest?.chapters) ? manifest.chapters : [];
-  const list = raw.map((chapter, position) => ({
-    index: Number.isFinite(Number(chapter?.index)) ? Number(chapter.index) : position,
-    title: chapter && chapter.title ? String(chapter.title) : `Chapter ${position + 1}`,
-    word_count: Number(chapter?.word_count) || 0,
-    has_translation: Boolean(chapter?.has_translation),
-  }));
-  if (list.length) {
-    list.sort((a, b) => a.index - b.index);
-    return list;
-  }
-  const count = Math.max(1, Math.floor(finite(work?.chapter_count, 1)));
-  return Array.from({ length: count }, (_, i) => ({ index: i, title: `Chapter ${i + 1}`, word_count: 0, has_translation: false }));
-}
-
-/**
- * Create the reflowable reader engine.
- * @param {{ shell: object }} options
- */
 export function createNovelReader({ shell }) {
   const { ctx, work, manifest, neighbors, body, root } = shell;
   const workId = work.id;
@@ -100,50 +80,20 @@ export function createNovelReader({ shell }) {
   let annotations = [];
   let chapterToken = 0;
   let bookmarkBusy = false;
-  let geometry = { contentWidth: 640, contentHeight: 480, columnGap: 48 };
+  let geometry = { contentWidth: 640, contentHeight: 480, colWidth: 640, columnGap: 48, columns: 1, colStride: 688, pageStride: 688 };
+  let lastAnchor = null;
+  let restoring = false;
+  let lastWheelAt = 0;
+  let lastBodySize = { width: 0, height: 0 };
   let dom = null;
   let layer = null;
+  let search = null;
   let scrollRaf = 0;
   let resizeRaf = 0;
   let imageRaf = 0;
   let resizeObserver = null;
   const source = createNovelSource({ workId, targetLang, isOfflineNow });
-
-  // --- initial position from the route + saved progress ----------------------
-  const getQuery = (name) => (ctx?.query?.get ? ctx.query.get(name) : null);
-  const qChapter = getQuery('chapter');
-  const qPage = getQuery('page');
-  const qPos = getQuery('pos');
-  const hasExplicitChapter = qChapter !== null && qChapter !== '';
-  const progress = work?.progress || null;
-
-  let startChapter = 0;
-  let startSpec = { page: null, pos: null, blockIdx: null, pageLast: false };
-  if (hasExplicitChapter) startChapter = clampInt(qChapter, 0, chapterCount - 1);
-
-  const posValue = qPos === null ? null : String(qPos).toLowerCase();
-  if (posValue === 'end' || posValue === 'last') {
-    startSpec.pos = 'end';
-    if (!hasExplicitChapter) startChapter = chapterCount - 1;
-  } else if (posValue === 'start' || posValue === 'first') {
-    startSpec.pos = 'start';
-    if (!hasExplicitChapter) startChapter = 0;
-  } else if (qPage === 'last' || qPage === 'end') {
-    startSpec.pageLast = true;
-    if (!hasExplicitChapter && progress) startChapter = clampInt(progress.chapter_idx, 0, chapterCount - 1);
-  } else if (qPage !== null && qPage !== '') {
-    startSpec.page = Math.max(0, Math.round(finite(qPage, 0)));
-    if (!hasExplicitChapter && progress) startChapter = clampInt(progress.chapter_idx, 0, chapterCount - 1);
-  } else if (hasExplicitChapter) {
-    startSpec.page = 0;
-  } else if (progress) {
-    startChapter = clampInt(progress.chapter_idx, 0, chapterCount - 1);
-    const blockIdx = Math.round(finite(progress.block_idx, 0));
-    if (blockIdx > 0) startSpec.blockIdx = blockIdx;
-    else startSpec.page = Math.max(0, Math.round(finite(progress.page_idx, 0)));
-  } else {
-    startSpec.page = 0;
-  }
+  const { startChapter, startSpec } = resolveNovelStart({ query: ctx?.query, work, chapterCount });
 
   // --- helpers ----------------------------------------------------------------
   function isOfflineNow() {
@@ -167,11 +117,20 @@ export function createNovelReader({ shell }) {
     if (mode === 'scroll') {
       pageCount = 1;
     } else {
-      pageCount = Math.max(1, measureNovelPages({ content: dom.content, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap }));
+      pageCount = Math.max(
+        1,
+        measureNovelPages({
+          content: dom.content,
+          contentWidth: geometry.contentWidth,
+          colWidth: geometry.colWidth,
+          columnGap: geometry.columnGap,
+          columns: geometry.columns,
+        }),
+      );
     }
   }
 
-  function applyTransform() {
+  function applyTransform({ instant = false } = {}) {
     if (mode !== 'paged') {
       clearPageTransform(dom.content);
       return 0;
@@ -182,18 +141,44 @@ export function createNovelReader({ shell }) {
       pageCount,
       contentWidth: geometry.contentWidth,
       columnGap: geometry.columnGap,
+      pageStride: geometry.pageStride,
       rtl: false,
+      instant,
     });
   }
 
+  function sampleCurrentAnchor() {
+    if (!dom) return { blockIdx: 0, charOffset: 0 };
+    return sampleVisibleAnchor({ mode, viewport: dom.viewport, scroller: dom.scroller, content: dom.content });
+  }
+
   function currentAnchorInfo() {
+    return lastAnchor || sampleCurrentAnchor();
+  }
+
+  function restoreAnchorPosition(anchor, { instant = true } = {}) {
+    if (!dom || !anchor) return;
+    const located = locateAnchorPosition({
+      mode,
+      content: dom.content,
+      scroller: dom.scroller,
+      blockIdx: anchor.blockIdx,
+      charOffset: anchor.charOffset,
+      pageStride: geometry.pageStride,
+      pageCount,
+    });
     if (mode === 'scroll') {
-      return { blockIdx: firstBlockAtScroll({ content: dom.content, scroller: dom.scroller }), charOffset: 0 };
+      clearPageTransform(dom.content);
+      try {
+        dom.scroller.scrollTop = located.scrollTop ?? 0;
+      } catch {
+        /* ignore */
+      }
+      page = 0;
+    } else {
+      page = clampPage(located.page ?? 0, pageCount);
+      applyTransform({ instant });
     }
-    return {
-      blockIdx: firstBlockOnPage({ content: dom.content, page, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount }),
-      charOffset: 0,
-    };
   }
 
   function chapterProgress() {
@@ -224,77 +209,38 @@ export function createNovelReader({ shell }) {
 
   function updateHud() {
     if (destroyed || !dom) return;
-    shell.setPct(Math.round(overallPct() * 100));
-    const chapterPos = `Ch. ${chapterIdx + 1} / ${chapterCount}`;
-    if (mode === 'scroll') {
-      const info = measureScroll({ scroller: dom.scroller });
-      shell.setIndicator(`${chapterPos} · ${Math.round(info.progress * 100)}%`);
-      shell.setScrubberValue(Math.round(info.progress * 1000));
-      shell.setPrevEnabled(!info.atTop || chapterIdx > 0 || hasPrevWork);
-      shell.setNextEnabled(!info.atBottom || chapterIdx < chapterCount - 1 || hasNextWork);
-    } else {
-      shell.setIndicator(`${chapterPos} · Page ${page + 1} / ${pageCount}`);
-      shell.setScrubberValue(page);
-      shell.setPrevEnabled(page > 0 || chapterIdx > 0 || hasPrevWork);
-      shell.setNextEnabled(page < pageCount - 1 || chapterIdx < chapterCount - 1 || hasNextWork);
-    }
+    syncNovelHud({ shell, mode, scroller: dom.scroller, chapterIdx, chapterCount, page, pageCount, pct: overallPct(), hasPrevWork, hasNextWork });
   }
 
   function syncScrubber() {
-    if (mode === 'scroll') {
-      const state = scrubberState({ mode: 'scroll', scrollProgress: measureScroll({ scroller: dom.scroller }).progress });
-      shell.setScrubber({
-        max: state.max,
-        value: state.value,
-        step: 1,
-        label: 'Scroll position',
-        onInput: (value) => {
-          scrollToProgress(dom.scroller, scrubberTarget({ mode: 'scroll', value }));
-        },
-      });
-      return;
-    }
-    const state = scrubberState({ mode: 'paged', page, pageCount });
-    shell.setScrubber({
-      max: state.max,
-      value: state.value,
-      step: 1,
-      label: 'Page',
-      onInput: (value) => {
-        goToPage(scrubberTarget({ mode: 'paged', value, pageCount }));
-      },
+    syncNovelScrubber({
+      shell,
+      mode,
+      scroller: dom && dom.scroller,
+      page,
+      pageCount,
+      onScrollRatio: (ratio) => scrollToProgress(dom.scroller, ratio),
+      onPage: (target) => goToPage(target),
     });
   }
 
   function syncEdge() {
     if (destroyed || !dom) return;
-    const labelFor = (dir) => {
-      if (dir === 'backward') {
-        if (chapterIdx > 0) return `Previous chapter: ${chapterLabel(chapterList, chapterIdx - 1)}`;
-        return prevWork ? `Previous: ${prevWork.title || 'book'}` : 'Previous';
-      }
-      if (chapterIdx < chapterCount - 1) return `Next chapter: ${chapterLabel(chapterList, chapterIdx + 1)}`;
-      return nextWork ? `Next: ${nextWork.title || 'book'}` : 'Next';
-    };
-    const canGo = (dir) => (dir === 'backward' ? chapterIdx > 0 || hasPrevWork : chapterIdx < chapterCount - 1 || hasNextWork);
-    shell.setEdge({
-      axis: mode === 'scroll' ? 'y' : 'x',
-      rtl: false,
-      isBoundary: (dir) => {
-        if (dir === 'backward') {
-          if (mode === 'scroll') return measureScroll({ scroller: dom.scroller }).atTop;
-          return page <= 0;
-        }
-        if (mode === 'scroll') return measureScroll({ scroller: dom.scroller }).atBottom;
-        return page >= pageCount - 1;
-      },
-      canGo,
-      labelFor,
-      onCommit: (dir) => {
-        if (dir === 'backward') void goBackwardChapter();
-        else void goForwardChapter();
-      },
-    });
+    shell.setEdge(
+      buildNovelEdgeConfig({
+        mode,
+        chapterIdx,
+        chapterCount,
+        chapterList,
+        prevWork,
+        nextWork,
+        getPage: () => page,
+        getPageCount: () => pageCount,
+        getScroller: () => dom && dom.scroller,
+        onBackward: goBackwardChapter,
+        onForward: goForwardChapter,
+      }),
+    );
   }
 
   function updateTranslateState() {
@@ -329,23 +275,18 @@ export function createNovelReader({ shell }) {
     imageRaf = requestAnimationFrame(() => {
       imageRaf = 0;
       if (destroyed || mode !== 'paged' || !chapter || !dom) return;
-      const anchor = currentAnchorInfo();
+      const anchor = lastAnchor || sampleCurrentAnchor();
+      restoring = true;
       applyLayout();
-      page = clampPage(
-        pageForBlock({ content: dom.content, blockIdx: anchor.blockIdx, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount }),
-        pageCount,
-      );
-      applyTransform();
+      restoreAnchorPosition(anchor, { instant: true });
+      restoring = false;
       syncScrubber();
       updateHud();
     });
   }
 
-  /**
-   * Render the current `chapter` into `#novel-content` and position the page /
-   * scroll. `page` / `blockIdx` / `pos` override the target.
-   */
-  function renderCurrent({ page: targetPage = null, blockIdx = null, pos = null } = {}) {
+  function renderCurrent({ page: targetPage = null, blockIdx = null, charOffset = 0, pos = null } = {}) {
+    restoring = true;
     renderChapterHtml(dom.content, chapter, { workId, showTranslated });
     applyLayout();
     attachImageListeners();
@@ -353,28 +294,26 @@ export function createNovelReader({ shell }) {
 
     if (mode === 'scroll') {
       clearPageTransform(dom.content);
-      if (pos === 'end') {
-        scrollToBottom(dom.scroller);
-      } else if (blockIdx !== null && blockIdx !== undefined) {
-        scrollToBlock({ content: dom.content, scroller: dom.scroller, blockIdx });
-      } else {
-        scrollToProgress(dom.scroller, 0);
-      }
+      if (pos === 'end') scrollToBottom(dom.scroller);
+      else if (blockIdx !== null && blockIdx !== undefined) restoreAnchorPosition({ blockIdx, charOffset });
+      else scrollToProgress(dom.scroller, 0);
       page = 0;
+    } else if (pos === 'end') {
+      page = clampPage(pageCount - 1, pageCount);
+      applyTransform({ instant: true });
+    } else if (blockIdx !== null && blockIdx !== undefined && (blockIdx > 0 || charOffset > 0)) {
+      restoreAnchorPosition({ blockIdx, charOffset }, { instant: true });
+    } else if (targetPage !== null && targetPage !== undefined) {
+      page = clampPage(targetPage, pageCount);
+      applyTransform({ instant: true });
     } else {
-      let target = 0;
-      if (pos === 'end') target = pageCount - 1;
-      else if (blockIdx !== null && blockIdx !== undefined && blockIdx > 0) {
-        target = pageForBlock({ content: dom.content, blockIdx, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount });
-      } else if (targetPage !== null && targetPage !== undefined) {
-        target = targetPage;
-      } else if (blockIdx !== null && blockIdx !== undefined) {
-        target = pageForBlock({ content: dom.content, blockIdx, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount });
-      }
-      page = clampPage(target, pageCount);
-      applyTransform();
+      page = 0;
+      applyTransform({ instant: true });
     }
 
+    lastAnchor = blockIdx !== null && blockIdx !== undefined ? { blockIdx, charOffset } : sampleCurrentAnchor();
+    restoring = false;
+    if (search) search.refresh();
     updateTranslateState();
     syncScrubber();
     syncEdge();
@@ -382,7 +321,7 @@ export function createNovelReader({ shell }) {
     queueProgress();
   }
 
-  async function loadChapter(targetIdx, { page: targetPage = null, blockIdx = null, pos = null, announceChapter = true } = {}) {
+  async function loadChapter(targetIdx, { page: targetPage = null, blockIdx = null, charOffset = 0, pos = null, announceChapter = true } = {}) {
     if (destroyed || !dom) return false;
     const nextIdx = clampInt(targetIdx, 0, chapterCount - 1);
     const myToken = ++chapterToken;
@@ -399,7 +338,7 @@ export function createNovelReader({ shell }) {
       shell.showNotice(message, {
         actionLabel: 'Retry',
         onAction: () => {
-          loadChapter(nextIdx, { page: targetPage, blockIdx, pos, announceChapter });
+          loadChapter(nextIdx, { page: targetPage, blockIdx, charOffset, pos, announceChapter });
         },
       });
       if (shell.setOfflineCopy) shell.setOfflineCopy(offlineErr);
@@ -410,7 +349,7 @@ export function createNovelReader({ shell }) {
     chapter = result.chapter || {};
     if (!chapterHasTranslation(chapter)) showTranslated = false;
     if (shell.setOfflineCopy) shell.setOfflineCopy(Boolean(result.fromCache) && (isOfflineNow() || (typeof navigator !== 'undefined' && navigator.onLine === false)));
-    renderCurrent({ page: targetPage, blockIdx, pos });
+    renderCurrent({ page: targetPage, blockIdx, charOffset, pos });
     source.prefetchChapters(chapterIdx, chapterCount);
     if (announceChapter) {
       shell.announce(`Chapter ${chapterIdx + 1} of ${chapterCount}. ${chapterLabel(chapterList, chapterIdx)}`);
@@ -420,28 +359,57 @@ export function createNovelReader({ shell }) {
 
   async function toggleTranslation() {
     if (destroyed || !chapter || !chapterHasTranslation(chapter)) return;
-    const anchor = currentAnchorInfo();
+    const anchor = lastAnchor || sampleCurrentAnchor();
     const keepPage = page;
     showTranslated = !showTranslated;
-    renderCurrent({ page: keepPage, blockIdx: anchor.blockIdx });
+    renderCurrent({ page: keepPage, blockIdx: anchor.blockIdx, charOffset: anchor.charOffset });
     updateTranslateState();
     shell.announce(showTranslated ? 'Showing translated text' : 'Showing original text');
   }
 
   // --- navigation ---------------------------------------------------------------
 
-  async function goToPage(target) {
+  async function goToPage(target, { instant = false } = {}) {
     if (destroyed || !dom || !chapter) return;
     if (mode === 'scroll') {
       scrollToProgress(dom.scroller, clamp01(finite(target, 0) / Math.max(1, pageCount - 1)));
+      lastAnchor = sampleCurrentAnchor();
       return;
     }
     const next = clampPage(target, pageCount);
     if (next === page) return;
     page = next;
-    applyTransform();
+    applyTransform({ instant });
+    lastAnchor = sampleCurrentAnchor();
     updateHud();
     queueProgress();
+  }
+
+  function scrollLines(direction) {
+    if (destroyed || !dom || !chapter) return;
+    if (mode !== 'scroll') {
+      if (direction > 0) void next();
+      else void prev();
+      return;
+    }
+    try {
+      dom.scroller.scrollBy({ top: 64 * direction, behavior: 'auto' });
+    } catch {
+      dom.scroller.scrollTop = Math.max(0, (dom.scroller.scrollTop || 0) + 64 * direction);
+    }
+  }
+
+  function goBoundary(where) {
+    if (destroyed || !dom || !chapter) return;
+    if (mode === 'scroll') {
+      if (where === 'start') scrollToProgress(dom.scroller, 0);
+      else scrollToBottom(dom.scroller);
+      lastAnchor = sampleCurrentAnchor();
+      updateHud();
+      queueProgress();
+      return;
+    }
+    void goToPage(where === 'start' ? 0 : pageCount - 1, { instant: true });
   }
 
   function scrollStep(direction) {
@@ -518,25 +486,16 @@ export function createNovelReader({ shell }) {
 
   function applyPrefs(nextPrefs) {
     if (destroyed || !dom || !chapter) return;
-    const anchor = currentAnchorInfo();
-    const wasMode = mode;
+    // Pin the exact character anchor across width/font/line-height/spread
+    // adjustments so repeated slider drags or resizes never drift forward/back.
+    const anchor = lastAnchor || sampleCurrentAnchor();
+    lastAnchor = anchor;
     prefs = saveNovelPrefs(normalizeNovelPrefs({ ...prefs, ...(nextPrefs || {}) }));
     mode = prefs.mode === 'scroll' ? 'scroll' : 'paged';
+    restoring = true;
     applyLayout();
-    if (mode === 'scroll') {
-      clearPageTransform(dom.content);
-      if (wasMode !== 'scroll') {
-        // Entering scroll mode: land on the block that was at the top of the page.
-        scrollToBlock({ content: dom.content, scroller: dom.scroller, blockIdx: anchor.blockIdx });
-      }
-    } else {
-      const targetBlock = anchor.blockIdx;
-      page = clampPage(
-        pageForBlock({ content: dom.content, blockIdx: targetBlock, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount }),
-        pageCount,
-      );
-      applyTransform();
-    }
+    restoreAnchorPosition(anchor, { instant: true });
+    restoring = false;
     syncScrubber();
     syncEdge();
     updateHud();
@@ -549,17 +508,12 @@ export function createNovelReader({ shell }) {
     shell.announce(nextMode === 'scroll' ? 'Continuous scroll mode' : 'Paged mode');
   }
 
+  function toggleMode() {
+    void setMode(mode === 'paged' ? 'scroll' : 'paged');
+  }
+
   function openModeMenu(anchor) {
-    const check = (active) => (active ? '✓ ' : '');
-    openMenu(
-      anchor,
-      [
-        { label: `${check(mode === 'paged')}Paged`, icon: 'book', onSelect: () => setMode('paged') },
-        { label: `${check(mode === 'scroll')}Continuous scroll`, icon: 'list', onSelect: () => setMode('scroll') },
-        { label: 'Typography…', icon: 'settings', onSelect: () => openTypography() },
-      ],
-      { align: 'end', label: 'Reader mode' },
-    );
+    openNovelModeMenu(anchor, { mode, onMode: setMode, onTypography: openTypography });
   }
 
   function openTypography() {
@@ -569,26 +523,33 @@ export function createNovelReader({ shell }) {
     });
   }
 
+  function openJumpPage() {
+    if (destroyed || mode !== 'paged' || pageCount <= 1) return;
+    openJumpToPageDialog({
+      currentPage: page + 1,
+      pageCount,
+      onJump: (targetIdx) => {
+        void goToPage(targetIdx, { instant: true });
+      },
+    });
+  }
+
   // --- TOC / bookmarks / annotations -----------------------------------------------
 
-  function jumpToAnchor({ chapterIdx: targetChapter, blockIdx = 0 }) {
+  function jumpToAnchor({ chapterIdx: targetChapter, blockIdx = 0, charOffset = 0 }) {
     if (destroyed || !dom || !chapter) return;
     const ch = clampInt(targetChapter, 0, chapterCount - 1);
     if (ch === chapterIdx) {
-      if (mode === 'scroll') {
-        scrollToBlock({ content: dom.content, scroller: dom.scroller, blockIdx });
-      } else {
-        page = clampPage(
-          pageForBlock({ content: dom.content, blockIdx, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount }),
-          pageCount,
-        );
-        applyTransform();
-        updateHud();
-        queueProgress();
-      }
+      const anchor = { blockIdx, charOffset };
+      lastAnchor = anchor;
+      restoring = true;
+      restoreAnchorPosition(anchor, { instant: true });
+      restoring = false;
+      updateHud();
+      queueProgress();
       return;
     }
-    void loadChapter(ch, { blockIdx });
+    void loadChapter(ch, { blockIdx, charOffset });
   }
 
   function openToc() {
@@ -601,7 +562,11 @@ export function createNovelReader({ shell }) {
         void loadChapter(idx, { page: 0 });
       },
       onSelectBookmark: (bookmark) => {
-        jumpToAnchor({ chapterIdx: Number(bookmark.chapter_idx) || 0, blockIdx: Number(bookmark.block_idx) || 0 });
+        jumpToAnchor({
+          chapterIdx: Number(bookmark.chapter_idx) || 0,
+          blockIdx: Number(bookmark.block_idx) || 0,
+          charOffset: Number(bookmark.char_offset) || 0,
+        });
       },
     });
   }
@@ -614,21 +579,15 @@ export function createNovelReader({ shell }) {
     if (bookmarkBusy || destroyed || !chapter || !dom) return;
     bookmarkBusy = true;
     try {
-      const anchor = currentAnchorInfo();
-      const excerpt = blockExcerpt({ content: dom.content, blockIdx: anchor.blockIdx, maxChars: 42 });
-      const base = `Ch. ${chapterIdx + 1}`;
-      const label = (excerpt ? `${base} · ${excerpt}` : `${base} · Page ${page + 1}`).slice(0, 120);
-      await apiRead.addBookmark(workId, {
-        chapter_idx: chapterIdx,
-        block_idx: anchor.blockIdx,
-        char_offset: anchor.charOffset,
+      await saveNovelBookmark({
+        workId,
+        content: dom.content,
+        chapterIdx,
+        page,
+        anchor: currentAnchorInfo(),
         pct: overallPct(),
-        label,
+        announce: shell.announce,
       });
-      showSnackbar('Bookmark saved', { variant: 'success' });
-      shell.announce('Bookmark saved');
-    } catch (err) {
-      showSnackbar(apiRead.errorMessage(err, 'Could not save bookmark.'), { variant: 'error' });
     } finally {
       bookmarkBusy = false;
     }
@@ -637,33 +596,48 @@ export function createNovelReader({ shell }) {
   // --- scroll / resize --------------------------------------------------------------
 
   function onScroll() {
-    if (destroyed || mode !== 'scroll' || !dom) return;
+    if (destroyed || mode !== 'scroll' || !dom || restoring) return;
     if (scrollRaf) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
-      if (destroyed || mode !== 'scroll' || !dom) return;
+      if (destroyed || mode !== 'scroll' || !dom || restoring) return;
+      lastAnchor = sampleCurrentAnchor();
       updateHud();
       queueProgress();
     });
   }
 
+  function onWheel(event) {
+    if (destroyed || mode !== 'paged' || !dom || !chapter) return;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (Math.abs(delta) < 8) return;
+    if ((delta < 0 && page <= 0) || (delta > 0 && page >= pageCount - 1)) return;
+    event.preventDefault();
+    const now = Date.now();
+    if (now - lastWheelAt < 140) return;
+    lastWheelAt = now;
+    if (delta > 0) void next();
+    else void prev();
+  }
+
   function onResize() {
     if (destroyed || !dom || !chapter) return;
+    const w = Math.round(body?.clientWidth || root?.clientWidth || 0);
+    const h = Math.round(body?.clientHeight || root?.clientHeight || 0);
+    if (w === lastBodySize.width && h === lastBodySize.height) return;
+    lastBodySize = { width: w, height: h };
     if (resizeRaf) return;
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
       if (destroyed || !dom || !chapter) return;
-      const anchor = currentAnchorInfo();
+      // Use the pinned pre-reflow anchor — the DOM has already resized!
+      const anchor = lastAnchor || sampleCurrentAnchor();
+      lastAnchor = anchor;
+      restoring = true;
       applyLayout();
-      if (mode === 'scroll') {
-        scrollToBlock({ content: dom.content, scroller: dom.scroller, blockIdx: anchor.blockIdx });
-      } else {
-        page = clampPage(
-          pageForBlock({ content: dom.content, blockIdx: anchor.blockIdx, contentWidth: geometry.contentWidth, columnGap: geometry.columnGap, pageCount }),
-          pageCount,
-        );
-        applyTransform();
-      }
+      restoreAnchorPosition(anchor, { instant: true });
+      restoring = false;
       syncScrubber();
       syncEdge();
       updateHud();
@@ -688,8 +662,14 @@ export function createNovelReader({ shell }) {
   async function start() {
     buildDom();
     if (shell.setControls) {
-      shell.setControls({ toc: true, typography: true, mode: true, bookmark: true, annotations: true, zoom: false, translate: false });
+      shell.setControls({ search: true, toc: true, typography: true, mode: true, bookmark: true, annotations: true, zoom: false, translate: false });
     }
+    search = createNovelSearch({
+      host: root,
+      getContent: () => dom && dom.content,
+      onJumpHit: ({ blockIdx, charOffset }) => jumpToAnchor({ chapterIdx, blockIdx, charOffset }),
+      announce: (msg) => shell.announce(msg),
+    });
     layer = createAnnotationLayer({
       content: dom.content,
       stage: root,
@@ -708,8 +688,10 @@ export function createNovelReader({ shell }) {
       });
     }
     dom.scroller.addEventListener('scroll', onScroll, { passive: true });
+    dom.scroller.addEventListener('wheel', onWheel, { passive: false });
     dom.content.addEventListener('load', onImageLoad, true);
     dom.content.addEventListener('error', onImageLoad, true);
+    lastBodySize = { width: Math.round(body?.clientWidth || 0), height: Math.round(body?.clientHeight || 0) };
     window.addEventListener('resize', onResize);
     if (typeof ResizeObserver === 'function' && body) {
       resizeObserver = new ResizeObserver(onResize);
@@ -724,13 +706,15 @@ export function createNovelReader({ shell }) {
     await loadChapter(startChapter, {
       page: startSpec.page,
       blockIdx: startSpec.blockIdx,
+      charOffset: startSpec.charOffset,
       pos: startSpec.pos,
       announceChapter: false,
     });
     if (!destroyed && chapter) {
       if (startSpec.pageLast && mode === 'paged') {
         page = pageCount - 1;
-        applyTransform();
+        applyTransform({ instant: true });
+        lastAnchor = sampleCurrentAnchor();
         updateHud();
         queueProgress();
       }
@@ -757,9 +741,14 @@ export function createNovelReader({ shell }) {
     window.removeEventListener('resize', onResize);
     if (dom) {
       dom.scroller.removeEventListener('scroll', onScroll);
+      dom.scroller.removeEventListener('wheel', onWheel);
       dom.content.removeEventListener('load', onImageLoad, true);
       dom.content.removeEventListener('error', onImageLoad, true);
       if (dom.view.parentNode) dom.view.parentNode.removeChild(dom.view);
+    }
+    if (search) {
+      search.destroy();
+      search = null;
     }
     if (layer) {
       try {
@@ -777,13 +766,22 @@ export function createNovelReader({ shell }) {
     destroy,
     next,
     prev,
+    nextChapter: goForwardChapter,
+    prevChapter: goBackwardChapter,
+    scrollLines,
+    goBoundary,
     goToPage,
     openToc,
     openModeMenu,
     openTypography,
     openAnnotations,
+    openJumpPage,
+    openSearch: () => search && search.open(),
+    closeSearch: () => search && search.close(),
+    isSearchOpen: () => Boolean(search && search.isOpen()),
     addBookmark,
     toggleTranslation,
+    toggleMode,
     setMode,
     isRtl: () => false,
     currentPage: () => page,

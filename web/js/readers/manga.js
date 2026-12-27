@@ -16,6 +16,7 @@ import { ledger } from '../core/offline_ledger.js';
 import * as apiRead from '../spaces/read/api_read.js';
 import * as nav from './manga_nav.js';
 import { openMangaToc, addMangaBookmark, openMangaModeMenu } from './manga_nav.js';
+import { openJumpToPageDialog } from './novel_chrome.js';
 import { createMangaZoom } from './manga_zoom.js';
 import { createMangaRenderer } from './manga_worker.js';
 import { createMangaPrefetch } from './manga_prefetch.js';
@@ -39,8 +40,10 @@ export function createMangaReader({ shell }) {
   let destroyed = false;
   let mode = 'single';
   let rtl = false;
+  let night = false;
   let page = 0;
   let lastRenderedPage = -1;
+  let lastWheelAt = 0;
   let zoomCtl = null;
   let renderer = null;
   let token = 0;
@@ -425,6 +428,68 @@ export function createMangaReader({ shell }) {
     if (zoomCtl) zoomCtl.zoomOut();
   }
 
+  function resetZoom() {
+    if (!zoomCtl) return;
+    zoomCtl.reset();
+    if (mode !== 'webtoon') redrawWithRing();
+  }
+
+  function toggleSpread() {
+    void setMode(mode === 'dual' ? 'single' : 'dual');
+  }
+
+  function toggleWebtoon() {
+    void setMode(mode === 'webtoon' ? 'single' : 'webtoon');
+  }
+
+  function toggleRtl() {
+    rtl = !rtl;
+    syncEdge();
+    updateHud();
+    if (mode !== 'webtoon') void renderAt(page, { track: false });
+    shell.announce(rtl ? 'Right-to-left reading' : 'Left-to-right reading');
+  }
+
+  function toggleNight() {
+    night = !night;
+    const wrap = canvasWrap();
+    if (wrap) wrap.dataset.night = night ? 'true' : 'false';
+    shell.announce(night ? 'Night filter on' : 'Night filter off');
+  }
+
+  function goBoundary(where) {
+    if (destroyed || pageCount === 0) return;
+    void goToPage(where === 'start' ? 0 : pageCount - 1);
+  }
+
+  function openJumpPage() {
+    if (destroyed || pageCount <= 1) return;
+    const cur = mode === 'webtoon' && webtoon ? webtoon.currentPage() : page;
+    openJumpToPageDialog({
+      currentPage: cur + 1,
+      pageCount,
+      onJump: (targetIdx) => {
+        void goToPage(targetIdx);
+      },
+    });
+  }
+
+  function onWheel(event) {
+    if (destroyed || mode === 'webtoon' || (zoomCtl && zoomCtl.zoom > 1)) return;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (Math.abs(delta) < 8) return;
+    const atStart = delta < 0 && nav.atStart({ mode: activeMode(), page, pageCount, rtl });
+    const atEnd = delta > 0 && nav.atEnd({ mode: activeMode(), page, pageCount, rtl });
+    if (atStart || atEnd) return;
+    event.preventDefault();
+    const now = Date.now();
+    if (now - lastWheelAt < 140) return;
+    lastWheelAt = now;
+    if (delta > 0) void next();
+    else void prev();
+  }
+
   // --- webtoon mode ---------------------------------------------------------------
   function onWebtoonChange(idx) {
     if (destroyed || mode !== 'webtoon') return;
@@ -586,8 +651,9 @@ export function createMangaReader({ shell }) {
       },
     });
     zoomCtl.bind(wrap);
+    if (wrap) wrap.addEventListener('wheel', onWheel, { passive: false });
     if (shell.setControls) {
-      shell.setControls({ toc: true, typography: false, mode: true, bookmark: true, annotations: false, zoom: true, translate: false });
+      shell.setControls({ search: false, toc: true, typography: false, mode: true, bookmark: true, annotations: false, zoom: true, translate: false });
     }
     syncScrubber();
     syncEdge();
@@ -631,6 +697,8 @@ export function createMangaReader({ shell }) {
       }
       resizeObserver = null;
     }
+    const wrap = canvasWrap();
+    if (wrap) wrap.removeEventListener('wheel', onWheel);
     window.removeEventListener('resize', onResize);
     if (zoomCtl) {
       try {
@@ -657,13 +725,23 @@ export function createMangaReader({ shell }) {
     destroy,
     next,
     prev,
+    nextChapter: () => (hasNextWork ? goNextWork() : void next()),
+    prevChapter: () => (hasPrevWork ? goPrevWork() : void prev()),
+    goBoundary,
     goToPage,
     zoomIn,
     zoomOut,
+    resetZoom,
+    toggleSpread,
+    toggleWebtoon,
+    toggleRtl,
+    toggleNight,
     openToc,
     openModeMenu,
+    openJumpPage,
     addBookmark,
     isRtl: () => rtl,
+    isZoomed: () => Boolean(zoomCtl && zoomCtl.zoom > 1),
     currentPage: () => page,
     getMode: () => mode,
     pageCount,

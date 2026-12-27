@@ -96,6 +96,8 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
   const offlineChip = el('div', { class: 'reader-offline-chip', id: 'reader-offline-chip', role: 'status', hidden: true }, 'Offline — reading cached copy');
 
   const build = (id, iconName, label, handler) => hudIconButton({ id, iconName, label, onClick: () => call(handler) });
+  const btnSearch = build('reader-search', 'search', 'Search chapter (/)', 'onSearch');
+  btnSearch.hidden = true;
   const btnToc = build('reader-toc', 'list', 'Contents', 'onToc');
   const btnTypography = build('reader-typography', 'settings', 'Typography', 'onTypography');
   const btnMode = hudIconButton({
@@ -130,8 +132,9 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
   zoomIn.classList.add('reader-zoom-btn');
 
   const actions = el('div', { class: 'reader-actions' });
-  actions.append(btnToc, btnTypography, btnMode, btnBookmark, btnAnnotations, translateBtn, zoomOut, zoomIn);
+  actions.append(btnSearch, btnToc, btnTypography, btnMode, btnBookmark, btnAnnotations, translateBtn, zoomOut, zoomIn);
   const controlNodes = new Map([
+    ['search', [btnSearch]],
     ['toc', [btnToc]],
     ['typography', [btnTypography]],
     ['mode', [btnMode]],
@@ -160,7 +163,18 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
 
   const prevBtn = hudIconButton({ id: 'reader-prev', iconName: 'chevron-left', label: 'Previous page or chapter', onClick: () => call('onPrev') });
   const nextBtn = hudIconButton({ id: 'reader-next', iconName: 'chevron-right', label: 'Next page or chapter', onClick: () => call('onNext') });
-  const indicatorEl = el('span', { class: 'reader-indicator', id: 'reader-page-indicator' }, 'Page 1 / 1');
+  const indicatorEl = el(
+    'button',
+    {
+      type: 'button',
+      class: 'reader-indicator reader-indicator-btn',
+      id: 'reader-page-indicator',
+      title: 'Jump to page (g)',
+      'aria-label': 'Jump to page',
+      onClick: () => call('onJumpPage'),
+    },
+    'Page 1 / 1',
+  );
   const pctEl = el('span', { class: 'reader-pct', id: 'reader-pct' }, '0%');
   let scrubberHandler = null;
   const scrubber = el('input', {
@@ -240,6 +254,10 @@ export function createReaderHud({ work = {}, kind = 'fixed_page', format = '', h
     const relX = (event.clientX - rect.left) / rect.width;
     if (relX >= 0.25 && relX <= 0.75) {
       toggleHud();
+    } else if (relX < 0.25) {
+      call('onTapSide', 'left');
+    } else {
+      call('onTapSide', 'right');
     }
   });
 

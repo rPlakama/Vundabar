@@ -626,6 +626,8 @@ function likedCard(work) {
   const subtitle = [work.author, work.series_title, read.workKindLabel(work.kind)].filter(Boolean).join(' · ');
   return mediaCard({
     href: read.workRoute(work.id),
+    coverHref: read.openRoute(work.id),
+    coverLabel: `Read ${title}`,
     title,
     subtitle: subtitle || read.formatLabel(work.format),
     posterUrl: work.cover_url || undefined,

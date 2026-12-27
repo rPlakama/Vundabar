@@ -411,7 +411,6 @@ export function buildDownloadedGrid(metas = []) {
         liked: false,
       },
       {
-        href: read.openRoute(id),
         downloaded: true,
         subtitle: [meta.author, 'Available offline'].filter(Boolean).join(' · '),
       },

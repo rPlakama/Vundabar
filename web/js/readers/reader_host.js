@@ -179,28 +179,73 @@ export async function mount(root, ctx) {
     syncOfflineChip();
   }
 
-  // --- keyboard ------------------------------------------------------------------
+  // --- keyboard (Luthesca desktop parity) ----------------------------------------
+  function onKeyDownCapture(event) {
+    if (destroyed || !engine || !stage) return;
+    const isSearchKey = event.key === '/' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k');
+    if (!isSearchKey || typeof engine.openSearch !== 'function') return;
+    if (isEditableTarget(event.target) || isDialogOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    engine.openSearch();
+  }
+
   function onKeyDown(event) {
     if (destroyed || !engine || !stage) return;
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (isEditableTarget(event.target) || isDialogOpen()) return;
+    if (isDialogOpen()) return;
     const key = event.key;
+    if (key === 'Escape' && engine.isSearchOpen && engine.isSearchOpen()) {
+      event.preventDefault();
+      engine.closeSearch();
+      return;
+    }
+    if (isEditableTarget(event.target)) return;
     if (key === 'Escape') {
       if (hasActiveSelection()) return;
       event.preventDefault();
       ctx.goBack(apiRead.workRoute(workId));
       return;
     }
-    if (hasActiveSelection()) return;
-    let action = null;
-    if (key === ']' || key === 'PageDown') action = 'next';
-    else if (key === '[' || key === 'PageUp') action = 'prev';
-    else if (key === 'ArrowRight') action = engine.isRtl && engine.isRtl() ? 'prev' : 'next';
-    else if (key === 'ArrowLeft') action = engine.isRtl && engine.isRtl() ? 'next' : 'prev';
-    if (!action) return;
-    event.preventDefault();
-    if (action === 'next') void engine.next();
-    else void engine.prev();
+    if (hasActiveSelection() || (engine.isSearchOpen && engine.isSearchOpen())) return;
+    const rtl = Boolean(engine.isRtl && engine.isRtl());
+    const run = (fn) => {
+      if (typeof fn !== 'function') return false;
+      event.preventDefault();
+      void fn();
+      return true;
+    };
+    if (key === 'f' || key === 'F') {
+      event.preventDefault();
+      if (hud) hud.toggleHud();
+      return;
+    }
+    if (key === 'm' || key === 'M') return void run(engine.toggleMode);
+    if (key === 'd' || key === 'D') return void run(engine.toggleSpread);
+    if (key === 'w' || key === 'W') return void run(engine.toggleWebtoon);
+    if (key === 'r' || key === 'R') return void run(engine.toggleRtl);
+    if (key === 't' || key === 'T') return void run(engine.toggleNight || engine.openToc);
+    if (key === 'g' || key === 'G') return void run(engine.openJumpPage);
+    if (key === '+' || key === '=') return void run(engine.zoomIn);
+    if (key === '-' || key === '_') return void run(engine.zoomOut);
+    if (key === '0') return void run(engine.resetZoom);
+    if (key === ']') return void run(engine.nextChapter || engine.next);
+    if (key === '[') return void run(engine.prevChapter || engine.prev);
+    if (key === 'Home') return void run(() => engine.goBoundary && engine.goBoundary('start'));
+    if (key === 'End') return void run(() => engine.goBoundary && engine.goBoundary('end'));
+    if (key === ' ') return void run(event.shiftKey ? engine.prev : engine.next);
+    if (key === 'PageDown') return void run(engine.next);
+    if (key === 'PageUp') return void run(engine.prev);
+    if (key === 'ArrowRight') return void run(rtl ? engine.prev : engine.next);
+    if (key === 'ArrowLeft') return void run(rtl ? engine.next : engine.prev);
+    if (key === 'l') return void run(engine.next);
+    if (key === 'h') return void run(engine.prev);
+    if (key === 'ArrowDown' || key === 'j') {
+      return void run(engine.scrollLines ? () => engine.scrollLines(1) : engine.next);
+    }
+    if (key === 'ArrowUp' || key === 'k') {
+      return void run(engine.scrollLines ? () => engine.scrollLines(-1) : engine.prev);
+    }
   }
 
   function onMotionChange() {
@@ -361,6 +406,7 @@ export async function mount(root, ctx) {
     format,
     handlers: {
       onBack: () => ctx.goBack(apiRead.workRoute(workId)),
+      onSearch: () => engine && engine.openSearch && engine.openSearch(),
       onToc: () => engine && engine.openToc && engine.openToc(),
       onTypography: () => engine && engine.openTypography && engine.openTypography(),
       onMode: (anchor) => engine && engine.openModeMenu && engine.openModeMenu(anchor),
@@ -370,6 +416,16 @@ export async function mount(root, ctx) {
       onZoomOut: () => engine && engine.zoomOut && engine.zoomOut(),
       onPrev: () => engine && engine.prev && engine.prev(),
       onNext: () => engine && engine.next && engine.next(),
+      onJumpPage: () => engine && engine.openJumpPage && engine.openJumpPage(),
+      onTapSide: (side) => {
+        if (!engine || (engine.isZoomed && engine.isZoomed())) return;
+        const m = engine.getMode && engine.getMode();
+        if (m === 'scroll' || m === 'webtoon') return;
+        const rtl = Boolean(engine.isRtl && engine.isRtl());
+        const forward = (side === 'right') !== rtl;
+        if (forward) void engine.next();
+        else void engine.prev();
+      },
     },
   });
   stage = hud.stage;
@@ -455,10 +511,12 @@ export async function mount(root, ctx) {
   };
   window.addEventListener('pagehide', onPageHide);
   document.addEventListener('visibilitychange', onVisibility);
+  document.addEventListener('keydown', onKeyDownCapture, { capture: true });
   window.addEventListener('keydown', onKeyDown);
   cleanupFns.push(() => {
     window.removeEventListener('pagehide', onPageHide);
     document.removeEventListener('visibilitychange', onVisibility);
+    document.removeEventListener('keydown', onKeyDownCapture, { capture: true });
     window.removeEventListener('keydown', onKeyDown);
   });
 

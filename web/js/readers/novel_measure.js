@@ -14,7 +14,9 @@ export const NOVEL_PREFS_KEY = 'vundabar.reader.novel.prefs';
 
 export const FONT_SIZE_RANGE = Object.freeze({ min: 14, max: 28, step: 1 });
 export const LINE_HEIGHT_RANGE = Object.freeze({ min: 1.35, max: 2.0, step: 0.05 });
-export const WIDTH_PRESETS = Object.freeze({ narrow: 520, medium: 640, wide: 800 });
+export const MEASURE_RANGE = Object.freeze({ min: 50, max: 80, step: 1 });
+export const WIDTH_PRESETS = Object.freeze({ narrow: 54, medium: 66, wide: 78 });
+export const WIDE_SPREAD_MIN_WIDTH = 920;
 export const READING_PRESETS = Object.freeze([
   'default',
   'warm-paper',
@@ -38,7 +40,8 @@ export const DEFAULT_NOVEL_PREFS = Object.freeze({
   fontSize: 18,
   lineHeight: 1.6,
   fontFamily: 'serif',
-  width: 'medium',
+  measure: 66,
+  spread: 1,
   mode: 'paged',
 });
 
@@ -63,11 +66,14 @@ export function normalizeNovelPrefs(raw) {
   const rawLine = finite(source.lineHeight, DEFAULT_NOVEL_PREFS.lineHeight);
   const lineHeight = clamp(Math.round(rawLine * 20) / 20, LINE_HEIGHT_RANGE.min, LINE_HEIGHT_RANGE.max);
   const fontFamily = FONT_FAMILIES.includes(source.fontFamily) ? source.fontFamily : DEFAULT_NOVEL_PREFS.fontFamily;
-  const width = Object.prototype.hasOwnProperty.call(WIDTH_PRESETS, source.width)
-    ? source.width
-    : DEFAULT_NOVEL_PREFS.width;
+  const legacyMeasure = Object.prototype.hasOwnProperty.call(WIDTH_PRESETS, source.width)
+    ? WIDTH_PRESETS[source.width]
+    : DEFAULT_NOVEL_PREFS.measure;
+  const rawMeasure = source.measure !== undefined && source.measure !== null ? finite(source.measure, legacyMeasure) : legacyMeasure;
+  const measure = clamp(Math.round(rawMeasure), MEASURE_RANGE.min, MEASURE_RANGE.max);
+  const spread = Number(source.spread) === 2 ? 2 : 1;
   const mode = NOVEL_MODES.includes(source.mode) ? source.mode : DEFAULT_NOVEL_PREFS.mode;
-  return { preset, fontSize, lineHeight, fontFamily, width, mode };
+  return { preset, fontSize, lineHeight, fontFamily, measure, spread, mode };
 }
 
 /** Load persisted typography prefs (`localStorage`), falling back to defaults. */
@@ -96,8 +102,9 @@ export function saveNovelPrefs(prefs) {
 }
 
 /**
- * Compute the page box geometry for the current reader viewport.
- * @returns {{ contentWidth: number, contentHeight: number, columnGap: number }}
+ * Compute the page box geometry for the current reader viewport, supporting
+ * continuous line length (`measure` in ch) and optional 2-column spread on wide
+ * viewports.
  */
 export function computeNovelGeometry({ viewportWidth, viewportHeight, prefs } = {}) {
   const width = Math.max(240, finite(viewportWidth, 640));
@@ -105,14 +112,26 @@ export function computeNovelGeometry({ viewportWidth, viewportHeight, prefs } = 
   const normalized = normalizeNovelPrefs(prefs);
   const compact = width < 600;
   const padX = compact ? 18 : 40;
-  const padY = compact ? 12 : 24;
+  const padY = compact ? 16 : 28;
   const availableWidth = Math.max(200, width - padX * 2);
   const availableHeight = Math.max(140, height - padY * 2);
-  const target = WIDTH_PRESETS[normalized.width] || WIDTH_PRESETS.medium;
-  const contentWidth = Math.round(Math.max(200, Math.min(availableWidth, target)));
+  const columnTarget = Math.round(normalized.measure * normalized.fontSize * 0.56);
+  const columns = normalized.mode === 'paged' && normalized.spread === 2 && availableWidth >= WIDE_SPREAD_MIN_WIDTH ? 2 : 1;
+  const columnGap = compact ? 28 : 48;
+  let colWidth;
+  let contentWidth;
+  if (columns === 2) {
+    const maxPerCol = Math.max(220, Math.floor((availableWidth - columnGap) / 2));
+    colWidth = Math.round(Math.max(220, Math.min(maxPerCol, columnTarget)));
+    contentWidth = colWidth * 2 + columnGap;
+  } else {
+    colWidth = Math.round(Math.max(200, Math.min(availableWidth, columnTarget)));
+    contentWidth = colWidth;
+  }
   const contentHeight = Math.round(availableHeight);
-  const columnGap = compact ? 28 : Math.round(clamp(contentWidth * 0.075, 32, 64));
-  return { contentWidth, contentHeight, columnGap };
+  const colStride = colWidth + columnGap;
+  const pageStride = colStride * columns;
+  return { contentWidth, contentHeight, colWidth, columnGap, columns, colStride, pageStride };
 }
 
 /**
@@ -123,42 +142,52 @@ export function applyNovelVariables(viewEl, geometry, prefs) {
   if (!viewEl) return;
   const normalized = normalizeNovelPrefs(prefs);
   const style = viewEl.style;
-  style.setProperty('--novel-content-width', `${Math.round(finite(geometry?.contentWidth, 640))}px`);
+  const contentWidth = Math.round(finite(geometry?.contentWidth, 640));
+  const colWidth = Math.round(finite(geometry?.colWidth, contentWidth));
+  style.setProperty('--novel-content-width', `${contentWidth}px`);
+  style.setProperty('--novel-col-width', `${colWidth}px`);
   style.setProperty('--novel-content-height', `${Math.round(finite(geometry?.contentHeight, 480))}px`);
-  style.setProperty('--novel-gap', `${Math.round(finite(geometry?.columnGap, 40))}px`);
+  style.setProperty('--novel-gap', `${Math.round(finite(geometry?.columnGap, 48))}px`);
   style.setProperty('--novel-font-size', `${normalized.fontSize}px`);
   style.setProperty('--novel-line-height', String(normalized.lineHeight));
   viewEl.dataset.preset = normalized.preset;
   viewEl.dataset.font = normalized.fontFamily;
-  viewEl.dataset.width = normalized.width;
+  viewEl.dataset.measure = String(normalized.measure);
+  viewEl.dataset.spread = String(geometry?.columns || 1);
   viewEl.dataset.mode = normalized.mode;
 }
 
 /** Fallback page-count formula (mirrors `readerPagesFromTrackWidth`). */
-export function pagesFallback({ trackWidth = 0, contentWidth = 0, columnGap = 0 } = {}) {
-  const width = Math.max(0, finite(contentWidth, 0));
+export function pagesFallback({ trackWidth = 0, contentWidth = 0, colWidth = 0, columnGap = 0, columns = 1 } = {}) {
+  const width = Math.max(0, finite(colWidth || contentWidth, 0));
   const gap = Math.max(0, finite(columnGap, 0));
   const track = Math.max(0, finite(trackWidth, 0));
+  const cols = Math.max(1, Math.round(finite(columns, 1)));
   if (width <= 0 || track <= 0) return 1;
   const stride = width + gap;
   if (stride <= 0) return 1;
-  return Math.max(1, Math.round((track + gap) / stride));
+  const totalColumns = Math.max(1, Math.round((track + gap) / stride));
+  return Math.max(1, Math.ceil(totalColumns / cols));
 }
 
 /** Measure the column track's `scrollWidth` and resolve the page count. */
-export function measureNovelPages({ content, contentWidth, columnGap } = {}) {
+export function measureNovelPages({ content, contentWidth, colWidth, columnGap, columns = 1 } = {}) {
   if (!content) return 1;
   const trackWidth = Math.max(0, finite(content.scrollWidth, 0));
-  try {
-    const fn = wasm.readerPagesFromTrackWidth;
-    if (typeof fn === 'function') {
-      const pages = fn({ trackWidth, contentWidth, columnGap });
-      if (Number.isFinite(pages) && pages >= 1) return Math.round(pages);
+  const cols = Math.max(1, Math.round(finite(columns, 1)));
+  const unitWidth = finite(colWidth, 0) || finite(contentWidth, 0);
+  if (cols === 1) {
+    try {
+      const fn = wasm.readerPagesFromTrackWidth;
+      if (typeof fn === 'function') {
+        const pages = fn({ trackWidth, contentWidth: unitWidth, columnGap });
+        if (Number.isFinite(pages) && pages >= 1) return Math.round(pages);
+      }
+    } catch {
+      /* fall back */
     }
-  } catch {
-    /* fall back */
   }
-  return pagesFallback({ trackWidth, contentWidth, columnGap });
+  return pagesFallback({ trackWidth, contentWidth, colWidth: unitWidth, columnGap, columns: cols });
 }
 
 /** Column-track `translateX` for `page` (WASM helper + pure fallback). */
@@ -305,4 +334,218 @@ export function blockExcerpt({ content, blockIdx, maxChars = 60 } = {}) {
   }
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+// --- Exact DOM Range character-level anchor sampling & restoration ----------
+
+function utf8Length(codePoint) {
+  if (codePoint < 0x80) return 1;
+  if (codePoint < 0x800) return 2;
+  if (codePoint < 0x10000) return 3;
+  return 4;
+}
+
+export function utf16UnitToUtf8Byte(text, unitOffset) {
+  if (!(unitOffset > 0) || !text) return 0;
+  let bytes = 0;
+  let units = 0;
+  for (const ch of text) {
+    if (units >= unitOffset) break;
+    bytes += utf8Length(ch.codePointAt(0));
+    units += ch.length;
+  }
+  return bytes;
+}
+
+export function utf8ByteToUnit(text, byteOffset) {
+  if (!(byteOffset > 0) || !text) return 0;
+  let bytes = 0;
+  let units = 0;
+  for (const ch of text) {
+    if (bytes >= byteOffset) break;
+    bytes += utf8Length(ch.codePointAt(0));
+    units += ch.length;
+  }
+  return units;
+}
+
+export function rangeBetween(node, fromUnit, toUnit) {
+  if (!node || typeof document === 'undefined' || typeof document.createTreeWalker !== 'function') return null;
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let consumed = 0;
+  let started = false;
+  let cursor = walker.nextNode();
+  while (cursor) {
+    const length = cursor.data.length;
+    if (!started && fromUnit <= consumed + length) {
+      range.setStart(cursor, Math.max(0, fromUnit - consumed));
+      started = true;
+    }
+    if (started && toUnit <= consumed + length) {
+      range.setEnd(cursor, Math.max(0, toUnit - consumed));
+      return range;
+    }
+    consumed += length;
+    cursor = walker.nextNode();
+  }
+  if (started) range.setEnd(node, node.childNodes.length);
+  else {
+    range.selectNodeContents(node);
+    range.collapse(false);
+  }
+  return range;
+}
+
+function charRectAt(node, unit, length) {
+  try {
+    const end = Math.min(length, unit + 1);
+    const range = rangeBetween(node, unit, end);
+    if (!range) return null;
+    const rects = range.getClientRects();
+    for (const rect of rects) {
+      if (rect.width > 0 || rect.height > 0) return rect;
+    }
+    const box = range.getBoundingClientRect();
+    return box.width > 0 || box.height > 0 ? box : null;
+  } catch {
+    return null;
+  }
+}
+
+function findFirstVisibleUnit(node, length, isVisible) {
+  let lo = 0;
+  let hi = length;
+  let found = null;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const rect = charRectAt(node, mid, length);
+    if (rect && isVisible(rect)) {
+      found = mid;
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return found;
+}
+
+function readingLineOffset(scroller) {
+  const height = finite(scroller?.clientHeight, 600);
+  return Math.round(clamp(height * 0.08, 12, 72));
+}
+
+/**
+ * Sample the exact first visible `{ blockIdx, charOffset }` inside the active
+ * reading viewport using binary search over DOM `Range` character rects.
+ */
+export function sampleVisibleAnchor({ mode = 'paged', viewport, scroller, content } = {}) {
+  const blocks = contentBlocks(content);
+  if (!blocks.length) return { blockIdx: 0, charOffset: 0 };
+
+  if (mode === 'scroll') {
+    if (!scroller || typeof scroller.getBoundingClientRect !== 'function') {
+      return { blockIdx: firstBlockAtScroll({ content, scroller }), charOffset: 0 };
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetY = scrollerRect.top + readingLineOffset(scroller);
+    let lo = 0;
+    let hi = blocks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const rect = blocks[mid]?.getBoundingClientRect?.();
+      if (rect && rect.bottom > targetY) hi = mid;
+      else lo = mid + 1;
+    }
+    for (let i = Math.max(0, lo - 1); i < blocks.length; i += 1) {
+      const node = blocks[i];
+      const rect = node?.getBoundingClientRect?.();
+      if (!rect || (!(rect.width > 0) && !(rect.height > 0)) || rect.bottom <= targetY) continue;
+      if (rect.top >= targetY - 2) return { blockIdx: i, charOffset: 0 };
+      const text = String(node.textContent || '');
+      if (text.length > 0) {
+        const unit = findFirstVisibleUnit(node, text.length, (r) => r.bottom > targetY);
+        if (unit !== null) return { blockIdx: i, charOffset: utf16UnitToUtf8Byte(text, unit) };
+      }
+      return { blockIdx: i, charOffset: 0 };
+    }
+    return { blockIdx: blocks.length - 1, charOffset: 0 };
+  }
+
+  if (!viewport || typeof viewport.getBoundingClientRect !== 'function') return { blockIdx: 0, charOffset: 0 };
+  const clipRect = viewport.getBoundingClientRect();
+  if (!(clipRect.width > 0) || !(clipRect.height > 0)) return { blockIdx: 0, charOffset: 0 };
+  const leftBound = clipRect.left + 2;
+  const rightBound = clipRect.right - 2;
+  const topBound = clipRect.top + 2;
+
+  let lo = 0;
+  let hi = blocks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const rect = blocks[mid]?.getBoundingClientRect?.();
+    if (rect && rect.right > leftBound) hi = mid;
+    else lo = mid + 1;
+  }
+  for (let i = Math.max(0, lo - 1); i < blocks.length; i += 1) {
+    const node = blocks[i];
+    const rect = node?.getBoundingClientRect?.();
+    if (!rect || (!(rect.width > 0) && !(rect.height > 0)) || rect.right <= leftBound) continue;
+    if (rect.left >= rightBound) return { blockIdx: Math.max(0, i - 1), charOffset: 0 };
+    if (rect.left >= leftBound - 4 && rect.top >= topBound - 4) return { blockIdx: i, charOffset: 0 };
+    const text = String(node.textContent || '');
+    if (text.length > 0) {
+      const unit = findFirstVisibleUnit(
+        node,
+        text.length,
+        (r) => r.right > leftBound && r.left < rightBound && r.bottom > topBound,
+      );
+      if (unit !== null) return { blockIdx: i, charOffset: utf16UnitToUtf8Byte(text, unit) };
+    }
+    return { blockIdx: i, charOffset: 0 };
+  }
+  return { blockIdx: blocks.length - 1, charOffset: 0 };
+}
+
+/**
+ * Resolve a saved `{ blockIdx, charOffset }` anchor back to the exact page
+ * index (paged mode, transform-invariant) or `scrollTop` (scroll mode).
+ */
+export function locateAnchorPosition({
+  mode = 'paged',
+  content,
+  scroller,
+  blockIdx = 0,
+  charOffset = 0,
+  pageStride = 648,
+  pageCount = 1,
+} = {}) {
+  const blocks = contentBlocks(content);
+  if (!blocks.length) return mode === 'scroll' ? { scrollTop: 0 } : { page: 0 };
+  const clampedIdx = clampBlockIndex(blocks, blockIdx);
+  const node = blocks[clampedIdx];
+  let rect = null;
+  if (node) {
+    const text = String(node.textContent || '');
+    if (text.length > 0 && finite(charOffset, 0) > 0) {
+      const unit = utf8ByteToUnit(text, finite(charOffset, 0));
+      rect = charRectAt(node, unit, text.length);
+    }
+    if (!rect && typeof node.getBoundingClientRect === 'function') {
+      const box = node.getBoundingClientRect();
+      if (box && (box.width > 0 || box.height > 0)) rect = box;
+    }
+  }
+  if (mode === 'scroll') {
+    if (!scroller || !rect) return { scrollTop: 0 };
+    const scrollerRect = scroller.getBoundingClientRect();
+    const offset = readingLineOffset(scroller);
+    return { scrollTop: Math.max(0, Math.round((scroller.scrollTop || 0) + (rect.top - scrollerRect.top) - offset)) };
+  }
+  const contentRect = content?.getBoundingClientRect?.();
+  const maxPage = Math.max(0, Math.floor(finite(pageCount, 1)) - 1);
+  const stride = Math.max(1, finite(pageStride, 648));
+  if (!rect || !contentRect) return { page: 0 };
+  const contentX = Math.max(0, rect.left - contentRect.left);
+  return { page: clamp(Math.floor((contentX + 2) / stride), 0, maxPage) };
 }

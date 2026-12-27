@@ -2,14 +2,15 @@
 // sheet. Built with native `<dialog>` + `components.openDialog` (focus trap and
 // focus restore for free), and native labelled controls.
 
-import { el, openDialog } from '../core/components.js';
+import { el, openDialog, openMenu } from '../core/components.js';
 import {
   DEFAULT_NOVEL_PREFS,
   FONT_SIZE_RANGE,
   LINE_HEIGHT_RANGE,
+  MEASURE_RANGE,
   normalizeNovelPrefs,
-  WIDTH_PRESETS,
 } from './novel_measure.js';
+import { measureScroll, scrubberState, scrubberTarget } from './novel_pager.js';
 
 /** Chapter label used in TOC and HUDs. */
 export function chapterLabel(chapters, index) {
@@ -123,17 +124,29 @@ export function openTypographyDialog({ prefs, onChange } = {}) {
     ],
     onChange: (value) => apply({ fontFamily: value }),
   });
-  const width = choiceControl({
+  const measure = rangeControl({
     id: 'novel-typo-width',
-    label: 'Page width',
-    value: current.width,
-    options: [
-      { value: 'narrow', label: `Narrow (${WIDTH_PRESETS.narrow}px max)` },
-      { value: 'medium', label: `Medium (${WIDTH_PRESETS.medium}px max)` },
-      { value: 'wide', label: `Wide (${WIDTH_PRESETS.wide}px max)` },
-    ],
-    onChange: (value) => apply({ width: value }),
+    label: 'Line length',
+    min: MEASURE_RANGE.min,
+    max: MEASURE_RANGE.max,
+    step: MEASURE_RANGE.step,
+    value: current.measure,
+    format: (value) => `${Math.round(value)} ch`,
+    onInput: (value) => apply({ measure: value }),
   });
+  const spreadCheckbox = el('input', {
+    class: 'novel-typo-checkbox',
+    id: 'novel-typo-spread',
+    type: 'checkbox',
+  });
+  spreadCheckbox.checked = current.spread === 2;
+  spreadCheckbox.addEventListener('change', () => apply({ spread: spreadCheckbox.checked ? 2 : 1 }));
+  const spreadRow = el(
+    'label',
+    { class: 'novel-typo-toggle', htmlFor: 'novel-typo-spread' },
+    el('span', {}, 'Two-column spread (wide screens)'),
+    spreadCheckbox,
+  );
   const mode = choiceControl({
     id: 'novel-typo-mode',
     label: 'Reading mode',
@@ -152,7 +165,8 @@ export function openTypographyDialog({ prefs, onChange } = {}) {
     family.wrapper,
     fontSize.wrapper,
     lineHeight.wrapper,
-    width.wrapper,
+    measure.wrapper,
+    spreadRow,
     mode.wrapper,
     el('p', { class: 'field-hint' }, 'Reader appearance and typography are saved on this device and applied instantly.'),
   );
@@ -260,4 +274,180 @@ export function openTocDialog({
     renderBookmarks([]);
   }
   return dialogApi;
+}
+
+export function syncNovelHud({ shell, mode, scroller, chapterIdx, chapterCount, page, pageCount, pct, hasPrevWork, hasNextWork }) {
+  shell.setPct(Math.round(pct * 100));
+  const chapterPos = `Ch. ${chapterIdx + 1} / ${chapterCount}`;
+  if (mode === 'scroll') {
+    const info = measureScroll({ scroller });
+    shell.setIndicator(`${chapterPos} · ${Math.round(info.progress * 100)}%`);
+    shell.setScrubberValue(Math.round(info.progress * 1000));
+    shell.setPrevEnabled(!info.atTop || chapterIdx > 0 || hasPrevWork);
+    shell.setNextEnabled(!info.atBottom || chapterIdx < chapterCount - 1 || hasNextWork);
+  } else {
+    shell.setIndicator(`${chapterPos} · Page ${page + 1} / ${pageCount}`);
+    shell.setScrubberValue(page);
+    shell.setPrevEnabled(page > 0 || chapterIdx > 0 || hasPrevWork);
+    shell.setNextEnabled(page < pageCount - 1 || chapterIdx < chapterCount - 1 || hasNextWork);
+  }
+}
+
+export function syncNovelScrubber({ shell, mode, scroller, page, pageCount, onScrollRatio, onPage }) {
+  if (mode === 'scroll') {
+    const state = scrubberState({ mode: 'scroll', scrollProgress: measureScroll({ scroller }).progress });
+    shell.setScrubber({
+      max: state.max,
+      value: state.value,
+      step: 1,
+      label: 'Scroll position',
+      onInput: (value) => onScrollRatio(scrubberTarget({ mode: 'scroll', value })),
+    });
+    return;
+  }
+  const state = scrubberState({ mode: 'paged', page, pageCount });
+  shell.setScrubber({
+    max: state.max,
+    value: state.value,
+    step: 1,
+    label: 'Page',
+    onInput: (value) => onPage(scrubberTarget({ mode: 'paged', value, pageCount })),
+  });
+}
+
+export function openNovelModeMenu(anchor, { mode, onMode, onTypography }) {
+  const check = (active) => (active ? '✓ ' : '');
+  openMenu(
+    anchor,
+    [
+      { label: `${check(mode === 'paged')}Paged`, icon: 'book', onSelect: () => onMode('paged') },
+      { label: `${check(mode === 'scroll')}Continuous scroll`, icon: 'list', onSelect: () => onMode('scroll') },
+      { label: 'Typography…', icon: 'settings', onSelect: () => onTypography() },
+    ],
+    { align: 'end', label: 'Reader mode' },
+  );
+}
+
+/**
+ * Shared "Jump to page" modal dialog for both fixed-page and reflowable paged
+ * readers (Luthesca parity). Accepts 1-based `currentPage` and invokes
+ * `onJump(zeroBasedPageIdx)`.
+ */
+export function openJumpToPageDialog({ currentPage = 1, pageCount = 1, onJump } = {}) {
+  const total = Math.max(1, Math.trunc(Number(pageCount) || 1));
+  const initial = Math.min(total, Math.max(1, Math.trunc(Number(currentPage) || 1)));
+  const numberInput = el('input', {
+    id: 'reader-jump-input',
+    class: 'read-input',
+    type: 'number',
+    inputmode: 'numeric',
+    min: '1',
+    max: String(total),
+    step: '1',
+    value: String(initial),
+  });
+  const slider = el('input', {
+    class: 'novel-typo-range',
+    type: 'range',
+    min: '1',
+    max: String(total),
+    step: '1',
+    value: String(initial),
+    'aria-label': 'Page slider',
+  });
+  slider.addEventListener('input', () => {
+    numberInput.value = slider.value;
+  });
+  numberInput.addEventListener('input', () => {
+    const val = Math.min(total, Math.max(1, Math.trunc(Number(numberInput.value) || 1)));
+    slider.value = String(val);
+  });
+  const commit = () => {
+    const target = Math.min(total, Math.max(1, Math.trunc(Number(numberInput.value) || initial)));
+    dialogApi.close();
+    if (typeof onJump === 'function') onJump(target - 1);
+  };
+  const form = el(
+    'form',
+    {
+      class: 'novel-typography-form',
+      onSubmit: (event) => {
+        event.preventDefault();
+        commit();
+      },
+    },
+    el('label', { class: 'field-label', htmlFor: 'reader-jump-input' }, `Page (1 – ${total})`),
+    numberInput,
+    slider,
+  );
+  const dialogApi = openDialog({
+    title: 'Jump to page',
+    body: form,
+    size: 'small',
+    actions: [
+      { label: 'Cancel', variant: 'text' },
+      { label: 'Jump', variant: 'filled', closeOnClick: false, onClick: commit },
+    ],
+  });
+  requestAnimationFrame(() => {
+    try {
+      numberInput.focus();
+      numberInput.select();
+    } catch {
+      /* ignore */
+    }
+  });
+  return dialogApi;
+}
+
+export function syncNovelHud({ shell, mode, scroller, chapterIdx, chapterCount, page, pageCount, pct, hasPrevWork, hasNextWork }) {
+  shell.setPct(Math.round(pct * 100));
+  const chapterPos = `Ch. ${chapterIdx + 1} / ${chapterCount}`;
+  if (mode === 'scroll') {
+    const info = measureScroll({ scroller });
+    shell.setIndicator(`${chapterPos} · ${Math.round(info.progress * 100)}%`);
+    shell.setScrubberValue(Math.round(info.progress * 1000));
+    shell.setPrevEnabled(!info.atTop || chapterIdx > 0 || hasPrevWork);
+    shell.setNextEnabled(!info.atBottom || chapterIdx < chapterCount - 1 || hasNextWork);
+  } else {
+    shell.setIndicator(`${chapterPos} · Page ${page + 1} / ${pageCount}`);
+    shell.setScrubberValue(page);
+    shell.setPrevEnabled(page > 0 || chapterIdx > 0 || hasPrevWork);
+    shell.setNextEnabled(page < pageCount - 1 || chapterIdx < chapterCount - 1 || hasNextWork);
+  }
+}
+
+export function syncNovelScrubber({ shell, mode, scroller, page, pageCount, onScrollRatio, onPage }) {
+  if (mode === 'scroll') {
+    const state = scrubberState({ mode: 'scroll', scrollProgress: measureScroll({ scroller }).progress });
+    shell.setScrubber({
+      max: state.max,
+      value: state.value,
+      step: 1,
+      label: 'Scroll position',
+      onInput: (value) => onScrollRatio(scrubberTarget({ mode: 'scroll', value })),
+    });
+    return;
+  }
+  const state = scrubberState({ mode: 'paged', page, pageCount });
+  shell.setScrubber({
+    max: state.max,
+    value: state.value,
+    step: 1,
+    label: 'Page',
+    onInput: (value) => onPage(scrubberTarget({ mode: 'paged', value, pageCount })),
+  });
+}
+
+export function openNovelModeMenu(anchor, { mode, onMode, onTypography }) {
+  const check = (active) => (active ? '✓ ' : '');
+  openMenu(
+    anchor,
+    [
+      { label: `${check(mode === 'paged')}Paged`, icon: 'book', onSelect: () => onMode('paged') },
+      { label: `${check(mode === 'scroll')}Continuous scroll`, icon: 'list', onSelect: () => onMode('scroll') },
+      { label: 'Typography…', icon: 'settings', onSelect: () => onTypography() },
+    ],
+    { align: 'end', label: 'Reader mode' },
+  );
 }

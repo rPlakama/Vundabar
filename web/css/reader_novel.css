@@ -129,11 +129,16 @@
 .novel-view[data-mode="paged"] .novel-content {
   width: var(--novel-content-width, 40rem);
   height: var(--novel-content-height, 30rem);
-  column-width: var(--novel-content-width, 40rem);
+  column-width: var(--novel-col-width, var(--novel-content-width, 40rem));
   column-gap: var(--novel-gap, 48px);
   column-fill: auto;
   transform: translateX(0);
   will-change: transform;
+  transition: transform var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
+}
+
+.novel-view[data-mode="paged"] .novel-content.is-instant {
+  transition: none;
 }
 
 /* --- Continuous scroll ---------------------------------------------------- */
@@ -142,7 +147,7 @@
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 1.25rem 0.75rem 3rem;
+  padding: 4.5rem 0.75rem 6rem;
 }
 
 .novel-view[data-mode="scroll"] .novel-viewport {
@@ -530,12 +535,92 @@
 
 @media (max-width: 599px) {
   .novel-view[data-mode="scroll"] .novel-scroller {
-    padding: 0.75rem 0.5rem 2.5rem;
+    padding: 4rem 0.5rem 5.5rem;
   }
+}
+
+/* --- In-chapter `/` search bar & custom highlights ------------------------- */
+::highlight(vundabar-novel-search) {
+  background-color: color-mix(in srgb, var(--md-sys-color-primary) 26%, transparent);
+  color: var(--md-sys-color-on-surface);
+}
+
+::highlight(vundabar-novel-search-current) {
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+.novel-search {
+  position: absolute;
+  inset-block-start: max(12px, env(safe-area-inset-top, 0px));
+  inset-inline: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: min(560px, calc(100% - 24px));
+  min-height: 52px;
+  margin-inline: auto;
+  padding: 0.25rem 0.5rem 0.25rem 0.875rem;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--md-sys-elevation-level2);
+}
+
+.novel-search[hidden] {
+  display: none;
+}
+
+.novel-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  border: none;
+  background-color: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+}
+
+.novel-search-input:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+  border-radius: var(--md-sys-shape-corner-small);
+}
+
+.novel-search-count {
+  flex: none;
+  min-width: 2.75rem;
+  text-align: right;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.novel-typo-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 44px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.novel-typo-checkbox {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--md-sys-color-primary);
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .novel-content {
     scroll-behavior: auto;
+    transition: none;
   }
 }

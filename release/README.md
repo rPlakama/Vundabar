@@ -1,16 +1,17 @@
 # Release artifacts
 
-## 0.0.7
+## 0.0.8
 
 ### Android
 
-- `vundabar-0.0.7-mobile-release.apk` — **signed** R8-minified,
+- `vundabar-0.0.8-mobile-release.apk` — **signed** R8-minified,
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
-  `7`, versionName `0.0.7`, 3,497,172 bytes).
-- `vundabar-0.0.7-mobile-release.apk.sha256` — SHA-256
-  `0b2a07dfb89d522c5ad14f5cfe852f0c0ec50ec6bfaffd52dd932e7d486f3cdb`.
+  `8`, versionName `0.0.8`, 5,636,236 bytes, including 6 bundled reading font
+  families).
+- `vundabar-0.0.8-mobile-release.apk.sha256` — SHA-256
+  `4dea0ea37513b6f6a90d11f0ea9c51cb73e4a850b47ec66e9dc5c6f6f879636f`.
 
-Built with `nix build .#mobile-release` (`/nix/store/jp4lpmf0b5jif3zc10a8a8k9ypq7g7gj-vundabar-mobile-release-0.0.7`),
+Built with `nix build .#mobile-release` (`/nix/store/hnzkk4r2wvnnz54f5g2h0jb8v4850bpv-vundabar-mobile-release-0.0.8`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26) using the local release keystore.
 
@@ -32,10 +33,10 @@ required).
 
 **Verification (2026-12-27):** `apksigner verify --verbose --print-certs`
 passed (`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
-`dev.vundabar.mobile`, `versionCode='7'`, `versionName='0.0.7'`,
+`dev.vundabar.mobile`, `versionCode='8'`, `versionName='0.0.8'`,
 `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`.
 No USB adb device was connected at packaging time, so live `adb install` was
-skipped for `0.0.7`.
+skipped for `0.0.8`.
 
 ### Server
 
@@ -44,18 +45,18 @@ The server is Nix-first: no standalone binary is committed here because the
 and libraries from the Nix store (runtime closure ≈ 409 MiB).
 
 ```sh
-nix build .#server          # -> /nix/store/<hash>-vundabar-server-0.0.7
-nix build .#server-compat   # -> /nix/store/<hash>-vundabar-server-compat-0.0.7
+nix build .#server          # -> /nix/store/<hash>-vundabar-server-0.0.8
+nix build .#server-compat   # -> /nix/store/<hash>-vundabar-server-compat-0.0.8
 ```
 
-Release `v0.0.7` was built as:
-- `.#server`: `/nix/store/9b11jxakqyc0hxvn6cds3gxqm7zgkq56-vundabar-server-0.0.7`
-- `.#server-compat`: `/nix/store/4d1aawghqrf8d6g7pifyv8qya3mv57b4-vundabar-server-compat-0.0.7`
+Release `v0.0.8` was built as:
+- `.#server`: `/nix/store/2ay70zgjnmraj34g8bvm3nd1sbxnlrxj-vundabar-server-0.0.8`
+- `.#server-compat`: `/nix/store/wk1g5lc7icmg8i038xxhv4rv5y55cbmd-vundabar-server-compat-0.0.8`
 
-(`vundabar-server 0.0.7`, revision `2fdf7d0`, embedded Web Shell + WASM gzip
-88,419 bytes) and smoke-tested with a temp `VUNDABAR_CONFIG`:
-`/api/v1/health` reported `{"status":"ok","version":"0.0.7","git_rev":"2fdf7d0",...}`,
-`/js/core/views_search.js` and `/js/readers/reader_hud.js` returned HTTP 200,
-and `SIGTERM` shut it down cleanly (exit 0).
+(`vundabar-server 0.0.8`, revision `d5df08c`, embedded Web Shell + WASM gzip
+88,417 bytes) and smoke-tested with a temp `VUNDABAR_CONFIG`:
+`/api/v1/health` reported `{"status":"ok","version":"0.0.8","git_rev":"d5df08c",...}`,
+`/css/reader_manga.css` returned HTTP 200, and `SIGTERM` shut it down cleanly
+(exit 0).
 
-Previous `0.0.6` release artifacts remain in Git history at tag `v0.0.6`.
+Previous `0.0.7` release artifacts remain in Git history at tag `v0.0.7`.

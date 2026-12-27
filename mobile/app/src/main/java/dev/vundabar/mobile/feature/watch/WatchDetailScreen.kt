@@ -94,18 +94,18 @@ fun WatchDetailScreen(
     var downloadPickerOpen by remember { mutableStateOf(false) }
     val dynamicPalette = LocalDynamicCoverPalette.current
 
+    val detail = state.detail
     when {
-        state.loading && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+        state.loading && detail == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Loading…", onBack = onBack)
             LoadingState("Loading title…")
         }
-        state.error != null && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+        state.error != null && detail == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Title", onBack = onBack)
             ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't load this title")
         }
-        state.detail == null -> EmptyDetail(onBack)
+        detail == null -> EmptyDetail(onBack)
         else -> {
-            val detail = state.detail!!
             CoverThemeScope(
                 palette = detail.palette,
                 seed = detail.item.paletteSeed,
@@ -189,7 +189,7 @@ private fun WatchDetailContent(
     val item = detail.item
     val progress = item.progress
     val resumable = progress != null && !played && progress.positionMs > 5_000 && item.progressPct < 98.0
-    val playLabel = if (resumable) "Resume · ${formatDuration(progress!!.positionMs)}" else "Play"
+    val playLabel = if (resumable && progress != null) "Resume · ${formatDuration(progress.positionMs)}" else "Play"
     val heroHeight = rememberHeroHeight()
     WideContent(maxWidth = 960.dp) {
     LazyColumn(

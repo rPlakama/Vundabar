@@ -441,7 +441,7 @@
 
 .novel-typo-range {
   width: 100%;
-  min-height: 32px;
+  min-height: 44px;
   margin: 0;
   accent-color: var(--md-sys-color-primary);
   cursor: pointer;

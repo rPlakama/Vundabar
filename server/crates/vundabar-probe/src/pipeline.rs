@@ -89,6 +89,7 @@ pub fn probe_path_with_engine(path: &Path, engine: ProbeEngine) -> Result<ProbeO
     let mut reads = reader.read_headers_batch(&[path]);
     if let Some(Ok(hdr)) = reads.pop()
         && let Some(parsed) = try_parse_native(path, &hdr.head, hdr.file_size)
+        && (engine == ProbeEngine::Native || !needs_ffprobe_enrichment(&parsed))
     {
         return Ok(parsed);
     }
@@ -98,6 +99,26 @@ pub fn probe_path_with_engine(path: &Path, engine: ProbeEngine) -> Result<ProbeO
         ));
     }
     probe_path(path)
+}
+
+/// Whether a native MKV/MP4 header parse contains advanced audio/HDR tracks
+/// whose deep bitstream profiles (`DTS-HD MA`, `DTS:X`, `TrueHD Atmos`,
+/// `E-AC-3 JOC`, `HDR10+`, or missing `dv_profile`) require `ffprobe`.
+fn needs_ffprobe_enrichment(output: &ProbeOutput) -> bool {
+    output.streams.iter().any(|s| {
+        if s.kind == crate::ffprobe::StreamKind::Audio
+            && matches!(s.codec.as_str(), "truehd" | "dts" | "eac3")
+        {
+            return true;
+        }
+        if s.kind == crate::ffprobe::StreamKind::Video
+            && s.hdr_format.as_deref() == Some("dolby_vision")
+            && s.tech.dv_profile.is_none()
+        {
+            return true;
+        }
+        false
+    })
 }
 
 fn try_parse_native(path: &Path, head: &[u8], file_size: i64) -> Option<ProbeOutput> {
@@ -176,6 +197,8 @@ pub fn probe_batch_stream(
                             if let Ok(hdr) = hdr_res
                                 && let Some(parsed) =
                                     try_parse_native(path, &hdr.head, hdr.file_size)
+                                && (config.engine == ProbeEngine::Native
+                                    || !needs_ffprobe_enrichment(&parsed))
                             {
                                 return (*idx, Ok(parsed));
                             }

@@ -252,6 +252,17 @@
         };
       };
 
+      # Optional Compatibility Pack server: wraps the exact same binary with
+      # `ffmpeg-full` (libplacebo + Vulkan + OpenCL + zimg + VAAPI + NVENC)
+      # ahead on PATH for HDR10/HLG/Dolby Vision Profile 5 tone mapping.
+      vundabar-server-compat = pkgs.runCommand "vundabar-server-compat-${vundabar-server.version}" {
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+      } ''
+        mkdir -p "$out/bin"
+        makeWrapper "${vundabar-server}/bin/vundabar-server" "$out/bin/vundabar-server" \
+          --prefix PATH : "${lib.makeBinPath [ pkgs.ffmpeg-full ]}"
+      '';
+
       # ---------------------------------------------------------------------
       # `localLibTest` app: writes a 0600 env.yaml under /tmp/vundabar-local
       # and serves on 127.0.0.1:8097 against the read-only moontier library plus
@@ -369,7 +380,8 @@
       packages.${system} = {
         default = vundabar-server;
         server = vundabar-server;
-        inherit wasmAssets webVendorAssets vundabar-server;
+        server-compat = vundabar-server-compat;
+        inherit wasmAssets webVendorAssets vundabar-server vundabar-server-compat;
         # Kebab-case aliases documented in AGENTS.md/TASKS (`nix build .#wasm-assets`,
         # `nix build .#web-vendor-assets`).
         wasm-assets = wasmAssets;

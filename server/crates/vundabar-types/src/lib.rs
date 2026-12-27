@@ -15,6 +15,7 @@ pub mod palette;
 pub mod read;
 pub mod search;
 pub mod watch;
+pub mod watch_playback;
 
 pub use admin::*;
 pub use ao3_tags::*;
@@ -26,3 +27,4 @@ pub use palette::*;
 pub use read::*;
 pub use search::*;
 pub use watch::*;
+pub use watch_playback::*;

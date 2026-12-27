@@ -80,6 +80,7 @@ import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
 import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
 import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.formatDuration
+import dev.vundabar.mobile.ui.theme.AudioDecodePreference
 import kotlinx.coroutines.delay
 
 /** Telemetry snapshot for the Stats-for-Nerds diagnostic card. */
@@ -95,6 +96,12 @@ data class PlayerStatsInfo(
     val speed: Float,
     val aspectMode: String,
     val hlsSessionId: String?,
+    val hdrFormat: String? = null,
+    val videoDelivery: String? = null,
+    val audioDelivery: String? = null,
+    val audioOutputChannels: Int? = null,
+    val badges: List<String> = emptyList(),
+    val warning: String? = null,
 )
 
 @Composable
@@ -117,20 +124,41 @@ fun PlayerStatsOverlay(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close stats", modifier = Modifier.size(16.dp))
+                IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close stats", modifier = Modifier.size(18.dp))
                 }
             }
             StatLine("Engine", stats.engine)
             StatLine("Tier", stats.tier)
             StatLine("Ladder", stats.fallbackRung)
             StatLine("Video", "${stats.videoCodec.ifBlank { "auto" }} · ${stats.resolution.ifBlank { "—" }}")
+            if (!stats.hdrFormat.isNullOrBlank()) {
+                StatLine("HDR / DV", stats.hdrFormat)
+            }
+            if (!stats.videoDelivery.isNullOrBlank()) {
+                StatLine("V.Deliv", stats.videoDelivery)
+            }
             StatLine("Audio", stats.audioCodec.ifBlank { "auto" })
+            if (!stats.audioDelivery.isNullOrBlank()) {
+                val chSuffix = stats.audioOutputChannels?.takeIf { it > 0 }?.let { " · ${it}ch" }.orEmpty()
+                StatLine("A.Deliv", "${stats.audioDelivery}$chSuffix")
+            }
+            if (stats.badges.isNotEmpty()) {
+                StatLine("Badges", stats.badges.joinToString(" · "))
+            }
             StatLine("Buffer", "%.1fs ahead".format(stats.bufferedAheadMs / 1000.0))
             StatLine("Dropped", stats.droppedFrames.toString())
             StatLine("Rate / Fit", "%.2g× · %s".format(stats.speed, stats.aspectMode))
             if (!stats.hlsSessionId.isNullOrBlank()) {
                 StatLine("Session", stats.hlsSessionId.take(12))
+            }
+            if (!stats.warning.isNullOrBlank()) {
+                Text(
+                    text = stats.warning,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
     }
@@ -295,12 +323,16 @@ fun TrackAndSettingsSheet(
     selectedAudio: Int?,
     selectedSubtitleIndex: Int?,
     qualityCap: PlayerQualityCap,
+    audioDecodePreference: AudioDecodePreference,
+    audioNightMode: Boolean,
     playbackSpeed: Float,
     aspectMode: PlayerAspectMode,
     showStats: Boolean,
     onSelectAudio: (Int?) -> Unit,
     onSelectSubtitle: (SubtitleTrackDto?) -> Unit,
     onSelectQuality: (PlayerQualityCap) -> Unit,
+    onSelectAudioDecode: (AudioDecodePreference) -> Unit,
+    onToggleAudioNightMode: (Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onCycleAspect: () -> Unit,
     onToggleStats: () -> Unit,
@@ -439,6 +471,40 @@ fun TrackAndSettingsSheet(
                                         )
                                     }
                                 }
+                            }
+                        }
+                        item(key = "audio-decode") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SectionLabel(Icons.Rounded.Audiotrack, "Audio decode")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AudioDecodePreference.entries.forEach { pref ->
+                                        FilterChip(
+                                            selected = audioDecodePreference == pref,
+                                            onClick = { onSelectAudioDecode(pref) },
+                                            label = { Text(pref.label) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "audio-night-mode") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Night mode (DRC)", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Compress loud peaks when transcoding audio.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(checked = audioNightMode, onCheckedChange = onToggleAudioNightMode)
                             }
                         }
                     }

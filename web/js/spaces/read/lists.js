@@ -11,6 +11,7 @@
 
 import {
   button,
+  clampPct as clampPctBase,
   clearChildren,
   confirmDialog,
   el,
@@ -19,9 +20,11 @@ import {
   formatDate,
   formatPct,
   icon,
+  initials,
   linkButton,
   mediaCard,
   openDialog,
+  progressBar as sharedProgressBar,
   renderSkeleton,
   showSnackbar,
 } from '../../core/components.js';
@@ -41,8 +44,7 @@ function workCountLabel(count) {
 }
 
 function clampPct(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n * 10) / 10)) : 0;
+  return clampPctBase(value, { decimals: 1 });
 }
 
 /** `progress_pct` is 0..100; `progress.pct` is a 0..1 fraction (defensive fallback). */
@@ -55,13 +57,6 @@ function workPct(work) {
     return clampPct(progress.pct <= 1 ? progress.pct * 100 : progress.pct);
   }
   return 0;
-}
-
-function initials(label) {
-  const words = String(label || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return 'Read';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
 }
 
 function listErrorMessage(error, subject) {
@@ -91,14 +86,12 @@ function pageHeader({ title, subtitle = '', actions = [], back = null }) {
 
 /** Progress bar using the read.css `--vnd-progress` fill (`.read-progress-bar`). */
 function progressBar(pct, title) {
-  const value = clampPct(pct);
-  const fill = el('span', { class: 'read-progress-bar-fill', 'aria-hidden': 'true' });
-  fill.style.setProperty('--vnd-progress', `${value}%`);
-  return el(
-    'div',
-    { class: 'read-progress-bar', role: 'progressbar', 'aria-label': `Reading progress for ${title}`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(value)) },
-    fill,
-  );
+  return sharedProgressBar(pct, {
+    label: `Reading progress for ${title}`,
+    barClass: 'read-progress-bar',
+    fillClass: 'read-progress-bar-fill',
+    decimals: 1,
+  });
 }
 
 /* ------------------------------------------------------------------ */

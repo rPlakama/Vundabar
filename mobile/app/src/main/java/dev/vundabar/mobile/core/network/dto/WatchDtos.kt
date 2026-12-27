@@ -153,15 +153,47 @@ data class WatchStreamDto(
     val isExternal: Boolean = false,
     @SerialName("hdr_format")
     val hdrFormat: String? = null,
+    @SerialName("hdr_kind")
+    val hdrKind: String? = null,
+    @SerialName("dv_profile")
+    val dvProfile: Int? = null,
+    @SerialName("bit_depth")
+    val bitDepth: Int? = null,
+    @SerialName("channel_layout")
+    val channelLayout: String? = null,
+    @SerialName("sample_rate")
+    val sampleRate: Int? = null,
+    @SerialName("audio_profile")
+    val audioProfile: String? = null,
+    @SerialName("spatial_format")
+    val spatialFormat: String? = null,
+    @SerialName("is_lossless")
+    val isLossless: Boolean? = null,
 ) {
-    /** Human label for the track picker (`English · AC-3 5.1`). */
+    /** Human label for the track picker (`English · TrueHD Atmos · 7.1`). */
     val displayLabel: String
         get() = buildList {
             add(language?.takeIf { it.isNotBlank() } ?: "Undetermined")
             title?.takeIf { it.isNotBlank() }?.let(::add)
-            add(codec.uppercase())
-            if (kind == "audio" && channels != null && channels > 0) {
-                add(if (channels == 2) "Stereo" else if (channels == 1) "Mono" else "${channels}ch")
+            val codecTag = when (audioProfile) {
+                "truehd_atmos" -> "TrueHD Atmos"
+                "dts_x" -> "DTS:X"
+                "dts_hd_ma" -> "DTS-HD MA"
+                "dts_hd_hra" -> "DTS-HD HRA"
+                "eac3_joc" -> "DD+ Atmos"
+                else -> codec.uppercase()
+            }
+            add(codecTag)
+            if (kind == "audio") {
+                val layout = channelLayout?.takeIf { it.isNotBlank() }
+                    ?: when (channels) {
+                        1 -> "Mono"
+                        2 -> "Stereo"
+                        6 -> "5.1"
+                        8 -> "7.1"
+                        else -> channels?.takeIf { it > 0 }?.let { "${it}ch" }
+                    }
+                if (layout != null) add(layout)
             }
             if (kind == "subtitle" && isForced) add("Forced")
             if (isDefault) add("Default")
@@ -364,12 +396,58 @@ data class PlaybackInfoRequest(
     val supportsMultiAudioDirect: Boolean? = null,
     @SerialName("supported_hdr_formats")
     val supportedHdrFormats: List<String>? = null,
+    @SerialName("supported_dv_profiles")
+    val supportedDvProfiles: List<Int>? = null,
+    @SerialName("audio_passthrough_codecs")
+    val audioPassthroughCodecs: List<String>? = null,
+    @SerialName("max_audio_channels")
+    val maxAudioChannels: Int? = null,
+    @SerialName("supports_dv_hdr10_fallback")
+    val supportsDvHdr10Fallback: Boolean? = null,
+    @SerialName("device_class")
+    val deviceClass: String? = null,
+    @SerialName("audio_decode_preference")
+    val audioDecodePreference: String? = null,
+    @SerialName("audio_night_mode")
+    val audioNightMode: Boolean? = null,
     @SerialName("max_bitrate_bps")
     val maxBitrateBps: Long? = null,
     @SerialName("force_transcode")
     val forceTranscode: Boolean? = null,
     @SerialName("force_software_transcode")
     val forceSoftwareTranscode: Boolean? = null,
+)
+
+@Serializable
+data class PlaybackPipelineHintsDto(
+    @SerialName("effective_hdr_format")
+    val effectiveHdrFormat: String? = null,
+    @SerialName("source_hdr_format")
+    val sourceHdrFormat: String? = null,
+    @SerialName("dv_profile")
+    val dvProfile: Int? = null,
+    @SerialName("requires_tone_mapping")
+    val requiresToneMapping: Boolean = false,
+    @SerialName("video_delivery")
+    val videoDelivery: String? = null,
+    @SerialName("audio_delivery")
+    val audioDelivery: String? = null,
+    @SerialName("audio_output_channels")
+    val audioOutputChannels: Int? = null,
+    @SerialName("recommended_audio_index")
+    val recommendedAudioIndex: Int? = null,
+    val badges: List<String> = emptyList(),
+    @SerialName("decision_codes")
+    val decisionCodes: List<String> = emptyList(),
+    @SerialName("compat_actions")
+    val compatActions: List<String> = emptyList(),
+    val warning: String? = null,
+)
+
+@Serializable
+data class FallbackStepDto(
+    val step: String = "",
+    val reason: String = "",
 )
 
 @Serializable
@@ -383,7 +461,11 @@ data class SubtitleTrackDto(
     val isDefault: Boolean = false,
     @SerialName("is_forced")
     val isForced: Boolean = false,
+    @SerialName("requires_burn_in")
+    val requiresBurnIn: Boolean = false,
     val url: String = "",
+    @SerialName("raw_url")
+    val rawUrl: String? = null,
 ) {
     val displayLabel: String
         get() = buildList {
@@ -453,6 +535,14 @@ data class PlaybackInfo(
     val sessionId: String? = null,
     @SerialName("hls_start_ms")
     val hlsStartMs: Long? = null,
+    val container: String? = null,
+    @SerialName("size_bytes")
+    val sizeBytes: Long? = null,
+    @SerialName("overall_bitrate_bps")
+    val overallBitrateBps: Long? = null,
+    val pipeline: PlaybackPipelineHintsDto? = null,
+    @SerialName("fallback_ladder")
+    val fallbackLadder: List<FallbackStepDto> = emptyList(),
 ) {
     /** Resolvable media URL for the player: direct HTTP range URL or HLS playback URL. */
     val streamUrl: String?

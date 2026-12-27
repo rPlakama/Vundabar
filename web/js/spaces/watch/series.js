@@ -24,6 +24,7 @@ import {
   errorState,
   formatDuration,
   icon,
+  progressBar,
   renderSkeleton,
   shelf,
   showSnackbar,
@@ -64,17 +65,6 @@ function errorMessage(error) {
   if (status === 403) return 'Your account does not have access to this series.';
   if (status === 401) return 'Your session expired. Sign in again to continue.';
   return error && error.message ? String(error.message) : 'We could not load this series. Check your connection and try again.';
-}
-
-function buildProgressBar(pct, label) {
-  const value = Math.max(0, Math.min(100, Number(pct) || 0));
-  const fill = el('span', { class: 'watch-progress-fill', 'aria-hidden': 'true' });
-  fill.style.width = `${value}%`;
-  return el(
-    'div',
-    { class: 'watch-progress', role: 'progressbar', 'aria-label': label || 'Watch progress', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(value)) },
-    fill,
-  );
 }
 
 /**
@@ -451,9 +441,9 @@ export async function mount(root, ctx = {}) {
     if (card.overview) copy.append(el('p', { class: 'watch-episode-overview muted' }, card.overview));
     copy.append(meta);
     if (!watched && pct > 0) {
-      copy.append(buildProgressBar(pct, `Watch progress for ${card.title || 'episode'}`));
+      copy.append(progressBar(pct, { label: `Watch progress for ${card.title || 'episode'}` }));
     } else if (watched) {
-      copy.append(buildProgressBar(100, `Watch progress for ${card.title || 'episode'}`));
+      copy.append(progressBar(100, { label: `Watch progress for ${card.title || 'episode'}` }));
     }
 
     const upToLabel = code ? `Mark watched up to ${code}` : 'Mark watched up to here';

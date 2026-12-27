@@ -16,7 +16,6 @@ import { el, icon, formField } from './components.js';
 // --- Auth view stylesheet (`.auth-*` only) ----------------------------------
 
 const AUTH_CSS = `
-[hidden] { display: none !important; }
 .auth-page {
   display: flex;
   justify-content: center;
@@ -172,7 +171,6 @@ export function ensureAuthStyles() {
 // --- Settings/account view stylesheet (`settings-*`, `api-key-*`, `account-*`) ---
 
 const SETTINGS_CSS = `
-[hidden] { display: none !important; }
 .settings-page { box-sizing: border-box; width: 100%; max-width: 780px; margin: 0 auto; min-width: 0; }
 .settings-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .settings-tabs {
@@ -233,7 +231,7 @@ const SETTINGS_CSS = `
 .settings-accent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .settings-accent-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .settings-accent-swatch {
-  width: 32px; height: 32px; padding: 0; border-radius: 999px; cursor: pointer;
+  width: 44px; height: 44px; padding: 0; border-radius: 999px; cursor: pointer;
   border: 2px solid var(--md-sys-color-outline-variant, #49454f);
   transition: transform 140ms ease, border-color 140ms ease;
 }
@@ -246,7 +244,7 @@ const SETTINGS_CSS = `
 .settings-accent-swatch--amber { background: #d97706; }
 .settings-accent-swatch--terracotta { background: #c2410c; }
 .settings-accent-swatch--rose { background: #e11d48; }
-.settings-accent-picker { width: 40px; height: 40px; padding: 2px; border: 1px solid var(--md-sys-color-outline, #938f99); border-radius: 10px; background: transparent; cursor: pointer; }
+.settings-accent-picker { width: 44px; height: 44px; padding: 2px; border: 1px solid var(--md-sys-color-outline, #938f99); border-radius: 10px; background: transparent; cursor: pointer; }
 .settings-accent-hex { width: 6.5rem; font-family: var(--vnd-font-mono, monospace); }
 .settings-session-list, .api-key-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .settings-session, .api-key-item {

@@ -75,8 +75,13 @@ export async function negotiateSource(engine, { startPositionMs = 0, audioIndex,
   try {
     const request = {
       start_position_ms: targetMs,
+      device_class: 'web',
       supported_video_codecs: engine.capabilities.videoCodecs,
       supported_audio_codecs: engine.capabilities.audioCodecs,
+      supported_hdr_formats: engine.capabilities.hdrFormats || [],
+      supported_dv_profiles: engine.capabilities.dvProfiles || [],
+      max_audio_channels: engine.capabilities.maxAudioChannels || 2,
+      supports_dv_hdr10_fallback: true,
     };
     if (engine._forceTranscode) request.force_transcode = true;
     if (engine._forceSoftware) request.force_software_transcode = true;

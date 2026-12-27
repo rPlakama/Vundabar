@@ -1,9 +1,9 @@
 // Vundabar Web Shell — browser media capability probes for playback planning.
 //
-// The planner decides Direct Play / Remux / Transcode from what the client can
-// actually decode. Probe once per player mount and pass the codec lists in
-// `PlaybackInfoRequest`; never assume H.264/AAC support (Chromium builds
-// without proprietary codecs exist).
+// The planner decides Direct Play / Remux / AudioTranscode / Transcode from
+// what the client can actually decode and display (HDR, Dolby Vision profiles,
+// multi-channel audio). Probe once per player mount and pass the capability
+// snapshot in `PlaybackInfoRequest`.
 
 export function getMediaSourceCtor() {
   if (typeof window !== 'undefined') {
@@ -38,14 +38,36 @@ function probePlayType(video, mime, { requireProbably = false } = {}) {
   }
 }
 
+function probeDisplayHdr() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return { highDynamicRange: false, rec2020: false, p3: false };
+  }
+  try {
+    return {
+      highDynamicRange: window.matchMedia('(dynamic-range: high)').matches,
+      rec2020: window.matchMedia('(color-gamut: rec2020)').matches,
+      p3: window.matchMedia('(color-gamut: p3)').matches,
+    };
+  } catch {
+    return { highDynamicRange: false, rec2020: false, p3: false };
+  }
+}
+
 export function probeSupportedVideoCodecs(video) {
   const check = (mseMime, playMime) => probeMse(mseMime) || probePlayType(video, playMime, { requireProbably: true });
   const out = [];
   if (check('video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.42E01E"')) out.push('h264');
   if (check('video/mp4; codecs="hvc1.1.6.L93.B0"', 'video/mp4; codecs="hvc1.1.6.L93.B0"')) out.push('hevc');
-  if (check('video/mp4; codecs="hvc1.2.4.L150.B0"', 'video/mp4; codecs="hvc1.2.4.L150.B0"')) out.push('hevc_main10');
+  if (
+    check('video/mp4; codecs="hvc1.2.4.L150.B0"', 'video/mp4; codecs="hvc1.2.4.L150.B0"') ||
+    check('video/mp4; codecs="hvc1.2.4.L153.B0"', 'video/mp4; codecs="hvc1.2.4.L153.B0"')
+  ) {
+    out.push('hevc_main10');
+  }
   if (check('video/mp4; codecs="vp09.00.10.08"', 'video/mp4; codecs="vp09.00.10.08"')) out.push('vp9');
+  if (check('video/mp4; codecs="vp09.02.10.10"', 'video/mp4; codecs="vp09.02.10.10"')) out.push('vp9_profile2');
   if (check('video/mp4; codecs="av01.0.04M.08"', 'video/mp4; codecs="av01.0.04M.08"')) out.push('av1');
+  if (check('video/mp4; codecs="av01.0.08M.10"', 'video/mp4; codecs="av01.0.08M.10"')) out.push('av1_10bit');
   return out;
 }
 
@@ -56,22 +78,53 @@ export function probeSupportedAudioCodecs(video) {
   if (check('audio/mp4; codecs="mp4a.40.34"', 'audio/mp4; codecs="mp4a.40.34"')) out.push('mp3');
   if (check('audio/mp4; codecs="opus"', 'audio/mp4; codecs="opus"') || check('audio/webm; codecs="opus"', 'audio/webm; codecs="opus"')) out.push('opus');
   if (check('audio/webm; codecs="vorbis"', 'audio/webm; codecs="vorbis"')) out.push('vorbis');
+  if (check('audio/mp4; codecs="ec-3"', 'audio/mp4; codecs="ec-3"')) out.push('eac3');
+  if (check('audio/mp4; codecs="ac-3"', 'audio/mp4; codecs="ac-3"')) out.push('ac3');
   return out;
 }
 
-/** Probe every codec/container signal needed by the request and recovery paths. */
+export function probeHdrAndDolbyVision(video, videoCodecs) {
+  const display = probeDisplayHdr();
+  const hdrFormats = [];
+  const dvProfiles = [];
+  if (!display.highDynamicRange) {
+    return { hdrFormats, dvProfiles, display };
+  }
+  const has10Bit = videoCodecs.includes('hevc_main10') || videoCodecs.includes('vp9_profile2') || videoCodecs.includes('av1_10bit');
+  if (has10Bit) {
+    hdrFormats.push('hdr10', 'hlg');
+  }
+  const check = (mime) => probeMse(mime) || probePlayType(video, mime, { requireProbably: true });
+  if (check('video/mp4; codecs="dvh1.05.06"') || check('video/mp4; codecs="dvhe.05.06"')) {
+    dvProfiles.push(5);
+  }
+  if (check('video/mp4; codecs="dvh1.08.06"') || check('video/mp4; codecs="dvhe.08.06"')) {
+    dvProfiles.push(8);
+  }
+  if (dvProfiles.length > 0) {
+    hdrFormats.push('dv');
+  }
+  return { hdrFormats, dvProfiles, display };
+}
+
+/** Probe every codec/container/HDR signal needed by the request and recovery paths. */
 export function probePlaybackCapabilities(video) {
   const videoCodecs = probeSupportedVideoCodecs(video);
   const audioCodecs = probeSupportedAudioCodecs(video);
+  const { hdrFormats, dvProfiles } = probeHdrAndDolbyVision(video, videoCodecs);
   let nativeHls = false;
   try {
     nativeHls = !!video && typeof video.canPlayType === 'function' && !!video.canPlayType('application/vnd.apple.mpegurl');
   } catch {
     nativeHls = false;
   }
+  const maxAudioChannels = audioCodecs.includes('eac3') || audioCodecs.includes('ac3') ? 6 : 2;
   return {
     videoCodecs,
     audioCodecs,
+    hdrFormats,
+    dvProfiles,
+    maxAudioChannels,
     supportsH264: videoCodecs.includes('h264'),
     supportsAac: audioCodecs.includes('aac'),
     canNativeHls: nativeHls,

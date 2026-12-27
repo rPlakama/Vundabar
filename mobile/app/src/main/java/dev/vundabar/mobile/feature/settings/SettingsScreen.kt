@@ -1,5 +1,6 @@
 package dev.vundabar.mobile.feature.settings
 
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,13 +51,15 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -77,8 +80,10 @@ import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.theme.AppThemeMode
+import dev.vundabar.mobile.ui.theme.AudioDecodePreference
 import dev.vundabar.mobile.ui.theme.VundabarAccentPresets
 import dev.vundabar.mobile.ui.theme.parseHexColor
+import kotlinx.coroutines.launch
 
 private enum class SettingsTab(val label: String) {
     Appearance("Appearance"),
@@ -99,7 +104,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val selectedTab = SettingsTab.entries[selectedTabIndex.coerceIn(0, SettingsTab.entries.lastIndex)]
 
@@ -129,7 +135,9 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(token))
+                    scope.launch {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Vundabar API key", token)))
+                    }
                     viewModel.dismissCreatedKey()
                 }) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -260,6 +268,42 @@ fun SettingsScreen(
                         }
 
                         SettingsTab.Playback -> {
+                            item { SettingsSectionTitle("Audio & decoding") }
+                            item {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "Audio decode preference",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        AudioDecodePreference.entries.forEach { pref ->
+                                            FilterChip(
+                                                selected = state.appearance.audioDecodePreference == pref,
+                                                onClick = { viewModel.setAudioDecodePreference(pref) },
+                                                label = { Text(pref.label) },
+                                                leadingIcon = if (state.appearance.audioDecodePreference == pref) {
+                                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    }
+                                    SwitchRow(
+                                        title = "Night mode (DRC)",
+                                        subtitle = "Compress dynamic range when server transcodes audio for quieter late-night listening.",
+                                        checked = state.appearance.audioNightMode,
+                                        onCheckedChange = viewModel::setAudioNightMode,
+                                    )
+                                }
+                            }
                             item { SettingsSectionTitle("Offline downloads") }
                             if (state.downloads.isEmpty() && state.watchDownloads.isEmpty()) {
                                 item {
@@ -427,84 +471,86 @@ private fun ServerAccountCard(
 }
 
 @Composable
-private fun WatchDownloadRow(download: RustWatchDownloadRecord, onDelete: () -> Unit) {
+private fun SettingsListRow(
+    leadingIcon: ImageVector? = null,
+    deleteContentDescription: String? = null,
+    onDelete: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(download.title.ifBlank { "Video #${download.itemId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                val mb = download.downloadedBytes / (1024 * 1024)
-                Text(
-                    "${download.qualityLabel} · ${download.status} · ${mb} MiB",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (leadingIcon != null) {
+                Icon(leadingIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Remove offline video")
+            Column(modifier = Modifier.weight(1f)) {
+                content()
+            }
+            if (onDelete != null && deleteContentDescription != null) {
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Rounded.Delete, contentDescription = deleteContentDescription)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun WatchDownloadRow(download: RustWatchDownloadRecord, onDelete: () -> Unit) {
+    SettingsListRow(
+        leadingIcon = Icons.Rounded.Movie,
+        deleteContentDescription = "Remove offline video",
+        onDelete = onDelete,
+    ) {
+        Text(download.title.ifBlank { "Video #${download.itemId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        val mb = download.downloadedBytes / (1024 * 1024)
+        Text(
+            "${download.qualityLabel} · ${download.status} · ${mb} MiB",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
 @Composable
 private fun DownloadRow(download: DownloadedWork, onDelete: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    SettingsListRow(
+        leadingIcon = Icons.Rounded.Download,
+        deleteContentDescription = "Remove offline download",
+        onDelete = onDelete,
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(download.title.ifBlank { "Work #${download.workId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                val detail = if (download.readerKind == "fixed_page") {
-                    "${download.pageCount} pages offline"
-                } else {
-                    "${download.chapterCount} chapters offline"
-                }
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Remove offline download")
-            }
+        Text(download.title.ifBlank { "Work #${download.workId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        val detail = if (download.readerKind == "fixed_page") {
+            "${download.pageCount} pages offline"
+        } else {
+            "${download.chapterCount} chapters offline"
         }
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun ApiKeyRow(key: ApiKeyDto, onRevoke: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    SettingsListRow(
+        leadingIcon = Icons.Rounded.Key,
+        deleteContentDescription = "Revoke ${key.name}",
+        onDelete = onRevoke,
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(key.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "vnd_…${key.prefix} · ${key.scopes.joinToString(", ") { it.wire }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    key.lastUsed?.let { "Last used ${formatEpoch(it)}" } ?: "Never used",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onRevoke) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Revoke ${key.name}")
-            }
-        }
+        Text(key.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(
+            "vnd_…${key.prefix} · ${key.scopes.joinToString(", ") { it.wire }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            key.lastUsed?.let { "Last used ${formatEpoch(it)}" } ?: "Never used",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -558,35 +604,25 @@ private fun ApiKeyScopesRow(state: SettingsUiState, viewModel: SettingsViewModel
 
 @Composable
 private fun SessionRow(session: SessionDto, onRevoke: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    SettingsListRow(
+        deleteContentDescription = if (!session.current) "Revoke session" else null,
+        onDelete = if (!session.current) onRevoke else null,
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(session.username.ifBlank { "Session" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    if (session.current) StatusChip(text = "This device")
-                }
-                Text(
-                    session.userAgent?.takeIf { it.isNotBlank() } ?: "Unknown client",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-                Text(
-                    "Last seen ${formatEpoch(session.lastSeenAt ?: session.createdAt)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!session.current) {
-                IconButton(onClick = onRevoke) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Revoke session")
-                }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(session.username.ifBlank { "Session" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (session.current) StatusChip(text = "This device")
         }
+        Text(
+            session.userAgent?.takeIf { it.isNotBlank() } ?: "Unknown client",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            "Last seen ${formatEpoch(session.lastSeenAt ?: session.createdAt)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

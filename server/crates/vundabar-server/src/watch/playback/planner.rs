@@ -79,10 +79,11 @@ pub async fn plan_playback(
     req: PlaybackInfoRequest,
 ) -> AppResult<PlaybackInfo> {
     let (item, _library) = require_item_access(&state.db, auth, item_id).await?;
-    let media = media::load_primary_media_file(&state.db, item_id)
+    let mut media = media::load_primary_media_file(&state.db, item_id)
         .await?
         .ok_or_else(|| AppError::validation("watch item has no playable media file"))?;
     ensure_media_available(&media).await?;
+    let _ = media::ensure_fresh_probe(&state.db, &mut media).await;
     let source_path = PathBuf::from(&media.fs_path);
 
     let streams = load_streams(&state.db, media.id).await?;
@@ -135,10 +136,16 @@ pub async fn plan_playback(
     let max_height = req.max_height.filter(|height| *height > 0);
     let force_transcode = req.force_transcode.unwrap_or(false);
     let force_software_transcode = req.force_software_transcode.unwrap_or(false);
+    let server_caps = super::ffmpeg_caps::server_media_caps().await;
+    let compat = super::compat_matrix::evaluate_compat(
+        video,
+        selected_audio,
+        &audio_rows,
+        &req,
+        server_caps,
+    );
     let audio_codec = selected_audio.map(|stream| stream.codec.as_str());
-    let audio_browser_ok = audio_codec.is_none_or(|codec| {
-        codec::is_client_audio_codec_supported(codec, req.supported_audio_codecs.as_deref())
-    });
+    let audio_browser_ok = !compat.audio_requires_transcode;
     let audio_fmp4_copy_ok = audio_codec.is_none_or(codec::is_fmp4_audio_copy_codec);
     let client_video_ok = codec::is_client_video_codec_supported(
         &video.codec,
@@ -157,7 +164,17 @@ pub async fn plan_playback(
         || !client_video_ok
         || needs_downscale
         || exceeds_bitrate
-        || burn_in_requested;
+        || burn_in_requested
+        || compat.video_requires_transcode;
+    let needs_dovi_strip =
+        compat.video_compat == super::compat_matrix::VideoCompatAction::StripDoviToHdr10;
+    let audio_transcode_mode = AudioMode::Transcode(compat.audio_target);
+    let audio_target_desc = format!(
+        "{} {}ch {}k",
+        compat.audio_target.codec.label(),
+        compat.audio_target.channels,
+        compat.audio_target.bitrate_kbps
+    );
     let default_audio_pos = audio_rows
         .iter()
         .position(|stream| stream.is_default)
@@ -166,7 +183,8 @@ pub async fn plan_playback(
     let audio_is_default_selection =
         audio_rows.is_empty() || selected_audio_pos == Some(default_audio_pos);
     let container_direct =
-        codec::is_client_container_supported(&media.container, req.supported_containers.as_deref());
+        codec::is_client_container_supported(&media.container, req.supported_containers.as_deref())
+            && !needs_dovi_strip;
     let audio_name = selected_audio.map_or("no", |stream| stream.codec.as_str());
 
     let (tier, video_mode, audio_mode, reason) = if needs_video_transcode {
@@ -174,6 +192,10 @@ pub async fn plan_playback(
             " with subtitle burn-in overlay"
         } else {
             ""
+        };
+        let tonemap_backend = match compat.video_compat {
+            super::compat_matrix::VideoCompatAction::TonemapToSdr(b) => Some(b),
+            _ => None,
         };
         let why = video_transcode_why(
             &video.codec,
@@ -186,6 +208,7 @@ pub async fn plan_playback(
             burn_in_requested
                 .then_some(selected_subtitle_index)
                 .flatten(),
+            tonemap_backend,
         );
         let hw_kind = if force_software_transcode {
             None
@@ -196,9 +219,9 @@ pub async fn plan_playback(
             (
                 PlaybackTier::HwTranscode,
                 VideoMode::Hw(hw_kind),
-                AudioMode::Aac,
+                audio_transcode_mode,
                 format!(
-                    "{why}; transcoding video to H.264 with the hardware {} encoder and audio to AAC 192k in fMP4 HLS{burn_in_note}",
+                    "{why}; transcoding video to H.264 with the hardware {} encoder and audio to {audio_target_desc} in fMP4 HLS{burn_in_note}",
                     hw_kind.label()
                 ),
             )
@@ -208,9 +231,9 @@ pub async fn plan_playback(
             (
                 PlaybackTier::SwTranscode,
                 VideoMode::Sw,
-                AudioMode::Aac,
+                audio_transcode_mode,
                 format!(
-                    "{why}; transcoding video with libx264 and audio to AAC 192k in fMP4 HLS{hw_note}{burn_in_note}"
+                    "{why}; transcoding video with libx264 and audio to {audio_target_desc} in fMP4 HLS{hw_note}{burn_in_note}"
                 ),
             )
         }
@@ -223,9 +246,9 @@ pub async fn plan_playback(
         (
             PlaybackTier::AudioTranscode,
             VideoMode::Copy,
-            AudioMode::Aac,
+            audio_transcode_mode,
             format!(
-                "{audio_why}; copying {} video and transcoding audio to AAC 192k in fMP4 HLS",
+                "{audio_why}; copying {} video and transcoding audio to {audio_target_desc} in fMP4 HLS",
                 video.codec
             ),
         )
@@ -243,9 +266,9 @@ pub async fn plan_playback(
         (
             PlaybackTier::AudioTranscode,
             VideoMode::Copy,
-            AudioMode::Aac,
+            audio_transcode_mode,
             format!(
-                "audio codec '{audio_name}' cannot be stream-copied into fMP4; copying {} video and transcoding audio to AAC 192k",
+                "audio codec '{audio_name}' cannot be stream-copied into fMP4; copying {} video and transcoding audio to {audio_target_desc}",
                 video.codec
             ),
         )
@@ -283,12 +306,14 @@ pub async fn plan_playback(
                 AudioMode::Copy => {
                     selected_audio.and_then(|stream| codec::audio_codec_string(&stream.codec))
                 }
-                AudioMode::Aac => selected_audio.map(|_| codec::TRANSCODE_AUDIO_CODECS.to_owned()),
+                AudioMode::Transcode(_) => {
+                    selected_audio.map(|_| audio_mode.transcode_codec_string())
+                }
             };
             codec::join_codecs(video_codec, audio_codec)
         }
         PlaybackTier::HwTranscode | PlaybackTier::SwTranscode => {
-            let audio_codec = selected_audio.map(|_| codec::TRANSCODE_AUDIO_CODECS.to_owned());
+            let audio_codec = selected_audio.map(|_| audio_mode.transcode_codec_string());
             codec::join_codecs(Some(codec::TRANSCODE_VIDEO_CODECS.to_owned()), audio_codec)
         }
     };
@@ -308,6 +333,26 @@ pub async fn plan_playback(
         hls_start_ms = Some(0);
         let scale_height = if needs_downscale { max_height } else { None };
         let (out_width, out_height) = output_dimensions(video, scale_height);
+        let session_video_compat = match video_mode {
+            VideoMode::Copy => compat.video_compat,
+            VideoMode::Sw | VideoMode::Hw(_) => match compat.video_compat {
+                super::compat_matrix::VideoCompatAction::TonemapToSdr(backend) => {
+                    let hw = match video_mode {
+                        VideoMode::Hw(kind) => Some(kind),
+                        VideoMode::Copy | VideoMode::Sw => None,
+                    };
+                    super::compat_matrix::VideoCompatAction::TonemapToSdr(
+                        super::compat_matrix::resolve_compatible_tonemap(
+                            backend,
+                            hw,
+                            burn_in_requested,
+                            Some(server_caps),
+                        ),
+                    )
+                }
+                other => other,
+            },
+        };
         let plan = SessionPlan {
             source_path,
             audio_ordinal,
@@ -323,6 +368,8 @@ pub async fn plan_playback(
             bandwidth_bps: estimate_bandwidth(&media, tier),
             codecs: codecs.clone(),
             burn_in_subtitle_ordinal,
+            video_compat: session_video_compat,
+            video_range: compat.hls_video_range.map(str::to_owned),
         };
         let session = state
             .transcode
@@ -369,6 +416,11 @@ pub async fn plan_playback(
         segments,
         session_id,
         hls_start_ms,
+        container: Some(media.container),
+        size_bytes: Some(media.fs_size),
+        overall_bitrate_bps: media.bit_rate,
+        pipeline: Some(compat.pipeline),
+        fallback_ladder: compat.fallback_ladder,
     })
 }
 
@@ -423,6 +475,7 @@ fn video_transcode_why(
     force_transcode: bool,
     force_software_transcode: bool,
     burn_in_subtitle_index: Option<i32>,
+    tonemap_backend: Option<super::compat_matrix::TonemapBackend>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if needs_downscale {
@@ -446,6 +499,12 @@ fn video_transcode_why(
     if let Some(index) = burn_in_subtitle_index {
         parts.push(format!(
             "subtitle stream {index} is image-based and requires burn-in"
+        ));
+    }
+    if let Some(backend) = tonemap_backend {
+        parts.push(format!(
+            "HDR/Dolby Vision tone mapping to SDR (backend: {})",
+            backend.as_str()
         ));
     }
     parts.join("; ")

@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -345,7 +346,7 @@ fun PlayerScreen(
 
         val exo = exoPlayer ?: return@LaunchedEffect
         val item = if (state.isOfflinePlayback) {
-            PlayerMediaFactory.buildLocalMediaItem(File(state.localFilePath!!))
+            state.localFilePath?.let { PlayerMediaFactory.buildLocalMediaItem(File(it)) }
         } else {
             PlayerMediaFactory.buildMediaItem(plan, state.selectedSubtitle, state.baseUrl)
         } ?: return@LaunchedEffect
@@ -645,6 +646,15 @@ fun PlayerScreen(
                     val video = plan.videoStreams.firstOrNull()
                     val audio = plan.audioStreams.firstOrNull { it.index == state.selectedAudioIndex } ?: plan.audioStreams.firstOrNull()
                     val snap = rustSnapshot
+                    val pipeline = plan.pipeline
+                    val hdrSummary = buildList {
+                        pipeline?.effectiveHdrFormat?.takeIf { it.isNotBlank() }?.let { eff ->
+                            val src = pipeline.sourceHdrFormat?.takeIf { it.isNotBlank() && it != eff }
+                            add(if (src != null) "$src → $eff" else eff)
+                        }
+                        pipeline?.dvProfile?.let { add("DV P$it") }
+                        if (pipeline?.requiresToneMapping == true) add("Tone-map")
+                    }.joinToString(" · ").takeIf { it.isNotBlank() }
                     PlayerStatsOverlay(
                         stats = PlayerStatsInfo(
                             engine = if (useRustNative) "Rust Native (AMediaCodec/AAudio)" else "Media3 ExoPlayer",
@@ -659,9 +669,19 @@ fun PlayerScreen(
                             speed = state.playbackSpeed,
                             aspectMode = state.aspectMode.label,
                             hlsSessionId = plan.sessionId ?: plan.hls?.sessionId,
+                            hdrFormat = hdrSummary,
+                            videoDelivery = pipeline?.videoDelivery,
+                            audioDelivery = pipeline?.audioDelivery,
+                            audioOutputChannels = pipeline?.audioOutputChannels,
+                            badges = pipeline?.badges.orEmpty(),
+                            warning = pipeline?.warning,
                         ),
                         onClose = viewModel::toggleStats,
-                        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 12.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .displayCutoutPadding()
+                            .statusBarsPadding()
+                            .padding(top = 64.dp, end = 12.dp),
                     )
                 }
 
@@ -734,12 +754,16 @@ fun PlayerScreen(
                     selectedAudio = state.selectedAudioIndex,
                     selectedSubtitleIndex = state.selectedSubtitle?.index,
                     qualityCap = state.qualityCap,
+                    audioDecodePreference = state.audioDecodePreference,
+                    audioNightMode = state.audioNightMode,
                     playbackSpeed = state.playbackSpeed,
                     aspectMode = state.aspectMode,
                     showStats = state.showStats,
                     onSelectAudio = { idx -> viewModel.chooseAudio(idx, positionMs); showSettingsSheet = false },
                     onSelectSubtitle = { track -> viewModel.chooseSubtitle(track); showSettingsSheet = false },
                     onSelectQuality = { cap -> viewModel.setQualityCap(cap, positionMs); showSettingsSheet = false },
+                    onSelectAudioDecode = { pref -> viewModel.setAudioDecodePreference(pref, positionMs) },
+                    onToggleAudioNightMode = { enabled -> viewModel.setAudioNightMode(enabled, positionMs) },
                     onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
                     onCycleAspect = viewModel::cycleAspectMode,
                     onToggleStats = viewModel::toggleStats,

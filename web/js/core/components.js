@@ -301,15 +301,18 @@ export function tabs({ items = [], active, onSelect, label = 'Sections', id } = 
 /* ------------------------------------------------------------------ */
 /* Media card, shelf, virtual grid                                     */
 /* ------------------------------------------------------------------ */
+export function initials(title, fallback = 'Read') {
+  const words = String(title || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return fallback;
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+
 function monogram(title, fallbackLabel, kind) {
   if (fallbackLabel !== undefined && fallbackLabel !== null && String(fallbackLabel).trim()) {
     return String(fallbackLabel).trim().slice(0, 4);
   }
-  const source = String(title || '').trim();
-  if (!source) return kind === 'read' ? 'Read' : 'Watch';
-  const words = source.split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase();
-  return source.slice(0, 2).toUpperCase();
+  return initials(title, kind === 'read' ? 'Read' : 'Watch');
 }
 
 /**
@@ -591,6 +594,37 @@ export function formatBytes(bytes) {
   return `${value.toFixed(digits).replace(/\.0$/, '')} ${units[unit]}`;
 }
 
+/** Clamp a percentage into `0..100` (non-finite => `0`); optional rounding decimals. */
+export function clampPct(value, { decimals = 0 } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.min(100, Math.max(0, n));
+  if (decimals > 0) {
+    const factor = 10 ** decimals;
+    return Math.round(clamped * factor) / factor;
+  }
+  return clamped;
+}
+
+/** Accessible M3 linear progress bar driven by the `--vnd-progress` CSS variable. */
+export function progressBar(pct, { label = 'Progress', barClass = 'watch-progress', fillClass = 'watch-progress-fill', decimals = 0 } = {}) {
+  const value = clampPct(pct, { decimals });
+  const fill = el('span', { class: fillClass, 'aria-hidden': 'true' });
+  fill.style.setProperty('--vnd-progress', `${value}%`);
+  return el(
+    'div',
+    {
+      class: barClass,
+      role: 'progressbar',
+      'aria-label': label,
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+      'aria-valuenow': String(Math.round(value)),
+    },
+    fill,
+  );
+}
+
 /** Clamp a 0..100 percentage and format as "42%" (`0%` for invalid). */
 export function formatPct(pct) {
   const n = Number(pct);
@@ -650,6 +684,9 @@ export default {
   formatDate,
   formatBytes,
   formatPct,
+  clampPct,
+  progressBar,
+  initials,
   clamp,
   clearChildren,
   setHidden,

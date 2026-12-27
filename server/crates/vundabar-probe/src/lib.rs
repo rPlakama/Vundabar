@@ -21,13 +21,16 @@
 //! Reference clones (`Luthesca/`, `ivikwe/`, `Musika/`, `jellyfin/`) were not
 //! consulted for implementation; the parser is original Vundabar code.
 
+pub mod dovi;
 pub mod ffprobe;
 pub mod mkv;
 pub mod mp4;
 pub mod naming;
 pub mod pipeline;
+pub mod tech_meta;
 pub mod uring_io;
 
+pub use dovi::{DoviInfo, parse_dovi_config};
 pub use ffprobe::{
     ProbeChapter, ProbeError, ProbeOutput, ProbeStream, StreamKind, container_for_path, probe_json,
     probe_path,
@@ -41,6 +44,7 @@ pub use pipeline::{
     PROBE_ENGINE_ENV, ProbeEngine, ProbePoolConfig, probe_batch_stream, probe_path_fast,
     probe_path_with_engine,
 };
+pub use tech_meta::{PROBE_SCHEMA_VERSION, StreamTechMeta, classify_audio};
 pub use uring_io::{
     DEFAULT_HEADER_BYTES, DEFAULT_URING_DEPTH, HeaderRead, StatxMeta, UringBatchReader,
     is_uring_available, statx_batch, uring_depth,

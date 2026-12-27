@@ -343,6 +343,7 @@ fn parse_track_entry(buf: &[u8]) -> Option<ProbeStream> {
     let mut is_default = true;
     let mut is_forced = false;
     let mut hdr_format: Option<String> = None;
+    let mut tech = crate::tech_meta::StreamTechMeta::default();
 
     iter_elements(buf, |id, payload| {
         match id {
@@ -365,10 +366,15 @@ fn parse_track_entry(buf: &[u8]) -> Option<ProbeStream> {
             0x22B59C => language = read_utf8(payload),
             0x22B59D => lang_ietf = read_utf8(payload),
             0x536E => title = read_utf8(payload),
-            0xE0 => parse_video(payload, &mut width, &mut height, &mut hdr_format),
-            0xE1 => parse_audio(payload, &mut channels),
-            0x41E4 if payload.windows(4).any(|w| w == b"dvcC" || w == b"dvvC") => {
-                hdr_format = Some("dolby_vision".to_owned());
+            0xE0 => parse_video(payload, &mut width, &mut height, &mut hdr_format, &mut tech),
+            0xE1 => parse_audio(payload, &mut channels, &mut tech),
+            0x41E4 => {
+                if let Some(dovi) = crate::dovi::find_dovi_in_mkv_mapping(payload) {
+                    tech.apply_dovi(dovi);
+                    hdr_format = Some("dolby_vision".to_owned());
+                } else if payload.windows(4).any(|w| w == b"dvcC" || w == b"dvvC") {
+                    hdr_format = Some("dolby_vision".to_owned());
+                }
             }
             _ => {}
         }
@@ -381,6 +387,18 @@ fn parse_track_entry(buf: &[u8]) -> Option<ProbeStream> {
     let (profile, level) = codec_private
         .and_then(|cp| parse_codec_profile_level(&codec, cp))
         .unwrap_or((None, None));
+    if kind == StreamKind::Audio {
+        if tech.channel_layout.is_none() {
+            tech.channel_layout = channels
+                .and_then(crate::tech_meta::default_channel_layout)
+                .map(str::to_owned);
+        }
+        let (audio_profile, spatial, lossless) =
+            crate::tech_meta::classify_audio(&codec, profile.as_deref());
+        tech.audio_profile = audio_profile.map(str::to_owned);
+        tech.spatial_format = spatial.map(str::to_owned);
+        tech.is_lossless = Some(lossless);
+    }
     Some(ProbeStream {
         index: 0,
         kind,
@@ -398,6 +416,7 @@ fn parse_track_entry(buf: &[u8]) -> Option<ProbeStream> {
         hdr_format,
         file_name: None,
         mime_type: None,
+        tech,
     })
 }
 
@@ -406,26 +425,55 @@ fn parse_video(
     width: &mut Option<i32>,
     height: &mut Option<i32>,
     hdr_format: &mut Option<String>,
+    tech: &mut crate::tech_meta::StreamTechMeta,
 ) {
     iter_elements(buf, |id, payload| {
         match id {
             0xB0 => *width = i32::try_from(read_uint(payload)).ok(),
             0xBA => *height = i32::try_from(read_uint(payload)).ok(),
-            0x55B0 => parse_colour(payload, hdr_format),
+            0x55B0 => parse_colour(payload, hdr_format, tech),
             _ => {}
         }
         true
     });
 }
 
-fn parse_colour(buf: &[u8], hdr_format: &mut Option<String>) {
+fn parse_colour(
+    buf: &[u8],
+    hdr_format: &mut Option<String>,
+    tech: &mut crate::tech_meta::StreamTechMeta,
+) {
     iter_elements(buf, |id, payload| {
-        if id == 0x55BA && hdr_format.is_none() {
-            match read_uint(payload) {
-                16 => *hdr_format = Some("hdr10".to_owned()),
-                18 => *hdr_format = Some("hlg".to_owned()),
-                _ => {}
+        match id {
+            0x55B1 => {
+                tech.color_space =
+                    crate::tech_meta::mkv_matrix_name(read_uint(payload)).map(str::to_owned);
             }
+            0x55B2 => {
+                tech.bit_depth = i32::try_from(read_uint(payload)).ok().filter(|&b| b > 0);
+            }
+            0x55BA => {
+                let code = read_uint(payload);
+                tech.color_transfer = crate::tech_meta::mkv_transfer_name(code).map(str::to_owned);
+                if hdr_format.is_none() {
+                    match code {
+                        16 => *hdr_format = Some("hdr10".to_owned()),
+                        18 => *hdr_format = Some("hlg".to_owned()),
+                        _ => {}
+                    }
+                }
+            }
+            0x55BB => {
+                tech.color_primaries =
+                    crate::tech_meta::mkv_primaries_name(read_uint(payload)).map(str::to_owned);
+            }
+            0x55BC => {
+                tech.hdr_max_cll = i32::try_from(read_uint(payload)).ok().filter(|&v| v > 0);
+            }
+            0x55BD => {
+                tech.hdr_max_fall = i32::try_from(read_uint(payload)).ok().filter(|&v| v > 0);
+            }
+            _ => {}
         }
         true
     });
@@ -472,10 +520,25 @@ pub(crate) fn parse_codec_profile_level(
     }
 }
 
-fn parse_audio(buf: &[u8], channels: &mut Option<i32>) {
+fn parse_audio(
+    buf: &[u8],
+    channels: &mut Option<i32>,
+    tech: &mut crate::tech_meta::StreamTechMeta,
+) {
     iter_elements(buf, |id, payload| {
-        if id == 0x9F {
-            *channels = i32::try_from(read_uint(payload)).ok();
+        match id {
+            0x9F => *channels = i32::try_from(read_uint(payload)).ok(),
+            0xB5 => {
+                if let Some(hz) = read_float(payload)
+                    && hz > 0.0
+                {
+                    tech.sample_rate = Some(hz.round() as i32);
+                }
+            }
+            0x6264 => {
+                tech.audio_bit_depth = i32::try_from(read_uint(payload)).ok().filter(|&b| b > 0);
+            }
+            _ => {}
         }
         true
     });
@@ -570,6 +633,7 @@ fn parse_attached_file(buf: &[u8]) -> Option<ProbeStream> {
         hdr_format: None,
         file_name,
         mime_type,
+        tech: crate::tech_meta::StreamTechMeta::default(),
     })
 }
 

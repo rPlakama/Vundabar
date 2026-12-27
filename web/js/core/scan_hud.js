@@ -5,7 +5,7 @@
 // Safe when #scan-hud elements are absent (no-ops). No layout-shifting toast.
 
 import { api } from './api.js';
-import { el, clearChildren, formatPct } from './components.js';
+import { el, clampPct as clampPctBase, clearChildren, formatPct } from './components.js';
 
 const FINISHED_PHASES = new Set(['completed', 'failed', 'cancelled']);
 const PHASE_LABEL = {
@@ -50,7 +50,7 @@ function ensureEls() {
 function clampPct(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
-  return Math.min(100, Math.max(0, n));
+  return clampPctBase(n);
 }
 
 function scanProgress(evt) {

@@ -76,6 +76,8 @@ html[data-theme="dark"][data-amoled="true"] {
   --md-sys-color-surface-container: #121216;
   --md-sys-color-surface-container-high: #1a1a20;
   --md-sys-color-surface-container-highest: #22222a;
+  --md-sys-color-surface-variant: #22222a;
+  --md-sys-color-surface-bright: #1a1a20;
 }
 
 html[data-theme="light"],

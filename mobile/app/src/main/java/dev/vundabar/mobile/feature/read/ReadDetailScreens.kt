@@ -114,8 +114,7 @@ fun ReadDetailScreen(
             PageHeading(title = "Work", onBack = onBack)
             LoadingState("Loading work…")
         }
-        else -> {
-            val detail = state.detail!!
+        else -> state.detail?.let { detail ->
             CoverThemeScope(palette = detail.palette, seed = detail.work.paletteSeed, enabled = dynamicPalette) {
                 ReadDetailContent(
                     detail = detail,
@@ -485,8 +484,7 @@ fun ReadSeriesScreen(
             PageHeading(title = "Series", onBack = onBack)
             LoadingState("Loading series…")
         }
-        else -> {
-            val detail = state.detail!!
+        else -> state.detail?.let { detail ->
             CoverThemeScope(palette = detail.palette, seed = detail.series.paletteSeed, enabled = dynamicPalette) {
                 WideContent(maxWidth = 960.dp) {
                 LazyColumn(

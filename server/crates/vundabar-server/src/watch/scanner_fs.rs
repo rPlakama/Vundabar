@@ -33,13 +33,14 @@ pub struct DiscoveredFile {
     pub inode: i64,
 }
 
-/// Existing `watch_media_files` row used for the `(size, mtime)` stat-gate.
+/// Existing `watch_media_files` row used for the `(size, mtime, probe_version)` stat-gate.
 #[derive(Debug, Clone, Copy)]
 pub struct ExistingFile {
     pub media_file_id: i64,
     pub item_id: i64,
     pub fs_size: i64,
     pub fs_mtime_ns: i64,
+    pub probe_version: i32,
 }
 
 fn skip_entry_name(name: &OsStr) -> bool {
@@ -184,7 +185,8 @@ pub fn discover_root(root: &Path) -> AppResult<(PathBuf, Vec<DiscoveredFile>, u6
 /// Load existing media-file rows for one library, keyed by canonical `fs_path`.
 pub async fn load_existing(db: &Db, library_id: i64) -> AppResult<HashMap<String, ExistingFile>> {
     let rows = sqlx::query(
-        "SELECT id, item_id, fs_path, fs_size, fs_mtime_ns FROM watch_media_files WHERE library_id = ?1",
+        "SELECT id, item_id, fs_path, fs_size, fs_mtime_ns, probe_version
+         FROM watch_media_files WHERE library_id = ?1",
     )
     .bind(library_id)
     .fetch_all(db.library())
@@ -199,6 +201,7 @@ pub async fn load_existing(db: &Db, library_id: i64) -> AppResult<HashMap<String
                 item_id: row.try_get("item_id")?,
                 fs_size: row.try_get("fs_size")?,
                 fs_mtime_ns: row.try_get("fs_mtime_ns")?,
+                probe_version: row.try_get("probe_version")?,
             },
         );
     }

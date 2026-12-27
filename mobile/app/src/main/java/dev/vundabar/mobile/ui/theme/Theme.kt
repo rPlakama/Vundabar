@@ -51,7 +51,14 @@ val VundabarAccentPresets: List<AccentPreset> = listOf(
     AccentPreset("Crimson", "#B3261E"),
 )
 
-/** Persisted appearance preferences (plain SharedPreferences; never secrets). */
+/** Audio decode negotiation preference sent in `PlaybackInfoRequest`. */
+enum class AudioDecodePreference(val wire: String, val label: String) {
+    Auto("auto", "Auto"),
+    PreferClientSw("prefer_client_sw", "Client SW"),
+    ForceServerTranscode("force_server_transcode", "Server transcode"),
+}
+
+/** Persisted appearance & playback preferences (plain SharedPreferences; never secrets). */
 @Immutable
 data class AppearancePrefs(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -61,6 +68,10 @@ data class AppearancePrefs(
     val amoledDark: Boolean = false,
     /** User-selected M3 HCT accent hex (e.g. `#0061A4`), overriding the resting scheme. */
     val userAccentHex: String? = null,
+    /** Preferred audio decode path sent to the playback planner. */
+    val audioDecodePreference: AudioDecodePreference = AudioDecodePreference.Auto,
+    /** Request dynamic range compression (night mode) when transcoding audio. */
+    val audioNightMode: Boolean = false,
 )
 
 @Singleton
@@ -79,6 +90,10 @@ class AppearanceStore @Inject constructor(
 
     fun setUserAccentHex(hex: String?) = update { it.copy(userAccentHex = hex?.trim()?.takeIf { h -> h.isNotBlank() }) }
 
+    fun setAudioDecodePreference(pref: AudioDecodePreference) = update { it.copy(audioDecodePreference = pref) }
+
+    fun setAudioNightMode(enabled: Boolean) = update { it.copy(audioNightMode = enabled) }
+
     private fun update(transform: (AppearancePrefs) -> AppearancePrefs) {
         val next = transform(_state.value)
         if (next == _state.value) return
@@ -87,6 +102,8 @@ class AppearanceStore @Inject constructor(
             .putBoolean(KEY_DYNAMIC, next.dynamicCoverPalette)
             .putBoolean(KEY_AMOLED, next.amoledDark)
             .putString(KEY_ACCENT, next.userAccentHex)
+            .putString(KEY_AUDIO_DECODE, next.audioDecodePreference.wire)
+            .putBoolean(KEY_AUDIO_NIGHT_MODE, next.audioNightMode)
             .apply()
         _state.value = next
     }
@@ -94,11 +111,16 @@ class AppearanceStore @Inject constructor(
     private fun load(): AppearancePrefs {
         val mode = runCatching { AppThemeMode.valueOf(prefs.getString(KEY_THEME, AppThemeMode.SYSTEM.name) ?: "SYSTEM") }
             .getOrDefault(AppThemeMode.SYSTEM)
+        val audioDecodeWire = prefs.getString(KEY_AUDIO_DECODE, AudioDecodePreference.Auto.wire)
+        val audioDecode = AudioDecodePreference.entries.firstOrNull { it.wire == audioDecodeWire }
+            ?: AudioDecodePreference.Auto
         return AppearancePrefs(
             themeMode = mode,
             dynamicCoverPalette = prefs.getBoolean(KEY_DYNAMIC, true),
             amoledDark = prefs.getBoolean(KEY_AMOLED, false),
             userAccentHex = prefs.getString(KEY_ACCENT, null)?.takeIf { it.isNotBlank() },
+            audioDecodePreference = audioDecode,
+            audioNightMode = prefs.getBoolean(KEY_AUDIO_NIGHT_MODE, false),
         )
     }
 
@@ -108,6 +130,8 @@ class AppearanceStore @Inject constructor(
         const val KEY_DYNAMIC = "dynamic_cover_palette"
         const val KEY_AMOLED = "amoled_dark"
         const val KEY_ACCENT = "user_accent_hex"
+        const val KEY_AUDIO_DECODE = "audio_decode_preference"
+        const val KEY_AUDIO_NIGHT_MODE = "audio_night_mode"
     }
 }
 

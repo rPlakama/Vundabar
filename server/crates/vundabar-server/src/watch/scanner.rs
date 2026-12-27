@@ -156,9 +156,11 @@ pub async fn run_scan(state: &Arc<AppState>, library: &LibraryRow, scan_id: &str
     let mut plans: Vec<FilePlan> = Vec::with_capacity(files.len());
     let mut skipped_count = 0u64;
     for file in &files {
-        let unchanged = existing
-            .get(abs_path_text(file))
-            .is_some_and(|row| row.fs_size == file.size && row.fs_mtime_ns == file.mtime_ns);
+        let unchanged = existing.get(abs_path_text(file)).is_some_and(|row| {
+            row.fs_size == file.size
+                && row.fs_mtime_ns == file.mtime_ns
+                && row.probe_version >= vundabar_probe::PROBE_SCHEMA_VERSION
+        });
         if unchanged {
             skipped_count += 1;
             plans.push(FilePlan::Skipped);

@@ -208,7 +208,7 @@ pub fn is_client_audio_codec_supported(codec: &str, supported: Option<&[String]>
 }
 
 /// Normalize a browser/audio codec label to a comparable short name.
-fn normalize_audio_codec(raw: &str) -> String {
+pub fn normalize_audio_codec(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "aac" | "mp4a" | "mp4a.40.2" => "aac".to_owned(),
         "mp3" | "mp4a.40.34" => "mp3".to_owned(),
@@ -303,6 +303,8 @@ pub fn audio_codec_string(codec: &str) -> Option<String> {
         "mp3" => Some("mp4a.40.34".to_owned()),
         "opus" => Some("opus".to_owned()),
         "vorbis" => Some("vorbis".to_owned()),
+        "ac3" | "ac-3" => Some("ac-3".to_owned()),
+        "eac3" | "ec-3" => Some("ec-3".to_owned()),
         _ => None,
     }
 }

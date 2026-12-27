@@ -63,6 +63,13 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
             "/../../migrations_library/0006_auto_library_scan.sql"
         )),
     ),
+    (
+        "0007_watch_media_tech_meta",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0007_watch_media_tech_meta.sql"
+        )),
+    ),
 ];
 
 /// Embedded `media.db` migrations (in order).

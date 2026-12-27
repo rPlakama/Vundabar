@@ -20,6 +20,7 @@ import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.ui.theme.AppThemeMode
 import dev.vundabar.mobile.ui.theme.AppearancePrefs
 import dev.vundabar.mobile.ui.theme.AppearanceStore
+import dev.vundabar.mobile.ui.theme.AudioDecodePreference
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -119,6 +120,8 @@ class SettingsViewModel @Inject constructor(
     fun setDynamicCoverPalette(enabled: Boolean) = appearance.setDynamicCoverPalette(enabled)
     fun setAmoledDark(enabled: Boolean) = appearance.setAmoledDark(enabled)
     fun setUserAccentHex(hex: String?) = appearance.setUserAccentHex(hex)
+    fun setAudioDecodePreference(pref: AudioDecodePreference) = appearance.setAudioDecodePreference(pref)
+    fun setAudioNightMode(enabled: Boolean) = appearance.setAudioNightMode(enabled)
 
     // ---- Fields ------------------------------------------------------------
 
@@ -165,7 +168,7 @@ class SettingsViewModel @Inject constructor(
     fun signOutAll() {
         runAction("Signed out of all other sessions.") {
             val result = api.signOutAll()
-            update { it.copy(sessions = it.sessions.filter { s -> !s.current }, message = "Revoked ${result.revoked} other session(s).") }
+            update { it.copy(sessions = it.sessions.filter { s -> s.current }, message = "Revoked ${result.revoked} other session(s).") }
             // The current session cookie may also have been cleared by the
             // server; the shell's next /auth/me validation will reconnect if so.
         }

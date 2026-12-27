@@ -16,13 +16,16 @@
 
 import {
   button,
+  clampPct as clampPctBase,
   clearChildren,
   el,
   emptyState,
   errorState,
   formatPct,
   icon,
+  initials as monogram,
   linkButton,
+  progressBar as sharedProgressBar,
   renderSkeleton,
   showSnackbar,
   splitLinkButton,
@@ -33,9 +36,7 @@ import * as read from './api_read.js';
 import { bulkMarkWorks, isWorkRead } from './read_actions.js';
 
 function clampPct(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  return Math.min(100, Math.max(0, Math.round(n * 10) / 10));
+  return clampPctBase(value, { decimals: 1 });
 }
 
 /** `progress_pct` is 0..100; `progress.pct` is a 0..1 fraction (defensive fallback). */
@@ -50,13 +51,6 @@ function workPct(work) {
   return 0;
 }
 
-function monogram(title) {
-  const words = String(title || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return 'Read';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
-}
-
 function errorDetail(error, validId) {
   const status = Number(error && error.status) || 0;
   if (!validId || status === 404) return 'This series does not exist or may have been removed from your library.';
@@ -66,21 +60,12 @@ function errorDetail(error, validId) {
 }
 
 function progressBar(pct, title) {
-  const value = clampPct(pct);
-  const fill = el('span', { class: 'read-order-progress-fill', 'aria-hidden': 'true' });
-  fill.style.setProperty('--vnd-progress', `${value}%`);
-  return el(
-    'div',
-    {
-      class: 'read-order-progress',
-      role: 'progressbar',
-      'aria-label': `Reading progress for ${title}`,
-      'aria-valuemin': '0',
-      'aria-valuemax': '100',
-      'aria-valuenow': String(Math.round(value)),
-    },
-    fill,
-  );
+  return sharedProgressBar(pct, {
+    label: `Reading progress for ${title}`,
+    barClass: 'read-order-progress',
+    fillClass: 'read-order-progress-fill',
+    decimals: 1,
+  });
 }
 
 /** One ordered work row; returns null when the wire item has no id. */

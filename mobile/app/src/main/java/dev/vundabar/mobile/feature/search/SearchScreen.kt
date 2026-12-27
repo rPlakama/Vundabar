@@ -219,16 +219,16 @@ fun SearchScreen(
                 }
             }
         }
+        val response = state.response
         when {
             state.loading -> LoadingState("Searching…")
             state.error != null -> ErrorState(message = state.error.orEmpty(), onRetry = viewModel::retry, title = "Search failed")
-            state.response == null && !state.searchedOnce -> EmptyState(
+            response == null && !state.searchedOnce -> EmptyState(
                 title = "Search your library",
                 message = "Search across Watch and Read at once. Combine free text with @Library, @AO3 or @tag filters and !@exclude.",
                 icon = Icons.Rounded.Search,
             )
-            state.response != null -> {
-                val response = state.response!!
+            response != null -> {
                 if (response.warning != null) {
                     ErrorBanner(message = response.warning, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 }

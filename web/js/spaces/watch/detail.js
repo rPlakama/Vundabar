@@ -627,21 +627,19 @@ export async function mount(root, ctx = {}) {
       id: 'watch-play',
       className: 'watch-cta',
       menuLabel: 'Watch & metadata actions',
-      menuItems: () => [
-        { label: 'Mark as Watched', icon: 'check', onSelect: () => { void setPlayedState(true); } },
-        { label: local.watched ? 'Mark as Unwatched' : 'Reset Progress', icon: 'refresh', onSelect: () => { void setPlayedState(false); } },
-        { separator: true },
-        {
-          label: 'Review / match metadata',
-          icon: 'search',
-          onSelect: () => openIdentifyDialog({ kind: 'watch_item', id: itemId, title, onApplied: () => load() }),
-        },
-        {
-          label: 'Manual identify / lock…',
+      menuItems: () => {
+        const items = [];
+        if (!local.watched) {
+          items.push({ label: 'Reset Progress', icon: 'refresh', onSelect: () => { void setPlayedState(false); } });
+          items.push({ separator: true });
+        }
+        items.push({
+          label: 'Identify / match metadata…',
           icon: 'edit',
           onSelect: () => openIdentifyDialog({ kind: 'watch_item', id: itemId, title, onApplied: () => load() }),
-        },
-      ],
+        });
+        return items;
+      },
     });
     playLink = playSplit.mainLink;
     playedBtn = el('button', { id: 'watch-played', type: 'button', class: 'btn btn--tonal watch-action-btn', onClick: () => onTogglePlayed() });

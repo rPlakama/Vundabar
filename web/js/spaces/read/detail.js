@@ -14,6 +14,7 @@ import {
   formatDate,
   formatPct,
   icon,
+  initials,
   linkButton,
   openDialog,
   renderSkeleton,
@@ -26,16 +27,6 @@ import { ledger } from '../../core/offline_ledger.js';
 import * as theme from '../../core/theme.js';
 import * as read from './api_read.js';
 import { isChapterRead, isWorkRead, markReadUpToChapter, markWorkRead, markWorkUnread } from './read_actions.js';
-
-function initials(title) {
-  const words = String(title || '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (!words.length) return 'Read';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
-}
 
 export async function mount(root, ctx) {
   const workId = ctx.params.id;
@@ -309,7 +300,6 @@ export async function mount(root, ctx) {
       section.appendChild(el('h2', { class: 'read-detail-section-title' }, 'Pages'));
       const pages = Math.max(0, Number(work.page_count) || 0);
       section.appendChild(el('p', { class: 'read-subtle' }, `${pages} ${pages === 1 ? 'page' : 'pages'} · ${read.formatLabel(format)} fixed-page images. Use the reader’s zoom, spread and webtoon modes.`));
-      section.appendChild(el('div', { class: 'read-actions' }, linkButton({ href: resumeHref, label: hasProgress ? 'Resume reading' : 'Read now', icon: 'read', variant: 'tonal' })));
       article.appendChild(section);
     } else if (chapters.length) {
       const section = el('section', { class: 'read-detail-section', id: 'read-chapters' });

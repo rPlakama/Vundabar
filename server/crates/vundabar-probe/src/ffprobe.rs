@@ -84,6 +84,8 @@ pub struct ProbeStream {
     pub file_name: Option<String>,
     /// Attachment MIME type (`tags.mimetype`), MKV font attachments only.
     pub mime_type: Option<String>,
+    /// Extended color/HDR/Dolby Vision and audio profile metadata.
+    pub tech: crate::tech_meta::StreamTechMeta,
 }
 
 /// One chapter marker from `-show_chapters`.
@@ -303,20 +305,24 @@ fn parse_stream(raw: &Value, position: usize) -> ProbeStream {
         (None, _) => "unknown".to_owned(),
     };
     let disposition = raw.get("disposition").cloned().unwrap_or(Value::Null);
-    let hdr_format = if kind == StreamKind::Video {
-        detect_hdr(raw)
-    } else {
-        None
-    };
+    let profile = string_field(raw, "profile").filter(|p| !p.trim().is_empty());
+    let channels = int_field(raw, "channels").and_then(|value| i32::try_from(value).ok());
+    let (hdr_format, tech) = crate::tech_meta::extract_ffprobe_tech_meta(
+        raw,
+        kind,
+        &codec,
+        profile.as_deref(),
+        channels,
+    );
     ProbeStream {
         index,
         kind,
         codec,
-        profile: string_field(raw, "profile").filter(|p| !p.trim().is_empty()),
+        profile,
         level: int_field(raw, "level").and_then(|value| i32::try_from(value).ok()),
         width: int_field(raw, "width").and_then(|value| i32::try_from(value).ok()),
         height: int_field(raw, "height").and_then(|value| i32::try_from(value).ok()),
-        channels: int_field(raw, "channels").and_then(|value| i32::try_from(value).ok()),
+        channels,
         bit_rate: string_field(raw, "bit_rate")
             .as_deref()
             .and_then(|s| s.parse::<i64>().ok())
@@ -328,28 +334,7 @@ fn parse_stream(raw: &Value, position: usize) -> ProbeStream {
         hdr_format,
         file_name,
         mime_type,
-    }
-}
-
-/// Detect HDR signalling from `color_transfer` / Dolby Vision side data.
-fn detect_hdr(raw: &Value) -> Option<String> {
-    if let Some(items) = raw.get("side_data_list").and_then(Value::as_array) {
-        for item in items {
-            let data_type = string_field(item, "side_data_type")
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if data_type.contains("dolby vision") || data_type.contains("dovi") {
-                return Some("dolby_vision".to_owned());
-            }
-        }
-    }
-    let transfer = string_field(raw, "color_transfer")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match transfer.as_str() {
-        "smpte2084" => Some("hdr10".to_owned()),
-        "arib-std-b67" => Some("hlg".to_owned()),
-        _ => None,
+        tech,
     }
 }
 

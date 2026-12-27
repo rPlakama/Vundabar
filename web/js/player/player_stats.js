@@ -28,9 +28,14 @@ function streamText(stream) {
   if (!stream) return '—';
   const parts = [];
   if (stream.codec) parts.push(String(stream.codec).toUpperCase());
-  if (stream.profile) parts.push(String(stream.profile));
+  if (stream.audio_profile) parts.push(String(stream.audio_profile).replace(/_/g, ' ').toUpperCase());
+  else if (stream.profile) parts.push(String(stream.profile));
+  if (stream.hdr_kind) parts.push(String(stream.hdr_kind).replace(/_/g, ' ').toUpperCase());
+  else if (stream.hdr_format) parts.push(String(stream.hdr_format).toUpperCase());
+  if (stream.bit_depth) parts.push(`${stream.bit_depth}-bit`);
   if (stream.width && stream.height) parts.push(`${stream.width}×${stream.height}`);
-  if (stream.channels) parts.push(`${stream.channels} ch`);
+  if (stream.channel_layout) parts.push(String(stream.channel_layout));
+  else if (stream.channels) parts.push(`${stream.channels} ch`);
   return parts.length ? parts.join(' · ') : '—';
 }
 
@@ -63,7 +68,15 @@ export function renderPlayerStats({ listEl, engine, detail, trackState } = {}) {
   const subtitleLabel = subtitle
     ? `${subtitle.title || subtitle.language || 'Track'} (${subtitle.codec || 'vtt'})`
     : 'Off';
-  const container = detail && detail.media_file ? detail.media_file.container : '';
+  const container = info.container || (detail && detail.media_file ? detail.media_file.container : '');
+  const pipeline = info.pipeline || {};
+  const hdrLine = pipeline.effective_hdr_format
+    ? `${pipeline.effective_hdr_format}${pipeline.requires_tone_mapping ? ' (tone-mapped)' : ''}`
+    : '—';
+  const deliveryLine = [pipeline.video_delivery, pipeline.audio_delivery].filter(Boolean).join(' / ') || '—';
+  const compatActions = Array.isArray(pipeline.compat_actions) && pipeline.compat_actions.length
+    ? pipeline.compat_actions.join(', ')
+    : '—';
   const mode = MODE_LABELS[stats.mode] || stats.mode || '—';
   const position = Number(stats.positionMs) || 0;
   const duration = Number(stats.durationMs) || 0;
@@ -80,6 +93,8 @@ export function renderPlayerStats({ listEl, engine, detail, trackState } = {}) {
     ['Reason', stats.reason || '—'],
     ['Container', container || '—'],
     ['Video', streamText(video)],
+    ['HDR / Delivery', `${hdrLine} · ${deliveryLine}`],
+    ['Compat', compatActions],
     ['Output', output],
     ['Quality cap', qualityCap],
     ['Audio', audioMeta],

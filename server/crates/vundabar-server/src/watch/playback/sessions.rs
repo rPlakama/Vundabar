@@ -27,6 +27,7 @@ use crate::events::EventBus;
 use crate::jobs::JobRegistry;
 
 use super::codec::HwKind;
+use super::compat_matrix::{AudioTarget, VideoCompatAction};
 use super::vod_runner::{RunnerSnapshot, VodRunner};
 
 /// Session metadata idle timeout: reaped after 30 minutes without any session
@@ -54,7 +55,25 @@ pub enum VideoMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioMode {
     Copy,
-    Aac,
+    Transcode(AudioTarget),
+}
+
+impl AudioMode {
+    /// True when the audio track is re-encoded rather than stream-copied.
+    #[must_use]
+    pub const fn is_transcode(self) -> bool {
+        matches!(self, Self::Transcode(_))
+    }
+
+    /// RFC 6381 codec string when transcoding audio.
+    #[must_use]
+    pub fn transcode_codec_string(self) -> String {
+        match self {
+            Self::Transcode(target) => super::codec::audio_codec_string(target.codec.label())
+                .unwrap_or_else(|| "mp4a.40.2".to_owned()),
+            Self::Copy => "mp4a.40.2".to_owned(),
+        }
+    }
 }
 
 /// Immutable ffmpeg recipe + player metadata for one HLS session.
@@ -89,6 +108,10 @@ pub struct SessionPlan {
     /// the encoded video (`[0:s:<ordinal>]overlay=...`) when the user explicitly
     /// selected a `requires_burn_in` track. `None` for every other plan.
     pub burn_in_subtitle_ordinal: Option<u32>,
+    /// Compatibility transform (DV P7→HDR10 strip or HDR/DV→SDR tone mapping).
+    pub video_compat: VideoCompatAction,
+    /// Optional HLS `VIDEO-RANGE` attribute (`"PQ"` | `"HLG"`).
+    pub video_range: Option<String>,
 }
 
 /// Session creation input from the planner.

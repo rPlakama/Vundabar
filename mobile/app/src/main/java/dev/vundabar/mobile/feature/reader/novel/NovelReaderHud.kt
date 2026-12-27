@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.List
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
@@ -82,12 +82,12 @@ internal fun NovelHudPill(
                     onClick = onPrev,
                 )
                 ReaderHudIconButton(
-                    icon = if (scrollMode) Icons.Rounded.MenuBook else Icons.Rounded.SwapVert,
+                    icon = if (scrollMode) Icons.AutoMirrored.Rounded.MenuBook else Icons.Rounded.SwapVert,
                     contentDescription = if (scrollMode) "Switch to paged mode" else "Switch to scroll mode",
                     onClick = onToggleMode,
                 )
                 ReaderHudIconButton(
-                    icon = Icons.Rounded.List,
+                    icon = Icons.AutoMirrored.Rounded.List,
                     contentDescription = "Table of contents",
                     onClick = onOpenToc,
                 )

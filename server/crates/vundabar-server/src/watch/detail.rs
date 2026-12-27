@@ -135,35 +135,8 @@ async fn load_media_file(state: &AppState, item_id: i64) -> AppResult<Option<Wat
 }
 
 async fn load_streams(state: &AppState, media_file_id: i64) -> AppResult<Vec<WatchStreamDto>> {
-    let rows = sqlx::query(
-        "SELECT stream_index, kind, codec, profile, language, title, width, height, channels,
-                bitrate, level, is_default, is_forced, is_external, hdr_format
-         FROM watch_streams WHERE media_file_id = ?1 ORDER BY stream_index",
-    )
-    .bind(media_file_id)
-    .fetch_all(state.db.library())
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        out.push(WatchStreamDto {
-            index: row.try_get("stream_index")?,
-            kind: row.try_get("kind")?,
-            codec: row.try_get("codec")?,
-            profile: row.try_get("profile")?,
-            language: row.try_get("language")?,
-            title: row.try_get("title")?,
-            width: row.try_get("width")?,
-            height: row.try_get("height")?,
-            channels: row.try_get("channels")?,
-            bitrate: row.try_get("bitrate")?,
-            level: row.try_get("level")?,
-            is_default: row.try_get::<i64, _>("is_default")? != 0,
-            is_forced: row.try_get::<i64, _>("is_forced")? != 0,
-            is_external: row.try_get::<i64, _>("is_external")? != 0,
-            hdr_format: row.try_get("hdr_format")?,
-        });
-    }
-    Ok(out)
+    let rows = crate::watch::playback::media::load_streams(&state.db, media_file_id).await?;
+    Ok(rows.iter().map(|row| row.to_dto()).collect())
 }
 
 async fn load_chapters(state: &AppState, media_file_id: i64) -> AppResult<Vec<WatchChapterDto>> {

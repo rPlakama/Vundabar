@@ -57,18 +57,12 @@ impl SubtitleTrack {
             index: self.index,
             kind: "subtitle".to_owned(),
             codec: self.codec.clone(),
-            profile: None,
             language: self.language.clone(),
             title: self.title.clone(),
-            width: None,
-            height: None,
-            channels: None,
-            bitrate: None,
-            level: None,
             is_default: self.is_default,
             is_forced: self.is_forced,
             is_external: self.is_external,
-            hdr_format: None,
+            ..WatchStreamDto::default()
         }
     }
 

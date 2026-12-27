@@ -91,21 +91,21 @@ fun WatchSeriesScreen(
 
     LaunchedEffect(Unit) { viewModel.loadCollections() }
 
+    val detail = state.detail
     when {
-        state.loading && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+        state.loading && detail == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Series", onBack = onBack)
             LoadingState("Loading series…")
         }
-        state.error != null && state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+        state.error != null && detail == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Series", onBack = onBack)
             ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't load this series")
         }
-        state.detail == null -> Column(modifier = Modifier.fillMaxSize()) {
+        detail == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = "Series", onBack = onBack)
             LoadingState("Loading series…")
         }
         else -> {
-            val detail = state.detail!!
             CoverThemeScope(palette = detail.palette, seed = detail.series.paletteSeed, enabled = dynamicPalette) {
                 WatchSeriesContent(
                     detail = detail,

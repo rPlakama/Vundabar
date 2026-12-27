@@ -17,6 +17,7 @@ import {
   formatDuration,
   icon,
   openDialog,
+  progressBar,
   renderSkeleton,
   showSnackbar,
 } from '../../core/components.js';
@@ -72,17 +73,6 @@ function pageHeader({ title, subtitle, actions = [], back = null, headingId = ''
   }
   for (const node of actions) if (node) nodes.push(node);
   return el('header', { class: 'page-header watch-list-header' }, main, nodes.length ? el('div', { class: 'page-actions' }, ...nodes) : null);
-}
-
-function progressBar(pct, label) {
-  const value = Math.max(0, Math.min(100, Number(pct) || 0));
-  const fill = el('span', { class: 'watch-progress-fill', 'aria-hidden': 'true' });
-  fill.style.width = `${value}%`;
-  return el(
-    'div',
-    { class: 'watch-progress', role: 'progressbar', 'aria-label': label || 'Watch progress', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(value)) },
-    fill,
-  );
 }
 
 // --- Collections index (`/watch/collections`) ---------------------------------------
@@ -704,7 +694,7 @@ function historyRow(card) {
         !watched && position > 0 ? el('span', { class: 'badge badge--neutral watch-history-badge' }, 'In progress') : null,
       ),
       el('p', { class: 'watch-history-meta muted' }, metaParts.join(' · ') || 'No progress recorded'),
-      !watched && pct > 0 ? progressBar(pct, `Watch progress for ${title}`) : null,
+      !watched && pct > 0 ? progressBar(pct, { label: `Watch progress for ${title}` }) : null,
     ),
     el(
       'div',

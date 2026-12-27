@@ -24,6 +24,7 @@ import {
   emptyState,
   errorState,
   icon,
+  initials,
   mediaCard,
   renderSkeleton,
 } from '../../core/components.js';
@@ -46,13 +47,6 @@ function syncUrl(query) {
   } catch {
     /* history unavailable */
   }
-}
-
-function initials(label) {
-  const words = String(label || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return 'Read';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
 }
 
 function hitBadge(hit) {

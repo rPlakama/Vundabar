@@ -226,6 +226,7 @@ fn parse_trak(trak: &[u8]) -> Option<ProbeStream> {
     let mut channels: Option<i32> = None;
     let mut language: Option<String> = None;
     let mut hdr_format: Option<String> = None;
+    let mut tech = crate::tech_meta::StreamTechMeta::default();
 
     iter_children(trak, |btype, payload| match &btype {
         b"tkhd" => {
@@ -249,6 +250,7 @@ fn parse_trak(trak: &[u8]) -> Option<ProbeStream> {
                 &mut channels,
                 &mut language,
                 &mut hdr_format,
+                &mut tech,
             );
         }
         _ => {}
@@ -260,6 +262,18 @@ fn parse_trak(trak: &[u8]) -> Option<ProbeStream> {
     if kind != StreamKind::Video {
         width = None;
         height = None;
+    }
+    if kind == StreamKind::Audio {
+        if tech.channel_layout.is_none() {
+            tech.channel_layout = channels
+                .and_then(crate::tech_meta::default_channel_layout)
+                .map(str::to_owned);
+        }
+        let (audio_profile, spatial, lossless) =
+            crate::tech_meta::classify_audio(&codec, profile.as_deref());
+        tech.audio_profile = audio_profile.map(str::to_owned);
+        tech.spatial_format = spatial.map(str::to_owned);
+        tech.is_lossless = Some(lossless);
     }
     Some(ProbeStream {
         index: 0,
@@ -278,6 +292,7 @@ fn parse_trak(trak: &[u8]) -> Option<ProbeStream> {
         hdr_format,
         file_name: None,
         mime_type: None,
+        tech,
     })
 }
 
@@ -307,6 +322,7 @@ fn parse_mdia(
     channels: &mut Option<i32>,
     language: &mut Option<String>,
     hdr_format: &mut Option<String>,
+    tech: &mut crate::tech_meta::StreamTechMeta,
 ) {
     iter_children(mdia, |btype, payload| match &btype {
         b"mdhd" => *language = parse_mdhd_lang(payload),
@@ -327,6 +343,7 @@ fn parse_mdia(
                         if &st == b"stsd" {
                             parse_stsd(
                                 sp, codec, profile, level, width, height, channels, hdr_format,
+                                tech,
                             );
                         }
                     });
@@ -365,6 +382,8 @@ fn map_mp4_fourcc(fourcc: &[u8; 4]) -> (String, Option<&'static str>) {
         b"mp4a" => ("aac".to_owned(), None),
         b"ac-3" => ("ac3".to_owned(), None),
         b"ec-3" => ("eac3".to_owned(), None),
+        b"mlpa" => ("truehd".to_owned(), None),
+        b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" => ("dts".to_owned(), None),
         b"Opus" => ("opus".to_owned(), None),
         b"fLaC" => ("flac".to_owned(), None),
         b"tx3g" => ("mov_text".to_owned(), None),
@@ -388,6 +407,7 @@ fn parse_stsd(
     height: &mut Option<i32>,
     channels: &mut Option<i32>,
     hdr_format: &mut Option<String>,
+    tech: &mut crate::tech_meta::StreamTechMeta,
 ) {
     // FullBox: 4 bytes version/flags + 4 bytes entry_count
     if stsd.len() < 16 {
@@ -431,17 +451,57 @@ fn parse_stsd(
                     }
                 }
                 b"dvcC" | b"dvvC" => {
+                    if let Some(dovi) = crate::dovi::parse_dovi_config(child_payload) {
+                        tech.apply_dovi(dovi);
+                    }
                     *hdr_format = Some("dolby_vision".to_owned());
+                }
+                b"colr" if child_payload.len() >= 10 && &child_payload[0..4] == b"nclx" => {
+                    let prim = u64::from(u16::from_be_bytes([child_payload[4], child_payload[5]]));
+                    let trc = u64::from(u16::from_be_bytes([child_payload[6], child_payload[7]]));
+                    let mat = u64::from(u16::from_be_bytes([child_payload[8], child_payload[9]]));
+                    tech.color_primaries =
+                        crate::tech_meta::mkv_primaries_name(prim).map(str::to_owned);
+                    tech.color_transfer =
+                        crate::tech_meta::mkv_transfer_name(trc).map(str::to_owned);
+                    tech.color_space = crate::tech_meta::mkv_matrix_name(mat).map(str::to_owned);
+                    if hdr_format.is_none() {
+                        match trc {
+                            16 => *hdr_format = Some("hdr10".to_owned()),
+                            18 => *hdr_format = Some("hlg".to_owned()),
+                            _ => {}
+                        }
+                    }
                 }
                 _ => {}
             });
         }
     }
-    // AudioSampleEntry: channelcount @ offset 16 (after 8-byte header)
-    if matches!(&fourcc, b"mp4a" | b"ac-3" | b"ec-3" | b"Opus" | b"fLaC") && entry.len() >= 18 {
+    // AudioSampleEntry: channelcount @ offset 16, samplerate (16.16 fixed) @ offset 24
+    if matches!(
+        &fourcc,
+        b"mp4a"
+            | b"ac-3"
+            | b"ec-3"
+            | b"mlpa"
+            | b"dtsc"
+            | b"dtsh"
+            | b"dtsl"
+            | b"dtse"
+            | b"dtsx"
+            | b"Opus"
+            | b"fLaC"
+    ) && entry.len() >= 18
+    {
         let ch = u16::from_be_bytes([entry[16], entry[17]]);
         if ch > 0 {
             *channels = Some(i32::from(ch));
+        }
+        if entry.len() >= 28 {
+            let sr = u16::from_be_bytes([entry[24], entry[25]]);
+            if sr > 0 {
+                tech.sample_rate = Some(i32::from(sr));
+            }
         }
     }
 }

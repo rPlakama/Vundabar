@@ -282,17 +282,18 @@ fun NovelReaderScreen(
             // Chapter / resume / bookmark navigation.
             LaunchedEffect(state.navigationTick, pages.size, blocks) {
                 if (pages.isEmpty()) return@LaunchedEffect
+                val anchor = state.pendingAnchor
                 if (scrollMode) {
                     val targetBlock = when {
                         state.jumpToEnd -> blocks.lastIndex
-                        state.pendingAnchor != null -> state.pendingAnchor!!.blockIdx.coerceIn(0, blocks.lastIndex)
+                        anchor != null -> anchor.blockIdx.coerceIn(0, blocks.lastIndex)
                         else -> 0
                     }
                     listState.scrollToItem(targetBlock)
                 } else {
                     val target = when {
                         state.jumpToEnd -> pages.lastIndex
-                        state.pendingAnchor != null -> NovelPaginator.pageForAnchor(pages, state.pendingAnchor!!.blockIdx, state.pendingAnchor!!.charOffset)
+                        anchor != null -> NovelPaginator.pageForAnchor(pages, anchor.blockIdx, anchor.charOffset)
                         else -> 0
                     }
                     pagerState.scrollToPage(target.coerceIn(0, pages.lastIndex))

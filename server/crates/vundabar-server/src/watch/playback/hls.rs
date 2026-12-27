@@ -141,6 +141,9 @@ fn master_text(session: &Session) -> String {
     if let Some(codecs) = &session.plan.codecs {
         attrs.push(format!("CODECS=\"{codecs}\""));
     }
+    if let Some(range) = &session.plan.video_range {
+        attrs.push(format!("VIDEO-RANGE={range}"));
+    }
     format!(
         "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:{}\nstream.m3u8\n",
         attrs.join(",")

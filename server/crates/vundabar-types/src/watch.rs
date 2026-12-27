@@ -117,7 +117,7 @@ pub struct PersonCredit {
 }
 
 /// One video/audio/subtitle/attachment stream of a media file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WatchStreamDto {
     /// Container stream index (ffprobe `index`).
     pub index: i32,
@@ -137,6 +137,35 @@ pub struct WatchStreamDto {
     pub is_forced: bool,
     pub is_external: bool,
     pub hdr_format: Option<String>,
+    /// Fine-grained HDR kind (`sdr`, `hdr10`, `hdr10_plus`, `hlg`, `dv_p5`, `dv_p7`, `dv_p8_1`, `dv_p8_4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dv_profile: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dv_level: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dv_bl_compat_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_primaries: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_transfer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_lossless: Option<bool>,
 }
 
 /// Chapter marker.
@@ -404,6 +433,33 @@ pub struct PlaybackInfoRequest {
     /// Client-supported HDR transfer formats (e.g. `["hdr10","hlg","dv"]`).
     #[serde(default)]
     pub supported_hdr_formats: Option<Vec<String>>,
+    /// Client-supported Dolby Vision profiles (e.g. `[5, 7, 8]`).
+    #[serde(default)]
+    pub supported_dv_profiles: Option<Vec<i32>>,
+    /// Client-supported audio profiles (e.g. `["truehd_atmos", "dts_hd_ma", "eac3_joc"]`).
+    #[serde(default)]
+    pub supported_audio_profiles: Option<Vec<String>>,
+    /// Audio codecs supported for HDMI/eARC bitstream passthrough.
+    #[serde(default)]
+    pub audio_passthrough_codecs: Option<Vec<String>>,
+    /// Maximum audio channels the active output supports (e.g. `2`, `6`, `8`).
+    #[serde(default)]
+    pub max_audio_channels: Option<i32>,
+    /// True when the client can ignore Dolby Vision RPU and render the HDR10/HLG base layer.
+    #[serde(default)]
+    pub supports_dv_hdr10_fallback: Option<bool>,
+    /// True when the client OS/player can tone-map HDR10/HLG to SDR locally.
+    #[serde(default)]
+    pub supports_hdr_tonemapping: Option<bool>,
+    /// Client device class (`web` | `android_mobile` | `android_tv` | `desktop`).
+    #[serde(default)]
+    pub device_class: Option<String>,
+    /// User audio decoding preference (`auto` | `prefer_client_sw` | `force_server_transcode`).
+    #[serde(default)]
+    pub audio_decode_preference: Option<String>,
+    /// Optional dynamic-range compression (night mode) when transcoding audio.
+    #[serde(default)]
+    pub audio_night_mode: Option<bool>,
     /// Optional bitrate cap in bits/sec; streams exceeding this transcode.
     #[serde(default)]
     pub max_bitrate_bps: Option<u64>,
@@ -485,6 +541,21 @@ pub struct PlaybackInfo {
     /// Actual start offset (ms) for HLS sessions so clients compute `hls_start_ms + local_pos`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hls_start_ms: Option<i64>,
+    /// Source container format (`mkv`, `mp4`, `webm`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// Source media file size in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    /// Overall container bitrate in bits/sec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overall_bitrate_bps: Option<i64>,
+    /// Direct Play & Direct Stream pipeline hints, badges, and decision codes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<crate::watch_playback::PlaybackPipelineHints>,
+    /// Server-suggested client recovery ladder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_ladder: Vec<crate::watch_playback::FallbackStepDto>,
 }
 
 /// Active playback session descriptor (`GET /api/v1/watch/playback/sessions`).

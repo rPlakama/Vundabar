@@ -161,6 +161,7 @@ mod tests {
             is_external: false,
             hdr_format: None,
             ext_path: None,
+            ..StreamRow::default()
         }
     }
 

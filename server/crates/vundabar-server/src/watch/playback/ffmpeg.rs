@@ -293,14 +293,28 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
         VideoMode::Hw(kind) => Some(kind),
         VideoMode::Copy | VideoMode::Sw => None,
     };
+    let burn_in = plan.burn_in_subtitle_ordinal;
+    let tonemap_backend = match plan.video_compat {
+        super::compat_matrix::VideoCompatAction::TonemapToSdr(b) => Some(
+            super::compat_matrix::resolve_compatible_tonemap(b, hw, burn_in.is_some(), None),
+        ),
+        _ => None,
+    };
     push_vaapi_device(&mut args, hw);
+    if tonemap_backend == Some(super::compat_matrix::TonemapBackend::VulkanPlacebo) {
+        args.extend([
+            "-init_hw_device".to_owned(),
+            "vulkan=vk:0".to_owned(),
+            "-filter_hw_device".to_owned(),
+            "vk".to_owned(),
+        ]);
+    }
 
     // `-noaccurate_seek` is an input option and must precede `-ss`/`-i`.
-    // When copying video while transcoding audio to AAC, FFmpeg's default
-    // accurate seek discards audio up to the seek point while video starts at
-    // the earlier keyframe, producing video-only head segments whose A/V
-    // intersection starts seconds late.
-    if start_segment > 0 && plan.video == VideoMode::Copy && plan.audio == AudioMode::Aac {
+    // When copying video while transcoding audio, FFmpeg's default accurate
+    // seek discards audio up to the seek point while video starts at the
+    // earlier keyframe, producing video-only head segments.
+    if start_segment > 0 && plan.video == VideoMode::Copy && plan.audio.is_transcode() {
         args.push("-noaccurate_seek".to_owned());
     }
     let start_ms = segment_start_ms(start_segment);
@@ -313,11 +327,16 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
     args.push("-i".to_owned());
     args.push(plan.source_path.to_string_lossy().into_owned());
 
-    let burn_in = plan.burn_in_subtitle_ordinal;
+    let custom_video_filter = burn_in.is_some() || tonemap_backend.is_some();
     if let Some(ordinal) = burn_in {
-        // Image subtitles are overlaid in software frame space, then scaled
-        // and (for VAAPI) uploaded to the hardware frames context.
-        let mut filter = format!("[0:V:0][0:s:{ordinal}]overlay=eof_action=pass");
+        // Tone mapping (if active) runs on `[0:V:0]` BEFORE subtitle overlay
+        // so SDR white subtitle pixels are never dimmed by HDR tone mapping.
+        let mut filter = if let Some(backend) = tonemap_backend {
+            let tm = super::ffmpeg_compat::tonemap_filter_fragment(backend, None, false);
+            format!("[0:V:0]{tm}[tm];[tm][0:s:{ordinal}]overlay=eof_action=pass")
+        } else {
+            format!("[0:V:0][0:s:{ordinal}]overlay=eof_action=pass")
+        };
         if let Some(height) = plan.scale_height {
             filter.push_str(&format!(",scale=-2:{height}"));
         }
@@ -331,6 +350,20 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
             "-map".to_owned(),
             "[v]".to_owned(),
         ]);
+    } else if let Some(backend) = tonemap_backend {
+        let for_vaapi = matches!(hw, Some(HwKind::Vaapi));
+        let mut vf =
+            super::ffmpeg_compat::tonemap_filter_fragment(backend, plan.scale_height, for_vaapi);
+        if for_vaapi
+            && matches!(
+                backend,
+                super::compat_matrix::TonemapBackend::VulkanPlacebo
+                    | super::compat_matrix::TonemapBackend::Zscale
+            )
+        {
+            vf.push_str(",format=nv12,hwupload");
+        }
+        args.extend(["-map".to_owned(), "0:V:0".to_owned(), "-vf".to_owned(), vf]);
     } else {
         args.extend(["-map", "0:V:0"].map(str::to_owned));
     }
@@ -348,6 +381,9 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
     match plan.video {
         VideoMode::Copy => {
             args.extend(["-c:v", "copy"].map(str::to_owned));
+            if plan.video_compat == super::compat_matrix::VideoCompatAction::StripDoviToHdr10 {
+                super::ffmpeg_compat::push_dovi_strip_args(&mut args);
+            }
             if codec::normalize_video_codec(&plan.source_video_codec) == Some("hevc") {
                 args.extend(["-tag:v", "hvc1"].map(str::to_owned));
             }
@@ -358,8 +394,11 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
                 hw,
                 plan.scale_height,
                 true,
-                burn_in.is_some(),
+                custom_video_filter,
             );
+            if tonemap_backend.is_some() {
+                super::ffmpeg_compat::push_sdr_color_metadata_args(&mut args);
+            }
             args.extend(["-fps_mode", "passthrough"].map(str::to_owned));
         }
     }
@@ -376,7 +415,9 @@ pub fn build_hls_ffmpeg_args_at(plan: &SessionPlan, dir: &str, start_segment: u3
                     args.extend(["-strict", "-2"].map(str::to_owned));
                 }
             }
-            AudioMode::Aac => push_aac_audio_args(&mut args),
+            AudioMode::Transcode(target) => {
+                super::ffmpeg_compat::push_audio_target_args(&mut args, target);
+            }
         },
         None => args.push("-an".to_owned()),
     }
@@ -430,6 +471,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::watch::playback::compat_matrix::AudioTarget;
 
     fn sample_plan(video: VideoMode, audio: AudioMode, start_ms: i64) -> SessionPlan {
         SessionPlan {
@@ -447,6 +489,8 @@ mod tests {
             bandwidth_bps: 8_000_000,
             codecs: Some("avc1.640028,mp4a.40.2".to_owned()),
             burn_in_subtitle_ordinal: None,
+            video_compat: crate::watch::playback::compat_matrix::VideoCompatAction::None,
+            video_range: None,
         }
     }
 
@@ -498,7 +542,11 @@ mod tests {
 
     #[test]
     fn copy_args_use_segment_clock_start_number_copyts_and_internal_playlist() {
-        let plan = sample_plan(VideoMode::Copy, AudioMode::Aac, 12_500);
+        let plan = sample_plan(
+            VideoMode::Copy,
+            AudioMode::Transcode(AudioTarget::default()),
+            12_500,
+        );
         let args = build_hls_ffmpeg_args(&plan, "/tmp/session");
         assert_eq!(pair_value(&args, "-ss"), Some("12.000"));
         assert_eq!(pair_value(&args, "-start_number"), Some("2"));
@@ -533,13 +581,21 @@ mod tests {
 
     #[test]
     fn build_args_derives_start_segment_from_plan_start_ms_and_omits_ss_at_zero() {
-        let plan = sample_plan(VideoMode::Sw, AudioMode::Aac, 0);
+        let plan = sample_plan(
+            VideoMode::Sw,
+            AudioMode::Transcode(AudioTarget::default()),
+            0,
+        );
         let args = build_hls_ffmpeg_args(&plan, "/tmp/s");
         assert_eq!(pair_value(&args, "-start_number"), Some("0"));
         assert!(!args.contains(&"-ss".to_owned()));
         assert!(!args.contains(&"-noaccurate_seek".to_owned()));
 
-        let plan = sample_plan(VideoMode::Sw, AudioMode::Aac, 13_000);
+        let plan = sample_plan(
+            VideoMode::Sw,
+            AudioMode::Transcode(AudioTarget::default()),
+            13_000,
+        );
         let args = build_hls_ffmpeg_args(&plan, "/tmp/s");
         assert_eq!(pair_value(&args, "-ss"), Some("12.000"));
         assert_eq!(pair_value(&args, "-start_number"), Some("2"));
@@ -547,7 +603,14 @@ mod tests {
 
     #[test]
     fn sw_transcodes_emit_closed_idr_on_exact_six_second_boundaries() {
-        let sw = build_hls_ffmpeg_args(&sample_plan(VideoMode::Sw, AudioMode::Aac, 0), "/tmp/s");
+        let sw = build_hls_ffmpeg_args(
+            &sample_plan(
+                VideoMode::Sw,
+                AudioMode::Transcode(AudioTarget::default()),
+                0,
+            ),
+            "/tmp/s",
+        );
         assert!(has_pair(&sw, "-x264-params", "open_gop=0"));
         assert!(has_pair(&sw, "-force_key_frames", "expr:gte(t,n_forced*6)"));
         assert!(!sw.contains(&"-g".to_owned()));
@@ -557,7 +620,11 @@ mod tests {
     #[test]
     fn hardware_transcodes_use_six_second_gop_and_encoder_idr_flags() {
         let nvenc = build_hls_ffmpeg_args(
-            &sample_plan(VideoMode::Hw(HwKind::Nvenc), AudioMode::Aac, 0),
+            &sample_plan(
+                VideoMode::Hw(HwKind::Nvenc),
+                AudioMode::Transcode(AudioTarget::default()),
+                0,
+            ),
             "/tmp/n",
         );
         assert!(has_pair(&nvenc, "-forced-idr", "1"));
@@ -567,14 +634,22 @@ mod tests {
         assert!(!nvenc.contains(&"-force_key_frames".to_owned()));
 
         let qsv = build_hls_ffmpeg_args(
-            &sample_plan(VideoMode::Hw(HwKind::Qsv), AudioMode::Aac, 0),
+            &sample_plan(
+                VideoMode::Hw(HwKind::Qsv),
+                AudioMode::Transcode(AudioTarget::default()),
+                0,
+            ),
             "/tmp/q",
         );
         assert_eq!(pair_value(&qsv, "-g"), Some("144"));
         assert!(!qsv.contains(&"-forced-idr".to_owned()));
 
         let vaapi = build_hls_ffmpeg_args(
-            &sample_plan(VideoMode::Hw(HwKind::Vaapi), AudioMode::Aac, 0),
+            &sample_plan(
+                VideoMode::Hw(HwKind::Vaapi),
+                AudioMode::Transcode(AudioTarget::default()),
+                0,
+            ),
             "/tmp/v",
         );
         assert_eq!(pair_value(&vaapi, "-g"), Some("144"));
@@ -594,7 +669,11 @@ mod tests {
 
     #[test]
     fn burn_in_sw_overlays_image_subtitles_with_scale_and_no_vf_or_sn() {
-        let mut plan = sample_plan(VideoMode::Sw, AudioMode::Aac, 0);
+        let mut plan = sample_plan(
+            VideoMode::Sw,
+            AudioMode::Transcode(AudioTarget::default()),
+            0,
+        );
         plan.scale_height = Some(720);
         plan.burn_in_subtitle_ordinal = Some(0);
         let args = build_hls_ffmpeg_args(&plan, "/tmp/b");
@@ -612,7 +691,11 @@ mod tests {
 
     #[test]
     fn burn_in_vaapi_uploads_overlay_to_hardware_frames() {
-        let mut plan = sample_plan(VideoMode::Hw(HwKind::Vaapi), AudioMode::Aac, 12_000);
+        let mut plan = sample_plan(
+            VideoMode::Hw(HwKind::Vaapi),
+            AudioMode::Transcode(AudioTarget::default()),
+            12_000,
+        );
         plan.burn_in_subtitle_ordinal = Some(1);
         let args = build_hls_ffmpeg_args(&plan, "/tmp/br");
         assert_eq!(
@@ -631,7 +714,14 @@ mod tests {
 
     #[test]
     fn hls_playlist_output_is_the_internal_ffmpeg_file_not_client_stream() {
-        let args = build_hls_ffmpeg_args(&sample_plan(VideoMode::Sw, AudioMode::Aac, 0), "/tmp/x");
+        let args = build_hls_ffmpeg_args(
+            &sample_plan(
+                VideoMode::Sw,
+                AudioMode::Transcode(AudioTarget::default()),
+                0,
+            ),
+            "/tmp/x",
+        );
         assert_eq!(args.last().map(String::as_str), Some("/tmp/x/ffmpeg.m3u8"));
         assert!(!args.iter().any(|arg| arg.ends_with("stream.m3u8")));
     }

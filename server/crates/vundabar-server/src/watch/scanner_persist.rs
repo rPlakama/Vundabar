@@ -213,8 +213,9 @@ pub async fn persist_probed_file_tx(
             sqlx::query(
                 "UPDATE watch_media_files SET item_id = ?1, fs_inode = ?2, fs_size = ?3,
                     fs_mtime_ns = ?4, label = ?5, container = ?6, duration_ms = ?7,
-                    width = ?8, height = ?9, video_codec = ?10, audio_codec = ?11, probed_at = ?12
-                 WHERE id = ?13",
+                    width = ?8, height = ?9, video_codec = ?10, audio_codec = ?11, probed_at = ?12,
+                    probe_version = ?13, bit_rate = ?14
+                 WHERE id = ?15",
             )
             .bind(item_id)
             .bind(file.inode)
@@ -228,6 +229,8 @@ pub async fn persist_probed_file_tx(
             .bind(video.map(|v| v.codec.as_str()))
             .bind(audio.map(|a| a.codec.as_str()))
             .bind(now)
+            .bind(vundabar_probe::PROBE_SCHEMA_VERSION)
+            .bind(probe.bit_rate)
             .bind(existing.media_file_id)
             .execute(&mut *conn)
             .await?;
@@ -237,8 +240,9 @@ pub async fn persist_probed_file_tx(
             let row = sqlx::query(
                 "INSERT INTO watch_media_files
                     (item_id, library_id, fs_path, fs_inode, fs_size, fs_mtime_ns, label,
-                     container, duration_ms, width, height, video_codec, audio_codec, probed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     container, duration_ms, width, height, video_codec, audio_codec, probed_at,
+                     probe_version, bit_rate)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  RETURNING id",
             )
             .bind(item_id)
@@ -255,6 +259,8 @@ pub async fn persist_probed_file_tx(
             .bind(video.map(|v| v.codec.as_str()))
             .bind(audio.map(|a| a.codec.as_str()))
             .bind(now)
+            .bind(vundabar_probe::PROBE_SCHEMA_VERSION)
+            .bind(probe.bit_rate)
             .fetch_one(&mut *conn)
             .await?;
             row.try_get::<i64, _>("id")?
@@ -339,22 +345,31 @@ async fn upsert_season(
     Ok(row.try_get("id")?)
 }
 
-async fn write_streams(
+/// Insert all persistable embedded streams from `probe` into `watch_streams`.
+/// Shared by the watch scanner and lazy playback re-probe backfill.
+pub async fn insert_probed_streams(
     conn: &mut sqlx::SqliteConnection,
     probe: &ProbeOutput,
     media_file_id: i64,
-    subtitles: &[ExternalSub],
 ) -> AppResult<()> {
     for stream in &probe.streams {
         if !stream.kind.is_persistable() {
             continue;
         }
+        let t = &stream.tech;
         sqlx::query(
             "INSERT INTO watch_streams
                 (media_file_id, stream_index, kind, codec, profile, language, title,
                  width, height, channels, bitrate, level, is_default, is_forced,
-                 is_external, hdr_format, ext_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, NULL)",
+                 is_external, hdr_format, ext_path,
+                 color_primaries, color_transfer, color_space, color_range, pix_fmt,
+                 bit_depth, dv_profile, dv_level, dv_bl_compat_id, dv_rpu_present,
+                 dv_el_present, dv_bl_present, hdr_max_cll, hdr_max_fall, frame_rate,
+                 channel_layout, sample_rate, audio_bit_depth, audio_profile,
+                 spatial_format, is_lossless)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, NULL,
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
+                     ?31, ?32, ?33, ?34, ?35, ?36)",
         )
         .bind(media_file_id)
         .bind(stream.index)
@@ -371,9 +386,40 @@ async fn write_streams(
         .bind(i64::from(stream.is_default))
         .bind(i64::from(stream.is_forced))
         .bind(&stream.hdr_format)
+        .bind(&t.color_primaries)
+        .bind(&t.color_transfer)
+        .bind(&t.color_space)
+        .bind(&t.color_range)
+        .bind(&t.pix_fmt)
+        .bind(t.bit_depth)
+        .bind(t.dv_profile)
+        .bind(t.dv_level)
+        .bind(t.dv_bl_compat_id)
+        .bind(t.dv_rpu_present.map(i64::from))
+        .bind(t.dv_el_present.map(i64::from))
+        .bind(t.dv_bl_present.map(i64::from))
+        .bind(t.hdr_max_cll)
+        .bind(t.hdr_max_fall)
+        .bind(&t.frame_rate)
+        .bind(&t.channel_layout)
+        .bind(t.sample_rate)
+        .bind(t.audio_bit_depth)
+        .bind(&t.audio_profile)
+        .bind(&t.spatial_format)
+        .bind(t.is_lossless.map(i64::from))
         .execute(&mut *conn)
         .await?;
     }
+    Ok(())
+}
+
+async fn write_streams(
+    conn: &mut sqlx::SqliteConnection,
+    probe: &ProbeOutput,
+    media_file_id: i64,
+    subtitles: &[ExternalSub],
+) -> AppResult<()> {
+    insert_probed_streams(conn, probe, media_file_id).await?;
     let base_index = probe.streams.iter().map(|s| s.index).max().unwrap_or(-1) + 1;
     for (offset, sub) in subtitles.iter().enumerate() {
         let next_index = base_index + i32::try_from(offset).unwrap_or(0);

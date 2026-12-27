@@ -16,10 +16,13 @@
 //! - `GET    /watch/fonts/{media_file_id}/{attachment_index}`
 
 pub mod codec;
+pub mod compat_matrix;
 pub mod direct;
 pub mod download;
 pub mod external;
 pub mod ffmpeg;
+pub mod ffmpeg_caps;
+pub mod ffmpeg_compat;
 pub mod hls;
 pub mod language;
 pub mod media;

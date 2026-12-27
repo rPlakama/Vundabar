@@ -467,7 +467,7 @@ dialog.dialog {
   color: var(--md-sys-color-on-surface); box-shadow: none;
 }
 dialog.dialog[open] { display: flex; flex-direction: column; }
-dialog.dialog::backdrop { background-color: rgba(0, 0, 0, 0.55); }
+dialog.dialog::backdrop { background-color: color-mix(in srgb, var(--md-sys-color-scrim) 55%, transparent); }
 dialog.dialog--small { width: min(100% - 1.5rem, 24rem); }
 dialog.dialog--medium { width: min(100% - 1.5rem, 35rem); }
 dialog.dialog--large { width: min(100% - 1.5rem, 48rem); }

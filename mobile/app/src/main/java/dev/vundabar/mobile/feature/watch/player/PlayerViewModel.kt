@@ -18,6 +18,8 @@ import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
+import dev.vundabar.mobile.ui.theme.AppearanceStore
+import dev.vundabar.mobile.ui.theme.AudioDecodePreference
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,6 +48,8 @@ data class PlayerUiState(
     val tierLabel: String = "",
     val fallbackRung: PlaybackFallbackRung = PlaybackFallbackRung.DirectPlayHw,
     val qualityCap: PlayerQualityCap = PlayerQualityCap.Original,
+    val audioDecodePreference: AudioDecodePreference = AudioDecodePreference.Auto,
+    val audioNightMode: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val aspectMode: PlayerAspectMode = PlayerAspectMode.Fit,
     val showStats: Boolean = false,
@@ -75,13 +79,12 @@ class PlayerViewModel @Inject constructor(
     private val credentialsStore: ServerCredentialsStore,
     private val sync: ProgressSyncManager,
     private val watchDownloads: WatchDownloadManager,
+    private val appearance: AppearanceStore,
 ) : ViewModel() {
     val itemId: Long = savedStateHandle.get<Long>("itemId") ?: 0L
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
-
-    private val capabilities: DeviceCapabilities by lazy { DeviceMediaCapabilities.probe(context) }
 
     private var lastReportedPositionMs: Long = -1L
     private var lastReportedAtMs: Long = 0L
@@ -91,6 +94,14 @@ class PlayerViewModel @Inject constructor(
     private var activeSessionId: String? = null
 
     init {
+        viewModelScope.launch {
+            appearance.state.collect { prefs ->
+                _state.value = _state.value.copy(
+                    audioDecodePreference = prefs.audioDecodePreference,
+                    audioNightMode = prefs.audioNightMode,
+                )
+            }
+        }
         load()
     }
 
@@ -219,6 +230,58 @@ class PlayerViewModel @Inject constructor(
         _state.value = _state.value.copy(playbackSpeed = speed.coerceIn(0.5f, 2.0f))
     }
 
+    /** Persist audio decode preference and renegotiate online playback if active. */
+    fun setAudioDecodePreference(pref: AudioDecodePreference, atPositionMs: Long) {
+        val current = _state.value
+        if (current.audioDecodePreference == pref) return
+        appearance.setAudioDecodePreference(pref)
+        if (current.playback == null || current.isOfflinePlayback) {
+            _state.value = current.copy(audioDecodePreference = pref)
+            return
+        }
+        _state.value = current.copy(audioDecodePreference = pref, message = "Updating audio decode…")
+        viewModelScope.launch {
+            try {
+                val next = requestPlan(
+                    startPositionMs = atPositionMs,
+                    audioIndex = current.selectedAudioIndex,
+                    subtitleIndex = current.selectedSubtitle?.index,
+                    rung = current.fallbackRung,
+                    qualityCap = current.qualityCap,
+                )
+                applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, current.selectedSubtitle)
+            } catch (e: ApiException) {
+                _state.value = _state.value.copy(message = e.userMessage())
+            }
+        }
+    }
+
+    /** Persist audio night mode (DRC) and renegotiate online playback if active. */
+    fun setAudioNightMode(enabled: Boolean, atPositionMs: Long) {
+        val current = _state.value
+        if (current.audioNightMode == enabled) return
+        appearance.setAudioNightMode(enabled)
+        if (current.playback == null || current.isOfflinePlayback) {
+            _state.value = current.copy(audioNightMode = enabled)
+            return
+        }
+        _state.value = current.copy(audioNightMode = enabled, message = if (enabled) "Enabling night mode…" else "Disabling night mode…")
+        viewModelScope.launch {
+            try {
+                val next = requestPlan(
+                    startPositionMs = atPositionMs,
+                    audioIndex = current.selectedAudioIndex,
+                    subtitleIndex = current.selectedSubtitle?.index,
+                    rung = current.fallbackRung,
+                    qualityCap = current.qualityCap,
+                )
+                applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, current.selectedSubtitle)
+            } catch (e: ApiException) {
+                _state.value = _state.value.copy(message = e.userMessage())
+            }
+        }
+    }
+
     fun cycleAspectMode() {
         _state.value = _state.value.copy(aspectMode = _state.value.aspectMode.next())
     }
@@ -328,11 +391,13 @@ class PlayerViewModel @Inject constructor(
     ): PlaybackInfo {
         val forceTranscode = rung == PlaybackFallbackRung.HlsHwTranscode || rung == PlaybackFallbackRung.HlsSwTranscode
         val forceSoftware = rung == PlaybackFallbackRung.HlsSwTranscode
+        val caps = DeviceMediaCapabilities.probe(context)
         val containers = if (rung == PlaybackFallbackRung.HlsRemux) {
             listOf("mp4") // force server remux out of MKV
         } else {
-            capabilities.containers
+            caps.containers
         }
+        val audioPrefs = appearance.state.value
         return api.playbackInfo(
             itemId,
             PlaybackInfoRequest(
@@ -340,11 +405,18 @@ class PlayerViewModel @Inject constructor(
                 subtitleStreamIndex = subtitleIndex,
                 startPositionMs = startPositionMs.takeIf { it > 0L },
                 maxHeight = qualityCap.maxHeight,
-                supportedVideoCodecs = capabilities.videoCodecs,
-                supportedAudioCodecs = capabilities.audioCodecs,
+                supportedVideoCodecs = caps.videoCodecs,
+                supportedAudioCodecs = caps.audioCodecs,
                 supportedContainers = containers,
-                supportsMultiAudioDirect = capabilities.supportsMultiAudioDirect,
-                supportedHdrFormats = capabilities.hdrFormats,
+                supportsMultiAudioDirect = caps.supportsMultiAudioDirect,
+                supportedHdrFormats = caps.hdrFormats,
+                supportedDvProfiles = caps.dvProfiles.takeIf { it.isNotEmpty() },
+                audioPassthroughCodecs = caps.audioPassthroughCodecs.takeIf { it.isNotEmpty() },
+                maxAudioChannels = caps.maxAudioChannels,
+                supportsDvHdr10Fallback = true,
+                deviceClass = caps.deviceClass,
+                audioDecodePreference = audioPrefs.audioDecodePreference.wire,
+                audioNightMode = audioPrefs.audioNightMode,
                 forceTranscode = forceTranscode.takeIf { it },
                 forceSoftwareTranscode = forceSoftware.takeIf { it },
             ),

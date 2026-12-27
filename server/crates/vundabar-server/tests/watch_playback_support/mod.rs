@@ -69,14 +69,15 @@ fn seed_sql(library_id: i64, root: &Path) -> String {
     let film = sql_literal(&film_path.to_string_lossy());
     let e01 = sql_literal(&e01_path.to_string_lossy());
     let ext = sql_literal(&ext_path.to_string_lossy());
+    let pv = vundabar_probe::PROBE_SCHEMA_VERSION;
     format!(
         r#"
 INSERT INTO watch_items (id, library_id, kind, title, sort_title, duration_ms, added_at, updated_at) VALUES
  (1, {library_id}, 'film', 'Test Film', 'Test Film', 1500, 1000, 1000),
  (2, {library_id}, 'episode', 'Test Show S01E01', 'Test Show S01E01', 1521, 1000, 1000);
-INSERT INTO watch_media_files (id, item_id, library_id, fs_path, fs_size, fs_mtime_ns, container, duration_ms, width, height, video_codec, audio_codec, probed_at) VALUES
- (1, 1, {library_id}, '{film}', {film_size}, 0, 'mp4', 1500, 320, 180, 'h264', 'aac', 1000),
- (2, 2, {library_id}, '{e01}', {e01_size}, 0, 'mkv', 1521, 320, 180, 'h264', 'aac', 1000);
+INSERT INTO watch_media_files (id, item_id, library_id, fs_path, fs_size, fs_mtime_ns, container, duration_ms, width, height, video_codec, audio_codec, probed_at, probe_version) VALUES
+ (1, 1, {library_id}, '{film}', {film_size}, 0, 'mp4', 1500, 320, 180, 'h264', 'aac', 1000, {pv}),
+ (2, 2, {library_id}, '{e01}', {e01_size}, 0, 'mkv', 1521, 320, 180, 'h264', 'aac', 1000, {pv});
 INSERT INTO watch_streams (media_file_id, stream_index, kind, codec, profile, language, title, width, height, channels, bitrate, level, is_default, is_forced, is_external, ext_path) VALUES
  (1, 0, 'video', 'h264', 'Main', NULL, NULL, 320, 180, NULL, NULL, 12, 1, 0, 0, NULL),
  (1, 1, 'audio', 'aac', 'LC', 'eng', NULL, NULL, NULL, 2, 64000, NULL, 1, 0, 0, NULL),
@@ -445,14 +446,15 @@ pub async fn seed_generated_episode(
     .unwrap();
     let item_id = item.last_insert_rowid();
     let media = sqlx::query(
-        "INSERT INTO watch_media_files (item_id, library_id, fs_path, fs_size, fs_mtime_ns, container, duration_ms, width, height, video_codec, audio_codec, probed_at)
-         VALUES (?1, ?2, ?3, ?4, 0, 'mkv', ?5, 160, 90, 'h264', 'aac', 1000)",
+        "INSERT INTO watch_media_files (item_id, library_id, fs_path, fs_size, fs_mtime_ns, container, duration_ms, width, height, video_codec, audio_codec, probed_at, probe_version)
+         VALUES (?1, ?2, ?3, ?4, 0, 'mkv', ?5, 160, 90, 'h264', 'aac', 1000, ?6)",
     )
     .bind(item_id)
     .bind(library_id)
     .bind(path.to_string_lossy().into_owned())
     .bind(size)
     .bind(duration_ms)
+    .bind(vundabar_probe::PROBE_SCHEMA_VERSION)
     .execute(app.state.db.library())
     .await
     .unwrap();

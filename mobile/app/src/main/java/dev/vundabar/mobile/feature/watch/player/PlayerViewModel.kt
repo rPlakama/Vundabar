@@ -94,6 +94,8 @@ class PlayerViewModel @Inject constructor(
     private var hadPlaybackError: Boolean = false
     private var heartbeatJob: Job? = null
     private var activeSessionId: String? = null
+    /** True once the user picked a subtitle (including Off) in this player. */
+    private var subtitleChoiceExplicit: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -110,6 +112,7 @@ class PlayerViewModel @Inject constructor(
     fun load() {
         _state.value = _state.value.copy(loading = true, error = null, message = null)
         hadPlaybackError = false
+        subtitleChoiceExplicit = false
         viewModelScope.launch {
             val creds = credentialsStore.current()
             val localFile = runCatching { watchDownloads.localPlayableFile(itemId) }.getOrNull()
@@ -201,9 +204,37 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** Pick a side-loaded WebVTT/ASS subtitle track, or null for off. */
-    fun chooseSubtitle(subtitle: SubtitleTrackDto?) {
-        _state.value = _state.value.copy(selectedSubtitle = subtitle)
+    /**
+     * Pick a side-loaded WebVTT/ASS subtitle track, or null for off.
+     * Text tracks switch locally; image-based tracks require a server burn-in
+     * plan (and leaving one requires renegotiating the stream).
+     */
+    fun chooseSubtitle(subtitle: SubtitleTrackDto?, atPositionMs: Long) {
+        val current = _state.value
+        if (current.selectedSubtitle == subtitle) return
+        subtitleChoiceExplicit = true
+        val plan = current.playback
+        val needsServerPlan = plan != null && !current.isOfflinePlayback &&
+            PlayerMediaFactory.requiresBurnInPlanChange(current.selectedSubtitle, subtitle)
+        if (!needsServerPlan) {
+            _state.value = current.copy(selectedSubtitle = subtitle, message = null)
+            return
+        }
+        _state.value = current.copy(message = "Switching subtitles…")
+        viewModelScope.launch {
+            try {
+                val next = requestPlan(
+                    startPositionMs = atPositionMs,
+                    audioIndex = current.selectedAudioIndex,
+                    subtitleIndex = subtitle?.index ?: PlayerMediaFactory.SUBTITLE_OFF_INDEX,
+                    rung = current.fallbackRung,
+                    qualityCap = current.qualityCap,
+                )
+                applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, subtitle)
+            } catch (e: ApiException) {
+                _state.value = _state.value.copy(message = e.userMessage())
+            }
+        }
     }
 
     /** Change manual quality cap (`Original / 1080p / 720p / 480p`) at the current position. */
@@ -440,9 +471,13 @@ class PlayerViewModel @Inject constructor(
         activeSessionId = newSessionId
         startHeartbeatIfNeeded(newSessionId)
 
-        val resolvedSub = keepSubtitle?.let { sel ->
-            plan.subtitleTracks.firstOrNull { it.index == sel.index }
-        } ?: PlayerMediaFactory.defaultSubtitle(plan, subtitlePrefsStore.current())
+        val resolvedSub = if (subtitleChoiceExplicit) {
+            keepSubtitle?.let { sel ->
+                plan.subtitleTracks.firstOrNull { it.index == sel.index }
+            }
+        } else {
+            PlayerMediaFactory.defaultSubtitle(plan, subtitlePrefsStore.current())
+        }
 
         _state.value = _state.value.copy(
             loading = false,

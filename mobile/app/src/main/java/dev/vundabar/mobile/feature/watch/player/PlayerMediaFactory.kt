@@ -56,6 +56,14 @@ enum class PlayerAspectMode(val label: String) {
 object PlayerMediaFactory {
     val PLAYBACK_SPEEDS: List<Float> = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
+    /** Sentinel matching the server's `subtitle_stream_index` for "subtitles off". */
+    const val SUBTITLE_OFF_INDEX: Int = -1
+
+    private const val SIDE_LOADED_SUBTITLE_ID_PREFIX = "vundabar-subtitle:"
+
+    /** Stable `Format.id` for the side-loaded WebVTT source of a subtitle track. */
+    fun sideLoadedSubtitleId(trackIndex: Int): String = "$SIDE_LOADED_SUBTITLE_ID_PREFIX$trackIndex"
+
     /**
      * Tuned `DefaultLoadControl` for smooth Direct Play & HLS streaming:
      * 20s min buffer, 60s max buffer, 2.5s initial playback runway, 5s rebuffer
@@ -76,7 +84,7 @@ object PlayerMediaFactory {
 
     fun buildMediaItem(
         playback: PlaybackInfo,
-        subtitle: SubtitleTrackDto?,
+        subtitles: List<SubtitleTrackDto>,
         baseUrl: String,
     ): MediaItem? {
         val rawUrl = playback.streamUrl ?: return null
@@ -85,17 +93,24 @@ object PlayerMediaFactory {
         if (playback.isHls) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
-        val subtitles = subtitle?.let { track ->
-            val subUrl = ServerOrigin.resolve(baseUrl, track.url)
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
-                .setMimeType(MimeTypes.TEXT_VTT)
-                .setLanguage(track.language?.takeIf { it.isNotBlank() } ?: "und")
-                .setLabel(track.displayLabel)
-                .setSelectionFlags(if (track.isDefault) C.SELECTION_FLAG_DEFAULT else 0)
-                .build()
-        }
-        if (subtitles != null) {
-            builder.setSubtitleConfigurations(listOf(subtitles))
+        // Side-load every WebVTT-convertible track with a stable ID. The
+        // player selects the user's track with an explicit Media3 override,
+        // so embedded container subtitles (including flagged defaults) cannot
+        // win over the chosen track.
+        val configurations = subtitles
+            .filterNot { it.requiresBurnIn }
+            .map { track ->
+                val subUrl = ServerOrigin.resolve(baseUrl, track.url)
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                    .setMimeType(MimeTypes.TEXT_VTT)
+                    .setLanguage(track.language?.takeIf { it.isNotBlank() } ?: "und")
+                    .setLabel(track.displayLabel)
+                    .setId(sideLoadedSubtitleId(track.index))
+                    .setSelectionFlags(if (track.isDefault) C.SELECTION_FLAG_DEFAULT else 0)
+                    .build()
+            }
+        if (configurations.isNotEmpty()) {
+            builder.setSubtitleConfigurations(configurations)
         }
         return builder.build()
     }
@@ -204,16 +219,21 @@ object PlayerMediaFactory {
     fun defaultSubtitle(
         playback: PlaybackInfo,
         prefs: SubtitlePrefs = SubtitlePrefs(),
+    ): SubtitleTrackDto? = defaultSubtitle(playback, prefs.selectionMode, prefs.preferredLanguage)
+
+    /** Pure-JVM overload used by the planner tests and preference callers. */
+    fun defaultSubtitle(
+        playback: PlaybackInfo,
+        selectionMode: SubtitleSelectionMode,
+        preferredLanguage: String,
     ): SubtitleTrackDto? {
-        val tracks = playback.subtitleTracks
+        // Image-based tracks need a server burn-in transcode and are only
+        // selected explicitly, matching the planner's auto-selection rules.
+        val tracks = playback.subtitleTracks.filterNot { it.requiresBurnIn }
         if (tracks.isEmpty()) return null
-        val prefLang = prefs.preferredLanguage.trim().lowercase()
-        fun matchesLang(t: SubtitleTrackDto): Boolean {
-            if (prefLang.isEmpty()) return false
-            val code = t.language?.trim()?.lowercase().orEmpty()
-            return code == prefLang || code.startsWith("$prefLang-") || prefLang.startsWith("$code-")
-        }
-        return when (prefs.selectionMode) {
+        fun matchesLang(t: SubtitleTrackDto): Boolean =
+            LanguageTags.matches(t.language, preferredLanguage)
+        return when (selectionMode) {
             SubtitleSelectionMode.None -> null
             SubtitleSelectionMode.ForcedOnly ->
                 tracks.firstOrNull { it.isForced && matchesLang(it) }
@@ -229,6 +249,14 @@ object PlayerMediaFactory {
                     ?: tracks.firstOrNull { it.isForced }
         }
     }
+
+    /**
+     * Whether changing between [current] and [next] requires a new server
+     * plan: image-based subtitles can only be shown via burn-in transcode, and
+     * leaving one must renegotiate back to a non-burn-in stream.
+     */
+    fun requiresBurnInPlanChange(current: SubtitleTrackDto?, next: SubtitleTrackDto?): Boolean =
+        current?.requiresBurnIn == true || next?.requiresBurnIn == true
 
     /** Find the current intro/recap segment for the Skip Intro pill, if the playhead is inside it. */
     fun activeIntroSegment(playback: PlaybackInfo, positionMs: Long): WatchSegmentDto? {

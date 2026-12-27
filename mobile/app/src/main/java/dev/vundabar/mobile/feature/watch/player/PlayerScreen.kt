@@ -60,6 +60,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -252,6 +253,10 @@ fun PlayerScreen(
                         playerError = msg
                     }
                 }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (!currentState.isOfflinePlayback) PlayerTrackSelection.applySubtitle(exo, currentState.selectedSubtitle, tracks)
+                }
             })
             exoPlayer = exo
             onDispose {
@@ -318,9 +323,9 @@ fun PlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Load/reload media source whenever loadGeneration or subtitle changes.
+    // Load/reload media source whenever loadGeneration changes.
     var lastLoadGen by remember { mutableStateOf(-1) }
-    LaunchedEffect(state.loadGeneration, state.selectedSubtitle?.index, exoPlayer, rustHandle) {
+    LaunchedEffect(state.loadGeneration, exoPlayer, rustHandle) {
         val plan = state.playback ?: return@LaunchedEffect
         val isNewPlan = lastLoadGen != state.loadGeneration
         lastLoadGen = state.loadGeneration
@@ -348,17 +353,25 @@ fun PlayerScreen(
         val item = if (state.isOfflinePlayback) {
             state.localFilePath?.let { PlayerMediaFactory.buildLocalMediaItem(File(it)) }
         } else {
-            PlayerMediaFactory.buildMediaItem(plan, state.selectedSubtitle, state.baseUrl)
+            PlayerMediaFactory.buildMediaItem(plan, plan.subtitleTracks, state.baseUrl)
         } ?: return@LaunchedEffect
         val target = if (isNewPlan) {
             if (plan.isHls && state.hlsStartMs > 0L) 0L else state.startPositionMs
         } else {
             exo.currentPosition
         }
+        PlayerTrackSelection.prepareForMediaLoad(exo, manageTextTracks = !state.isOfflinePlayback)
         exo.setMediaItem(item, target.coerceAtLeast(0L))
         exo.playbackParameters = PlaybackParameters(state.playbackSpeed)
         exo.prepare()
         exo.playWhenReady = true
+    }
+
+    // Switch side-loaded subtitles without reloading the whole media source.
+    LaunchedEffect(state.selectedSubtitle?.index, state.loadGeneration, exoPlayer) {
+        if (!useRustNative && !state.isOfflinePlayback) {
+            exoPlayer?.let { PlayerTrackSelection.applySubtitle(it, state.selectedSubtitle) }
+        }
     }
 
     // Apply playback speed dynamically.
@@ -762,7 +775,7 @@ fun PlayerScreen(
                     aspectMode = state.aspectMode,
                     showStats = state.showStats,
                     onSelectAudio = { idx -> viewModel.chooseAudio(idx, positionMs); showSettingsSheet = false },
-                    onSelectSubtitle = { track -> viewModel.chooseSubtitle(track); showSettingsSheet = false },
+                    onSelectSubtitle = { track -> viewModel.chooseSubtitle(track, positionMs); showSettingsSheet = false },
                     onSelectQuality = { cap -> viewModel.setQualityCap(cap, positionMs); showSettingsSheet = false },
                     onSelectAudioDecode = { pref -> viewModel.setAudioDecodePreference(pref, positionMs) },
                     onToggleAudioNightMode = { enabled -> viewModel.setAudioNightMode(enabled, positionMs) },

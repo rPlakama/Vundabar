@@ -2,6 +2,10 @@
 
 ## 0.0.8
 
+Refreshed 0.0.8 bundle adds the mobile subtitle track selection fix and the
+AO3 search/tag removable-label UX on web and mobile (with server cached
+comma-separated tag filtering).
+
 ### Android
 
 - `vundabar-0.0.8-mobile-release.apk` — **signed** R8-minified,
@@ -9,9 +13,9 @@
   `8`, versionName `0.0.8`, 5,636,236 bytes, including 6 bundled reading font
   families).
 - `vundabar-0.0.8-mobile-release.apk.sha256` — SHA-256
-  `4dea0ea37513b6f6a90d11f0ea9c51cb73e4a850b47ec66e9dc5c6f6f879636f`.
+  `4107e4f03226848dcbd68551e2d14e922adb62aead4e3cd1ad722308854bc750`.
 
-Built with `nix build .#mobile-release` (`/nix/store/hnzkk4r2wvnnz54f5g2h0jb8v4850bpv-vundabar-mobile-release-0.0.8`),
+Built with `nix build .#mobile-release` (`/nix/store/082nb6hnv1ba3zb19d0pc7y1a40ilc1r-vundabar-mobile-release-0.0.8`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26) using the local release keystore.
 
@@ -50,13 +54,14 @@ nix build .#server-compat   # -> /nix/store/<hash>-vundabar-server-compat-0.0.8
 ```
 
 Release `v0.0.8` was built as:
-- `.#server`: `/nix/store/2ay70zgjnmraj34g8bvm3nd1sbxnlrxj-vundabar-server-0.0.8`
-- `.#server-compat`: `/nix/store/wk1g5lc7icmg8i038xxhv4rv5y55cbmd-vundabar-server-compat-0.0.8`
+- `.#server`: `/nix/store/wf2vzqyb6mpfzn3w7llvvnjsc2c9zw61-vundabar-server-0.0.8`
+- `.#server-compat`: `/nix/store/zlk11wq6jac107mvli00w31l18kvl3nm-vundabar-server-compat-0.0.8`
 
-(`vundabar-server 0.0.8`, revision `d5df08c`, embedded Web Shell + WASM gzip
+(`vundabar-server 0.0.8`, revision `7ef4601`, embedded Web Shell + WASM gzip
 88,417 bytes) and smoke-tested with a temp `VUNDABAR_CONFIG`:
-`/api/v1/health` reported `{"status":"ok","version":"0.0.8","git_rev":"d5df08c",...}`,
-`/css/reader_manga.css` returned HTTP 200, and `SIGTERM` shut it down cleanly
-(exit 0).
+`/api/v1/health` reported `{"status":"ok","version":"0.0.8","git_rev":"7ef4601",...}`,
+`/css/reader_manga.css`, `/js/spaces/read/ao3_filters.js` (containing
+`createAo3TagField`), and `/js/spaces/read/ao3_tag_list.js` returned HTTP 200,
+and `SIGTERM` shut it down cleanly (exit 0).
 
 Previous `0.0.7` release artifacts remain in Git history at tag `v0.0.7`.

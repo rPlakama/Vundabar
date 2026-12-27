@@ -64,7 +64,8 @@ data class Ao3UiState(
     val handoffBusy: Boolean = false,
     val query: String = "",
     val fandom: String = "",
-    val tag: String = "",
+    val tagInput: String = "",
+    val tags: List<String> = emptyList(),
     val rating: String? = null,
     val sort: String? = null,
     val page: Int = 1,
@@ -93,7 +94,7 @@ data class Ao3UiState(
     val error: String? = null,
 ) {
     val hasActiveFilters: Boolean
-        get() = query.isNotBlank() || fandom.isNotBlank() || tag.isNotBlank() ||
+        get() = query.isNotBlank() || fandom.isNotBlank() || tagInput.isNotBlank() || tags.isNotEmpty() ||
             !rating.isNullOrBlank() || !sort.isNullOrBlank()
 }
 
@@ -138,7 +139,7 @@ class Ao3ViewModel @Inject constructor(
         scheduleAutocomplete("fandom", value)
     }
     fun onTagChange(value: String) {
-        update { it.copy(tag = value, error = null) }
+        update { it.copy(tagInput = value, error = null) }
         scheduleAutocomplete("tag", value)
     }
     fun onKnownTagsQueryChange(value: String) {
@@ -147,13 +148,43 @@ class Ao3ViewModel @Inject constructor(
     }
     fun pickSuggestion(entry: Ao3TagEntry) {
         val kind = _state.value.tagSuggestionsKind
+        if (kind == "fandom") {
+            update {
+                it.copy(
+                    fandom = entry.name,
+                    tagSuggestions = emptyList(),
+                    tagSuggestionsTerm = "",
+                    tagSuggestionsSource = null,
+                )
+            }
+        } else {
+            addTag(entry.name)
+        }
+    }
+
+    /** Commit the typed tag into a removable label and clear the input. */
+    fun commitTag() {
+        val raw = _state.value.tagInput.trim()
+        if (raw.isEmpty()) return
+        addTag(raw)
+    }
+
+    /** Remove one selected tag label. */
+    fun removeTag(tag: String) = update {
+        it.copy(tags = Ao3TagList.remove(it.tags, tag))
+    }
+
+    private fun addTag(raw: String) {
+        autocompleteJob?.cancel()
+        autocompleteJob = null
         update {
             it.copy(
-                fandom = if (kind == "fandom") entry.name else it.fandom,
-                tag = if (kind != "fandom") entry.name else it.tag,
+                tags = Ao3TagList.add(it.tags, raw),
+                tagInput = "",
                 tagSuggestions = emptyList(),
                 tagSuggestionsTerm = "",
                 tagSuggestionsSource = null,
+                tagSuggestionsBusy = false,
             )
         }
     }
@@ -163,7 +194,7 @@ class Ao3ViewModel @Inject constructor(
     fun fetchLiveSuggestions() {
         val s = _state.value
         val term = s.tagSuggestionsTerm.trim().ifEmpty {
-            if (s.tagSuggestionsKind == "fandom") s.fandom.trim() else s.tag.trim()
+            if (s.tagSuggestionsKind == "fandom") s.fandom.trim() else s.tagInput.trim()
         }
         val kind = s.tagSuggestionsKind ?: "tag"
         if (term.length < 2) return
@@ -182,7 +213,8 @@ class Ao3ViewModel @Inject constructor(
             it.copy(
                 query = "",
                 fandom = "",
-                tag = "",
+                tagInput = "",
+                tags = emptyList(),
                 rating = null,
                 sort = null,
                 page = 1,
@@ -274,9 +306,11 @@ class Ao3ViewModel @Inject constructor(
     }
 
     fun browseTag(tag: String, page: Int = 1, refresh: Boolean = false) {
+        commitTag()
         val cleanTag = tag.trim()
         if (cleanTag.isEmpty()) return
         val s = _state.value
+        val tagQuery = Ao3TagList.join(s.tags).takeIf { it.isNotBlank() }
         if (s.searchBusy) return
         val targetPage = page.coerceAtLeast(1)
         update {
@@ -293,7 +327,7 @@ class Ao3ViewModel @Inject constructor(
             try {
                 val params = buildMap {
                     s.query.trim().takeIf { it.isNotBlank() }?.let { put("q", it) }
-                    s.tag.trim().takeIf { it.isNotBlank() }?.let { put("tag", it) }
+                    tagQuery?.let { put("tag", it) }
                     s.rating?.takeIf { it.isNotBlank() }?.let { put("rating", it) }
                     s.sort?.takeIf { it.isNotBlank() }?.let { put("sort", it) }
                     put("page", targetPage.toString())
@@ -453,6 +487,7 @@ class Ao3ViewModel @Inject constructor(
     }
 
     fun search(page: Int = 1) {
+        commitTag()
         val active = _state.value.activeTag
         if (active != null) {
             browseTag(active, page = page)
@@ -461,13 +496,14 @@ class Ao3ViewModel @Inject constructor(
         val s = _state.value
         if (s.searchBusy) return
         val targetPage = page.coerceAtLeast(1)
+        val tagQuery = Ao3TagList.join(s.tags).takeIf { it.isNotBlank() }
         update { it.copy(searchBusy = true, searchError = null, searched = true, page = targetPage, tagSuggestions = emptyList()) }
         viewModelScope.launch {
             try {
                 val query = Ao3SearchQuery(
                     q = s.query.trim().takeIf { it.isNotBlank() },
                     fandom = s.fandom.trim().takeIf { it.isNotBlank() },
-                    tag = s.tag.trim().takeIf { it.isNotBlank() },
+                    tag = tagQuery,
                     rating = s.rating?.takeIf { it.isNotBlank() },
                     sort = s.sort?.takeIf { it.isNotBlank() },
                     page = targetPage,

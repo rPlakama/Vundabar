@@ -13,12 +13,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -29,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** Rating and sort options matching AO3's search query contract. */
@@ -101,12 +105,40 @@ fun Ao3FilterPanel(
                     )
                 }
                 OutlinedTextField(
-                    value = state.tag,
+                    value = state.tagInput,
                     onValueChange = viewModel::onTagChange,
                     label = { Text(if (state.activeTag != null) "Include tag" else "Tag") },
+                    placeholder = { Text("e.g. Fluff") },
                     singleLine = true,
+                    trailingIcon = {
+                        if (state.tagInput.isNotBlank()) {
+                            IconButton(onClick = viewModel::commitTag) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add tag")
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { viewModel.commitTag() }),
                     modifier = Modifier.weight(1f),
                 )
+            }
+            if (state.tags.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    state.tags.forEach { tag ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { viewModel.removeTag(tag) },
+                            label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Remove tag $tag",
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            },
+                        )
+                    }
+                }
             }
             if (state.tagSuggestionsTerm.length >= 2) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

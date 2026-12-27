@@ -345,13 +345,21 @@ fn cached_matches(card: &Ao3WorkCard, query: &Ao3SearchQuery) -> bool {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        && !card
-            .tags
-            .iter()
-            .chain(card.fandoms.iter())
-            .any(|value| contains_ci(value, tag))
     {
-        return false;
+        for wanted in tag
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !card
+                .tags
+                .iter()
+                .chain(card.fandoms.iter())
+                .any(|value| contains_ci(value, wanted))
+            {
+                return false;
+            }
+        }
     }
     if let Some(rating) = query
         .rating
@@ -554,4 +562,41 @@ pub async fn persist_import(
         title: title.to_owned(),
         chapter_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(tags: &[&str]) -> Ao3WorkCard {
+        Ao3WorkCard {
+            ao3_id: "1".to_owned(),
+            title: "Test work".to_owned(),
+            authors: Vec::new(),
+            fandoms: vec!["Original Work".to_owned()],
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            summary: None,
+            words: 0,
+            chapters: 0,
+            kudos: 0,
+            rating: None,
+            warnings: Vec::new(),
+            category: None,
+            updated_at: None,
+            local_work_id: None,
+        }
+    }
+
+    #[test]
+    fn cached_search_matches_all_comma_separated_tags() {
+        let card = card(&["Fluff", "Slow Burn"]);
+        let query = |tag: &str| Ao3SearchQuery {
+            tag: Some(tag.to_owned()),
+            ..Default::default()
+        };
+        assert!(cached_matches(&card, &query("Fluff, Slow Burn")));
+        assert!(cached_matches(&card, &query("fluff")));
+        assert!(cached_matches(&card, &query("Fluff, ")));
+        assert!(!cached_matches(&card, &query("Fluff, Angst")));
+    }
 }

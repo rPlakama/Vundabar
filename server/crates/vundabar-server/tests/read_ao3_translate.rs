@@ -481,6 +481,32 @@ async fn ao3_falls_back_to_cache_when_unreachable_and_blocks_loopback_without_fl
             .any(|w| w.ao3_id == "200" && w.local_work_id == Some(second.local_work_id))
     );
 
+    // Tag-browse fallback keeps the base tag and ANDs the extra include tags.
+    let r = bob
+        .get("/api/v1/read/ao3/tags/Original%20Work/works?tag=Fluff%2C%20Angst")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let by_tag: Ao3TagWorksResponse = r.json();
+    assert_eq!(by_tag.source, "cache");
+    assert_eq!(
+        by_tag
+            .results
+            .iter()
+            .map(|w| w.ao3_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["100"]
+    );
+    let r = bob
+        .get("/api/v1/read/ao3/tags/Original%20Work/works?tag=Found%20Family")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let by_tag: Ao3TagWorksResponse = r.json();
+    assert_eq!(by_tag.source, "cache");
+    assert!(
+        by_tag.results.is_empty(),
+        "extra include tag must filter cached works"
+    );
+
     // Work detail falls back to the cached local work + chapter titles.
     let r = bob.get("/api/v1/read/ao3/works/100").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());

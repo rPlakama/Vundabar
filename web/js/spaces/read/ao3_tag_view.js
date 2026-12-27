@@ -17,10 +17,10 @@ import {
   showSnackbar,
 } from '../../core/components.js';
 import * as read from './api_read.js';
-import { AO3_RATINGS, AO3_SORTS } from './ao3_filters.js';
+import { AO3_RATINGS, AO3_SORTS, createAo3TagField } from './ao3_filters.js';
+import { joinAo3Tags } from './ao3_tag_list.js';
 import {
   ao3TagRoute,
-  attachAo3Autocomplete,
   getAo3TagWorks,
   renderAo3TagGroup,
 } from './ao3_tags_shared.js';
@@ -90,13 +90,12 @@ export async function mount(root, ctx) {
     placeholder: 'Keyword or title…',
     autocomplete: 'off',
   });
-  const extraTagField = read.textField({
+  const extraTagField = createAo3TagField({
     id: 'ao3-tag-extra',
     name: 'tag',
     label: 'Include tag',
-    value: state.tag,
     placeholder: 'e.g. Slow Burn',
-    autocomplete: 'off',
+    initial: state.tag,
   });
   const ratingField = read.selectField({
     id: 'ao3-tag-rating',
@@ -120,7 +119,7 @@ export async function mount(root, ctx) {
     type: 'button',
     onClick: () => {
       qField.input.value = '';
-      extraTagField.input.value = '';
+      extraTagField.setTags([]);
       ratingField.select.value = '';
       sortField.select.value = '';
       state.q = '';
@@ -134,7 +133,8 @@ export async function mount(root, ctx) {
   const filterForm = el(
     'form',
     { class: 'ao3-search-form', role: 'search', novalidate: '' },
-    el('div', { class: 'ao3-filter-grid' }, qField.wrapper, extraTagField.wrapper, ratingField.wrapper, sortField.wrapper),
+    el('div', { class: 'ao3-filter-grid' }, qField.wrapper, extraTagField.field, ratingField.wrapper, sortField.wrapper),
+    extraTagField.chips,
     el('div', { class: 'ao3-filter-actions' }, applyBtn, clearBtn),
   );
   const filterPanel = el('section', { class: 'ao3-panel', id: 'ao3-tag-filters' }, filterForm);
@@ -149,8 +149,6 @@ export async function mount(root, ctx) {
   root.appendChild(page);
   ctx.setTitle(tag ? `${tag} · AO3` : 'AO3 Tag');
 
-  const extraAc = attachAo3Autocomplete(extraTagField.input, { kind: 'tag' });
-
   if (!tag) {
     subtitleEl.textContent = 'No AO3 tag was provided.';
     resultsHost.replaceChildren(
@@ -162,7 +160,7 @@ export async function mount(root, ctx) {
     );
     ctx.onDispose(() => {
       disposed = true;
-      extraAc.destroy();
+      extraTagField.destroy();
     });
     return;
   }
@@ -371,7 +369,8 @@ export async function mount(root, ctx) {
   filterForm.addEventListener('submit', (event) => {
     event.preventDefault();
     state.q = qField.input.value.trim();
-    state.tag = extraTagField.input.value.trim();
+    extraTagField.commitPending();
+    state.tag = joinAo3Tags(extraTagField.getTags());
     state.rating = ratingField.select.value || '';
     state.sort = sortField.select.value || '';
     state.page = 1;
@@ -383,7 +382,7 @@ export async function mount(root, ctx) {
   ctx.onDispose(() => {
     disposed = true;
     loadSeq += 1;
-    extraAc.destroy();
+    extraTagField.destroy();
   });
 }
 

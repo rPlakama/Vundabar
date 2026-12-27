@@ -111,7 +111,22 @@ export function attachAo3Autocomplete(input, { kind = 'tag', onPick } = {}) {
   let controller = null;
   let destroyed = false;
 
+  function cancelPending() {
+    window.clearTimeout(timer);
+    timer = 0;
+    if (controller) {
+      try {
+        controller.abort();
+      } catch {
+        /* ignore */
+      }
+      controller = null;
+    }
+    seq += 1;
+  }
+
   function closeMenu() {
+    cancelPending();
     currentHits = [];
     activeIndex = -1;
     menu.textContent = '';
@@ -238,7 +253,7 @@ export function attachAo3Autocomplete(input, { kind = 'tag', onPick } = {}) {
   }
 
   function onInput() {
-    window.clearTimeout(timer);
+    cancelPending();
     const val = input.value.trim();
     if (val.length < 2) {
       closeMenu();
@@ -280,8 +295,7 @@ export function attachAo3Autocomplete(input, { kind = 'tag', onPick } = {}) {
     close: closeMenu,
     destroy() {
       destroyed = true;
-      window.clearTimeout(timer);
-      if (controller) controller.abort();
+      cancelPending();
       input.removeEventListener('input', onInput);
       input.removeEventListener('keydown', onKeydown);
       input.removeEventListener('blur', onBlur);

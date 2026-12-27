@@ -405,10 +405,19 @@ async fn tag_works(
         }
         Err(err) => {
             tracing::warn!(tag = %tag, error = %err, "AO3 tag works fetch failed; falling back to cached works");
+            let mut fallback_tags = vec![tag.clone()];
+            if let Some(extra) = ao3_query
+                .tag
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                fallback_tags.push(extra.to_owned());
+            }
             let fallback_query = Ao3SearchQuery {
                 q: ao3_query.q,
                 fandom: None,
-                tag: Some(tag.clone()),
+                tag: Some(fallback_tags.join(", ")),
                 rating: ao3_query.rating,
                 sort: ao3_query.sort,
                 page: Some(page),

@@ -613,6 +613,25 @@ export async function runAo3Audit(page, ctx) {
     await sleep(350);
     const cards = await page.evaluate("[...document.querySelectorAll('.ao3-work-card')].map((c) => (c.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80))");
     checks.push(chk('ao3-hub-search', submitted.ok && results.ok && cards.length >= 1, `submitted=${submitted.ok} results=${results.ok} cards=${cards.length} [${cards.slice(0, 2).join(' | ')}]`));
+
+    // Adding a tag moves it out of the text input into a removable chip.
+    await page.focusSelector('#ao3-search-tag');
+    await page.insertText('Fluff');
+    await sleep(260);
+    await page.pressKey('Enter');
+    await sleep(350);
+    const chipAdded = await page.waitForExpression(
+      "(() => { const input = document.querySelector('#ao3-search-tag'); const chips = [...document.querySelectorAll('.ao3-selected-tags .chip--removable')]; return !!input && input.value === '' && input.getAttribute('aria-expanded') === 'false' && chips.length === 1 && (chips[0].innerText || '').includes('Fluff'); })()",
+      { timeoutMs: 4000, label: 'ao3 tag chip added' },
+    );
+    const chipState = await page.evaluate("(() => { const chips = [...document.querySelectorAll('.ao3-selected-tags .chip--removable')]; return { input: document.querySelector('#ao3-search-tag')?.value || '', chips: chips.map((c) => (c.innerText || '').replace(/\\s+/g, ' ').trim()) }; })()");
+    checks.push(chk('ao3-tag-chip-add', chipAdded.ok, `added=${chipAdded.ok} state=${J(chipState)}`));
+    const chipRemove = await page.clickSelector('.ao3-selected-tags .chip-label');
+    const chipRemoved = await page.waitForExpression(
+      "(() => document.querySelectorAll('.ao3-selected-tags .chip--removable').length === 0 && document.activeElement === document.querySelector('#ao3-search-tag'))()",
+      { timeoutMs: 4000, label: 'ao3 tag chip removed' },
+    );
+    checks.push(chk('ao3-tag-chip-remove', chipRemove.ok && chipRemoved.ok, `click=${chipRemove.ok} removed=${chipRemoved.ok}`));
   } else {
     checks.push(chk('ao3-hub-search', false, 'AO3 hub did not render session + search input'));
   }

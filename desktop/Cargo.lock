@@ -3590,6 +3590,7 @@ dependencies = [
  "tokio",
  "url",
  "vundabar-types",
+ "webkit2gtk",
 ]
 
 [[package]]

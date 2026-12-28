@@ -47,6 +47,9 @@ export function virtualGrid({
     itemHeight: minRow,
     raf: 0,
     pending: '',
+    lastStart: -1,
+    lastEnd: -1,
+    lastTotalHeight: -1,
     addedRole: false,
     addedClass: false,
     ro: null,
@@ -89,6 +92,8 @@ export function virtualGrid({
       if (node.isConnected) node.remove();
     }
     state.nodes.clear();
+    state.lastStart = -1;
+    state.lastEnd = -1;
     if (container.childElementCount > 0) container.replaceChildren();
   }
 
@@ -105,12 +110,12 @@ export function virtualGrid({
     return wrapper;
   }
 
-  function positionNode(node, index, topOffset) {
+  function positionNode(node, index) {
     const cols = state.columns;
     const row = Math.floor(index / cols);
     const col = index % cols;
     const x = Math.round(col * (state.cardWidth + gapPx));
-    const y = Math.round(topOffset + row * (state.itemHeight + gapPx));
+    const y = Math.round(row * (state.itemHeight + gapPx));
     node.style.setProperty('--vnd-x', `${x}px`);
     node.style.setProperty('--vnd-y', `${y}px`);
     node.style.setProperty('--vnd-w', `${state.cardWidth.toFixed(2)}px`);
@@ -132,10 +137,16 @@ export function virtualGrid({
       viewportHeight: viewportH,
       overscan: over,
     });
-    const total = Math.max(0, win.totalHeight);
-    container.style.height = `${Math.ceil(total)}px`;
+    const total = Math.ceil(Math.max(0, win.totalHeight));
+    if (total !== state.lastTotalHeight) {
+      state.lastTotalHeight = total;
+      container.style.height = `${total}px`;
+    }
     const start = Math.max(0, Math.min(count, win.startIndex));
     const end = Math.max(start, Math.min(count, win.endIndex));
+    if (start === state.lastStart && end === state.lastEnd) return;
+    state.lastStart = start;
+    state.lastEnd = end;
     for (const [index, node] of Array.from(state.nodes.entries())) {
       if (index < start || index >= end) {
         if (node.isConnected) node.remove();
@@ -146,10 +157,10 @@ export function virtualGrid({
       let node = state.nodes.get(index);
       if (!node) {
         node = createNode(index);
+        positionNode(node, index);
         state.nodes.set(index, node);
         container.appendChild(node);
       }
-      positionNode(node, index, win.topOffset);
     }
   }
 
@@ -177,7 +188,13 @@ export function virtualGrid({
     });
   }
 
-  const onScroll = () => schedule('window');
+  const onScroll = (event) => {
+    const target = event && event.target;
+    if (target && target !== document && target !== window && target.nodeType === 1 && !target.contains(container)) {
+      return;
+    }
+    schedule('window');
+  };
   const onResize = () => schedule('relayout');
   window.addEventListener('scroll', onScroll, { passive: true, capture: true });
   window.addEventListener('resize', onResize, { passive: true });

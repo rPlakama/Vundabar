@@ -97,7 +97,7 @@
 .space-switcher-indicator {
   position: absolute; top: 3px; bottom: 3px; left: 0; z-index: 0; width: var(--vnd-pill-w, 0px);
   border-radius: var(--md-sys-shape-corner-full); background-color: var(--md-sys-color-secondary-container);
-  transform: translate3d(var(--vnd-pill-x, 0px), 0, 0); opacity: 0; pointer-events: none; will-change: transform, width;
+  transform: translate3d(var(--vnd-pill-x, 0px), 0, 0); opacity: 0; pointer-events: none; will-change: transform;
 }
 .space-switcher[data-pill-ready="true"] .space-switcher-indicator { opacity: 1; }
 .space-switcher[data-pill-animated="true"] .space-switcher-indicator {

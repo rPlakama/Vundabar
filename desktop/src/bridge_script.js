@@ -17,6 +17,10 @@
   let modalOpen = false;
   let pollTimer = 0;
   let toastTimer = 0;
+  let navRaf = 0;
+  let itemObserver = null;
+  let dockRefs = null;
+  let modalRefs = null;
 
   function isEditable(node) {
     if (!node || node.nodeType !== 1) return false;
@@ -55,7 +59,7 @@
     style.id = 'vnd-desktop-style';
     style.textContent = `
       .vnd-dt-dock {
-        position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%) translateY(0);
+        position: fixed; left: 50%; bottom: 16px; transform: translate3d(-50%, 0, 0);
         z-index: 900; display: flex; align-items: center; gap: 10px; max-width: min(760px, calc(100vw - 24px));
         padding: 8px 14px; border-radius: 999px;
         background: var(--md-sys-color-surface-container-high, #2b2930);
@@ -63,7 +67,7 @@
         border: 1px solid var(--md-sys-color-outline-variant, #49454f);
         transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 220ms cubic-bezier(0.05, 0.7, 0.1, 1);
       }
-      .vnd-dt-dock.is-hidden { opacity: 0; transform: translateX(-50%) translateY(16px); pointer-events: none; }
+      .vnd-dt-dock.is-hidden { opacity: 0; transform: translate3d(-50%, 16px, 0); pointer-events: none; }
       .vnd-dt-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
       .vnd-dt-time { font-size: 12px; color: var(--md-sys-color-on-surface-variant, #cac4d0); font-variant-numeric: tabular-nums; white-space: nowrap; }
       .vnd-dt-btn {
@@ -110,7 +114,9 @@
         border: 1px solid var(--md-sys-color-outline-variant, #49454f);
         background: var(--md-sys-color-surface-container, #211f26);
         color: var(--md-sys-color-on-surface-variant, #cac4d0);
+        transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease;
       }
+      .vnd-dt-chip:active { transform: scale(0.96); }
       .vnd-dt-chip.is-active {
         border-color: var(--md-sys-color-primary, #d0bcff);
         background: var(--md-sys-color-secondary-container, #4a4458);
@@ -118,7 +124,7 @@
         font-weight: 600;
       }
       .vnd-dt-progress { width: 100%; height: 8px; border-radius: 999px; background: var(--md-sys-color-surface-container-highest, #36343b); overflow: hidden; cursor: pointer; }
-      .vnd-dt-progress-fill { height: 100%; background: var(--md-sys-color-primary, #d0bcff); transition: width 220ms linear; }
+      .vnd-dt-progress-fill { width: 100%; height: 100%; background: var(--md-sys-color-primary, #d0bcff); transform-origin: left center; transform: scaleX(0); transition: transform 220ms linear; }
       .vnd-dt-toast {
         position: fixed; right: 20px; bottom: 72px; z-index: 980; padding: 10px 14px; border-radius: 12px;
         background: var(--md-sys-color-inverse-surface, #e6e0e9); color: var(--md-sys-color-inverse-on-surface, #322f35);
@@ -128,7 +134,7 @@
       @keyframes vnd-dt-fade { from { opacity: 0; } to { opacity: 1; } }
       @keyframes vnd-dt-pop { from { opacity: 0; transform: translateY(10px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
       @media (prefers-reduced-motion: reduce) {
-        .vnd-dt-dock, .vnd-dt-btn, .vnd-dt-backdrop, .vnd-dt-panel, .vnd-dt-toast, .vnd-dt-progress-fill { transition: none; animation: none; }
+        .vnd-dt-dock, .vnd-dt-btn, .vnd-dt-chip, .vnd-dt-backdrop, .vnd-dt-panel, .vnd-dt-toast, .vnd-dt-progress-fill { transition: none; animation: none; }
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -144,6 +150,54 @@
     toastTimer = setTimeout(() => el.remove(), 3200);
   }
 
+  function npKey(np) {
+    if (!np) return '';
+    return [
+      np.item_id ?? '',
+      np.title ?? '',
+      np.position_ms ?? 0,
+      np.duration_ms ?? 0,
+      np.paused ? 1 : 0,
+      np.muted ? 1 : 0,
+      Math.round(np.volume ?? 0),
+      Number(np.speed ?? 1).toFixed(2),
+      Number(np.sub_delay_secs ?? 0).toFixed(2),
+      np.selected_aid ?? 0,
+      np.selected_sid ?? 0,
+      np.current_chapter ?? -1,
+      np.playback_mode ?? '',
+      np.last_error ?? '',
+      np.next_item_title ?? '',
+      np.fallback_hls_url ?? '',
+      (np.audio_tracks || []).length,
+      (np.sub_tracks || []).length,
+      (np.chapters || []).length,
+      (np.skip_segments || []).length,
+    ].join('|');
+  }
+
+  function modalStructKey(np) {
+    if (!np) return '';
+    const activeSeg = (np.skip_segments || []).find((s) => np.position_ms >= s.start_ms && np.position_ms < s.end_ms);
+    return [
+      np.item_id ?? '',
+      np.title ?? '',
+      np.playback_mode ?? '',
+      np.last_error ?? '',
+      np.next_item_title ?? '',
+      np.fallback_hls_url ?? '',
+      activeSeg ? activeSeg.kind : '',
+      (np.audio_tracks || []).map((t) => t.id).join(','),
+      (np.sub_tracks || []).map((t) => t.id).join(','),
+      (np.chapters || []).map((c) => c.index).join(','),
+    ].join('|');
+  }
+
+  function schedulePoll(delayMs) {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(syncState, delayMs);
+  }
+
   async function playInMpv(itemId, startSecs = 0, forceTranscode = false) {
     try {
       showToast('Launching native mpv…');
@@ -154,6 +208,7 @@
       modalOpen = true;
       renderDock();
       renderModal();
+      schedulePoll(currentNp ? 1000 : 5000);
     } catch (err) {
       showToast(String(err || 'Failed to launch mpv'));
     }
@@ -165,6 +220,7 @@
       if (!currentNp) modalOpen = false;
       renderDock();
       renderModal();
+      schedulePoll(currentNp ? 1000 : 5000);
     } catch (err) {
       showToast(String(err || 'mpv control failed'));
     }
@@ -173,52 +229,106 @@
   function renderDock() {
     if (!document.body) return;
     injectStyles();
-    let dock = document.getElementById('vnd-dt-dock');
     if (!currentNp) {
-      if (dock) dock.classList.add('is-hidden');
+      if (dockRefs && dockRefs.root.isConnected) dockRefs.root.classList.add('is-hidden');
       return;
     }
-    if (!dock) {
-      dock = mk('div', { id: 'vnd-dt-dock', class: 'vnd-dt-dock' });
-      document.body.appendChild(dock);
+    if (!dockRefs || !dockRefs.root.isConnected) {
+      const title = mk('span', { class: 'vnd-dt-title' });
+      const time = mk('span', { class: 'vnd-dt-time' });
+      const toggleBtn = mk('button', { type: 'button', class: 'vnd-dt-btn vnd-dt-btn--primary', onClick: () => ctrl({ action: 'toggle_pause' }) });
+      const root = mk('div', { id: 'vnd-dt-dock', class: 'vnd-dt-dock is-hidden' },
+        title,
+        time,
+        mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => { modalOpen = !modalOpen; renderModal(); } }, 'Controls (P)'),
+        toggleBtn,
+        mk('button', { type: 'button', class: 'vnd-dt-btn vnd-dt-btn--danger', onClick: () => ctrl({ action: 'stop' }) }, 'Stop'),
+      );
+      document.body.appendChild(root);
+      dockRefs = { root, title, time, toggleBtn };
+      requestAnimationFrame(() => root.classList.remove('is-hidden'));
+    } else {
+      dockRefs.root.classList.remove('is-hidden');
     }
-    dock.classList.remove('is-hidden');
-    dock.textContent = '';
-    dock.append(
-      mk('span', { class: 'vnd-dt-title' }, currentNp.title || 'mpv'),
-      mk('span', { class: 'vnd-dt-time' }, `${fmt(currentNp.position_ms)} / ${fmt(currentNp.duration_ms)}`),
-      mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => { modalOpen = !modalOpen; renderModal(); } }, 'Controls (P)'),
-      mk('button', { type: 'button', class: 'vnd-dt-btn vnd-dt-btn--primary', onClick: () => ctrl({ action: 'toggle_pause' }) }, currentNp.paused ? 'Resume' : 'Pause'),
-      mk('button', { type: 'button', class: 'vnd-dt-btn vnd-dt-btn--danger', onClick: () => ctrl({ action: 'stop' }) }, 'Stop'),
-    );
+    dockRefs.title.textContent = currentNp.title || 'mpv';
+    dockRefs.time.textContent = `${fmt(currentNp.position_ms)} / ${fmt(currentNp.duration_ms)}`;
+    dockRefs.toggleBtn.textContent = currentNp.paused ? 'Resume' : 'Pause';
+  }
+
+  function updateModalInPlace(np) {
+    if (!modalRefs) return false;
+    if (modalRefs.structKey !== modalStructKey(np)) return false;
+    const frac = np.duration_ms > 0 ? Math.max(0, Math.min(1, np.position_ms / np.duration_ms)) : 0;
+    modalRefs.progressFill.style.transform = `scaleX(${frac.toFixed(4)})`;
+    modalRefs.posLabel.textContent = fmt(np.position_ms);
+    modalRefs.durLabel.textContent = fmt(np.duration_ms);
+    modalRefs.pauseBtn.textContent = np.paused ? '▶ Resume' : '⏸ Pause';
+    modalRefs.volLabel.textContent = `Volume: ${np.muted ? 'Muted' : `${Math.round(np.volume)}%`}`;
+    modalRefs.muteChip.classList.toggle('is-active', Boolean(np.muted));
+    modalRefs.speedLabel.textContent = `Speed: ${Number(np.speed).toFixed(2)}×`;
+    for (const [rate, chip] of modalRefs.speedChips) {
+      chip.classList.toggle('is-active', Math.abs(np.speed - rate) < 0.05);
+    }
+    modalRefs.subDelayLabel.textContent = `Sub delay: ${Number(np.sub_delay_secs).toFixed(2)}s`;
+    for (const [id, chip] of modalRefs.audioChips) {
+      const tr = (np.audio_tracks || []).find((t) => t.id === id);
+      chip.classList.toggle('is-active', Boolean((tr && tr.selected) || np.selected_aid === id));
+    }
+    if (modalRefs.subOffChip) modalRefs.subOffChip.classList.toggle('is-active', !np.selected_sid);
+    for (const [id, chip] of modalRefs.subChips) {
+      const tr = (np.sub_tracks || []).find((t) => t.id === id);
+      chip.classList.toggle('is-active', Boolean((tr && tr.selected) || np.selected_sid === id));
+    }
+    for (const [idx, chip] of modalRefs.chapterChips) {
+      chip.classList.toggle('is-active', np.current_chapter === idx);
+    }
+    return true;
   }
 
   function renderModal() {
-    const prev = document.getElementById('vnd-dt-backdrop');
-    if (prev) prev.remove();
-    if (!modalOpen || !currentNp || !document.body) return;
+    if (!modalOpen || !currentNp || !document.body) {
+      if (modalRefs && modalRefs.backdrop.isConnected) modalRefs.backdrop.remove();
+      modalRefs = null;
+      return;
+    }
+    if (modalRefs && modalRefs.backdrop.isConnected && updateModalInPlace(currentNp)) return;
+    if (modalRefs && modalRefs.backdrop.isConnected) modalRefs.backdrop.remove();
+    modalRefs = null;
     injectStyles();
 
     const np = currentNp;
-    const pct = np.duration_ms > 0 ? Math.min(100, (np.position_ms / np.duration_ms) * 100) : 0;
-    const bar = mk('div', { class: 'vnd-dt-progress' }, mk('div', { class: 'vnd-dt-progress-fill' }));
-    bar.firstChild.style.width = `${pct}%`;
+    const frac = np.duration_ms > 0 ? Math.max(0, Math.min(1, np.position_ms / np.duration_ms)) : 0;
+    const progressFill = mk('div', { class: 'vnd-dt-progress-fill' });
+    progressFill.style.transform = `scaleX(${frac.toFixed(4)})`;
+    const bar = mk('div', { class: 'vnd-dt-progress' }, progressFill);
     bar.addEventListener('click', (e) => {
-      if (np.duration_ms <= 0) return;
+      if (!currentNp || currentNp.duration_ms <= 0) return;
       const rect = bar.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-      ctrl({ action: 'seek_absolute', pos_secs: (np.duration_ms / 1000) * frac });
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      ctrl({ action: 'seek_absolute', pos_secs: (currentNp.duration_ms / 1000) * ratio });
     });
 
+    const posLabel = mk('span', { class: 'vnd-dt-time' }, fmt(np.position_ms));
+    const durLabel = mk('span', { class: 'vnd-dt-time' }, fmt(np.duration_ms));
+    const pauseBtn = mk('button', { type: 'button', class: 'vnd-dt-btn vnd-dt-btn--primary', onClick: () => ctrl({ action: 'toggle_pause' }) }, np.paused ? '▶ Resume' : '⏸ Pause');
     const activeSeg = (np.skip_segments || []).find((s) => np.position_ms >= s.start_ms && np.position_ms < s.end_ms);
     const transport = mk('div', { class: 'vnd-dt-row' },
       mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'seek_relative', delta_secs: -30 }) }, '−30s'),
       mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'seek_relative', delta_secs: -10 }) }, '−10s'),
-      mk('button', { type: 'button', class: 'vnd-dt-btn vnd-dt-btn--primary', onClick: () => ctrl({ action: 'toggle_pause' }) }, np.paused ? '▶ Resume' : '⏸ Pause'),
+      pauseBtn,
       mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'seek_relative', delta_secs: 10 }) }, '+10s'),
       mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'seek_relative', delta_secs: 30 }) }, '+30s'),
       activeSeg && mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'seek_absolute', pos_secs: activeSeg.end_ms / 1000 }) }, `Skip ${activeSeg.kind}`),
     );
+
+    const volLabel = mk('span', {}, `Volume: ${np.muted ? 'Muted' : `${Math.round(np.volume)}%`}`);
+    const muteChip = mk('button', { type: 'button', class: `vnd-dt-chip${np.muted ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'toggle_mute' }) }, 'Mute');
+    const speedLabel = mk('span', {}, `Speed: ${Number(np.speed).toFixed(2)}×`);
+    const speedChips = [0.75, 1, 1.25, 1.5, 2].map((rate) => [
+      rate,
+      mk('button', { type: 'button', class: `vnd-dt-chip${Math.abs(np.speed - rate) < 0.05 ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_speed', speed: rate }) }, `${rate}×`),
+    ]);
+    const subDelayLabel = mk('span', {}, `Sub delay: ${Number(np.sub_delay_secs).toFixed(2)}s`);
 
     const panel = mk('div', { class: 'vnd-dt-panel', role: 'dialog', 'aria-label': 'mpv controls' },
       mk('div', { class: 'vnd-dt-row vnd-dt-between' },
@@ -230,63 +340,69 @@
       ),
       np.last_error && mk('div', { class: 'vnd-dt-card' }, `mpv error: ${np.last_error}`),
       bar,
-      mk('div', { class: 'vnd-dt-row vnd-dt-between' },
-        mk('span', { class: 'vnd-dt-time' }, fmt(np.position_ms)),
-        mk('span', { class: 'vnd-dt-time' }, fmt(np.duration_ms)),
-      ),
+      mk('div', { class: 'vnd-dt-row vnd-dt-between' }, posLabel, durLabel),
       transport,
       mk('div', { class: 'vnd-dt-card' },
         mk('div', { class: 'vnd-dt-row vnd-dt-between' },
-          mk('span', {}, `Volume: ${np.muted ? 'Muted' : `${Math.round(np.volume)}%`}`),
+          volLabel,
           mk('div', { class: 'vnd-dt-row' },
-            mk('button', { type: 'button', class: `vnd-dt-chip${np.muted ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'toggle_mute' }) }, 'Mute'),
-            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_volume', volume: Math.max(0, np.volume - 10) }) }, '−10'),
-            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_volume', volume: Math.min(150, np.volume + 10) }) }, '+10'),
+            muteChip,
+            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_volume', volume: Math.max(0, (currentNp?.volume ?? 100) - 10) }) }, '−10'),
+            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_volume', volume: Math.min(150, (currentNp?.volume ?? 100) + 10) }) }, '+10'),
           ),
         ),
         mk('div', { class: 'vnd-dt-row vnd-dt-between' },
-          mk('span', {}, `Speed: ${Number(np.speed).toFixed(2)}×`),
-          mk('div', { class: 'vnd-dt-row' }, ...[0.75, 1, 1.25, 1.5, 2].map((rate) =>
-            mk('button', { type: 'button', class: `vnd-dt-chip${Math.abs(np.speed - rate) < 0.05 ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_speed', speed: rate }) }, `${rate}×`),
-          )),
+          speedLabel,
+          mk('div', { class: 'vnd-dt-row' }, ...speedChips.map(([, chip]) => chip)),
         ),
         mk('div', { class: 'vnd-dt-row vnd-dt-between' },
-          mk('span', {}, `Sub delay: ${Number(np.sub_delay_secs).toFixed(2)}s`),
+          subDelayLabel,
           mk('div', { class: 'vnd-dt-row' },
-            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_subtitle_delay', delay_secs: np.sub_delay_secs - 0.25 }) }, '−0.25s'),
+            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_subtitle_delay', delay_secs: (currentNp?.sub_delay_secs ?? 0) - 0.25 }) }, '−0.25s'),
             mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_subtitle_delay', delay_secs: 0 }) }, '0s'),
-            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_subtitle_delay', delay_secs: np.sub_delay_secs + 0.25 }) }, '+0.25s'),
+            mk('button', { type: 'button', class: 'vnd-dt-btn', onClick: () => ctrl({ action: 'set_subtitle_delay', delay_secs: (currentNp?.sub_delay_secs ?? 0) + 0.25 }) }, '+0.25s'),
           ),
         ),
       ),
     );
 
+    const audioChips = [];
+    const subChips = [];
+    let subOffChip = null;
     if ((np.audio_tracks || []).length || (np.sub_tracks || []).length) {
       const tracks = mk('div', { class: 'vnd-dt-card' });
       if (np.audio_tracks.length) {
         tracks.appendChild(mk('span', { class: 'vnd-dt-time' }, 'Audio'));
-        tracks.appendChild(mk('div', { class: 'vnd-dt-row' }, ...np.audio_tracks.map((tr) =>
-          mk('button', { type: 'button', class: `vnd-dt-chip${tr.selected || np.selected_aid === tr.id ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_audio_track', aid: tr.id }) }, `${tr.lang || 'und'} ${tr.title || tr.codec || 'Audio'}`),
-        )));
+        tracks.appendChild(mk('div', { class: 'vnd-dt-row' }, ...np.audio_tracks.map((tr) => {
+          const chip = mk('button', { type: 'button', class: `vnd-dt-chip${tr.selected || np.selected_aid === tr.id ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_audio_track', aid: tr.id }) }, `${tr.lang || 'und'} ${tr.title || tr.codec || 'Audio'}`);
+          audioChips.push([tr.id, chip]);
+          return chip;
+        })));
       }
       if (np.sub_tracks.length) {
         tracks.appendChild(mk('span', { class: 'vnd-dt-time' }, 'Subtitles'));
+        subOffChip = mk('button', { type: 'button', class: `vnd-dt-chip${!np.selected_sid ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_subtitle_track', sid: 0 }) }, 'Off');
         tracks.appendChild(mk('div', { class: 'vnd-dt-row' },
-          mk('button', { type: 'button', class: `vnd-dt-chip${!np.selected_sid ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_subtitle_track', sid: 0 }) }, 'Off'),
-          ...np.sub_tracks.map((tr) =>
-            mk('button', { type: 'button', class: `vnd-dt-chip${tr.selected || np.selected_sid === tr.id ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_subtitle_track', sid: tr.id }) }, `${tr.lang || 'und'} ${tr.title || tr.codec || 'Sub'}`),
-          ),
+          subOffChip,
+          ...np.sub_tracks.map((tr) => {
+            const chip = mk('button', { type: 'button', class: `vnd-dt-chip${tr.selected || np.selected_sid === tr.id ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'set_subtitle_track', sid: tr.id }) }, `${tr.lang || 'und'} ${tr.title || tr.codec || 'Sub'}`);
+            subChips.push([tr.id, chip]);
+            return chip;
+          }),
         ));
       }
       panel.appendChild(tracks);
     }
 
+    const chapterChips = [];
     if ((np.chapters || []).length) {
       panel.appendChild(mk('div', { class: 'vnd-dt-card' },
         mk('span', { class: 'vnd-dt-time' }, 'Chapters'),
-        mk('div', { class: 'vnd-dt-row' }, ...np.chapters.map((ch) =>
-          mk('button', { type: 'button', class: `vnd-dt-chip${np.current_chapter === ch.index ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'jump_chapter', chapter_idx: ch.index }) }, `${ch.title} · ${fmt(ch.start_ms)}`),
-        )),
+        mk('div', { class: 'vnd-dt-row' }, ...np.chapters.map((ch) => {
+          const chip = mk('button', { type: 'button', class: `vnd-dt-chip${np.current_chapter === ch.index ? ' is-active' : ''}`, onClick: () => ctrl({ action: 'jump_chapter', chapter_idx: ch.index }) }, `${ch.title} · ${fmt(ch.start_ms)}`);
+          chapterChips.push([ch.index, chip]);
+          return chip;
+        })),
       ));
     }
 
@@ -305,6 +421,30 @@
     });
     panel.addEventListener('click', (e) => e.stopPropagation());
     document.body.appendChild(backdrop);
+    modalRefs = {
+      backdrop,
+      structKey: modalStructKey(np),
+      progressFill,
+      posLabel,
+      durLabel,
+      pauseBtn,
+      volLabel,
+      muteChip,
+      speedLabel,
+      speedChips,
+      subDelayLabel,
+      audioChips,
+      subOffChip,
+      subChips,
+      chapterChips,
+    };
+  }
+
+  function stopItemObserver() {
+    if (itemObserver) {
+      itemObserver.disconnect();
+      itemObserver = null;
+    }
   }
 
   function injectMpvTrigger() {
@@ -331,8 +471,12 @@
 
     if (itemMatch) {
       const id = Number(itemMatch[1]);
+      if (document.getElementById('vnd-dt-detail-mpv')) {
+        stopItemObserver();
+        return;
+      }
       const actions = document.querySelector('.watch-hero-actions, .detail-actions');
-      if (actions && !document.getElementById('vnd-dt-detail-mpv')) {
+      if (actions) {
         const btn = mk('button', {
           id: 'vnd-dt-detail-mpv',
           type: 'button',
@@ -340,20 +484,42 @@
           onClick: () => playInMpv(id, 0, false),
         }, 'Play in mpv');
         actions.appendChild(btn);
+        stopItemObserver();
+        return;
       }
+      if (!itemObserver) {
+        const scope = document.getElementById('main-content') || document.body;
+        itemObserver = new MutationObserver(() => scheduleNavCheck());
+        itemObserver.observe(scope, { childList: true, subtree: true });
+      }
+    } else {
+      stopItemObserver();
     }
   }
 
+  function scheduleNavCheck() {
+    if (navRaf) return;
+    navRaf = requestAnimationFrame(() => {
+      navRaf = 0;
+      injectMpvTrigger();
+    });
+  }
+
   async function syncState() {
+    if (document.hidden && !currentNp) {
+      schedulePoll(5000);
+      return;
+    }
     try {
       const next = await invoke('mpv_state');
-      const changed = JSON.stringify(next) !== JSON.stringify(currentNp);
+      const changed = npKey(next) !== npKey(currentNp);
       currentNp = next;
       if (!next) modalOpen = false;
       if (changed) { renderDock(); if (modalOpen) renderModal(); }
     } catch {
       /* ignore transient poll error */
     }
+    schedulePoll(currentNp || modalOpen ? 1000 : 5000);
   }
 
   window.vundabarDesktop = { playInMpv, ctrl, showToast, openConnectScreen: () => invoke('open_connect_screen') };
@@ -391,13 +557,26 @@
     }
   }, true);
 
+  function hookHistory() {
+    for (const method of ['pushState', 'replaceState']) {
+      const orig = window.history[method];
+      if (typeof orig !== 'function') continue;
+      window.history[method] = function patchedHistory(...args) {
+        const out = orig.apply(this, args);
+        scheduleNavCheck();
+        return out;
+      };
+    }
+  }
+
   function start() {
+    hookHistory();
     injectMpvTrigger();
-    const obs = new MutationObserver(() => injectMpvTrigger());
-    if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-    clearInterval(pollTimer);
-    pollTimer = setInterval(syncState, 1500);
-    window.addEventListener('popstate', injectMpvTrigger);
+    window.addEventListener('popstate', scheduleNavCheck);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) schedulePoll(50);
+    });
+    schedulePoll(1500);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });

@@ -386,12 +386,21 @@ export function openMenu(anchor, items = [], { align = 'end', label = 'Menu', on
       focusItem(next);
     }
   }
+  let repositionRaf = 0;
   function onReposition() {
-    if (!closed) position();
+    if (closed || repositionRaf) return;
+    repositionRaf = requestAnimationFrame(() => {
+      repositionRaf = 0;
+      if (!closed) position();
+    });
   }
   function close({ restoreFocus = false } = {}) {
     if (closed) return;
     closed = true;
+    if (repositionRaf) {
+      cancelAnimationFrame(repositionRaf);
+      repositionRaf = 0;
+    }
     document.removeEventListener('pointerdown', onPointerDown, true);
     document.removeEventListener('mousedown', onPointerDown, true);
     window.removeEventListener('keydown', onKeyDown, true);

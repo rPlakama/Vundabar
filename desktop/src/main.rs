@@ -87,6 +87,23 @@ fn main() -> ExitCode {
                     scheme == "http" || scheme == "https"
                 })
                 .build()?;
+            #[cfg(target_os = "linux")]
+            {
+                use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+                if let Err(err) = win.with_webview(|wv| {
+                    let view = wv.inner();
+                    if let Some(settings) = WebViewExt::settings(&view) {
+                        settings
+                            .set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
+                        settings.set_enable_smooth_scrolling(true);
+                        settings.set_enable_page_cache(true);
+                        settings.set_enable_webgl(true);
+                        settings.set_enable_developer_extras(cfg!(debug_assertions));
+                    }
+                }) {
+                    eprintln!("vundabar-desktop: failed to tune WebKitGTK settings: {err}");
+                }
+            }
             let _ = win.set_focus();
             Ok(())
         })

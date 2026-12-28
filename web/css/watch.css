@@ -124,7 +124,7 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 .watch-season-tabs-host .tabs { min-width: 0; }
 .watch-episodes-host { min-width: 0; }
 .watch-episode-list { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
-.watch-episode-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem; min-width: 0; padding: 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); }
+.watch-episode-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem; min-width: 0; padding: 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); contain: layout style; }
 .watch-episode-row.is-next-up { background-color: var(--md-sys-color-surface-container); border-color: var(--md-sys-color-primary); }
 .watch-episode-row.is-selected { background-color: var(--md-sys-color-surface-container-high); border-color: var(--md-sys-color-primary); }
 .watch-episode-select { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0.5rem -0.25rem 0 -0.25rem; border-radius: 50%; cursor: pointer; }
@@ -184,7 +184,7 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 .watch-collection-card-meta { color: var(--md-sys-color-on-surface-variant); font-size: 0.8125rem; line-height: 1.25rem; overflow-wrap: anywhere; }
 .watch-collection-card-chevron { display: inline-flex; flex: none; color: var(--md-sys-color-on-surface-variant); }
 .watch-collection-entries { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
-.watch-collection-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-medium); }
+.watch-collection-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-medium); contain: layout style; }
 .watch-collection-entry-thumb { display: flex; flex: none; align-items: center; justify-content: center; width: 3rem; height: 4rem; border-radius: var(--md-sys-shape-corner-small); background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font-size: 0.875rem; font-weight: 700; letter-spacing: 0.04em; }
 .watch-collection-entry-main { display: flex; flex: 1 1 10rem; flex-direction: column; gap: 0.125rem; min-width: 0; }
 .watch-collection-entry-title { color: var(--md-sys-color-on-surface); font-size: 0.9375rem; font-weight: 600; line-height: 1.35; text-decoration: none; overflow-wrap: anywhere; }
@@ -198,7 +198,7 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 /* History rows */
 .watch-history-content, .watch-list-content { min-width: 0; }
 .watch-history-list { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
-.watch-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-medium); }
+.watch-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-medium); contain: layout style; }
 .watch-history-thumb { display: flex; flex: none; align-items: center; justify-content: center; width: 2.75rem; height: 3.75rem; border-radius: var(--md-sys-shape-corner-small); background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font-size: 0.8125rem; font-weight: 700; letter-spacing: 0.04em; }
 .watch-history-main { display: flex; flex: 1 1 11rem; flex-direction: column; gap: 0.3125rem; min-width: 0; }
 .watch-history-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.5rem; min-width: 0; }

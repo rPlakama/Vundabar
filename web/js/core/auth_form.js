@@ -11,7 +11,8 @@
 // Exports are internal to web-auth's views; no DOM/global access happens at
 // module load, so the module is safe to import in tests.
 
-import { el, icon, formField } from './components.js';
+import { el, icon, formField, confirmDialog, setButtonBusy, showSnackbar } from './components.js';
+import { errorMessage as baseErrorMessage } from './api.js';
 
 // --- Auth view stylesheet (`.auth-*` only) ----------------------------------
 
@@ -415,7 +416,57 @@ export function errorMessage(err, fallback = 'Something went wrong. Please try a
   ) {
     return "Can't reach the server. Check your connection and try again.";
   }
-  return (typeof err.message === 'string' && err.message) || fallback;
+  return baseErrorMessage(err, fallback);
+}
+
+/**
+ * Shared "Sign out all sessions" confirmation + API call + button busy state.
+ * Used by both `/account` and `/settings`.
+ */
+export async function confirmAndSignOutAll({
+  api,
+  btn,
+  alert,
+  isDisposed = () => false,
+  onSignedOut,
+} = {}) {
+  let confirmed = false;
+  try {
+    confirmed = await confirmDialog({
+      title: 'Sign out all sessions?',
+      message: 'This signs out every device, including this one. You will need to sign in again.',
+      confirmLabel: 'Sign out all sessions',
+      cancelLabel: 'Cancel',
+      danger: true,
+    });
+  } catch {
+    confirmed = false;
+  }
+  if (!confirmed || isDisposed()) return false;
+  alert?.clear();
+  setButtonBusy(btn, true, 'Signing out…');
+  try {
+    const result = await api.post('/api/v1/auth/sign-out-all', {});
+    if (isDisposed()) return false;
+    onSignedOut?.();
+    const revoked = result && typeof result.revoked === 'number' ? result.revoked : 0;
+    try {
+      showSnackbar(
+        revoked > 0 ? `Signed out of ${revoked} session${revoked === 1 ? '' : 's'}.` : 'Signed out of all sessions.',
+        { variant: 'success' },
+      );
+    } catch {
+      /* snackbar is best effort */
+    }
+    return true;
+  } catch (err) {
+    if (!isDisposed()) {
+      alert?.show(errorMessage(err, "Couldn't sign out all sessions. Please try again."));
+    }
+    return false;
+  } finally {
+    if (!isDisposed()) setButtonBusy(btn, false);
+  }
 }
 
 export function focusElement(node) {

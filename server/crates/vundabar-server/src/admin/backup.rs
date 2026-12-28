@@ -98,10 +98,7 @@ fn choose_backup_path(dir: &Path) -> std::io::Result<(PathBuf, String)> {
 }
 
 fn mtime_ms(meta: &std::fs::Metadata) -> Option<i64> {
-    meta.modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|dur| i64::try_from(dur.as_millis()).unwrap_or(i64::MAX))
+    crate::db::file_mtime_ms(meta)
 }
 
 /// SHA-256 hex digest of a file (streamed in 64 KiB chunks).

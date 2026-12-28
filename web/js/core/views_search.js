@@ -15,6 +15,12 @@ import {
 } from './components.js';
 import { api } from './api.js';
 import { formatTagToken, normalizeQuery, stripTagToken } from './search_query.js';
+import {
+  searchErrorMessage as sharedSearchErrorMessage,
+  searchHitBadge as hitBadge,
+  searchHitHref as hitHref,
+  syncSearchUrl,
+} from './search_view_shared.js';
 
 const SEARCH_LIMIT = 36;
 const DEBOUNCE_MS = 250;
@@ -25,40 +31,7 @@ function searchUrl(query) {
 }
 
 function syncUrl(query) {
-  const next = searchUrl(query);
-  try {
-    const current = `${window.location.pathname}${window.location.search}`;
-    if (current !== next) window.history.replaceState(null, '', next);
-  } catch {
-    /* history unavailable */
-  }
-}
-
-function hitBadge(hit) {
-  const kind = String((hit && hit.kind) || '').toLowerCase();
-  if (kind === 'series') return 'Series';
-  if (kind === 'film') return 'Film';
-  if (kind === 'episode') return 'Episode';
-  if (kind === 'extra') return 'Extra';
-  if (kind === 'manga') return 'Manga';
-  if (kind === 'novel') return 'Novel';
-  if (kind === 'book') return 'Book';
-  if (kind === 'ao3') return 'AO3';
-  return kind ? kind[0].toUpperCase() + kind.slice(1) : 'Item';
-}
-
-function hitHref(hit) {
-  const route = hit && typeof hit.route === 'string' ? hit.route : '';
-  if (route.startsWith('/')) return route;
-  const isRead = hit && hit.space === 'read';
-  if (isRead) {
-    return hit.kind === 'series'
-      ? `/read/series/${encodeURIComponent(hit.entry_id)}`
-      : `/read/work/${encodeURIComponent(hit.entry_id)}`;
-  }
-  return hit && hit.kind === 'series'
-    ? `/watch/series/${encodeURIComponent(hit.entry_id)}`
-    : `/watch/item/${encodeURIComponent(hit && hit.entry_id)}`;
+  syncSearchUrl(searchUrl(query));
 }
 
 function searchRow(hit) {
@@ -125,12 +98,7 @@ function searchRow(hit) {
 }
 
 function searchErrorMessage(error) {
-  const status = Number(error && error.status) || 0;
-  if (status === 401) return 'Your session expired. Sign in again to search.';
-  if (status === 403) return 'Your account does not have permission to search.';
-  return error && error.message
-    ? String(error.message)
-    : 'Search is unavailable right now. Check your connection and try again.';
+  return sharedSearchErrorMessage(error);
 }
 
 export async function mount(root, ctx = {}) {

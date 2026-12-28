@@ -371,6 +371,7 @@ impl VundabarClient {
                     ApiKeyScope::ReadRead,
                     ApiKeyScope::WriteProgress,
                 ],
+                allow_external: false,
             },
         )
         .await

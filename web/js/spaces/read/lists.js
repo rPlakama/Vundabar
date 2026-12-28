@@ -11,77 +11,33 @@
 
 import {
   button,
-  clampPct as clampPctBase,
   clearChildren,
   confirmDialog,
   el,
   emptyState,
   errorState,
-  formatDate,
   formatPct,
-  icon,
   initials,
   linkButton,
   mediaCard,
-  openDialog,
   progressBar as sharedProgressBar,
   renderSkeleton,
   showSnackbar,
 } from '../../core/components.js';
+import {
+  countLabel,
+  fmtListDate as fmtDate,
+  listErrorMessage,
+  listPageHeader as pageHeader,
+  openCreateCollectionDialog as openSharedCreateCollectionDialog,
+} from '../../core/lists_shared.js';
 import * as read from './api_read.js';
 
 const READ_SPACE = 'read';
-
-function fmtDate(ms) {
-  const value = Number(ms);
-  if (!Number.isFinite(value) || value <= 0) return '';
-  try { return formatDate(value); } catch { return ''; }
-}
+const workPct = read.workPct;
 
 function workCountLabel(count) {
-  const n = Math.max(0, Number(count) || 0);
-  return `${n} ${n === 1 ? 'work' : 'works'}`;
-}
-
-function clampPct(value) {
-  return clampPctBase(value, { decimals: 1 });
-}
-
-/** `progress_pct` is 0..100; `progress.pct` is a 0..1 fraction (defensive fallback). */
-function workPct(work) {
-  if (work && typeof work.progress_pct === 'number' && Number.isFinite(work.progress_pct)) {
-    return clampPct(work.progress_pct);
-  }
-  const progress = work && work.progress;
-  if (progress && typeof progress.pct === 'number' && Number.isFinite(progress.pct)) {
-    return clampPct(progress.pct <= 1 ? progress.pct * 100 : progress.pct);
-  }
-  return 0;
-}
-
-function listErrorMessage(error, subject) {
-  const status = Number(error && error.status) || 0;
-  if (status === 404) return `This ${subject} does not exist or may have been removed.`;
-  if (status === 403) return `Your account does not have access to this ${subject}.`;
-  if (status === 401) return 'Your session expired. Sign in again to continue.';
-  return read.errorMessage(error, `We could not load this ${subject}. Check your connection and try again.`);
-}
-
-function pageHeader({ title, subtitle = '', actions = [], back = null }) {
-  const nodes = [];
-  if (back) nodes.push(linkButton({ href: back.href, label: back.label, icon: 'back', variant: 'text' }));
-  for (const node of actions) if (node) nodes.push(node);
-  return el(
-    'header',
-    { class: 'page-header' },
-    el(
-      'div',
-      { class: 'page-header-main' },
-      el('h1', { class: 'page-title' }, title),
-      subtitle ? el('p', { class: 'page-subtitle' }, subtitle) : null,
-    ),
-    nodes.length ? el('div', { class: 'page-actions' }, ...nodes) : null,
-  );
+  return countLabel(count, 'work');
 }
 
 /** Progress bar using the read.css `--vnd-progress` fill (`.read-progress-bar`). */
@@ -104,133 +60,25 @@ function progressBar(pct, title) {
  * wrapper takes positional `(name, space)`), then closes and calls `onCreated`.
  */
 function openCreateCollectionDialog({ onCreated, onCancel } = {}) {
-  let closing = false;
-  let settled = false;
-  let dialogApi = null;
-
-  const errorEl = el('p', { id: 'collection-create-error', class: 'field-error', role: 'alert', hidden: true });
-  const input = el('input', {
-    id: 'collection-name',
-    class: 'read-input',
-    type: 'text',
-    name: 'name',
-    maxlength: '64',
+  return openSharedCreateCollectionDialog({
+    space: READ_SPACE,
+    dialogId: 'read-collection-create-dialog',
+    inputId: 'collection-name',
+    inputClass: 'read-input',
+    bodyClass: 'field read-collection-create',
+    labelClass: 'field-label',
+    formClass: 'read-collection-create-form',
+    errorId: 'collection-create-error',
+    errorClass: 'field-error',
+    hintId: 'collection-create-hint',
     placeholder: 'e.g. Favourite fantasy',
-    autocomplete: 'off',
-    required: true,
-    'aria-describedby': 'collection-create-hint',
+    submitLabel: 'Create collection',
+    cancelId: 'collection-create-cancel',
+    confirmId: 'collection-create-confirm',
+    confirmLabel: 'Create',
+    onCreated,
+    onCancel,
   });
-  const body = el(
-    'div',
-    { class: 'field read-collection-create' },
-    el('label', { class: 'field-label', htmlFor: 'collection-name' }, 'Collection name'),
-    input,
-    el(
-      'p',
-      { class: 'field-hint', id: 'collection-create-hint' },
-      '1–64 characters. Collections are private to your account.',
-    ),
-    errorEl,
-  );
-
-  function showError(message) {
-    errorEl.textContent = message || '';
-    errorEl.hidden = !message;
-    if (message) input.setAttribute('aria-invalid', 'true');
-    else input.removeAttribute('aria-invalid');
-  }
-
-  function focusInput() {
-    try {
-      input.focus({ preventScroll: true });
-    } catch {
-      /* ignore */
-    }
-  }
-
-  async function submit() {
-    if (closing) return;
-    const name = String(input.value || '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    showError('');
-    if (!name) {
-      showError('Enter a collection name.');
-      focusInput();
-      return;
-    }
-    if (name.length > 64) {
-      showError('Collection names can be at most 64 characters.');
-      focusInput();
-      return;
-    }
-    closing = true;
-    try {
-      if (dialogApi && typeof dialogApi.setBusy === 'function') dialogApi.setBusy(true);
-    } catch {
-      /* ignore */
-    }
-    try {
-      const created = await read.createCollection(name, READ_SPACE);
-      if (!created || created.id === undefined || created.id === null) throw new Error('Invalid response');
-      settled = true;
-      if (dialogApi && typeof dialogApi.close === 'function') dialogApi.close();
-      if (typeof onCreated === 'function') onCreated(created);
-    } catch (error) {
-      closing = false;
-      try {
-        if (dialogApi && typeof dialogApi.setBusy === 'function') dialogApi.setBusy(false);
-      } catch {
-        /* ignore */
-      }
-      const status = Number(error && error.status) || 0;
-      if (status === 409) showError('A collection with that name already exists.');
-      else showError(read.errorMessage(error, 'Could not create the collection. Please try again.'));
-      focusInput();
-    }
-  }
-
-  const form = el(
-    'form',
-    {
-      class: 'read-collection-create-form',
-      novalidate: true,
-      onSubmit: (event) => {
-        event.preventDefault();
-        void submit();
-      },
-    },
-    body,
-    el(
-      'button',
-      { type: 'submit', class: 'visually-hidden', tabindex: '-1', 'aria-hidden': 'true' },
-      'Create collection',
-    ),
-  );
-
-  dialogApi = openDialog({
-    id: 'read-collection-create-dialog',
-    title: 'New collection',
-    size: 'small',
-    body: form,
-    actions: [
-      { id: 'collection-create-cancel', label: 'Cancel', variant: 'text' },
-      {
-        id: 'collection-create-confirm',
-        label: 'Create',
-        variant: 'filled',
-        closeOnClick: false,
-        onClick: () => {
-          void submit();
-        },
-      },
-    ],
-    onClose: () => {
-      if (!settled && typeof onCancel === 'function') onCancel();
-    },
-  });
-  setTimeout(focusInput, 0);
-  return dialogApi;
 }
 
 /* ------------------------------------------------------------------ */
@@ -529,12 +377,13 @@ async function mountCollectionDetail(root, ctx, collectionId) {
       el(
         'div',
         { class: 'read-list-row-actions' },
-        el(
-          'a',
-          { class: 'btn btn--filled', href: read.openRoute(entry.entry_id), 'aria-label': `Open ${title}` },
-          icon('book', { size: 18 }),
-          el('span', {}, 'Open'),
-        ),
+        linkButton({
+          href: read.openRoute(entry.entry_id),
+          label: 'Open',
+          icon: 'book',
+          variant: 'filled',
+          ariaLabel: `Open ${title}`,
+        }),
         removeBtn,
       ),
     );
@@ -662,12 +511,13 @@ function historyRow(work) {
     el(
       'div',
       { class: 'read-list-row-actions' },
-      el(
-        'a',
-        { class: 'btn btn--filled', href: read.openRoute(work.id), 'aria-label': `${openLabel} ${title}` },
-        icon('book', { size: 18 }),
-        el('span', {}, openLabel),
-      ),
+      linkButton({
+        href: read.openRoute(work.id),
+        label: openLabel,
+        icon: 'book',
+        variant: 'filled',
+        ariaLabel: `${openLabel} ${title}`,
+      }),
     ),
   );
 }

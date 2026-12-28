@@ -134,7 +134,7 @@
   column-fill: auto;
   transform: translateX(0);
   will-change: transform;
-  transition: transform var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
+  transition: transform var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
 }
 
 .novel-view[data-mode="paged"] .novel-content.is-instant {

@@ -6,7 +6,7 @@ import {
   listTasks, listTaskRuns, updateTask, runTask, cancelTask, errorMessage, onAdminEvent,
 } from './api_admin.js';
 import {
-  adminButton, adminField, badge, panel, progressBar, setBtnBusy,
+  adminButton, adminField, badge, checkRow, panel, progressBar, setBtnBusy,
   fmtDateTime, fmtInterval, fmtDurationMs, jobStatusLabel, jobStatusTone,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
@@ -31,15 +31,6 @@ function shortWhen(ms) {
   const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
   const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   return `${date}, ${time}`;
-}
-
-function checkRow({ id, input, title, hint = '' }) {
-  return el('div', { class: 'admin-check-row-wrap' },
-    el('label', { class: 'admin-check-row', htmlFor: id },
-      input,
-      el('span', { class: 'admin-check-text' },
-        el('span', { class: 'admin-check-title' }, title),
-        hint ? el('span', { class: 'admin-check-hint muted' }, hint) : null)));
 }
 
 export async function mount(container, ctx = {}) {

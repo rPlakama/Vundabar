@@ -27,7 +27,9 @@ use vundabar_types::{AccountRole, OkResponse, SessionDto};
 use crate::activity::log_admin;
 use crate::auth::accounts::{account_by_id, active_admin_count, insert_account, update_password};
 use crate::auth::acl::{library_dtos, list_library_rows};
-use crate::auth::api_keys::{delete_any_api_key, list_all_api_keys, revoke_all_api_keys};
+use crate::auth::api_keys::{
+    delete_any_api_key, list_all_api_keys, revoke_all_api_keys, revoke_external_api_keys,
+};
 use crate::auth::extractors::AdminUser;
 use crate::auth::password::{hash_password, validate_password, validate_username};
 use crate::auth::secret::SecretString;
@@ -456,6 +458,26 @@ pub async fn list_api_keys_handler(
     Ok(Json(list_all_api_keys(&state.db).await?))
 }
 
+/// DELETE /api/v1/admin/api-keys/external — incident kill-switch revoking
+/// every external-bridge API key across all accounts.
+pub async fn delete_external_api_keys_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AdminUser,
+    headers: HeaderMap,
+) -> AppResult<Json<vundabar_types::SignOutAllResponse>> {
+    auth.require_csrf(&headers)?;
+    let revoked = revoke_external_api_keys(&state.db).await?;
+    log_admin(
+        &state.db,
+        "admin.external_api_keys_revoked",
+        &format!("revoked {revoked} external API key(s)"),
+        &auth.account,
+        None,
+    )
+    .await?;
+    Ok(Json(vundabar_types::SignOutAllResponse { revoked }))
+}
+
 /// DELETE /api/v1/admin/api-keys/{id} — revoke any API key.
 pub async fn delete_api_key_handler(
     State(state): State<Arc<AppState>>,
@@ -502,6 +524,10 @@ pub fn router() -> Router<Arc<AppState>> {
             axum::routing::delete(delete_session_handler),
         )
         .route("/api/v1/admin/api-keys", get(list_api_keys_handler))
+        .route(
+            "/api/v1/admin/api-keys/external",
+            axum::routing::delete(delete_external_api_keys_handler),
+        )
         .route(
             "/api/v1/admin/api-keys/{id}",
             axum::routing::delete(delete_api_key_handler),

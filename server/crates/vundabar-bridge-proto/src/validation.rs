@@ -1,0 +1,441 @@
+//! Pre-IPC and airlock input validation helpers.
+
+use crate::dto::ExternalError;
+use crate::protocol::{ByteRange, ExternalRequest};
+
+/// Generated API keys have shape `vnd_` + 43 url-safe base64 chars (47 total).
+/// Accept a tight length band so malformed headers never cross IPC.
+pub const MIN_BEARER_TOKEN_LEN: usize = 32;
+pub const MAX_BEARER_TOKEN_LEN: usize = 128;
+
+/// Maximum cursor length accepted on list endpoints.
+pub const MAX_CURSOR_LEN: usize = 256;
+
+/// Maximum relative resource path length for EPUB/book assets.
+pub const MAX_RESOURCE_PATH_LEN: usize = 256;
+
+/// Maximum search query length.
+pub const MAX_SEARCH_QUERY_LEN: usize = 256;
+
+/// Validate a Bearer token format locally before sending any IPC frame.
+#[must_use]
+pub fn is_valid_bearer_token_format(token: &str) -> bool {
+    if !token.starts_with("vnd_") {
+        return false;
+    }
+    if token.len() < MIN_BEARER_TOKEN_LEN || token.len() > MAX_BEARER_TOKEN_LEN {
+        return false;
+    }
+    token[4..]
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Ensure a numeric entity ID is strictly positive.
+pub fn validate_positive_id(id: i64, field: &str) -> Result<i64, ExternalError> {
+    if id <= 0 {
+        return Err(ExternalError::bad_request(format!(
+            "{field} must be a positive integer"
+        )));
+    }
+    Ok(id)
+}
+
+/// Validate pagination cursor length and ASCII safety.
+pub fn validate_cursor(cursor: Option<&str>) -> Result<(), ExternalError> {
+    let Some(c) = cursor else {
+        return Ok(());
+    };
+    if c.len() > MAX_CURSOR_LEN {
+        return Err(ExternalError::bad_request("cursor exceeds maximum length"));
+    }
+    if !c.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(ExternalError::bad_request(
+            "cursor contains invalid characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate artwork kind (`poster`, `backdrop`, `thumb`, etc.).
+pub fn validate_artwork_kind(kind: &str) -> Result<(), ExternalError> {
+    if kind.is_empty() || kind.len() > 32 {
+        return Err(ExternalError::bad_request("invalid artwork kind"));
+    }
+    if !kind
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(ExternalError::bad_request("invalid artwork kind"));
+    }
+    Ok(())
+}
+
+/// Strictly validate an embedded reader resource path (`no ..`, no leading `/`).
+pub fn validate_resource_path(path: &str) -> Result<(), ExternalError> {
+    if path.is_empty() || path.len() > MAX_RESOURCE_PATH_LEN {
+        return Err(ExternalError::bad_request("invalid resource path"));
+    }
+    if path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+        return Err(ExternalError::bad_request("invalid resource path"));
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return Err(ExternalError::bad_request("encoded traversal rejected"));
+    }
+    for segment in path.split('/') {
+        if segment == ".." || segment == "." || segment.is_empty() {
+            return Err(ExternalError::bad_request("invalid resource path segment"));
+        }
+    }
+    Ok(())
+}
+
+/// Parse a strict boolean environment/config string (`1|true|yes|on` / `0|false|no|off`).
+pub fn parse_env_bool(value: &str, key: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(format!("invalid boolean for {key}: {value}")),
+    }
+}
+
+/// Parse an optional `u32` environment override falling back to YAML or default.
+pub fn parse_env_u32(
+    env_val: Option<String>,
+    yaml_val: Option<u32>,
+    default: u32,
+    field: &str,
+) -> Result<u32, String> {
+    match env_val {
+        Some(v) => v
+            .parse::<u32>()
+            .map_err(|_| format!("invalid {field}: {v}")),
+        None => Ok(yaml_val.unwrap_or(default)),
+    }
+}
+
+/// Resolved HTTP byte-range bounds against a known total file size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedByteRange {
+    pub status: u16,
+    pub start: u64,
+    pub length: u64,
+    pub content_range: Option<String>,
+}
+
+/// Resolve an optional [`ByteRange`] against a known `total` byte length.
+/// Returns a `416` [`ExternalError`] carrying `content_range: bytes */{total}`
+/// when unsatisfiable.
+pub fn resolve_byte_range(
+    range: Option<ByteRange>,
+    total: u64,
+) -> Result<ResolvedByteRange, ExternalError> {
+    let Some(r) = range else {
+        return Ok(ResolvedByteRange {
+            status: 200,
+            start: 0,
+            length: total,
+            content_range: None,
+        });
+    };
+    let unsatisfiable = |msg: &'static str| {
+        let mut err = ExternalError::new(416, "range_not_satisfiable", msg);
+        err.content_range = Some(format!("bytes */{total}"));
+        err
+    };
+    if total == 0 || r.start >= total {
+        return Err(unsatisfiable("requested range unavailable"));
+    }
+    let end = r.end.map_or(total - 1, |e| e.min(total - 1));
+    if end < r.start {
+        return Err(unsatisfiable("invalid range"));
+    }
+    Ok(ResolvedByteRange {
+        status: 206,
+        start: r.start,
+        length: end - r.start + 1,
+        content_range: Some(format!("bytes {}-{end}/{total}", r.start)),
+    })
+}
+
+/// Parse a single HTTP `Range: bytes=start-end` header.
+/// Multi-range requests, suffix ranges, and inverted windows are rejected.
+pub fn parse_single_byte_range(header: &str) -> Result<ByteRange, ExternalError> {
+    let trimmed = header.trim();
+    if trimmed.contains(',') {
+        return Err(ExternalError::bad_request(
+            "multi-range requests not supported",
+        ));
+    }
+    let Some(spec) = trimmed.strip_prefix("bytes=") else {
+        return Err(ExternalError::bad_request("unsupported range unit"));
+    };
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Err(ExternalError::bad_request("malformed byte range"));
+    };
+    if start_s.is_empty() {
+        return Err(ExternalError::bad_request(
+            "suffix byte ranges not supported",
+        ));
+    }
+    let start: u64 = start_s
+        .parse()
+        .map_err(|_| ExternalError::bad_request("invalid range start"))?;
+    let end = if end_s.is_empty() {
+        None
+    } else {
+        let parsed: u64 = end_s
+            .parse()
+            .map_err(|_| ExternalError::bad_request("invalid range end"))?;
+        if parsed < start {
+            return Err(ExternalError::bad_request("range end precedes start"));
+        }
+        Some(parsed)
+    };
+    Ok(ByteRange { start, end })
+}
+
+/// Validate structural invariants on any `ExternalRequest`.
+pub fn validate_request(req: &ExternalRequest) -> Result<(), ExternalError> {
+    match req {
+        ExternalRequest::Health
+        | ExternalRequest::AuthMe
+        | ExternalRequest::WatchHome
+        | ExternalRequest::WatchLibraries
+        | ExternalRequest::WatchLikes
+        | ExternalRequest::WatchHistory
+        | ExternalRequest::WatchContinue
+        | ExternalRequest::ReadHome
+        | ExternalRequest::ReadLibraries
+        | ExternalRequest::ReadLikes
+        | ExternalRequest::ReadHistory
+        | ExternalRequest::ReadContinue
+        | ExternalRequest::ListCollections { .. } => Ok(()),
+        ExternalRequest::Search { q, limit, .. } => {
+            if q.len() > MAX_SEARCH_QUERY_LEN {
+                return Err(ExternalError::bad_request("search query too long"));
+            }
+            if let Some(l) = limit
+                && *l > 100
+            {
+                return Err(ExternalError::bad_request("search limit exceeds 100"));
+            }
+            Ok(())
+        }
+        ExternalRequest::GetCollection { id }
+        | ExternalRequest::WatchItemDetail { id }
+        | ExternalRequest::WatchSeriesDetail { id }
+        | ExternalRequest::ReadWorkDetail { id }
+        | ExternalRequest::ReadSeriesDetail { id }
+        | ExternalRequest::WatchUpdateProgress { id, .. }
+        | ExternalRequest::WatchSetPlayed { id, .. }
+        | ExternalRequest::WatchSetFavorite { id, .. } => {
+            let _ = validate_positive_id(*id, "id")?;
+            Ok(())
+        }
+        ExternalRequest::WatchLibraryItems { library_id, query } => {
+            let _ = validate_positive_id(*library_id, "library_id")?;
+            validate_cursor(query.cursor.as_deref())
+        }
+        ExternalRequest::WatchLibraryFacets { library_id } => {
+            let _ = validate_positive_id(*library_id, "library_id")?;
+            Ok(())
+        }
+        ExternalRequest::WatchArtwork { id, kind, .. }
+        | ExternalRequest::ReadArtwork { id, kind, .. } => {
+            let _ = validate_positive_id(*id, "id")?;
+            validate_artwork_kind(kind)
+        }
+        ExternalRequest::WatchPlaybackInfo { id, .. } => {
+            let _ = validate_positive_id(*id, "id")?;
+            Ok(())
+        }
+        ExternalRequest::WatchDirectStream {
+            media_file_id,
+            range,
+            ..
+        } => {
+            let _ = validate_positive_id(*media_file_id, "media_file_id")?;
+            if let Some(r) = range
+                && let Some(end) = r.end
+                && end < r.start
+            {
+                return Err(ExternalError::bad_request("range end precedes start"));
+            }
+            Ok(())
+        }
+        ExternalRequest::WatchSubtitle {
+            media_file_id,
+            stream_index,
+            ..
+        } => {
+            let _ = validate_positive_id(*media_file_id, "media_file_id")?;
+            if *stream_index < 0 {
+                return Err(ExternalError::bad_request("stream_index must be >= 0"));
+            }
+            Ok(())
+        }
+        ExternalRequest::WatchFont {
+            media_file_id,
+            attachment_index,
+        } => {
+            let _ = validate_positive_id(*media_file_id, "media_file_id")?;
+            if *attachment_index < 0 {
+                return Err(ExternalError::bad_request("attachment_index must be >= 0"));
+            }
+            Ok(())
+        }
+        ExternalRequest::ReadLibraryWorks { library_id, query } => {
+            let _ = validate_positive_id(*library_id, "library_id")?;
+            validate_cursor(query.cursor.as_deref())
+        }
+        ExternalRequest::ReadPageManifest { work_id }
+        | ExternalRequest::ReadPage { work_id, .. }
+        | ExternalRequest::ReadUpdateProgress { work_id, .. }
+        | ExternalRequest::ReadSetFavorite { work_id, .. }
+        | ExternalRequest::ReadCreateBookmark { work_id, .. } => {
+            let _ = validate_positive_id(*work_id, "work_id")?;
+            Ok(())
+        }
+        ExternalRequest::ReadChapter { work_id, lang, .. } => {
+            let _ = validate_positive_id(*work_id, "work_id")?;
+            if let Some(l) = lang
+                && (l.len() > 16
+                    || !l
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            {
+                return Err(ExternalError::bad_request("invalid language tag"));
+            }
+            Ok(())
+        }
+        ExternalRequest::ReadResource { work_id, path } => {
+            let _ = validate_positive_id(*work_id, "work_id")?;
+            validate_resource_path(path)
+        }
+        ExternalRequest::ReadDeleteBookmark {
+            work_id,
+            bookmark_id,
+        } => {
+            let _ = validate_positive_id(*work_id, "work_id")?;
+            let _ = validate_positive_id(*bookmark_id, "bookmark_id")?;
+            Ok(())
+        }
+        ExternalRequest::CollectionAddItem {
+            collection_id,
+            entry_id,
+            ..
+        }
+        | ExternalRequest::CollectionRemoveItem {
+            collection_id,
+            entry_id,
+            ..
+        } => {
+            let _ = validate_positive_id(*collection_id, "collection_id")?;
+            let _ = validate_positive_id(*entry_id, "entry_id")?;
+            Ok(())
+        }
+        ExternalRequest::AdminOverview
+        | ExternalRequest::AdminListLibraries
+        | ExternalRequest::AdminCreateLibrary { .. }
+        | ExternalRequest::AdminValidateLibraryPath { .. }
+        | ExternalRequest::AdminScanAll { .. }
+        | ExternalRequest::AdminCancelScan { .. }
+        | ExternalRequest::AdminListScans
+        | ExternalRequest::AdminListUsers
+        | ExternalRequest::AdminCreateUser { .. }
+        | ExternalRequest::AdminAccessMatrix
+        | ExternalRequest::AdminListSessions
+        | ExternalRequest::AdminListApiKeys
+        | ExternalRequest::AdminDeleteExternalApiKeys
+        | ExternalRequest::AdminGetSettings
+        | ExternalRequest::AdminPutSettings { .. }
+        | ExternalRequest::AdminListTasks
+        | ExternalRequest::AdminListTaskRuns { .. }
+        | ExternalRequest::AdminPruneActivity { .. }
+        | ExternalRequest::AdminListBackups
+        | ExternalRequest::AdminExportBackup => Ok(()),
+        ExternalRequest::AdminUpdateLibrary { id, .. }
+        | ExternalRequest::AdminDeleteLibrary { id }
+        | ExternalRequest::AdminPatchLibraryOptions { id, .. }
+        | ExternalRequest::AdminScanLibrary { id }
+        | ExternalRequest::AdminUpdateUser { id, .. }
+        | ExternalRequest::AdminDeleteUser { id }
+        | ExternalRequest::AdminDeleteSession { id }
+        | ExternalRequest::AdminDeleteApiKey { id }
+        | ExternalRequest::AdminPatchTask { id, .. }
+        | ExternalRequest::AdminRunTask { id }
+        | ExternalRequest::AdminCancelTask { id } => {
+            let _ = validate_positive_id(*id, "id")?;
+            Ok(())
+        }
+        ExternalRequest::AdminListActivity { cursor, .. } => validate_cursor(cursor.as_deref()),
+        ExternalRequest::AdminDownloadBackup { file_name } => {
+            validate_resource_path(file_name)?;
+            if file_name.contains('/') {
+                return Err(ExternalError::bad_request("invalid backup file name"));
+            }
+            Ok(())
+        }
+        ExternalRequest::AdminRestoreBackup { req } => {
+            validate_resource_path(&req.file_name)?;
+            if req.file_name.contains('/') {
+                return Err(ExternalError::bad_request("invalid backup file name"));
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_token_format_guard() {
+        let ok = format!("vnd_{}", "aB0_-".repeat(8));
+        assert!(is_valid_bearer_token_format(&ok));
+        assert!(!is_valid_bearer_token_format("vnd_short"));
+        assert!(!is_valid_bearer_token_format(&format!(
+            "bad_{}",
+            "a".repeat(43)
+        )));
+        assert!(!is_valid_bearer_token_format(&format!(
+            "vnd_{}!",
+            "a".repeat(42)
+        )));
+    }
+
+    #[test]
+    fn resource_path_rejects_traversal() {
+        assert!(validate_resource_path("images/cover.png").is_ok());
+        assert!(validate_resource_path("../secret").is_err());
+        assert!(validate_resource_path("a/../b").is_err());
+        assert!(validate_resource_path("/etc/passwd").is_err());
+        assert!(validate_resource_path("a%2e%2e/b").is_err());
+        assert!(validate_resource_path("a\\b").is_err());
+    }
+
+    #[test]
+    fn byte_range_parsing() {
+        assert_eq!(
+            parse_single_byte_range("bytes=0-1023").ok(),
+            Some(ByteRange {
+                start: 0,
+                end: Some(1023)
+            })
+        );
+        assert_eq!(
+            parse_single_byte_range("bytes=500-").ok(),
+            Some(ByteRange {
+                start: 500,
+                end: None
+            })
+        );
+        assert!(parse_single_byte_range("bytes=0-1, 2-3").is_err());
+        assert!(parse_single_byte_range("bytes=100-50").is_err());
+        assert!(parse_single_byte_range("items=0-10").is_err());
+        assert!(parse_single_byte_range("bytes=-500").is_err());
+    }
+}

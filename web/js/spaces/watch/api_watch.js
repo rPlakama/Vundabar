@@ -21,47 +21,34 @@
 //   GET  /api/v1/collections?space=watch, POST /api/v1/collections, ...
 //   GET  /api/v1/search?space=watch&q=...
 
-import { api } from '../../core/api.js';
+import {
+  addToCollection as coreAddToCollection,
+  api,
+  createCollection as coreCreateCollection,
+  csrfToken as coreCsrfToken,
+  deleteCollection,
+  encodeSeg as seg,
+  getCollection,
+  listCollections as coreListCollections,
+  readCookie as coreReadCookie,
+  removeFromCollection,
+  toQuery,
+} from '../../core/api.js';
+
+export { deleteCollection, getCollection, removeFromCollection, toQuery };
 
 const WATCH = '/api/v1/watch';
 const COLLECTIONS = '/api/v1/collections';
 const SEARCH = '/api/v1/search';
 
-/** Serialize a plain object into a query string, skipping empty values. */
-export function toQuery(params = {}) {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params || {})) {
-    if (value === undefined || value === null || value === '') continue;
-    search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
-
-function seg(id) {
-  return encodeURIComponent(String(id));
-}
-
 /** Read a cookie value; returns '' outside the browser or when absent. */
 export function readCookie(name) {
-  if (typeof document === 'undefined' || typeof document.cookie !== 'string') return '';
-  const prefix = `${name}=`;
-  for (const part of document.cookie.split(';')) {
-    const trimmed = part.trim();
-    if (trimmed.startsWith(prefix)) {
-      try {
-        return decodeURIComponent(trimmed.slice(prefix.length));
-      } catch {
-        return trimmed.slice(prefix.length);
-      }
-    }
-  }
-  return '';
+  return coreReadCookie(name) || '';
 }
 
 /** CSRF token for cookie sessions (core api also resolves it automatically). */
 function csrfToken() {
-  return readCookie('vundabar_csrf') || '';
+  return coreCsrfToken() || '';
 }
 
 // --- Home & libraries -------------------------------------------------------
@@ -214,32 +201,15 @@ export function stopSession(sessionId, { keepalive = false } = {}) {
 }
 
 /**
- * Progress beacon for player exit / pagehide. Prefers `api.sendBeacon` (which
- * handles CSRF for cookie sessions) and falls back to a keepalive JSON POST.
- * Never throws; returns true when a request was dispatched.
+ * Progress beacon for player exit / pagehide. Delegates directly to
+ * `api.sendBeacon` (keepalive fetch with CSRF header + navigator.sendBeacon
+ * fallback). Never throws; returns true when dispatched.
  */
 export function sendProgressBeacon(itemId, payload) {
   const path = `${WATCH}/items/${seg(itemId)}/progress`;
+  if (typeof api.sendBeacon !== 'function') return false;
   try {
-    if (typeof api.sendBeacon === 'function') {
-      const result = api.sendBeacon(path, payload);
-      if (result !== false) return true;
-    }
-  } catch {
-    /* fall through to keepalive fetch */
-  }
-  if (typeof fetch !== 'function') return false;
-  try {
-    const headers = { 'Content-Type': 'application/json' };
-    const csrf = csrfToken();
-    if (csrf) headers['X-CSRF-Token'] = csrf;
-    fetch(path, {
-      method: 'POST',
-      credentials: 'same-origin',
-      keepalive: true,
-      headers,
-      body: JSON.stringify(payload),
-    }).catch(() => {});
+    void api.sendBeacon(path, payload);
     return true;
   } catch {
     return false;
@@ -263,35 +233,17 @@ export function searchWatch(query, { limit, signal } = {}) {
 
 /** `GET /api/v1/collections?space=watch` → CollectionDto[]. */
 export function listCollections(space = 'watch') {
-  return api.get(`${COLLECTIONS}${toQuery({ space })}`);
+  return coreListCollections(space);
 }
 
 /** `POST /api/v1/collections` `{space, name}` → CollectionDto. */
 export function createCollection(name, space = 'watch') {
-  return api.post(COLLECTIONS, { space, name });
-}
-
-/** `GET /api/v1/collections/:id` → CollectionDetailDto `{collection, entries}`. */
-export function getCollection(collectionId) {
-  return api.get(`${COLLECTIONS}/${seg(collectionId)}`);
-}
-
-/** `DELETE /api/v1/collections/:id` → `{ok:true}`. */
-export function deleteCollection(collectionId) {
-  return api.del(`${COLLECTIONS}/${seg(collectionId)}`);
+  return coreCreateCollection(name, space);
 }
 
 /** `POST /api/v1/collections/:id/items` `{space:'watch', entry_id}` → `{ok:true}`. */
 export function addToCollection(collectionId, entryId, space = 'watch') {
-  return api.post(`${COLLECTIONS}/${seg(collectionId)}/items`, {
-    space,
-    entry_id: Number(entryId),
-  });
-}
-
-/** `DELETE /api/v1/collections/:id/items/:entryId` → `{ok:true}`. */
-export function removeFromCollection(collectionId, entryId) {
-  return api.del(`${COLLECTIONS}/${seg(collectionId)}/items/${seg(entryId)}`);
+  return coreAddToCollection(collectionId, entryId, space);
 }
 
 /**

@@ -72,7 +72,7 @@ fn session_aad(account_id: i64) -> String {
 }
 
 fn now_secs() -> i64 {
-    now_ms() / 1000
+    crate::db::now_secs()
 }
 
 pub(crate) fn disabled_error() -> AppError {

@@ -2,6 +2,10 @@
 // SSE live events with exponential reconnect, silent health probe and offline
 // connectivity state. Browser ESM, no dependencies, no inline/unsafe DOM.
 
+import { encodeSeg, errorMessage, toQuery } from './api_helpers.js';
+
+export { encodeSeg, errorMessage, toQuery };
+
 const AUTH_PATH_PREFIX = '/api/v1/auth/';
 const EVENTS_URL = '/api/v1/events';
 const HEALTH_URL = '/api/v1/health';
@@ -70,7 +74,7 @@ export function emit(event, payload) {
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
-function readCookie(name) {
+export function readCookie(name) {
   try {
     if (typeof document === 'undefined' || !document.cookie) return null;
     for (const part of document.cookie.split(';')) {
@@ -229,8 +233,12 @@ export function clearAuthState() {
   commitAuth(emptyAuthState());
 }
 
-function currentCsrf() {
+export function csrfToken() {
   return readCookie(CSRF_COOKIE) || authState.csrf_token || null;
+}
+
+function currentCsrf() {
+  return csrfToken();
 }
 
 /* ------------------------------------------------------------------ */
@@ -711,6 +719,44 @@ export function sendBeacon(path, payload) {
   return Promise.resolve(pending)
     .then((res) => Boolean(res && res.ok))
     .catch(() => fallbackBeacon(url, body, token));
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared collections CRUD (`/api/v1/collections`)                     */
+/* ------------------------------------------------------------------ */
+const COLLECTIONS_URL = '/api/v1/collections';
+
+/** `GET /api/v1/collections?space=...` → CollectionDto[]. */
+export function listCollections(space = 'watch') {
+  return get(`${COLLECTIONS_URL}${toQuery({ space })}`);
+}
+
+/** `POST /api/v1/collections` `{space, name}` → CollectionDto. */
+export function createCollection(name, space = 'watch') {
+  return post(COLLECTIONS_URL, { space, name });
+}
+
+/** `GET /api/v1/collections/:id` → CollectionDetailDto `{collection, entries}`. */
+export function getCollection(collectionId) {
+  return get(`${COLLECTIONS_URL}/${encodeSeg(collectionId)}`);
+}
+
+/** `DELETE /api/v1/collections/:id` → `{ok:true}`. */
+export function deleteCollection(collectionId) {
+  return del(`${COLLECTIONS_URL}/${encodeSeg(collectionId)}`);
+}
+
+/** `POST /api/v1/collections/:id/items` `{space, entry_id}` → `{ok:true}`. */
+export function addToCollection(collectionId, entryId, space = 'watch') {
+  return post(`${COLLECTIONS_URL}/${encodeSeg(collectionId)}/items`, {
+    space,
+    entry_id: Number(entryId),
+  });
+}
+
+/** `DELETE /api/v1/collections/:id/items/:entryId` → `{ok:true}`. */
+export function removeFromCollection(collectionId, entryId) {
+  return del(`${COLLECTIONS_URL}/${encodeSeg(collectionId)}/items/${encodeSeg(entryId)}`);
 }
 
 /* ------------------------------------------------------------------ */

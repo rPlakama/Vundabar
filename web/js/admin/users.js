@@ -7,7 +7,7 @@ import {
   listApiKeys, revokeApiKey, createUser, updateUser, deleteUser, errorMessage,
 } from './api_admin.js';
 import {
-  adminButton, adminField, badge, panel, setBtnBusy, kindLabel, spaceLabel,
+  adminButton, adminField, badge, checkRow, panel, setBtnBusy, kindLabel, spaceLabel,
   fmtDateTime, deviceLabel, sortLibraries, aclChecklist,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
@@ -15,15 +15,6 @@ import {
 const USERNAME_RE = /^[A-Za-z0-9_.-]{1,32}$/;
 const MIN_PASSWORD_LEN = 8;
 const MAX_PASSWORD_LEN = 256;
-
-function checkRow({ id, input, title, hint = '' }) {
-  return el('div', { class: 'admin-check-row-wrap' },
-    el('label', { class: 'admin-check-row', htmlFor: id },
-      input,
-      el('span', { class: 'admin-check-text' },
-        el('span', { class: 'admin-check-title' }, title),
-        hint ? el('span', { class: 'admin-check-hint muted' }, hint) : null)));
-}
 
 export async function mount(container, ctx = {}) {
   const me = (ctx.auth && ctx.auth.account) || {};

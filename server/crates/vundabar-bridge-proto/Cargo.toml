@@ -1,0 +1,19 @@
+[package]
+name = "vundabar-bridge-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust, zero-unsafe IPC protocol and validation contract for Vundabar's isolated external bridge"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["net", "io-util", "sync", "rt"] }
+vundabar-types = { path = "../vundabar-types" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

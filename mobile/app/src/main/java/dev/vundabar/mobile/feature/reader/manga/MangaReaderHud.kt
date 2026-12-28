@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudIconButton
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudPill
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudTokens
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import kotlinx.coroutines.delay
 
@@ -325,9 +326,7 @@ private fun LayoutSectionLabel(text: String) {
 }
 
 /**
- * M3 [SegmentedButton] with an explicit 2dp primary focus ring on television.
- * The stock segmented button only animates its icon on focus, which leaves
- * D-pad users without a visible focus indicator inside the layout sheet.
+ * M3 [SegmentedButton] with the shared TV focus ring (`Modifier.focusHighlight`).
  */
 @Composable
 private fun SingleChoiceSegmentedButtonRowScope.LayoutSegment(
@@ -337,19 +336,15 @@ private fun SingleChoiceSegmentedButtonRowScope.LayoutSegment(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tv = LocalIsTelevision.current
-    var focused by remember { mutableStateOf(false) }
     SegmentedButton(
         selected = selected,
         onClick = onClick,
         shape = shape,
-        modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier),
+        modifier = modifier.focusHighlight(shape),
     ) { Text(label) }
 }
 
-/** M3 [FilterChip] with the same television focus ring for D-pad navigation. */
+/** M3 [FilterChip] with the shared TV focus ring for D-pad navigation. */
 @Composable
 private fun LayoutChip(
     label: String,
@@ -357,16 +352,12 @@ private fun LayoutChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tv = LocalIsTelevision.current
-    var focused by remember { mutableStateOf(false) }
     val shape = FilterChipDefaults.shape
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = { Text(label) },
         shape = shape,
-        modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
-            .then(if (tv && focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier),
+        modifier = modifier.focusHighlight(shape),
     )
 }

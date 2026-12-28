@@ -74,9 +74,9 @@ pub struct ReadSeriesRow {
     pub updated_at: i64,
 }
 
-const WORK_COLUMNS: &str = "id, library_id, series_id, kind, format, title, sort_title, author, year, overview, language, page_count, chapter_count, word_count, palette_seed, cover_rel, fs_path, fs_size, fs_mtime_ns, source, external_id, metadata_json, added_at, updated_at";
+pub const WORK_COLUMNS: &str = "id, library_id, series_id, kind, format, title, sort_title, author, year, overview, language, page_count, chapter_count, word_count, palette_seed, cover_rel, fs_path, fs_size, fs_mtime_ns, source, external_id, metadata_json, added_at, updated_at";
 
-fn work_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ReadWorkRow> {
+pub fn work_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ReadWorkRow> {
     Ok(ReadWorkRow {
         id: row.try_get("id")?,
         library_id: row.try_get("library_id")?,

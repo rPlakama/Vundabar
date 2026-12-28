@@ -13,16 +13,21 @@ import {
   el,
   emptyState,
   errorState,
-  formatDate,
   formatDuration,
   icon,
-  openDialog,
+  linkButton,
   progressBar,
   renderSkeleton,
   showSnackbar,
 } from '../../core/components.js';
 import {
-  createCollection,
+  countLabel,
+  fmtListDate as fmtDate,
+  listErrorMessage,
+  listPageHeader,
+  openCreateCollectionDialog as openSharedCreateCollectionDialog,
+} from '../../core/lists_shared.js';
+import {
   deleteCollection,
   getCollection,
   getHistory,
@@ -37,165 +42,37 @@ function fmt(ms) {
   return formatDuration(Number.isFinite(value) && value > 0 ? value : 0);
 }
 
-function fmtDate(ms) {
-  const value = Number(ms);
-  if (!Number.isFinite(value) || value <= 0) return '';
-  try {
-    return formatDate(value);
-  } catch {
-    return '';
-  }
-}
-
 function itemCountLabel(count) {
-  const n = Math.max(0, Number(count) || 0);
-  return `${n} ${n === 1 ? 'item' : 'items'}`;
+  return countLabel(count, 'item');
 }
 
-function listErrorMessage(error, subject) {
-  const status = Number(error && error.status) || 0;
-  if (status === 404) return `This ${subject} does not exist or may have been removed.`;
-  if (status === 403) return `Your account does not have access to this ${subject}.`;
-  if (status === 401) return 'Your session expired. Sign in again to continue.';
-  return error && error.message ? String(error.message) : `We could not load this ${subject}. Check your connection and try again.`;
-}
-
-function pageHeader({ title, subtitle, actions = [], back = null, headingId = '' }) {
-  const main = el(
-    'div',
-    { class: 'page-header-main' },
-    el('h1', { class: 'page-title', id: headingId || undefined }, title),
-    subtitle ? el('p', { class: 'page-subtitle' }, subtitle) : null,
-  );
-  const nodes = [];
-  if (back) {
-    nodes.push(el('a', { class: 'btn btn--text', href: back.href }, icon('back', { size: 18 }), el('span', {}, back.label)));
-  }
-  for (const node of actions) if (node) nodes.push(node);
-  return el('header', { class: 'page-header watch-list-header' }, main, nodes.length ? el('div', { class: 'page-actions' }, ...nodes) : null);
+function pageHeader(opts) {
+  return listPageHeader({ ...opts, className: 'watch-list-header' });
 }
 
 // --- Collections index (`/watch/collections`) ---------------------------------------
 
 function openCreateCollectionDialog({ onCreated, onCancel } = {}) {
-  let closing = false;
-  const errorEl = el('p', { id: 'watch-collection-create-error', class: 'field-error watch-collection-error', role: 'alert' });
-  errorEl.hidden = true;
-  const input = el('input', {
-    id: 'watch-new-collection-name',
-    class: 'watch-new-collection-input',
-    type: 'text',
-    name: 'name',
-    maxlength: '64',
+  return openSharedCreateCollectionDialog({
+    space: 'watch',
+    dialogId: 'watch-collection-create-dialog',
+    inputId: 'watch-new-collection-name',
+    inputClass: 'watch-new-collection-input',
+    bodyClass: 'watch-collection-create',
+    labelClass: 'watch-new-collection-label',
+    formClass: 'watch-new-collection-form',
+    errorId: 'watch-collection-create-error',
+    errorClass: 'field-error watch-collection-error',
+    hintId: 'watch-collection-create-hint',
     placeholder: 'e.g. Friday night films',
-    autocomplete: 'off',
-    'aria-describedby': 'watch-collection-create-hint',
+    submitId: 'watch-create-collection-submit',
+    submitLabel: 'Create',
+    cancelId: 'watch-collection-create-cancel',
+    confirmId: 'watch-collection-create-confirm',
+    confirmLabel: 'Create collection',
+    onCreated,
+    onCancel,
   });
-  const body = el(
-    'div',
-    { class: 'watch-collection-create' },
-    el('label', { class: 'watch-new-collection-label', htmlFor: 'watch-new-collection-name' }, 'Collection name'),
-    input,
-    el('p', { class: 'field-hint', id: 'watch-collection-create-hint' }, '1–64 characters. Collections are private to your account.'),
-    errorEl,
-  );
-  let dialogApi = null;
-
-  function showError(message) {
-    errorEl.textContent = message || '';
-    errorEl.hidden = !message;
-  }
-
-  async function submit() {
-    if (closing) return;
-    const name = String(input.value || '').trim();
-    showError('');
-    if (!name) {
-      showError('Enter a collection name.');
-      input.focus();
-      return;
-    }
-    if (name.length > 64) {
-      showError('Collection names can be at most 64 characters.');
-      input.focus();
-      return;
-    }
-    closing = true;
-    try {
-      if (dialogApi && typeof dialogApi.setBusy === 'function') dialogApi.setBusy(true);
-    } catch {
-      /* ignore */
-    }
-    try {
-      const created = await createCollection(name, 'watch');
-      if (!created || created.id === undefined || created.id === null) throw new Error('Invalid response');
-      if (dialogApi && typeof dialogApi.close === 'function') dialogApi.close();
-      if (typeof onCreated === 'function') onCreated(created);
-    } catch (error) {
-      closing = false;
-      try {
-        if (dialogApi && typeof dialogApi.setBusy === 'function') dialogApi.setBusy(false);
-      } catch {
-        /* ignore */
-      }
-      const status = Number(error && error.status) || 0;
-      showError(status === 409 ? 'A collection with that name already exists.' : 'Could not create the collection. Please try again.');
-    }
-  }
-
-  const form = el(
-    'form',
-    {
-      class: 'watch-new-collection-form',
-      novalidate: true,
-      onSubmit: (event) => {
-        event.preventDefault();
-        void submit();
-      },
-    },
-    body,
-    el('button', { type: 'submit', id: 'watch-create-collection-submit', class: 'visually-hidden', tabindex: '-1', 'aria-hidden': 'true' }, 'Create'),
-  );
-
-  dialogApi = openDialog({
-    id: 'watch-collection-create-dialog',
-    title: 'New collection',
-    size: 'small',
-    body: form,
-    actions: [
-      {
-        id: 'watch-collection-create-cancel',
-        label: 'Cancel',
-        variant: 'text',
-        onClick: (api) => {
-          if (api && typeof api.close === 'function') api.close();
-        },
-        closeOnClick: true,
-      },
-      {
-        id: 'watch-collection-create-confirm',
-        label: 'Create collection',
-        variant: 'filled',
-        onClick: () => {
-          void submit();
-        },
-        closeOnClick: false,
-      },
-    ],
-    onClose: () => {
-      if (typeof onCancel === 'function') onCancel();
-    },
-  });
-  const dialogEl = dialogApi && dialogApi.dialog ? dialogApi.dialog : null;
-  if (dialogEl && !dialogEl.id) dialogEl.id = 'watch-collection-create-dialog';
-  setTimeout(() => {
-    try {
-      input.focus({ preventScroll: true });
-    } catch {
-      /* ignore */
-    }
-  }, 0);
-  return dialogApi;
 }
 
 function collectionCard(collection) {
@@ -353,12 +230,14 @@ function collectionEntryRow(entry, collection, onRemoved) {
   const actions = el('div', { class: 'watch-collection-entry-actions' });
   if (isItem) {
     actions.append(
-      el(
-        'a',
-        { class: 'btn btn--filled watch-collection-play', href: `/watch/play/${entry.entry_id}`, 'aria-label': `Play ${title}` },
-        icon('play', { size: 18 }),
-        el('span', {}, 'Play'),
-      ),
+      linkButton({
+        href: `/watch/play/${entry.entry_id}`,
+        label: 'Play',
+        icon: 'play',
+        variant: 'filled',
+        className: 'watch-collection-play',
+        ariaLabel: `Play ${title}`,
+      }),
     );
   }
   actions.append(removeBtn);
@@ -699,13 +578,15 @@ function historyRow(card) {
     el(
       'div',
       { class: 'watch-history-actions' },
-      el(
-        'a',
-        { class: 'btn btn--filled watch-history-play', href: `/watch/play/${card.id}`, 'aria-label': `${playLabel} ${title}` },
-        icon('play', { size: 18 }),
-        el('span', {}, playLabel),
-      ),
-      el('a', { class: 'btn btn--tonal', href: `/watch/item/${card.id}` }, el('span', {}, 'Details')),
+      linkButton({
+        href: `/watch/play/${card.id}`,
+        label: playLabel,
+        icon: 'play',
+        variant: 'filled',
+        className: 'watch-history-play',
+        ariaLabel: `${playLabel} ${title}`,
+      }),
+      linkButton({ href: `/watch/item/${card.id}`, label: 'Details', variant: 'tonal' }),
     ),
   );
 }

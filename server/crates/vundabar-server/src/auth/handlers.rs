@@ -363,15 +363,22 @@ pub async fn create_api_key_handler(
     auth.require_csrf(&headers)?;
     require_browser_session(&auth)?;
     auth.require_scope(vundabar_types::ApiKeyScope::WriteProgress)?;
-    let created =
-        api_keys::create_api_key(&state.db, auth.account.id, &req.name, &req.scopes).await?;
+    let created = api_keys::create_api_key(
+        &state.db,
+        auth.account.id,
+        &req.name,
+        &req.scopes,
+        req.allow_external,
+        state.config.internal_rpc_allow_admin,
+    )
+    .await?;
     log_activity(
         &state.db,
         "auth.api_key_created",
         "info",
         &format!(
-            "API key '{}' created ({})",
-            created.key.name, created.key.prefix
+            "API key '{}' created ({}, allow_external={})",
+            created.key.name, created.key.prefix, created.key.allow_external
         ),
         Some(auth.account.id),
         None,

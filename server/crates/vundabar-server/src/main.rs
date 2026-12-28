@@ -28,6 +28,11 @@ async fn run() -> anyhow::Result<()> {
     trace.mark("config_loaded");
 
     let state = build_state(config, &trace).await?;
+    let internal_rpc_cfg = state
+        .config
+        .internal_rpc_socket
+        .clone()
+        .zip(state.config.internal_rpc_peer_uid);
     // Periodic scheduled-task runner (library scans, trickplay, cache
     // cleanup). Tests build `AppState` directly and never start the scheduler.
     vundabar_server::admin::tasks::spawn_scheduler(Arc::clone(&state));
@@ -42,10 +47,38 @@ async fn run() -> anyhow::Result<()> {
         state.version, state.git_rev, local
     );
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let rpc_task = internal_rpc_cfg.map(|(sock_path, peer_uid)| {
+        let rpc_state = Arc::clone(&state);
+        let mut rx = shutdown_rx;
+        tokio::spawn(async move {
+            let stop = async move {
+                while !*rx.borrow() {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            };
+            if let Err(err) = vundabar_server::internal_rpc::serve_internal_rpc(
+                rpc_state, sock_path, peer_uid, stop,
+            )
+            .await
+            {
+                tracing::error!(error = %err, "internal RPC listener exited with error");
+            }
+        })
+    });
+
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await
         .context("serve HTTP")?;
+    if let Some(task) = rpc_task {
+        let _ = task.await;
+    }
     trace.mark("shutdown_signal");
     state.db.shutdown().await;
     trace.mark("shutdown_complete");

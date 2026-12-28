@@ -24,33 +24,25 @@
 //   GET  /api/v1/read/works/:id/resources/*path
 //   shared: /api/v1/collections, /api/v1/search?space=read
 
-import { api } from '../../core/api.js';
-import { el, mediaCard, tabs } from '../../core/components.js';
+import {
+  addToCollection as coreAddToCollection,
+  api,
+  createCollection as coreCreateCollection,
+  deleteCollection,
+  encodeSeg as seg,
+  errorMessage,
+  getCollection,
+  listCollections as coreListCollections,
+  removeFromCollection,
+  toQuery,
+} from '../../core/api.js';
+import { clampPct, el, mediaCard, tabs } from '../../core/components.js';
+
+export { deleteCollection, errorMessage, getCollection, removeFromCollection, toQuery };
 
 export const READ = '/api/v1/read';
 export const COLLECTIONS = '/api/v1/collections';
 export const SEARCH = '/api/v1/search';
-
-/** Serialize a plain object into a query string, skipping empty values. */
-export function toQuery(params = {}) {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params || {})) {
-    if (value === undefined || value === null || value === '') continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item !== undefined && item !== null && item !== '') search.append(key, String(item));
-      }
-      continue;
-    }
-    search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
-
-function seg(id) {
-  return encodeURIComponent(String(id));
-}
 
 // --- URL helpers ------------------------------------------------------------
 
@@ -99,6 +91,18 @@ export function libraryRoute(libraryId) {
 /** Reader route: `/read/open/:id` plus optional `?chapter=`, `?page=`, `?pos=` params. */
 export function openRoute(workId, params = {}) {
   return `/read/open/${seg(workId)}${toQuery(params)}`;
+}
+
+/** `progress_pct` is 0..100; `progress.pct` is a 0..1 fraction (defensive fallback). */
+export function workPct(work) {
+  if (work && typeof work.progress_pct === 'number' && Number.isFinite(work.progress_pct)) {
+    return clampPct(work.progress_pct, { decimals: 1 });
+  }
+  const progress = work && work.progress;
+  if (progress && typeof progress.pct === 'number' && Number.isFinite(progress.pct)) {
+    return clampPct(progress.pct <= 1 ? progress.pct * 100 : progress.pct, { decimals: 1 });
+  }
+  return 0;
 }
 
 /** Label for a `ReadWorkKind` wire value. */
@@ -157,12 +161,6 @@ export function isFixedPageKind(work) {
   if (!work) return false;
   if (work.reader_kind) return work.reader_kind === 'fixed_page';
   return ['cbz', 'cbr', 'cb7', 'pdf', 'djvu'].includes(String(work.format || '').toLowerCase());
-}
-
-/** Message from an `ApiError`/`Error`, with a safe fallback. */
-export function errorMessage(error, fallback = 'Something went wrong. Please try again.') {
-  if (error && typeof error.message === 'string' && error.message.trim()) return error.message.trim();
-  return fallback;
 }
 
 /** Current connection state (`'online' | 'offline'`) from core api, when available. */
@@ -537,35 +535,17 @@ export function listTranslationAudit() {
 
 /** `GET /api/v1/collections?space=read` → CollectionDto[]. */
 export function listCollections(space = 'read') {
-  return api.get(`${COLLECTIONS}${toQuery({ space })}`);
+  return coreListCollections(space);
 }
 
 /** `POST /api/v1/collections` `{space, name}` → CollectionDto. */
 export function createCollection(name, space = 'read') {
-  return api.post(COLLECTIONS, { space, name });
-}
-
-/** `GET /api/v1/collections/:id` → CollectionDetailDto `{collection, entries}`. */
-export function getCollection(collectionId) {
-  return api.get(`${COLLECTIONS}/${seg(collectionId)}`);
-}
-
-/** `DELETE /api/v1/collections/:id` → `{ok:true}`. */
-export function deleteCollection(collectionId) {
-  return api.del(`${COLLECTIONS}/${seg(collectionId)}`);
+  return coreCreateCollection(name, space);
 }
 
 /** `POST /api/v1/collections/:id/items` `{space, entry_id}` → `{ok:true}`. */
 export function addToCollection(collectionId, entryId, space = 'read') {
-  return api.post(`${COLLECTIONS}/${seg(collectionId)}/items`, {
-    space,
-    entry_id: Number(entryId),
-  });
-}
-
-/** `DELETE /api/v1/collections/:id/items/:entryId` → `{ok:true}`. */
-export function removeFromCollection(collectionId, entryId) {
-  return api.del(`${COLLECTIONS}/${seg(collectionId)}/items/${seg(entryId)}`);
+  return coreAddToCollection(collectionId, entryId, space);
 }
 
 // --- Hybrid search ------------------------------------------------------------
@@ -583,28 +563,15 @@ export function searchRead(query, { limit = 30, signal } = {}) {
 // --- Progress beacon ----------------------------------------------------------
 
 /**
- * Best-effort progress beacon for reader exit / pagehide. Prefers
- * `api.sendBeacon`; falls back to a keepalive JSON POST with CSRF. Never throws.
+ * Best-effort progress beacon for reader exit / pagehide. Delegates directly to
+ * `api.sendBeacon` (keepalive fetch with CSRF header + navigator.sendBeacon
+ * fallback). Never throws.
  */
 export function sendProgressBeacon(workId, payload) {
   const path = `${READ}/works/${seg(workId)}/progress`;
+  if (typeof api.sendBeacon !== 'function') return false;
   try {
-    if (typeof api.sendBeacon === 'function') {
-      const result = api.sendBeacon(path, payload);
-      if (result !== false) return true;
-    }
-  } catch {
-    /* fall through to keepalive fetch */
-  }
-  if (typeof fetch !== 'function') return false;
-  try {
-    fetch(path, {
-      method: 'POST',
-      credentials: 'same-origin',
-      keepalive: true,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }).catch(() => {});
+    void api.sendBeacon(path, payload);
     return true;
   } catch {
     return false;

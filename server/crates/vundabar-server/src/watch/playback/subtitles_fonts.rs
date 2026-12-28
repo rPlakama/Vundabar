@@ -43,7 +43,7 @@ pub(super) fn router() -> Router<Arc<AppState>> {
     )
 }
 
-fn sanitize_file_name(raw: &str) -> String {
+pub(crate) fn sanitize_file_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let mapped: String = base
         .chars()
@@ -63,7 +63,7 @@ fn sanitize_file_name(raw: &str) -> String {
     }
 }
 
-fn normalize_font_mime(raw: &str) -> &'static str {
+pub(crate) fn normalize_font_mime(raw: &str) -> &'static str {
     let lower = raw.to_ascii_lowercase();
     let base = lower.split(';').next().unwrap_or_default().trim();
     match base {
@@ -81,7 +81,7 @@ fn normalize_font_mime(raw: &str) -> &'static str {
 
 /// GET `/api/v1/watch/fonts/{media_file_id}/{attachment_index}` — raw MKV
 /// attachment bytes (cached under `cache_dir/fonts`).
-async fn get_font(
+pub(crate) async fn get_font(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     AxumPath((raw_media, raw_attachment)): AxumPath<(String, String)>,

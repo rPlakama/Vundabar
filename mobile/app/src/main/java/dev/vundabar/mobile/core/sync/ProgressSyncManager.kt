@@ -75,35 +75,33 @@ class ProgressSyncManager @Inject constructor(
             watched = watched,
             clientUpdatedAt = System.currentTimeMillis(),
         )
-        if (!connectivity.online.value) {
-            queueWatch(itemId, update)
-            return false
-        }
-        return try {
-            api.watchProgress(itemId, update)
-            true
-        } catch (e: ApiException) {
-            if (e.isNetwork) {
-                queueWatch(itemId, update)
-                false
-            } else {
-                throw e
-            }
-        }
+        return reportOrQueue(
+            onSend = { api.watchProgress(itemId, update) },
+            onQueue = { queueWatch(itemId, update) },
+        )
     }
 
     /** Report reading progress (content anchor + page index); same offline rules. */
-    suspend fun reportReadProgress(workId: Long, update: ReadProgressUpdate): Boolean {
+    suspend fun reportReadProgress(workId: Long, update: ReadProgressUpdate): Boolean =
+        reportOrQueue(
+            onSend = { api.readProgress(workId, update) },
+            onQueue = { queueRead(workId, update) },
+        )
+
+    private suspend fun reportOrQueue(
+        onSend: suspend () -> Unit,
+        onQueue: suspend () -> Unit,
+    ): Boolean {
         if (!connectivity.online.value) {
-            queueRead(workId, update)
+            onQueue()
             return false
         }
         return try {
-            api.readProgress(workId, update)
+            onSend()
             true
         } catch (e: ApiException) {
             if (e.isNetwork) {
-                queueRead(workId, update)
+                onQueue()
                 false
             } else {
                 throw e
@@ -175,29 +173,22 @@ class ProgressSyncManager @Inject constructor(
             }
             // 3. Post the queued payload; remove only after a confirmed success.
             try {
-                when (entry.space) {
-                    SyncSpace.Watch -> {
-                        val payload = QueuedProgressCodec.decodeWatch(entry.payloadJson)
-                        if (payload == null) {
-                            store.removePending(entry.space, entry.entryId)
-                            droppedStale += 1
-                        } else {
-                            api.watchProgress(entry.entryId, payload)
-                            store.removePending(entry.space, entry.entryId)
-                            replayed += 1
-                        }
-                    }
-                    SyncSpace.Read -> {
-                        val payload = QueuedProgressCodec.decodeRead(entry.payloadJson)
-                        if (payload == null) {
-                            store.removePending(entry.space, entry.entryId)
-                            droppedStale += 1
-                        } else {
-                            api.readProgress(entry.entryId, payload)
-                            store.removePending(entry.space, entry.entryId)
-                            replayed += 1
-                        }
-                    }
+                val decodedAndSent = when (entry.space) {
+                    SyncSpace.Watch -> replayPayload(
+                        entry = entry,
+                        decode = QueuedProgressCodec::decodeWatch,
+                        send = { payload -> api.watchProgress(entry.entryId, payload) },
+                    )
+                    SyncSpace.Read -> replayPayload(
+                        entry = entry,
+                        decode = QueuedProgressCodec::decodeRead,
+                        send = { payload -> api.readProgress(entry.entryId, payload) },
+                    )
+                }
+                if (decodedAndSent) {
+                    replayed += 1
+                } else {
+                    droppedStale += 1
                 }
             } catch (e: ApiException) {
                 when {
@@ -225,6 +216,21 @@ class ProgressSyncManager @Inject constructor(
             cancelBackgroundSync()
         }
         result
+    }
+
+    private suspend fun <T : Any> replayPayload(
+        entry: QueuedProgress,
+        decode: (String) -> T?,
+        send: suspend (T) -> Unit,
+    ): Boolean {
+        val payload = decode(entry.payloadJson)
+        if (payload == null) {
+            store.removePending(entry.space, entry.entryId)
+            return false
+        }
+        send(payload)
+        store.removePending(entry.space, entry.entryId)
+        return true
     }
 
     /**

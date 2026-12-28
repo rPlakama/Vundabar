@@ -36,7 +36,7 @@ use super::media::{self, MediaFileRow, load_streams, parse_id_i64, parse_index_i
 #[path = "subtitles_extract.rs"]
 mod extract;
 #[path = "subtitles_fonts.rs"]
-mod fonts;
+pub(crate) mod fonts;
 #[path = "subtitle_singleflight.rs"]
 mod singleflight;
 #[path = "subtitles_vtt.rs"]
@@ -140,7 +140,11 @@ fn vtt_response(text: String) -> Response {
     response
 }
 
-fn subtitle_cache_path(state: &AppState, media_file_id: i64, stream_index: i32) -> PathBuf {
+pub(crate) fn subtitle_cache_path(
+    state: &AppState,
+    media_file_id: i64,
+    stream_index: i32,
+) -> PathBuf {
     state
         .config
         .cache_dir
@@ -148,7 +152,7 @@ fn subtitle_cache_path(state: &AppState, media_file_id: i64, stream_index: i32) 
         .join(format!("{media_file_id}-{stream_index}.vtt"))
 }
 
-fn raw_subtitle_cache_path(
+pub(crate) fn raw_subtitle_cache_path(
     state: &AppState,
     media_file_id: i64,
     stream_index: i32,
@@ -162,9 +166,9 @@ fn raw_subtitle_cache_path(
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct SubtitleQuery {
+pub(crate) struct SubtitleQuery {
     #[serde(default)]
-    format: Option<String>,
+    pub(crate) format: Option<String>,
 }
 
 fn raw_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
@@ -185,7 +189,7 @@ fn raw_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
 
 /// GET `/api/v1/watch/subtitles/{media_file_id}/{stream_index}` — WebVTT by
 /// default, or unmodified raw subtitle bytes when `?format=raw` is passed.
-async fn get_subtitle(
+pub(crate) async fn get_subtitle(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     AxumPath((raw_media, raw_index)): AxumPath<(String, String)>,

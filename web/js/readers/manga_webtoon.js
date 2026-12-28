@@ -9,15 +9,11 @@
 
 import { el } from '../core/components.js';
 import * as wasm from '../core/wasm.js';
+import { finite } from './reader_math.js';
 
 const DEFAULT_GAP = 8;
 const PLACEHOLDER_ASPECT = 2 / 3; // height / width for an unloaded page
 const BUFFER_PX = 320;
-
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
 
 /** Pure JS fallback for `readerWebtoonTotalHeight`. */
 export function fallbackTotalHeight(pageHeights, gap = DEFAULT_GAP) {

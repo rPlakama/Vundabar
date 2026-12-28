@@ -17,21 +17,13 @@
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use include_dir::{Dir, include_dir};
-use sha2::{Digest, Sha256};
 use vundabar_types::{ApiErrorEnvelope, ErrorCode};
 
 static ASSETS: Dir<'_> = include_dir!("$OUT_DIR/assets");
 
 fn etag_for(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(32);
-    for byte in digest.iter().take(16) {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    format!("\"{hex}\"")
+    let hex = vundabar_metadata::artwork::sha256_hex(bytes);
+    format!("\"{}\"", &hex[..32])
 }
 
 fn cache_control(rel: &str) -> &'static str {
@@ -138,11 +130,7 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
 
 fn file_response(rel: &str, bytes: &'static [u8], request_headers: &HeaderMap) -> Response {
     let tag = etag_for(bytes);
-    let if_none_match = request_headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim);
-    if if_none_match == Some(tag.as_str()) {
+    if crate::http::response::etag_matches(request_headers, &tag) {
         let mut response = Response::new(axum::body::Body::empty());
         *response.status_mut() = StatusCode::NOT_MODIFIED;
         if let Ok(value) = header::HeaderValue::from_str(&tag) {

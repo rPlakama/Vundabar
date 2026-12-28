@@ -93,58 +93,18 @@ async fn read_artwork_bytes(
     row: &ArtworkRow,
     library_root: &FsPath,
 ) -> Option<Vec<u8>> {
-    if !row.cache_path.is_empty() {
-        let cache_root = state.config.cache_dir.join("artwork");
-        let root = tokio::task::spawn_blocking(move || std::fs::canonicalize(cache_root).ok())
-            .await
-            .ok()
-            .flatten();
-        let candidate = PathBuf::from(&row.cache_path);
-        let resolved = tokio::task::spawn_blocking(move || std::fs::canonicalize(candidate).ok())
-            .await
-            .ok()
-            .flatten();
-        if let (Some(root), Some(resolved)) = (root, resolved)
-            && resolved.starts_with(&root)
-            && let Ok(bytes) = tokio::fs::read(&resolved).await
-        {
-            return Some(bytes);
-        }
-    }
-    if !row.source_path.is_empty() {
-        let library_root = library_root.to_path_buf();
-        let candidate = PathBuf::from(&row.source_path);
-        let resolved = tokio::task::spawn_blocking(move || {
-            let root = std::fs::canonicalize(&library_root).ok()?;
-            let file = std::fs::canonicalize(&candidate).ok()?;
-            file.starts_with(&root).then_some(file)
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(resolved) = resolved
-            && let Ok(bytes) = tokio::fs::read(&resolved).await
-        {
-            return Some(bytes);
-        }
-    }
-    None
+    crate::http::response::read_confined_artwork_bytes(
+        &state.config.cache_dir,
+        &row.cache_path,
+        &row.source_path,
+        Some(library_root),
+        u64::MAX,
+    )
+    .await
 }
 
 fn etag_matches(headers: &HeaderMap, hash: &str) -> bool {
-    let Some(value) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    for candidate in value.split(',') {
-        let token = candidate.trim().trim_start_matches("W/").trim_matches('"');
-        if token == "*" || token == hash {
-            return true;
-        }
-    }
-    false
+    crate::http::response::etag_matches(headers, hash)
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -30,6 +30,8 @@
 // No DOM or `window`/`document` access at import time; Node tests import this
 // module directly.
 
+import { finite } from './reader_math.js';
+
 export const IDLE = 'IDLE';
 export const PULLING = 'PULLING';
 export const ARMED = 'ARMED';
@@ -61,11 +63,6 @@ export const EDGE_DWELL_MS = 220;
 /** Spring rest thresholds. */
 export const SPRING_POSITION_EPSILON = 0.004;
 export const SPRING_VELOCITY_EPSILON = 0.004;
-
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
 
 function positive(value, fallback) {
   const n = Number(value);

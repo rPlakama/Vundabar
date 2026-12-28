@@ -263,6 +263,45 @@
           --prefix PATH : "${lib.makeBinPath [ pkgs.ffmpeg-full ]}"
       '';
 
+      # Pure-Rust, zero-C-dependency policy airlock daemon (`AF_UNIX` only).
+      # Intentionally omits `buildInputs` (no openssl/sqlite) and `runtimeDeps`
+      # (no ffmpeg/unrar/mutool/ddjvu/fd).
+      vundabar-internal = pkgs.rustPlatform.buildRustPackage {
+        pname = "vundabar-internal";
+        version = (lib.importTOML ./server/Cargo.toml).workspace.package.version;
+
+        inherit src;
+        cargoLock.lockFile = ./server/Cargo.lock;
+        cargoRoot = "server";
+        buildAndTestSubdir = "server/crates/vundabar-internal";
+
+        doCheck = false;
+
+        meta = {
+          description = "Vundabar isolated external bridge policy airlock (pure Rust, AF_UNIX only)";
+          mainProgram = "vundabar-internal";
+        };
+      };
+
+      # Pure-Rust, zero-C-dependency untrusted HTTP edge bridge.
+      # Intentionally omits `buildInputs` and `runtimeDeps`.
+      vundabar-external = pkgs.rustPlatform.buildRustPackage {
+        pname = "vundabar-external";
+        version = (lib.importTOML ./server/Cargo.toml).workspace.package.version;
+
+        inherit src;
+        cargoLock.lockFile = ./server/Cargo.lock;
+        cargoRoot = "server";
+        buildAndTestSubdir = "server/crates/vundabar-external";
+
+        doCheck = false;
+
+        meta = {
+          description = "Vundabar isolated external bridge HTTP edge (pure Rust, zero C deps)";
+          mainProgram = "vundabar-external";
+        };
+      };
+
       # ---------------------------------------------------------------------
       # `localLibTest` app: writes a 0600 env.yaml under /tmp/vundabar-local
       # and serves on 127.0.0.1:8097 against the read-only moontier library plus
@@ -381,7 +420,7 @@
         default = vundabar-server;
         server = vundabar-server;
         server-compat = vundabar-server-compat;
-        inherit wasmAssets webVendorAssets vundabar-server vundabar-server-compat;
+        inherit wasmAssets webVendorAssets vundabar-server vundabar-server-compat vundabar-internal vundabar-external;
         # Kebab-case aliases documented in AGENTS.md/TASKS (`nix build .#wasm-assets`,
         # `nix build .#web-vendor-assets`).
         wasm-assets = wasmAssets;

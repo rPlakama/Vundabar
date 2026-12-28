@@ -70,6 +70,13 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
             "/../../migrations_library/0007_watch_media_tech_meta.sql"
         )),
     ),
+    (
+        "0008_external_api_keys",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0008_external_api_keys.sql"
+        )),
+    ),
 ];
 
 /// Embedded `media.db` migrations (in order).
@@ -391,6 +398,38 @@ pub async fn run_migrations(
         tx.commit().await.map_err(DbError::Sqlx)?;
     }
     Ok(())
+}
+
+/// Unix seconds helper shared by the server modules.
+#[must_use]
+pub fn now_secs() -> i64 {
+    now_ms().div_euclid(1000)
+}
+
+/// File modification time in Unix milliseconds when available.
+#[must_use]
+pub fn file_mtime_ms(meta: &std::fs::Metadata) -> Option<i64> {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| i64::try_from(dur.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Build `?N, ?N+1, ...` SQLite placeholders for a dynamic `IN (...)` list.
+#[must_use]
+pub fn placeholders(start: usize, count: usize) -> String {
+    (start..start + count)
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Build `?, ?, ...` unnumbered SQLite placeholders.
+#[must_use]
+pub fn qmarks(count: usize) -> String {
+    std::iter::repeat_n("?", count)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Unix milliseconds helper shared by the server modules.

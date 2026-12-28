@@ -4,24 +4,12 @@
 //   - `onAdminEvent(event, handler)` subscribes through `api.on` safely.
 // No business logic lives here; views own all rendering and state.
 
-import { api } from '../core/api.js';
+import { api, encodeSeg as enc, errorMessage, toQuery as query } from '../core/api.js';
+
+export { errorMessage };
 
 export const ADMIN_API_BASE = '/api/v1/admin';
 const BASE = ADMIN_API_BASE;
-
-function enc(value) {
-  return encodeURIComponent(String(value));
-}
-
-function query(params) {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params || {})) {
-    if (value === undefined || value === null || value === '') continue;
-    search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
 
 // --- overview / server -------------------------------------------------------
 
@@ -196,16 +184,6 @@ export function startMetadataMatch(libraryId, { rematch = false, ...opts } = {})
 }
 
 // --- shared helpers ----------------------------------------------------------
-
-/** Human-readable message for an ApiError / Error / string, never empty. */
-export function errorMessage(err, fallback = 'Something went wrong. Please try again.') {
-  if (typeof err === 'string' && err.trim()) return err.trim();
-  if (err && typeof err.message === 'string' && err.message.trim()) return err.message.trim();
-  if (err && typeof err.code === 'string' && err.code.trim()) {
-    return err.code.trim().replace(/_/g, ' ');
-  }
-  return fallback;
-}
 
 /**
  * Subscribe to a live SSE event through the core `api.on` bus.

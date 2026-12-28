@@ -51,6 +51,17 @@ pub struct Config {
     /// endpoints (e.g. Ollama on loopback). Untrusted metadata URLs are always
     /// fetched through the strict SSRF-safe client regardless of this flag.
     pub allow_private_provider_endpoints: bool,
+    /// Optional Unix domain socket path for `vundabar-internal` RPC.
+    pub internal_rpc_socket: Option<PathBuf>,
+    /// Required peer UID allowed to connect to `internal_rpc_socket` (`SO_PEERCRED`).
+    pub internal_rpc_peer_uid: Option<u32>,
+    /// Whether internal RPC calls may spawn external subprocesses (`ffmpeg`,
+    /// `unrar`, `mutool`, `ddjvu`). Defaults to `false` (cache/direct-play only).
+    pub internal_rpc_allow_subprocesses: bool,
+    /// Opt-in flag allowing opted-in admin API keys (`allow_external = true` +
+    /// `admin` scope) to invoke `/api/v1/admin/*` over the external bridge.
+    /// Defaults to `false`.
+    pub internal_rpc_allow_admin: bool,
     pub user_agent: String,
 }
 
@@ -72,6 +83,10 @@ struct RawConfig {
 #[serde(default)]
 struct RawServer {
     bind_addr: Option<String>,
+    internal_rpc_socket: Option<String>,
+    internal_rpc_peer_uid: Option<u32>,
+    internal_rpc_allow_subprocesses: Option<bool>,
+    internal_rpc_allow_admin: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -288,6 +303,25 @@ impl Config {
             });
         }
 
+        let internal_rpc_socket = get("VUNDABAR_INTERNAL_RPC_SOCKET")
+            .or(raw.server.internal_rpc_socket)
+            .map(PathBuf::from);
+        let internal_rpc_peer_uid = match get("VUNDABAR_INTERNAL_RPC_PEER_UID") {
+            Some(value) => Some(value.parse::<u32>().map_err(|_| {
+                ConfigError::Invalid(format!("invalid VUNDABAR_INTERNAL_RPC_PEER_UID: {value}"))
+            })?),
+            None => raw.server.internal_rpc_peer_uid,
+        };
+        let internal_rpc_allow_subprocesses = match get("VUNDABAR_INTERNAL_RPC_ALLOW_SUBPROCESSES")
+        {
+            Some(value) => parse_bool(&value, "VUNDABAR_INTERNAL_RPC_ALLOW_SUBPROCESSES")?,
+            None => raw.server.internal_rpc_allow_subprocesses.unwrap_or(false),
+        };
+        let internal_rpc_allow_admin = match get("VUNDABAR_INTERNAL_RPC_ALLOW_ADMIN") {
+            Some(value) => parse_bool(&value, "VUNDABAR_INTERNAL_RPC_ALLOW_ADMIN")?,
+            None => raw.server.internal_rpc_allow_admin.unwrap_or(false),
+        };
+
         let config = Self {
             bind_addr,
             data_dir,
@@ -303,6 +337,10 @@ impl Config {
             ao3_rate_limit_rpm,
             ao3_flaresolverr_url,
             allow_private_provider_endpoints,
+            internal_rpc_socket,
+            internal_rpc_peer_uid,
+            internal_rpc_allow_subprocesses,
+            internal_rpc_allow_admin,
             user_agent: format!("Vundabar/{}", env!("CARGO_PKG_VERSION")),
         };
         config.validate()?;
@@ -367,6 +405,12 @@ impl Config {
                 ))
             })?;
         }
+        if self.internal_rpc_socket.is_some() && self.internal_rpc_peer_uid.is_none() {
+            return Err(ConfigError::Invalid(
+                "server.internal_rpc_peer_uid is required when server.internal_rpc_socket is set"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 
@@ -410,6 +454,10 @@ impl Config {
             ao3_rate_limit_rpm: 20,
             ao3_flaresolverr_url: None,
             allow_private_provider_endpoints: false,
+            internal_rpc_socket: None,
+            internal_rpc_peer_uid: None,
+            internal_rpc_allow_subprocesses: false,
+            internal_rpc_allow_admin: false,
             user_agent: "Vundabar/test".to_owned(),
         })
     }
@@ -424,13 +472,7 @@ impl Config {
 }
 
 fn parse_bool(value: &str, key: &str) -> Result<bool, ConfigError> {
-    match value.to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(true),
-        "0" | "false" | "no" | "off" => Ok(false),
-        _ => Err(ConfigError::Invalid(format!(
-            "invalid boolean for {key}: {value}"
-        ))),
-    }
+    vundabar_bridge_proto::parse_env_bool(value, key).map_err(ConfigError::Invalid)
 }
 
 fn resolve_dir(value: String, field: &str) -> Result<PathBuf, ConfigError> {

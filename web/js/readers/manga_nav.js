@@ -9,23 +9,13 @@
 import { el, openDialog, openMenu, showSnackbar } from '../core/components.js';
 import * as wasm from '../core/wasm.js';
 import * as apiRead from '../spaces/read/api_read.js';
+import { clampPage, finite } from './reader_math.js';
+
+export { clampPage };
 
 export const MANGA_MODES = Object.freeze(['single', 'dual', 'webtoon']);
 export const DEFAULT_GAP = 8;
 export const DEFAULT_RTL_LANGS = Object.freeze(['ja', 'ko', 'zh']);
-
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-/** Clamp a page index into `0..pageCount-1` (0 when empty). */
-export function clampPage(page, pageCount) {
-  const count = Math.max(0, Math.floor(finite(pageCount, 0)));
-  if (count === 0) return 0;
-  const p = Math.floor(finite(page, 0));
-  return Math.max(0, Math.min(count - 1, p));
-}
 
 /** Number of pages in a manifest, tolerating `page_count` vs `pages.length`. */
 export function resolvePageCount(manifest) {

@@ -78,14 +78,7 @@ fn publish(state: &AppState, snapshot: &ScanProgressDto) {
 }
 
 fn placeholders(count: usize) -> String {
-    let mut out = String::with_capacity(count * 2);
-    for index in 0..count {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push('?');
-    }
-    out
+    crate::db::qmarks(count)
 }
 
 fn abs_path_text(file: &DiscoveredFile) -> &str {

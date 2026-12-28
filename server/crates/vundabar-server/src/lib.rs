@@ -20,6 +20,7 @@ pub mod db;
 pub mod error;
 pub mod events;
 pub mod http;
+pub mod internal_rpc;
 pub mod jobs;
 pub mod linux;
 pub mod paths;

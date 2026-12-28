@@ -288,15 +288,3 @@ fun SearchScreen(
     }
     }
 }
-
-@Suppress("unused")
-@Composable
-private fun SearchLoadingHint(visible: Boolean) {
-    if (visible) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(8.dp))
-            Text("Searching…")
-        }
-    }
-}

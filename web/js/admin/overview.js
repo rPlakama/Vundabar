@@ -25,6 +25,9 @@ import {
   fmtUptime,
   scanPhaseLabel,
   scanPhaseTone,
+  scanPct,
+  scanCountsText,
+  kvRow,
   jobStatusLabel,
   jobStatusTone,
   spaceLabel,
@@ -37,28 +40,6 @@ import {
 } from './admin_shell.js';
 
 const REFRESH_THROTTLE_MS = 550;
-
-function scanPct(scan) {
-  const total = Number(scan && scan.files_total) || 0;
-  const done = Number(scan && scan.files_done) || 0;
-  if (total <= 0) return null;
-  return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
-}
-
-function scanCountsText(scan) {
-  const parts = [`${Number(scan.files_done) || 0} / ${Number(scan.files_total) || 0} files`];
-  if (Number(scan.items_created)) parts.push(`${scan.items_created} created`);
-  if (Number(scan.items_updated)) parts.push(`${scan.items_updated} updated`);
-  if (Number(scan.items_skipped)) parts.push(`${scan.items_skipped} skipped`);
-  if (Number(scan.errors)) parts.push(`${scan.errors} error${Number(scan.errors) === 1 ? '' : 's'}`);
-  return parts.join(' · ');
-}
-
-function kvRow(label, valueNode) {
-  return el('div', { class: 'admin-kv-row' },
-    el('dt', { class: 'admin-kv-label' }, label),
-    el('dd', { class: 'admin-kv-value' }, valueNode));
-}
 
 export async function mount(container, ctx = {}) {
   const state = {

@@ -26,7 +26,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new().route("/api/v1/read/home", get(get_home))
 }
 
-async fn get_home(
+pub(crate) async fn get_home(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
 ) -> AppResult<Json<ReadHomeDto>> {

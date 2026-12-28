@@ -131,15 +131,7 @@ export function createNovelSource({ workId, targetLang = 'en', isOfflineNow } = 
   return { fetchChapter, prefetchChapters, loadAnnotations, fetchBookmarks, destroy };
 }
 
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function clampInt(value, min, max) {
-  const n = Math.round(finite(value, min));
-  return Math.max(min, Math.min(max, n));
-}
+import { clampInt } from './reader_math.js';
 
 export function normalizeChapters(manifest, work) {
   const raw = Array.isArray(manifest?.chapters) ? manifest.chapters : [];

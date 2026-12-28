@@ -13,12 +13,18 @@
 
 import { api } from '../core/api.js';
 import {
+  button,
   el,
-  icon,
-  tabs,
-  renderSkeleton,
   errorState,
+  formField,
+  icon,
+  linkButton,
+  progressBar as coreProgressBar,
+  renderSkeleton,
+  setButtonBusy,
+  tabs,
 } from '../core/components.js';
+import { PHASE_LABEL, STATUS_LABEL } from '../core/scan_hud.js';
 import { errorMessage, getServerMeta } from './api_admin.js';
 
 const ADMIN_TABS = [
@@ -160,9 +166,14 @@ export async function mountAdmin(root, ctx = {}) {
     el('span', { class: 'admin-meta-username' }, username),
     badge('Admin', 'primary'));
   const metaEl = el('div', { class: 'admin-header-meta', id: 'admin-header-meta' }, versionItem, accountItem);
-  const backLink = el('a', { class: 'btn btn--outlined admin-back', id: 'admin-back', href: '/watch/home' },
-    icon('back', { size: 18 }),
-    el('span', {}, 'Back to Media'));
+  const backLink = linkButton({
+    href: '/watch/home',
+    label: 'Back to Media',
+    icon: 'back',
+    variant: 'outlined',
+    id: 'admin-back',
+    className: 'admin-back',
+  });
   const tabsHost = el('div', { class: 'admin-tabs-host' });
   const viewEl = el('div', { class: 'admin-view', id: 'admin-view' });
 
@@ -382,16 +393,7 @@ export function spaceLabel(space) {
   return SPACE_LABELS[space] || (space ? String(space) : '—');
 }
 
-export const SCAN_PHASE_LABELS = Object.freeze({
-  queued: 'Queued',
-  discovering: 'Discovering',
-  probing: 'Probing',
-  persisting: 'Saving',
-  pruning: 'Pruning',
-  completed: 'Completed',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-});
+export const SCAN_PHASE_LABELS = PHASE_LABEL;
 
 export function scanPhaseLabel(phase) {
   return SCAN_PHASE_LABELS[phase] || (phase ? String(phase) : 'Queued');
@@ -412,11 +414,7 @@ export function scanPhaseTone(phase) {
 
 export const JOB_STATUS_LABELS = Object.freeze({
   idle: 'Idle',
-  queued: 'Queued',
-  running: 'Running',
-  completed: 'Completed',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
+  ...STATUS_LABEL,
 });
 
 export function jobStatusLabel(status) {
@@ -454,61 +452,71 @@ export function adminButton({
   pressed = null,
   type = 'button',
 } = {}) {
-  const iconOnly = !label && Boolean(iconName);
-  const attrs = {
-    class: `btn btn--${variant} admin-action-btn${iconOnly ? ' btn--icon' : ''}${className ? ` ${className}` : ''}`,
+  return button({
+    label,
+    icon: iconName,
+    variant,
+    onClick,
     type,
-  };
-  if (id) attrs.id = id;
-  if (title) attrs.title = title;
-  if (ariaLabel || iconOnly) attrs['aria-label'] = ariaLabel || title || action || iconName;
-  if (disabled) attrs.disabled = true;
-  if (pressed !== null && pressed !== undefined) attrs['aria-pressed'] = pressed ? 'true' : 'false';
-  const data = { ...dataset };
-  if (action) data.action = action;
-  if (Object.keys(data).length) attrs.dataset = data;
-  if (typeof onClick === 'function') attrs.onClick = onClick;
-  const children = [];
-  if (iconName) children.push(icon(iconName, { size: 18 }));
-  if (label) children.push(el('span', { class: 'admin-action-btn-label' }, label));
-  return el('button', attrs, ...children);
+    ariaLabel: ariaLabel || (!label && iconName ? title || action || iconName : undefined),
+    disabled,
+    id,
+    className: ['admin-action-btn', className].filter(Boolean).join(' '),
+    title,
+    action,
+    dataset,
+    pressed,
+  });
 }
 
 /**
- * Toggle a busy state on an `adminButton` (disabled + aria-busy + label swap),
- * restoring the previous label and enabled state when `busy` is false.
- * Callers remain responsible for re-applying condition-based disabled states.
+ * Toggle a busy state on an `adminButton` via `core/dom.js` `setButtonBusy`,
+ * preserving original disabled state and button content.
  */
 export function setBtnBusy(btn, busy, busyLabel = 'Working…') {
-  if (!btn) return;
-  const label = btn.querySelector ? btn.querySelector('.admin-action-btn-label') : null;
-  if (busy) {
-    if (label) {
-      if (btn.dataset.idleLabel === undefined) btn.dataset.idleLabel = label.textContent || '';
-      label.textContent = busyLabel;
-    }
-    btn.disabled = true;
-    btn.setAttribute('aria-busy', 'true');
-  } else {
-    if (label && btn.dataset.idleLabel !== undefined) {
-      label.textContent = btn.dataset.idleLabel;
-      delete btn.dataset.idleLabel;
-    }
-    btn.disabled = false;
-    btn.removeAttribute('aria-busy');
-  }
+  setButtonBusy(btn, busy, busyLabel);
+}
+
+/** Labelled checkbox row used across Users, Tasks, and Settings admin tabs. */
+export function checkRow({ id, input, title, hint = '' }) {
+  return el('div', { class: 'admin-check-row-wrap' },
+    el('label', { class: 'admin-check-row', htmlFor: id },
+      input,
+      el('span', { class: 'admin-check-text' },
+        el('span', { class: 'admin-check-title' }, title),
+        hint ? el('span', { class: 'admin-check-hint muted' }, hint) : null)));
+}
+
+/** Key/value description-list row used in Overview and Settings admin tabs. */
+export function kvRow(label, valueNode, { strong = false } = {}) {
+  return el('div', { class: 'admin-kv-row' },
+    el('dt', { class: 'admin-kv-label' }, label),
+    el('dd', { class: strong ? 'admin-kv-value admin-kv-strong' : 'admin-kv-value' }, valueNode));
+}
+
+/** Percentage (0..100 integer) for a scan progress payload, or null when total is 0. */
+export function scanPct(scan) {
+  const total = Number(scan && scan.files_total) || 0;
+  const done = Number(scan && scan.files_done) || 0;
+  return total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : null;
+}
+
+/** Concise count summary for a scan progress payload. */
+export function scanCountsText(scan) {
+  const parts = [`${Number(scan.files_done) || 0} / ${Number(scan.files_total) || 0} files`];
+  if (Number(scan.items_created)) parts.push(`${scan.items_created} created`);
+  if (Number(scan.items_updated)) parts.push(`${scan.items_updated} updated`);
+  if (Number(scan.items_skipped)) parts.push(`${scan.items_skipped} skipped`);
+  if (Number(scan.errors)) parts.push(`${scan.errors} error${Number(scan.errors) === 1 ? '' : 's'}`);
+  return parts.join(' · ');
 }
 
 /** Labelled form field: `<label for>` + control + optional hint + required marker. */
 export function adminField({ id, label, control, required = false, hint = '', className = '' }) {
   const hintId = hint ? `${id}-hint` : '';
-  if (hint && control && typeof control.setAttribute === 'function') {
-    control.setAttribute('aria-describedby', hintId);
-  }
+  if (hint && control && control.setAttribute) control.setAttribute('aria-describedby', hintId);
   return el('div', { class: `field admin-field${className ? ` ${className}` : ''}` },
-    el('label', { class: 'field-label', htmlFor: id },
-      label,
-      required ? el('span', { class: 'admin-req', 'aria-hidden': 'true' }, ' *') : null),
+    el('label', { class: 'field-label', htmlFor: id }, label, required ? el('span', { class: 'admin-req', 'aria-hidden': 'true' }, ' *') : null),
     control,
     hint ? el('p', { class: 'field-hint', id: hintId }, hint) : null);
 }
@@ -549,19 +557,25 @@ export function panel({
 
 /** Accessible progress bar; `indeterminate` omits aria-valuenow. */
 export function progressBar({ pct = 0, label = 'Progress', indeterminate = false, id = '' } = {}) {
-  const numeric = Number(pct);
-  const value = Number.isFinite(numeric) ? Math.max(0, Math.min(100, Math.round(numeric))) : 0;
+  if (!indeterminate) {
+    const node = coreProgressBar(pct, {
+      label,
+      barClass: 'progress admin-progress',
+      fillClass: 'progress-bar admin-progress-bar',
+    });
+    if (id) node.id = id;
+    return node;
+  }
   const attrs = {
-    class: `progress admin-progress${indeterminate ? ' progress--indeterminate admin-progress--indeterminate' : ''}`,
+    class: 'progress admin-progress progress--indeterminate admin-progress--indeterminate',
     role: 'progressbar',
     'aria-label': label,
     'aria-valuemin': '0',
     'aria-valuemax': '100',
   };
   if (id) attrs.id = id;
-  if (!indeterminate) attrs['aria-valuenow'] = String(value);
   const bar = el('div', { class: 'progress-bar admin-progress-bar' });
-  bar.style.setProperty('--vnd-progress', `${indeterminate ? 35 : value}%`);
+  bar.style.setProperty('--vnd-progress', '35%');
   return el('div', attrs, bar);
 }
 
@@ -633,16 +647,10 @@ export function fmtDateTime(ms) {
 /** Human uptime: "2d 3h 4m", "5m 12s", "42s". */
 export function fmtUptime(secs) {
   let rest = Math.max(0, Math.floor(Number(secs) || 0));
-  const days = Math.floor(rest / 86400);
-  rest -= days * 86400;
-  const hours = Math.floor(rest / 3600);
-  rest -= hours * 3600;
-  const mins = Math.floor(rest / 60);
-  const sec = rest - mins * 60;
-  const parts = [];
-  if (days) parts.push(`${days}d`);
-  if (hours) parts.push(`${hours}h`);
-  if (mins) parts.push(`${mins}m`);
+  const days = Math.floor(rest / 86400); rest -= days * 86400;
+  const hours = Math.floor(rest / 3600); rest -= hours * 3600;
+  const mins = Math.floor(rest / 60); const sec = rest - mins * 60;
+  const parts = [days && `${days}d`, hours && `${hours}h`, mins && `${mins}m`].filter(Boolean);
   if (!parts.length || (!days && sec)) parts.push(`${sec}s`);
   return parts.join(' ');
 }
@@ -651,18 +659,10 @@ export function fmtUptime(secs) {
 export function fmtInterval(secs) {
   let rest = Math.max(0, Math.round(Number(secs) || 0));
   if (!rest) return '—';
-  const days = Math.floor(rest / 86400);
-  rest -= days * 86400;
-  const hours = Math.floor(rest / 3600);
-  rest -= hours * 3600;
-  const mins = Math.floor(rest / 60);
-  const sec = rest - mins * 60;
-  const parts = [];
-  if (days) parts.push(`${days}d`);
-  if (hours) parts.push(`${hours}h`);
-  if (mins) parts.push(`${mins}m`);
-  if (sec) parts.push(`${sec}s`);
-  return parts.join(' ');
+  const days = Math.floor(rest / 86400); rest -= days * 86400;
+  const hours = Math.floor(rest / 3600); rest -= hours * 3600;
+  const mins = Math.floor(rest / 60); const sec = rest - mins * 60;
+  return [days && `${days}d`, hours && `${hours}h`, mins && `${mins}m`, sec && `${sec}s`].filter(Boolean).join(' ');
 }
 
 /** Elapsed duration from start/finish epoch ms: "820ms", "12s", "1m 5s". */

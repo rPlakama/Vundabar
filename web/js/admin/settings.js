@@ -4,7 +4,7 @@
 
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, formatBytes } from '../core/components.js';
 import { getSettings, updateSettings, exportBackup, listBackups, backupDownloadUrl, restoreBackup, getServerMeta, errorMessage } from './api_admin.js';
-import { adminButton, adminField, panel, setBtnBusy, fmtDateTime, adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus } from './admin_shell.js';
+import { adminButton, adminField, checkRow, kvRow as sharedKvRow, panel, setBtnBusy, fmtDateTime, adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus } from './admin_shell.js';
 
 const PROVIDER_OPTIONS = [
   { value: 'libre_translate', label: 'LibreTranslate' },
@@ -64,18 +64,8 @@ function normalizeSettings(raw) {
     backup_retention: num(s.backup_retention, 7),
   };
 }
-function checkRow({ id, input, title, hint = '' }) {
-  return el('div', { class: 'admin-check-row-wrap' },
-    el('label', { class: 'admin-check-row', htmlFor: id },
-      input,
-      el('span', { class: 'admin-check-text' },
-        el('span', { class: 'admin-check-title' }, title),
-        hint ? el('span', { class: 'admin-check-hint muted' }, hint) : null)));
-}
 function kvRow(label, value) {
-  return el('div', { class: 'admin-kv-row' },
-    el('dt', { class: 'admin-kv-label' }, label),
-    el('dd', { class: 'admin-kv-value admin-kv-strong' }, String(value)));
+  return sharedKvRow(label, String(value), { strong: true });
 }
 function intValue(input) {
   const raw = String(input.value).trim();

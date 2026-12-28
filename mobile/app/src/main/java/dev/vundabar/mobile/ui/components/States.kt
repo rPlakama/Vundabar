@@ -258,6 +258,19 @@ fun ErrorBanner(message: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** Inline informational/success status banner (polite live region). */
+@Composable
+fun MessageBanner(message: String, modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 /** Indeterminate bottom progress for in-flight actions (download, job start). */
 @Composable
 fun BusyBar(visible: Boolean, modifier: Modifier = Modifier) {

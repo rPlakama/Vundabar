@@ -380,9 +380,3 @@ private fun HideIfBlank(text: String, modifier: Modifier = Modifier) {
         Text(text, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = modifier)
     }
 }
-
-@Suppress("unused")
-@Composable
-private fun FilledAlternate(label: String, onClick: () -> Unit) {
-    FilledTonalButton(onClick = onClick) { Text(label) }
-}

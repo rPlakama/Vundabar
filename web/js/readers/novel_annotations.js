@@ -13,13 +13,9 @@
 
 import { el, openDialog, showSnackbar } from '../core/components.js';
 import * as apiRead from '../spaces/read/api_read.js';
+import { finite } from './reader_math.js';
 
 const MARK_COLORS = ['yellow', 'green', 'blue', 'pink'];
-
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));

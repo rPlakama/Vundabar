@@ -281,9 +281,7 @@ pub async fn load_streams(db: &Db, media_file_id: i64) -> AppResult<Vec<StreamRo
 /// Parse a positive integer route id with a typed `400 bad_request` envelope
 /// instead of axum's plain-text `Path` rejection.
 pub fn parse_id_i64(raw: &str, label: &str) -> AppResult<i64> {
-    raw.trim()
-        .parse::<i64>()
-        .map_err(|_| AppError::bad_request(format!("invalid {label} id")))
+    crate::http::extract::parse_id_i64(raw, label)
 }
 
 /// Parse an integer route index (stream index / attachment index).

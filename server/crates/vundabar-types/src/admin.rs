@@ -185,6 +185,8 @@ pub struct AdminApiKeyDto {
     pub name: String,
     pub prefix: String,
     pub scopes: Vec<ApiKeyScope>,
+    #[serde(default)]
+    pub allow_external: bool,
     pub created_at: i64,
     pub last_used: Option<i64>,
 }

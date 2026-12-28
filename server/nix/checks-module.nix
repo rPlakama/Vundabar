@@ -50,6 +50,17 @@ let
   customSvc = customCfg.systemd.services.vundabar;
   customFwPorts = customCfg.networking.firewall.allowedTCPPorts;
   customUserGroups = customCfg.users.users.vundabar.extraGroups;
+
+  bridgeCfg = evalModule {
+    enable = true;
+    externalBridge = {
+      enable = true;
+      proxyGroup = "nginx";
+    };
+  };
+  bridgeCore = bridgeCfg.systemd.services.vundabar.serviceConfig;
+  bridgeInt = bridgeCfg.systemd.services.vundabar-internal.serviceConfig;
+  bridgeExt = bridgeCfg.systemd.services.vundabar-external.serviceConfig;
 in
 {
   module-hardening-contract = pkgs.runCommand "vundabar-module-contract" { } ''
@@ -80,6 +91,26 @@ in
     grep -Eq "base_url: [\"']?https://ao3\.example\.test[\"']?" "$yaml_path"
     grep -Eq "rate_limit_rpm: 10" "$yaml_path"
     grep -Eq "flaresolverr_url: [\"']?http://127\.0\.0\.1:8191/v1[\"']?" "$yaml_path"
+
+    # External bridge 3-tier isolation invariants.
+    case "${lib.concatStringsSep "," bridgeCore.IPAddressDeny}" in
+      *"192.168.0.0/16"* ) ;;
+      *) echo "vundabar.service must deny RFC1918 192.168.0.0/16" >&2; exit 1 ;;
+    esac
+    case "${lib.concatStringsSep "," bridgeCore.IPAddressDeny}" in
+      *"100.64.0.0/10"* ) ;;
+      *) echo "vundabar.service must deny Tailscale 100.64.0.0/10" >&2; exit 1 ;;
+    esac
+    test "${lib.boolToString bridgeInt.PrivateNetwork}" = "true"
+    test "${lib.concatStringsSep "," bridgeInt.RestrictAddressFamilies}" = "AF_UNIX"
+    test "${bridgeInt.CapabilityBoundingSet}" = ""
+    test "${lib.boolToString bridgeInt.MemoryDenyWriteExecute}" = "true"
+    test "${lib.concatStringsSep "," bridgeInt.ReadWritePaths}" = "/run/vundabar-bridge"
+    test "${lib.boolToString bridgeExt.PrivateNetwork}" = "true"
+    test "${lib.concatStringsSep "," bridgeExt.RestrictAddressFamilies}" = "AF_UNIX"
+    test "${bridgeExt.CapabilityBoundingSet}" = ""
+    test "${lib.boolToString bridgeExt.MemoryDenyWriteExecute}" = "true"
+    test "${lib.concatStringsSep "," bridgeExt.ReadWritePaths}" = "/run/vundabar-external"
     touch "$out"
   '';
 }

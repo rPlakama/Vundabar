@@ -628,19 +628,5 @@ private fun AuditRow(entry: TranslationAuditDto) {
     }
 }
 
-private fun epochLabel(ms: Long): String {
-    if (ms <= 0) return "—"
-    val seconds = ms / 1000
-    val minutes = seconds / 60
-    return if (minutes < 1) "${seconds}s" else "${minutes}m"
-}
-
-@Suppress("unused")
-@Composable
-private fun AuditRefreshHint() {
-    TextButton(onClick = {}) {
-        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(4.dp))
-        Text("Refresh")
-    }
-}
+private fun epochLabel(ms: Long): String =
+    dev.vundabar.mobile.ui.components.formatRelativeAge(ms, zeroLabel = "—")

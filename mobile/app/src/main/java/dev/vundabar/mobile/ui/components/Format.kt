@@ -40,3 +40,16 @@ fun formatBytes(bytes: Long): String {
 
 /** Format a percentage (0..100) as integer text. */
 fun formatPct(pct: Double): String = "${pct.coerceIn(0.0, 100.0).toInt()}%"
+
+/** Format a Unix-ms timestamp as a short elapsed-time label relative to now. */
+fun formatRelativeAge(ms: Long, nowMs: Long = System.currentTimeMillis(), zeroLabel: String = "never"): String {
+    if (ms <= 0L) return zeroLabel
+    val elapsedSeconds = ((nowMs - ms).coerceAtLeast(0L)) / 1000L
+    val days = elapsedSeconds / 86_400L
+    return when {
+        days > 0L -> "${days}d ago"
+        elapsedSeconds >= 3_600L -> "${elapsedSeconds / 3_600L}h ago"
+        elapsedSeconds >= 60L -> "${elapsedSeconds / 60L}m ago"
+        else -> "just now"
+    }
+}

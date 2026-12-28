@@ -470,6 +470,7 @@ mod tests {
             key_id: 5,
             account: admin.clone(),
             scopes: vec![ApiKeyScope::ReadWatch],
+            allow_external: false,
         });
         assert!(!key_ctx.is_admin());
         assert!(key_ctx.require_admin().is_err());
@@ -528,6 +529,7 @@ mod tests {
                 created_at: 0,
             },
             scopes: vec![ApiKeyScope::Admin],
+            allow_external: false,
         });
         assert!(key_ctx.require_csrf(&axum::http::HeaderMap::new()).is_ok());
     }

@@ -161,7 +161,7 @@
 .read-status-pill[data-status="completed"] { background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
 .read-status-pill[data-status="failed"], .read-status-pill[data-status="cancelled"] { background-color: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 .read-progress { height: 6px; width: 100%; overflow: hidden; border-radius: var(--md-sys-shape-corner-full); background-color: var(--md-sys-color-surface-container-highest); }
-.read-progress-fill { display: block; height: 100%; width: var(--vnd-progress, 0%); border-radius: inherit; background-color: var(--md-sys-color-primary); transition: width var(--md-sys-motion-duration-short3) var(--md-sys-easing-standard); }
+.read-progress-fill { display: block; height: 100%; width: var(--vnd-progress, 0%); border-radius: inherit; background-color: var(--md-sys-color-primary); transition: width var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard); }
 .read-progress--indeterminate .read-progress-fill { width: 40%; animation: read-indeterminate 1.4s var(--md-sys-motion-easing-standard) infinite; }
 @keyframes read-indeterminate {
   0% { transform: translateX(-100%); }

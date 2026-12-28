@@ -95,7 +95,7 @@ async fn get_bookmarks(
     Ok(Json(rows))
 }
 
-async fn create_bookmark(
+pub(crate) async fn create_bookmark(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     headers: HeaderMap,
@@ -168,7 +168,7 @@ async fn load_owned_bookmark(
     Ok(work_id)
 }
 
-async fn delete_bookmark(
+pub(crate) async fn delete_bookmark(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     headers: HeaderMap,

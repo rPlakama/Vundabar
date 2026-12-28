@@ -13,6 +13,8 @@
 }:
 let
   cfg = config.services.vundabar;
+  eb = cfg.externalBridge;
+  isUnixIngress = eb.listenMode == "unix";
   yamlFormat = pkgs.formats.yaml { };
 
   formattedHost =
@@ -37,7 +39,14 @@ let
   };
 
   baseConfig = {
-    server.bind_addr = effectiveBind;
+    server = {
+      bind_addr = effectiveBind;
+    }
+    // lib.optionalAttrs eb.enable {
+      internal_rpc_socket = eb.internalRpcSocket;
+      internal_rpc_allow_subprocesses = eb.allowSubprocesses;
+      internal_rpc_allow_admin = eb.allowAdmin;
+    };
     storage = {
       data_dir = cfg.dataDir;
       cache_dir = cfg.cacheDir;
@@ -82,6 +91,67 @@ let
     (l.space == "watch" && !(builtins.elem l.kind watchKinds))
     || (l.space == "read" && !(builtins.elem l.kind readKinds))
   ) cfg.libraries;
+
+  # Wrapper scripts resolve peer numeric UIDs dynamically from NSS at start time
+  # so SO_PEERCRED works cleanly without hardcoded UID numbers.
+  coreStartScript = pkgs.writeShellScript "vundabar-server-start" ''
+    set -euo pipefail
+    ${lib.optionalString eb.enable ''
+      export VUNDABAR_INTERNAL_RPC_PEER_UID="$(${pkgs.coreutils}/bin/id -u ${lib.escapeShellArg eb.userInternal})"
+    ''}
+    exec ${lib.getExe cfg.package}
+  '';
+
+  internalStartScript = pkgs.writeShellScript "vundabar-internal-start" ''
+    set -euo pipefail
+    export VUNDABAR_EXTERNAL_PEER_UID="$(${pkgs.coreutils}/bin/id -u ${lib.escapeShellArg eb.userExternal})"
+    exec ${lib.getExe eb.internalPackage}
+  '';
+
+  internalBridgeEnv = {
+    VUNDABAR_EXT_SOCKET = eb.extSocket;
+    VUNDABAR_INTERNAL_RPC_SOCKET = eb.internalRpcSocket;
+    VUNDABAR_ALLOW_WRITES = if eb.allowWrites then "true" else "false";
+    VUNDABAR_ALLOW_ADMIN = if eb.allowAdmin then "true" else "false";
+    VUNDABAR_JSON_RPM = toString eb.rateLimitRpm;
+    VUNDABAR_MEDIA_RPM = toString eb.mediaRateLimitRpm;
+    VUNDABAR_LOG = cfg.logLevel;
+  };
+
+  internalBridgeConfig = yamlFormat.generate "vundabar-internal.yaml" {
+    ext_socket = eb.extSocket;
+    internal_rpc_socket = eb.internalRpcSocket;
+    allow_writes = eb.allowWrites;
+    allow_admin = eb.allowAdmin;
+    json_rpm = eb.rateLimitRpm;
+    media_rpm = eb.mediaRateLimitRpm;
+    max_streams_per_account = eb.maxStreamsPerAccount;
+    max_streams_global = eb.maxConcurrentStreams;
+  };
+
+  externalBridgeConfig = yamlFormat.generate "vundabar-external.yaml" (
+    {
+      listen_mode = eb.listenMode;
+      ext_socket = eb.extSocket;
+      rate_limit_rpm = eb.rateLimitRpm;
+      allow_admin = eb.allowAdmin;
+    }
+    // lib.optionalAttrs isUnixIngress {
+      http_socket = eb.httpSocket;
+    }
+    // lib.optionalAttrs (!isUnixIngress) {
+      bind_addr = eb.bindAddr;
+    }
+  );
+
+  lanAndTailscaleDeny = [
+    "192.168.0.0/16"
+    "10.0.0.0/8"
+    "172.16.0.0/12"
+    "100.64.0.0/10"
+    "fe80::/10"
+    "fc00::/7"
+  ];
 in
 {
   options.services.vundabar = {
@@ -323,6 +393,136 @@ in
       default = [ ];
       description = "Declarative libraries upserted at boot (never auto-scanned).";
     };
+
+    externalBridge = {
+      enable = lib.mkEnableOption "isolated 3-tier external API bridge (vundabar-external <-> vundabar-internal <-> vundabar-server)";
+
+      internalPackage = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.vundabar-internal;
+        defaultText = lib.literalExpression "self.packages.\${pkgs.stdenv.hostPlatform.system}.vundabar-internal";
+        description = "Pure-Rust vundabar-internal policy airlock package.";
+      };
+
+      externalPackage = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.vundabar-external;
+        defaultText = lib.literalExpression "self.packages.\${pkgs.stdenv.hostPlatform.system}.vundabar-external";
+        description = "Pure-Rust vundabar-external HTTP edge package.";
+      };
+
+      userInternal = lib.mkOption {
+        type = lib.types.str;
+        default = "vundabar-int";
+        description = "Dedicated system user for vundabar-internal.";
+      };
+
+      userExternal = lib.mkOption {
+        type = lib.types.str;
+        default = "vundabar-ext";
+        description = "Dedicated system user for vundabar-external.";
+      };
+
+      intRpcGroup = lib.mkOption {
+        type = lib.types.str;
+        default = "vundabar-int-rpc";
+        description = "Socket group shared between vundabar-server and vundabar-internal.";
+      };
+
+      extRpcGroup = lib.mkOption {
+        type = lib.types.str;
+        default = "vundabar-ext-rpc";
+        description = "Socket group shared between vundabar-internal and vundabar-external.";
+      };
+
+      internalRpcSocket = lib.mkOption {
+        type = lib.types.str;
+        default = "/run/vundabar-server/internal.sock";
+        description = "Unix domain socket path for vundabar-server internal RPC.";
+      };
+
+      extSocket = lib.mkOption {
+        type = lib.types.str;
+        default = "/run/vundabar-bridge/ext.sock";
+        description = "Unix domain socket path between vundabar-external and vundabar-internal.";
+      };
+
+      listenMode = lib.mkOption {
+        type = lib.types.enum [
+          "unix"
+          "tcp"
+        ];
+        default = "unix";
+        description = "Ingress listener mode for vundabar-external (`unix` keeps PrivateNetwork=true).";
+      };
+
+      httpSocket = lib.mkOption {
+        type = lib.types.str;
+        default = "/run/vundabar-external/http.sock";
+        description = "Unix domain socket path for reverse-proxy ingress when listenMode = \"unix\".";
+      };
+
+      bindAddr = lib.mkOption {
+        type = lib.types.str;
+        default = "127.0.0.1:8098";
+        description = "TCP bind address when listenMode = \"tcp\".";
+      };
+
+      proxyGroup = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "nginx";
+        description = "Optional reverse-proxy group granted access to /run/vundabar-external/http.sock.";
+      };
+
+      allowWrites = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Allow progress/favorite/bookmark/collection sync writes across the external bridge.";
+      };
+
+      allowSubprocesses = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Allow internal RPC cache misses to spawn ffmpeg/unrar/mutool/ddjvu (false = cache/direct-play only).";
+      };
+
+      allowAdmin = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Allow opted-in admin API keys (allow_external = true + admin scope) to invoke /api/v1/admin/* over the external bridge.";
+      };
+
+      rateLimitRpm = lib.mkOption {
+        type = lib.types.ints.between 1 20000;
+        default = 120;
+        description = "Per-account/IP JSON request rate limit per minute.";
+      };
+
+      mediaRateLimitRpm = lib.mkOption {
+        type = lib.types.ints.between 1 20000;
+        default = 300;
+        description = "Per-account media/page request rate limit per minute.";
+      };
+
+      maxConcurrentStreams = lib.mkOption {
+        type = lib.types.ints.between 1 256;
+        default = 16;
+        description = "Global cap on concurrent external media streams.";
+      };
+
+      maxStreamsPerAccount = lib.mkOption {
+        type = lib.types.ints.between 1 64;
+        default = 4;
+        description = "Per-account cap on concurrent external media streams.";
+      };
+
+      allowLoopback = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Allow loopback traffic on vundabar.service while denying RFC1918 LAN and Tailscale 100.64.0.0/10.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -342,6 +542,7 @@ in
       group = cfg.group;
       extraGroups = lib.unique (
         cfg.extraGroups
+        ++ lib.optionals eb.enable [ eb.intRpcGroup ]
         ++ lib.optionals needsDri [
           "render"
           "video"
@@ -350,10 +551,31 @@ in
     };
     users.groups.${cfg.group} = lib.mkIf (cfg.group == "vundabar") { };
 
+    users.users.${eb.userInternal} = lib.mkIf eb.enable {
+      isSystemUser = true;
+      group = eb.intRpcGroup;
+      extraGroups = [ eb.extRpcGroup ];
+    };
+    users.users.${eb.userExternal} = lib.mkIf eb.enable {
+      isSystemUser = true;
+      group = eb.extRpcGroup;
+      extraGroups = lib.optionals (eb.proxyGroup != null) [ eb.proxyGroup ];
+    };
+    users.groups.${eb.intRpcGroup} = lib.mkIf eb.enable { };
+    users.groups.${eb.extRpcGroup} = lib.mkIf eb.enable { };
+
     systemd.tmpfiles.rules = [
       "d '${cfg.dataDir}' 0700 ${cfg.user} ${cfg.group} -"
       "d '${cfg.cacheDir}' 0750 ${cfg.user} ${cfg.group} -"
       "d '${cfg.transcodeDir}' 0750 ${cfg.user} ${cfg.group} -"
+    ]
+    ++ lib.optionals eb.enable [
+      # Setgid runtime dirs ensure created Unix sockets inherit the exact RPC group.
+      "d /run/vundabar-server 2750 ${cfg.user} ${eb.intRpcGroup} -"
+      "d /run/vundabar-bridge 2750 ${eb.userInternal} ${eb.extRpcGroup} -"
+      "d /run/vundabar-external 2750 ${eb.userExternal} ${
+        if eb.proxyGroup != null then eb.proxyGroup else eb.extRpcGroup
+      } -"
     ];
 
     systemd.services.vundabar = {
@@ -379,7 +601,7 @@ in
         Group = cfg.group;
         UMask = "0077";
         ExecStartPre = "${pkgs.coreutils}/bin/install -m 0600 -o ${cfg.user} -g ${cfg.group} ${generatedConfig} ${cfg.dataDir}/env.yaml";
-        ExecStart = "${lib.getExe cfg.package}";
+        ExecStart = "${coreStartScript}";
         Restart = "on-failure";
         RestartSec = "5s";
         TimeoutStopSec = "30";
@@ -390,6 +612,20 @@ in
         PrivateTmp = true;
         NoNewPrivileges = true;
         LockPersonality = true;
+        CapabilityBoundingSet = "";
+        MemoryDenyWriteExecute = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictSUIDSGID = true;
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+        ];
+        IPAddressDeny = lanAndTailscaleDeny;
+        IPAddressAllow = lib.optionals eb.allowLoopback [ "localhost" ];
         RestrictAddressFamilies = [
           "AF_UNIX"
           "AF_INET"
@@ -399,7 +635,8 @@ in
           cfg.dataDir
           cfg.cacheDir
           cfg.transcodeDir
-        ];
+        ]
+        ++ lib.optionals eb.enable [ "/run/vundabar-server" ];
         ReadOnlyPaths = allReadOnlyRoots;
         PrivateDevices = !needsDri;
         DeviceAllow = lib.optionals needsDri [
@@ -411,6 +648,110 @@ in
       }
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;
+      };
+    };
+
+    systemd.services.vundabar-internal = lib.mkIf eb.enable {
+      description = "Vundabar isolated external bridge policy airlock (AF_UNIX only)";
+      after = [ "vundabar.service" ];
+      requires = [ "vundabar.service" ];
+      wantedBy = [ "multi-user.target" ];
+
+      environment = internalBridgeEnv // {
+        VUNDABAR_INTERNAL_CONFIG = internalBridgeConfig;
+      };
+
+      serviceConfig = {
+        User = eb.userInternal;
+        Group = eb.intRpcGroup;
+        UMask = "0007";
+        ExecStart = "${internalStartScript}";
+        Restart = "on-failure";
+        RestartSec = "3s";
+        TimeoutStopSec = "15";
+
+        # Maximum kernel/network isolation: zero IP stack, zero disk state.
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        PrivateUsers = true;
+        PrivateDevices = true;
+        CapabilityBoundingSet = "";
+        MemoryDenyWriteExecute = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictSUIDSGID = true;
+        NoNewPrivileges = true;
+        LockPersonality = true;
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+          "~@resources"
+        ];
+        ReadWritePaths = [ "/run/vundabar-bridge" ];
+        ReadOnlyPaths = [ ];
+      };
+    };
+
+    systemd.services.vundabar-external = lib.mkIf eb.enable {
+      description = "Vundabar isolated external bridge HTTP edge (pure Rust)";
+      after = [ "vundabar-internal.service" ];
+      requires = [ "vundabar-internal.service" ];
+      wantedBy = [ "multi-user.target" ];
+
+      environment = {
+        VUNDABAR_EXTERNAL_CONFIG = externalBridgeConfig;
+        VUNDABAR_LOG = cfg.logLevel;
+      };
+
+      serviceConfig = {
+        User = eb.userExternal;
+        Group = if eb.proxyGroup != null then eb.proxyGroup else eb.extRpcGroup;
+        UMask = "0007";
+        ExecStart = "${lib.getExe eb.externalPackage}";
+        Restart = "on-failure";
+        RestartSec = "3s";
+        TimeoutStopSec = "15";
+
+        # Stateless, diskless, secret-less edge process.
+        PrivateNetwork = isUnixIngress;
+        RestrictAddressFamilies =
+          if isUnixIngress then
+            [ "AF_UNIX" ]
+          else
+            [
+              "AF_UNIX"
+              "AF_INET"
+              "AF_INET6"
+            ];
+        IPAddressDeny = lib.optionals (!isUnixIngress) [ "any" ];
+        PrivateUsers = true;
+        PrivateDevices = true;
+        CapabilityBoundingSet = "";
+        MemoryDenyWriteExecute = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictSUIDSGID = true;
+        NoNewPrivileges = true;
+        LockPersonality = true;
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+          "~@resources"
+        ];
+        ReadWritePaths = [ "/run/vundabar-external" ];
+        ReadOnlyPaths = [ ];
       };
     };
   };

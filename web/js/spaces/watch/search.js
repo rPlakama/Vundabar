@@ -23,6 +23,12 @@ import {
   renderSkeleton,
 } from '../../core/components.js';
 import { formatTagToken, normalizeQuery, stripTagToken } from '../../core/search_query.js';
+import {
+  searchErrorMessage as sharedSearchErrorMessage,
+  searchHitBadge,
+  searchHitHref,
+  syncSearchUrl,
+} from '../../core/search_view_shared.js';
 import { searchWatch } from './api_watch.js';
 import { initials, kindLabel } from './home.js';
 
@@ -34,18 +40,11 @@ function searchUrl(query) {
 }
 
 function hitBadge(hit) {
-  const kind = String((hit && hit.kind) || '');
-  if (kind === 'series') return 'Series';
-  if (kind === 'film') return 'Film';
-  if (kind === 'episode') return 'Episode';
-  if (kind === 'extra') return 'Extra';
-  return kindLabel(kind);
+  return searchHitBadge(hit, kindLabel);
 }
 
 function hitHref(hit) {
-  const route = hit && typeof hit.route === 'string' ? hit.route : '';
-  if (route.startsWith('/')) return route;
-  return hit && hit.kind === 'series' ? `/watch/series/${hit.entry_id}` : `/watch/item/${hit.entry_id}`;
+  return searchHitHref(hit, 'watch');
 }
 
 function searchCard(hit) {
@@ -73,10 +72,9 @@ function searchCard(hit) {
 }
 
 function searchErrorMessage(error) {
-  const status = Number(error && error.status) || 0;
-  if (status === 401) return 'Your session expired. Sign in again to search.';
-  if (status === 403) return 'Your account does not have access to Watch search.';
-  return error && error.message ? String(error.message) : 'Search is unavailable right now. Check your connection and try again.';
+  return sharedSearchErrorMessage(error, {
+    forbiddenMessage: 'Your account does not have access to Watch search.',
+  });
 }
 
 /**
@@ -191,21 +189,7 @@ export async function mount(root, ctx = {}) {
   }
 
   function syncUrl(query) {
-    const next = searchUrl(query);
-    try {
-      const current = `${window.location.pathname}${window.location.search}`;
-      if (current !== next) {
-        window.history.replaceState(window.history.state, '', next);
-      }
-    } catch {
-      /* history unavailable */
-    }
-    try {
-      const globalInput = document.getElementById('global-search-input');
-      if (globalInput && globalInput.value !== query) globalInput.value = query;
-    } catch {
-      /* ignore */
-    }
+    syncSearchUrl(searchUrl(query), { mirrorGlobalInput: true, query });
   }
 
   function setTagsVisible(visible) {

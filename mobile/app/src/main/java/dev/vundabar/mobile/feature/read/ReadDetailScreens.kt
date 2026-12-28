@@ -69,6 +69,7 @@ import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
@@ -542,14 +543,7 @@ fun ReadSeriesScreen(
                     }
                     if (state.message != null) {
                         item {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            ) {
-                                Text(state.message.orEmpty(), modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-                            }
+                            MessageBanner(message = state.message.orEmpty(), modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
                     val resume = detail.resumeWork ?: detail.works.firstOrNull()
@@ -562,6 +556,7 @@ fun ReadSeriesScreen(
                                         SplitButtonDefaults.LeadingButton(
                                             onClick = { onOpenWork(resume.id) },
                                             enabled = !state.busy,
+                                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                         ) {
                                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize))
                                             Spacer(Modifier.width(6.dp))
@@ -573,6 +568,7 @@ fun ReadSeriesScreen(
                                             checked = seriesMenuOpen,
                                             onCheckedChange = { seriesMenuOpen = it },
                                             enabled = !state.busy,
+                                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                         ) {
                                             Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Series reading actions", modifier = Modifier.size(SplitButtonDefaults.TrailingIconSize))
                                         }
@@ -660,7 +656,11 @@ fun ReadSeriesScreen(
                                             Icon(Icons.Rounded.Favorite, contentDescription = "Liked", tint = MaterialTheme.colorScheme.primary)
                                         }
                                         Box {
-                                            IconButton(onClick = { rowMenuOpen = true }, enabled = !state.busy) {
+                                            IconButton(
+                                                onClick = { rowMenuOpen = true },
+                                                enabled = !state.busy,
+                                                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                                            ) {
                                                 Icon(Icons.Rounded.MoreVert, contentDescription = "Work reading actions")
                                             }
                                             DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {

@@ -12,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use vundabar_types::{
     AnnotationDto, BookmarkDto, NeighborsDto, PaletteScheme, ReadChapterSummary, ReadProgressDto,
@@ -33,52 +32,13 @@ pub const CONTINUE_MAX_PCT: f64 = 0.98;
 /// Maximum page size for list endpoints.
 pub const MAX_LIST_LIMIT: u32 = 100;
 
-const WORK_COLUMNS: &str = "id, library_id, series_id, kind, format, title, sort_title, author, year, overview, language, page_count, chapter_count, word_count, palette_seed, cover_rel, fs_path, fs_size, fs_mtime_ns, source, external_id, metadata_json, added_at, updated_at";
-
-/// Build `?N, ?N+1, ...` placeholders for a dynamic `IN (...)` list.
-pub fn placeholders(start: usize, count: usize) -> String {
-    (start..start + count)
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
+pub use crate::db::placeholders;
+pub use crate::read::access::{WORK_COLUMNS, work_from_row};
 
 /// Clamp a requested page size into `1..=MAX_LIST_LIMIT`.
 #[must_use]
 pub fn clamp_limit(limit: Option<u32>, default: u32) -> u32 {
-    limit.unwrap_or(default).clamp(1, MAX_LIST_LIMIT)
-}
-
-/// Decode one `read_works` row (same column list as `read::access`).
-pub fn work_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ReadWorkRow> {
-    Ok(ReadWorkRow {
-        id: row.try_get("id")?,
-        library_id: row.try_get("library_id")?,
-        series_id: row.try_get("series_id")?,
-        kind: row.try_get("kind")?,
-        format: row.try_get("format")?,
-        title: row.try_get("title")?,
-        sort_title: row.try_get("sort_title")?,
-        author: row.try_get("author")?,
-        year: row.try_get("year")?,
-        overview: row.try_get("overview")?,
-        language: row.try_get("language")?,
-        page_count: row.try_get("page_count")?,
-        chapter_count: row.try_get("chapter_count")?,
-        word_count: row.try_get("word_count")?,
-        palette_seed: row
-            .try_get::<Option<i64>, _>("palette_seed")?
-            .map(|value| value as u32),
-        cover_rel: row.try_get("cover_rel")?,
-        fs_path: row.try_get("fs_path")?,
-        fs_size: row.try_get("fs_size")?,
-        fs_mtime_ns: row.try_get("fs_mtime_ns")?,
-        source: row.try_get("source")?,
-        external_id: row.try_get("external_id")?,
-        metadata_json: row.try_get("metadata_json")?,
-        added_at: row.try_get("added_at")?,
-        updated_at: row.try_get("updated_at")?,
-    })
+    crate::http::extract::clamp_limit(limit, default, MAX_LIST_LIMIT)
 }
 
 /// Every work of a library (unordered; callers sort/filter as needed).
@@ -753,17 +713,10 @@ pub async fn replace_work_tags(
     Ok(())
 }
 
-/// Lowercase SHA-256 hex digest (content hashes for chapter/artwork caches).
+/// Lowercase SHA-256 hex digest (reuses `vundabar_metadata::artwork::sha256_hex`).
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
+    vundabar_metadata::artwork::sha256_hex(bytes)
 }
 
 #[cfg(test)]

@@ -91,14 +91,7 @@ pub fn random_token(n: usize) -> AppResult<String> {
 /// Hex-encoded SHA-256 of an arbitrary string (session/key token hashing).
 #[must_use]
 pub fn sha256_hex(input: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(input.as_bytes());
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    vundabar_metadata::artwork::sha256_hex(input.as_bytes())
 }
 
 #[cfg(test)]

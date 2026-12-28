@@ -29,6 +29,11 @@ import {
   renderSkeleton,
 } from '../../core/components.js';
 import { formatTagToken, normalizeQuery, stripTagToken } from '../../core/search_query.js';
+import {
+  searchHitBadge,
+  searchHitHref,
+  syncSearchUrl,
+} from '../../core/search_view_shared.js';
 import * as read from './api_read.js';
 
 const SEARCH_LIMIT = 30;
@@ -40,26 +45,15 @@ function searchUrl(query) {
 
 /** Keep the address bar in sync without remounting the view. */
 function syncUrl(query) {
-  const next = searchUrl(query);
-  try {
-    const current = `${window.location.pathname}${window.location.search}`;
-    if (current !== next) window.history.replaceState(null, '', next);
-  } catch {
-    /* history unavailable */
-  }
+  syncSearchUrl(searchUrl(query));
 }
 
 function hitBadge(hit) {
-  const kind = String((hit && hit.kind) || '').toLowerCase();
-  if (kind === 'series') return 'Series';
-  return read.workKindLabel(kind);
+  return searchHitBadge(hit, read.workKindLabel);
 }
 
 function hitHref(hit) {
-  const route = hit && typeof hit.route === 'string' ? hit.route : '';
-  if (route.startsWith('/')) return route;
-  if (hit && hit.kind === 'series') return `/read/series/${encodeURIComponent(hit.entry_id)}`;
-  return `/read/work/${encodeURIComponent(hit && hit.entry_id)}`;
+  return searchHitHref(hit, 'read');
 }
 
 function searchCard(hit) {

@@ -9,27 +9,12 @@ import {
 } from './api_admin.js';
 import {
   adminButton, adminField, badge, panel, progressBar, setBtnBusy,
-  scanPhaseLabel, scanPhaseTone, spaceLabel, kindLabel, kindsForSpace,
+  scanPhaseLabel, scanPhaseTone, scanPct, scanCountsText, spaceLabel, kindLabel, kindsForSpace,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
 import { createAutoScanCard, createAutoScanToggle } from './auto_scan.js';
 
 const REFRESH_THROTTLE_MS = 500;
-
-function scanPct(scan) {
-  const total = Number(scan && scan.files_total) || 0;
-  const done = Number(scan && scan.files_done) || 0;
-  return total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : null;
-}
-
-function scanCountsText(scan) {
-  const parts = [`${Number(scan.files_done) || 0} / ${Number(scan.files_total) || 0} files`];
-  if (Number(scan.items_created)) parts.push(`${scan.items_created} created`);
-  if (Number(scan.items_updated)) parts.push(`${scan.items_updated} updated`);
-  if (Number(scan.items_skipped)) parts.push(`${scan.items_skipped} skipped`);
-  if (Number(scan.errors)) parts.push(`${scan.errors} error${Number(scan.errors) === 1 ? '' : 's'}`);
-  return parts.join(' · ');
-}
 
 export async function mount(container, ctx = {}) {
   const state = {

@@ -121,10 +121,11 @@ pub enum ArtworkError {
 /// SHA-256 hex digest of `bytes` (lowercase).
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
+        let _ = write!(&mut out, "{byte:02x}");
     }
     out
 }

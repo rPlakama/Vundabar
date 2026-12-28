@@ -141,6 +141,9 @@ fun VundabarRoot() {
     }
 }
 
+private fun isImmersiveRoute(route: String): Boolean =
+    route.startsWith("watch/play/") || route.startsWith("read/open/") || route == Routes.SETTINGS
+
 @Composable
 private fun MainShell(
     app: AppViewModel,
@@ -154,7 +157,7 @@ private fun MainShell(
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: Routes.WATCH_HOME
-    val immersive = route.startsWith("watch/play/") || route.startsWith("read/open/") || route == Routes.SETTINGS
+    val immersive = isImmersiveRoute(route)
 
     var lastWatchRoute by rememberSaveable { mutableStateOf(Routes.WATCH_HOME) }
     var lastReadRoute by rememberSaveable { mutableStateOf(Routes.READ_HOME) }
@@ -170,7 +173,7 @@ private fun MainShell(
 
     LaunchedEffect(route, backStack) {
         val actual = resolvedRoute(backStack) ?: return@LaunchedEffect
-        if (actual.startsWith("watch/play/") || actual.startsWith("read/open/") || actual == Routes.SETTINGS) return@LaunchedEffect
+        if (isImmersiveRoute(actual)) return@LaunchedEffect
         when {
             actual.startsWith("watch/") -> {
                 lastWatchRoute = actual
@@ -228,6 +231,27 @@ private fun MainShell(
         navigateTo(Routes.search())
     }
 
+    val topBarContent: @Composable (showMenuButton: Boolean, onMenu: () -> Unit) -> Unit =
+        { showMenuButton, onMenu ->
+            ShellTopBar(
+                activeSpace = activeSpace,
+                onSpaceSelected = ::onSpaceSelected,
+                online = online,
+                pendingCount = pendingCount,
+                scan = scan,
+                showMenuButton = showMenuButton,
+                onMenu = onMenu,
+                onSearch = onSearch,
+                activeDest = activeDest,
+                onOpenAo3 = onOpenAo3,
+                onOpenTranslations = onOpenTranslations,
+                onSettings = onOpenSettings,
+                onSyncNow = { app.syncNow() },
+                onSignOut = app::signOut,
+                username = username,
+            )
+        }
+
     if (immersive) {
         ShellNavHost(navController, app, Modifier.fillMaxSize())
     } else {
@@ -266,50 +290,14 @@ private fun MainShell(
                             },
                         ) {
                             Scaffold(
-                                topBar = {
-                                    ShellTopBar(
-                                        activeSpace = activeSpace,
-                                        onSpaceSelected = ::onSpaceSelected,
-                                        online = online,
-                                        pendingCount = pendingCount,
-                                        scan = scan,
-                                        showMenuButton = true,
-                                        onMenu = { scope.launch { drawerState.open() } },
-                                        onSearch = onSearch,
-                                        activeDest = activeDest,
-                                        onOpenAo3 = onOpenAo3,
-                                        onOpenTranslations = onOpenTranslations,
-                                        onSettings = onOpenSettings,
-                                        onSyncNow = { app.syncNow() },
-                                        onSignOut = app::signOut,
-                                        username = username,
-                                    )
-                                },
+                                topBar = { topBarContent(true) { scope.launch { drawerState.open() } } },
                             ) { inner ->
                                 ShellNavHost(navController, app, Modifier.padding(inner))
                             }
                         }
                     } else {
                         Scaffold(
-                            topBar = {
-                                ShellTopBar(
-                                    activeSpace = activeSpace,
-                                    onSpaceSelected = ::onSpaceSelected,
-                                    online = online,
-                                    pendingCount = pendingCount,
-                                    scan = scan,
-                                    showMenuButton = false,
-                                    onMenu = {},
-                                    onSearch = onSearch,
-                                    activeDest = activeDest,
-                                    onOpenAo3 = onOpenAo3,
-                                    onOpenTranslations = onOpenTranslations,
-                                    onSettings = onOpenSettings,
-                                    onSyncNow = { app.syncNow() },
-                                    onSignOut = app::signOut,
-                                    username = username,
-                                )
-                            },
+                            topBar = { topBarContent(false) {} },
                             bottomBar = {
                                 NavigationBar {
                                     primaryDestinations(activeSpace).forEach { dest ->
@@ -362,25 +350,7 @@ private fun MainShell(
                         }
                         Scaffold(
                             modifier = Modifier.weight(1f),
-                            topBar = {
-                                ShellTopBar(
-                                    activeSpace = activeSpace,
-                                    onSpaceSelected = ::onSpaceSelected,
-                                    online = online,
-                                    pendingCount = pendingCount,
-                                    scan = scan,
-                                    showMenuButton = false,
-                                    onMenu = {},
-                                    onSearch = onSearch,
-                                    activeDest = activeDest,
-                                    onOpenAo3 = onOpenAo3,
-                                    onOpenTranslations = onOpenTranslations,
-                                    onSettings = onOpenSettings,
-                                    onSyncNow = { app.syncNow() },
-                                    onSignOut = app::signOut,
-                                    username = username,
-                                )
-                            },
+                            topBar = { topBarContent(false) {} },
                         ) { inner ->
                             ShellNavHost(navController, app, Modifier.padding(inner))
                         }
@@ -404,25 +374,7 @@ private fun MainShell(
                         },
                     ) {
                         Scaffold(
-                            topBar = {
-                                ShellTopBar(
-                                    activeSpace = activeSpace,
-                                    onSpaceSelected = ::onSpaceSelected,
-                                    online = online,
-                                    pendingCount = pendingCount,
-                                    scan = scan,
-                                    showMenuButton = false,
-                                    onMenu = {},
-                                    onSearch = onSearch,
-                                    activeDest = activeDest,
-                                    onOpenAo3 = onOpenAo3,
-                                    onOpenTranslations = onOpenTranslations,
-                                    onSettings = onOpenSettings,
-                                    onSyncNow = { app.syncNow() },
-                                    onSignOut = app::signOut,
-                                    username = username,
-                                )
-                            },
+                            topBar = { topBarContent(false) {} },
                         ) { inner ->
                             ShellNavHost(navController, app, Modifier.padding(inner))
                         }

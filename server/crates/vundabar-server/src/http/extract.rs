@@ -7,6 +7,19 @@ use serde::de::DeserializeOwned;
 
 use crate::error::AppError;
 
+/// Clamp a requested page size into `1..=max`.
+#[must_use]
+pub fn clamp_limit(limit: Option<u32>, default: u32, max: u32) -> u32 {
+    limit.unwrap_or(default).clamp(1, max)
+}
+
+/// Parse a route entity ID into `i64` with a typed `400 bad_request` envelope.
+pub fn parse_id_i64(raw: &str, label: &str) -> Result<i64, AppError> {
+    raw.trim()
+        .parse::<i64>()
+        .map_err(|_| AppError::bad_request(format!("invalid {label} id")))
+}
+
 /// JSON body extractor with typed error envelopes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiJson<T>(pub T);

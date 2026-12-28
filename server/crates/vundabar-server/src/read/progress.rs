@@ -41,7 +41,7 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct ListQuery {
+pub(crate) struct ListQuery {
     #[serde(default)]
     limit: Option<u32>,
     #[serde(default)]
@@ -57,7 +57,7 @@ fn validate_pct(raw: f64) -> AppResult<f64> {
 
 /// `POST /api/v1/read/works/:id/progress` — missing fields keep their previous
 /// value (or the defaults for a first write); `pct` is clamped into `0..=1`.
-async fn post_progress(
+pub(crate) async fn post_progress(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     headers: HeaderMap,
@@ -157,7 +157,7 @@ async fn delete_progress(
 }
 
 /// `POST /api/v1/read/works/:id/like` — idempotent like/unlike toggle.
-async fn post_like(
+pub(crate) async fn post_like(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     headers: HeaderMap,
@@ -195,7 +195,7 @@ enum ListKind {
     Continue,
 }
 
-async fn get_likes(
+pub(crate) async fn get_likes(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     ApiQuery(query): ApiQuery<ListQuery>,
@@ -203,7 +203,7 @@ async fn get_likes(
     list_handler(&state, &auth, query, ListKind::Likes).await
 }
 
-async fn get_history(
+pub(crate) async fn get_history(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     ApiQuery(query): ApiQuery<ListQuery>,
@@ -211,7 +211,7 @@ async fn get_history(
     list_handler(&state, &auth, query, ListKind::History).await
 }
 
-async fn get_continue(
+pub(crate) async fn get_continue(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     ApiQuery(query): ApiQuery<ListQuery>,

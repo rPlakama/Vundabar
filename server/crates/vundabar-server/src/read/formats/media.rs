@@ -20,15 +20,7 @@ use crate::error::AppResult;
 /// Lowercase hex SHA-256 of arbitrary bytes.
 #[must_use]
 pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    vundabar_metadata::artwork::sha256_hex(bytes)
 }
 
 /// Root directory for rendered fixed-page PNG caches (`<cache_dir>/pages`).

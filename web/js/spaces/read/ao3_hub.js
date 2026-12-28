@@ -13,30 +13,22 @@ import {
   button,
   emptyState,
   errorState,
-  formatDate,
   icon,
   linkButton,
   renderSkeleton,
-  setButtonBusy,
-  showSnackbar,
 } from '../../core/components.js';
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
-import { renderAo3TagGroup } from './ao3_tags_shared.js';
-
-function ao3WorkRoute(ao3Id) {
-  return `/read/ao3/work/${encodeURIComponent(String(ao3Id))}`;
-}
-
-function ao3Date(value) {
-  if (value === undefined || value === null || value === '') return '';
-  const numeric = Number(value);
-  if (Number.isFinite(numeric)) return formatDate(numeric);
-  const text = String(value).trim();
-  if (!text) return '';
-  return text.length > 10 ? text.slice(0, 10) : text;
-}
+import {
+  ao3Date,
+  ao3WorkRoute,
+  createAo3Importer,
+  renderAo3CacheBanner,
+  renderAo3ResultsHead,
+  renderAo3TagGroup,
+  renderAo3WorkCard,
+} from './ao3_tags_shared.js';
 
 function isAdminUser(ctx) {
   return Boolean(ctx.auth && ctx.auth.role === 'admin');
@@ -86,7 +78,7 @@ function renderAo3Error({ err, isAdmin = false, onRetry, context = 'search', not
 export async function mount(root, ctx) {
   let disposed = false;
   let searchSeq = 0;
-  const importing = new Set();
+  const importCard = createAo3Importer(ctx);
 
   const page = el('div', { class: 'page read-page ao3-page', id: 'ao3-page' });
   const header = el(
@@ -154,60 +146,7 @@ export async function mount(root, ctx) {
   }
 
   function renderAo3Card(card) {
-    const ao3Id = String(card && card.ao3_id !== undefined && card.ao3_id !== null ? card.ao3_id : '');
-    const localId = card && card.local_work_id !== undefined && card.local_work_id !== null ? card.local_work_id : null;
-    const title = (card && card.title) || 'Untitled AO3 work';
-    const cardEl = el('article', { class: 'ao3-work-card', dataset: { ao3Id } });
-    cardEl.appendChild(el('h3', { class: 'ao3-work-title' }, el('a', { href: ao3WorkRoute(ao3Id) }, title)));
-    const authors = Array.isArray(card.authors) ? card.authors.filter(Boolean) : [];
-    cardEl.appendChild(el('p', { class: 'ao3-work-authors' }, authors.length ? `by ${authors.join(', ')}` : 'by Anonymous'));
-    const tagWrap = renderAo3TagGroup({ fandoms: card.fandoms, tags: card.tags, maxFandoms: 3, maxTags: 8 });
-    if (tagWrap) cardEl.appendChild(tagWrap);
-    if (card.summary) cardEl.appendChild(el('p', { class: 'ao3-work-summary' }, card.summary));
-    const meta = [];
-    if (Number(card.words) > 0) meta.push(`${Number(card.words).toLocaleString()} words`);
-    if (Number(card.chapters) > 0) meta.push(`${Number(card.chapters)} ${Number(card.chapters) === 1 ? 'chapter' : 'chapters'}`);
-    if (Number(card.kudos) > 0) meta.push(`${Number(card.kudos).toLocaleString()} kudos`);
-    if (card.rating) meta.push(String(card.rating));
-    if (card.updated_at) meta.push(`Updated ${ao3Date(card.updated_at)}`);
-    if (meta.length) cardEl.appendChild(el('p', { class: 'ao3-work-meta' }, meta.join(' · ')));
-
-    const importBtn = button({
-      label: 'Import & Read',
-      icon: 'download',
-      variant: 'filled',
-      className: 'ao3-import-btn',
-      ariaLabel: `Import & Read: ${title}`,
-      onClick: () => {
-        void importCard(ao3Id, importBtn);
-      },
-    });
-    const actions = el('div', { class: 'ao3-work-actions' });
-    actions.appendChild(linkButton({ href: ao3WorkRoute(ao3Id), label: 'Open', icon: 'book', variant: 'tonal', className: 'ao3-open-btn' }));
-    if (localId !== null) {
-      actions.appendChild(linkButton({ href: read.openRoute(localId), label: 'Read locally', icon: 'read', variant: 'outlined' }));
-    }
-    actions.appendChild(importBtn);
-    cardEl.appendChild(actions);
-    return cardEl;
-  }
-
-  async function importCard(ao3Id, btn) {
-    const key = String(ao3Id);
-    if (importing.has(key)) return;
-    importing.add(key);
-    setButtonBusy(btn, true, 'Importing…');
-    try {
-      const result = await read.importAo3Work(ao3Id, {});
-      const localId = result && result.local_work_id !== undefined && result.local_work_id !== null ? result.local_work_id : null;
-      if (localId === null) throw new Error('The import did not return a local work.');
-      showSnackbar(`Imported “${result.title || 'AO3 work'}” — opening reader.`, { variant: 'success' });
-      ctx.navigate(read.openRoute(localId));
-    } catch (err) {
-      importing.delete(key);
-      setButtonBusy(btn, false);
-      showSnackbar(read.errorMessage(err, 'Could not import this AO3 work.'), { variant: 'error' });
-    }
+    return renderAo3WorkCard(card, { onImport: importCard, openClassName: 'ao3-open-btn' });
   }
 
   function renderResults(data) {
@@ -215,34 +154,27 @@ export async function mount(root, ctx) {
     resultsHost.textContent = '';
     const results = Array.isArray(data && data.results) ? data.results : [];
     const source = String((data && data.source) || 'remote');
-    const head = el('div', { class: 'ao3-results-head' });
     const total = data && Number.isFinite(Number(data.total)) ? Number(data.total) : null;
-    head.appendChild(
-      el(
-        'span',
-        {},
-        results.length
+    resultsHost.appendChild(
+      renderAo3ResultsHead({
+        countText: results.length
           ? `Showing ${results.length}${total !== null && total > results.length ? ` of ${total}` : ''} ${total === 1 ? 'work' : 'works'}`
           : 'No works found',
-      ),
+        source,
+        statusId: 'ao3-source',
+      }),
     );
-    head.appendChild(
-      el(
-        'span',
-        { class: `ao3-status ${source === 'cache' ? 'ao3-status--warn' : 'ao3-status--on'}`, id: 'ao3-source' },
-        source === 'cache' ? 'Cached results' : 'Live from AO3',
-      ),
-    );
-    resultsHost.appendChild(head);
 
-    const warnings = [];
-    if (source === 'cache') warnings.push('Showing cached AO3 results — AO3 was unreachable or rate-limited when this search ran.');
-    if (data && data.warning) warnings.push(String(data.warning));
-    if (warnings.length) {
-      resultsHost.appendChild(
-        el('div', { class: 'ao3-cache-banner', id: 'ao3-cache-banner', role: 'status' }, icon('info', { size: 18 }), el('span', {}, warnings.join(' '))),
-      );
-    }
+    const banner = renderAo3CacheBanner(
+      [
+        source === 'cache'
+          ? 'Showing cached AO3 results — AO3 was unreachable or rate-limited when this search ran.'
+          : '',
+        data && data.warning ? String(data.warning) : '',
+      ],
+      { id: 'ao3-cache-banner' },
+    );
+    if (banner) resultsHost.appendChild(banner);
 
     if (!results.length) {
       resultsHost.appendChild(
@@ -352,21 +284,9 @@ export async function mountWork(root, ctx) {
     );
   }
 
+  const importAo3 = createAo3Importer(ctx);
   async function importFromDetail(btn) {
-    if (importing) return;
-    importing = true;
-    setButtonBusy(btn, true, 'Importing…');
-    try {
-      const result = await read.importAo3Work(ao3Id, {});
-      const localId = result && result.local_work_id !== undefined && result.local_work_id !== null ? result.local_work_id : null;
-      if (localId === null) throw new Error('The import did not return a local work.');
-      showSnackbar(`Imported “${result.title || 'AO3 work'}” — opening reader.`, { variant: 'success' });
-      ctx.navigate(read.openRoute(localId));
-    } catch (err) {
-      importing = false;
-      setButtonBusy(btn, false);
-      showSnackbar(read.errorMessage(err, 'Could not import this AO3 work.'), { variant: 'error' });
-    }
+    await importAo3(ao3Id, btn);
   }
 
   function renderWork(detail) {

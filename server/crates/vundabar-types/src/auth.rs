@@ -147,6 +147,9 @@ pub struct ApiKeyDto {
     pub name: String,
     pub prefix: String,
     pub scopes: Vec<ApiKeyScope>,
+    /// Whether this key may authenticate through the isolated external bridge.
+    #[serde(default)]
+    pub allow_external: bool,
     pub created_at: i64,
     pub last_used: Option<i64>,
 }
@@ -155,6 +158,10 @@ pub struct ApiKeyDto {
 pub struct CreateApiKeyRequest {
     pub name: String,
     pub scopes: Vec<ApiKeyScope>,
+    /// Opt-in flag allowing this key on the isolated external bridge.
+    /// Forbidden on admin accounts and cannot include the `admin` scope.
+    #[serde(default)]
+    pub allow_external: bool,
 }
 
 /// One-time API key response; `token` starts with `vnd_`.

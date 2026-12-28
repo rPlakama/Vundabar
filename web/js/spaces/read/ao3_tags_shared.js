@@ -5,8 +5,8 @@
 // role="combobox", role="listbox") with full keyboard navigation.
 
 import { api } from '../../core/api.js';
-import { el, button, emptyState, setButtonBusy } from '../../core/components.js';
-import { READ, toQuery, errorMessage } from './api_read.js';
+import { el, button, emptyState, formatDate, icon, linkButton, setButtonBusy, showSnackbar } from '../../core/components.js';
+import { READ, openRoute, toQuery, errorMessage, importAo3Work } from './api_read.js';
 
 export const AO3_TAG_KINDS = Object.freeze([
   { id: 'all', label: 'All Tags' },
@@ -28,6 +28,104 @@ const KIND_LABELS = Object.freeze({
 /** SPA route for browsing live works under an AO3 tag. */
 export function ao3TagRoute(tag) {
   return `/read/ao3/tag/${encodeURIComponent(String(tag ?? '').trim())}`;
+}
+
+/** SPA route for an AO3 work detail page. */
+export function ao3WorkRoute(ao3Id) {
+  return `/read/ao3/work/${encodeURIComponent(String(ao3Id))}`;
+}
+
+/** Format an AO3 epoch timestamp or ISO date string concisely. */
+export function ao3Date(value) {
+  if (value === undefined || value === null || value === '') return '';
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return formatDate(numeric);
+  const text = String(value).trim();
+  if (!text) return '';
+  return text.length > 10 ? text.slice(0, 10) : text;
+}
+
+/** Shared importer guard for AO3 hub cards, hub detail, and tag browse cards. */
+export function createAo3Importer(ctx) {
+  const importing = new Set();
+  return async function importAo3(ao3Id, btn) {
+    const key = String(ao3Id);
+    if (importing.has(key)) return;
+    importing.add(key);
+    setButtonBusy(btn, true, 'Importing…');
+    try {
+      const result = await importAo3Work(ao3Id, {});
+      const localId = result && result.local_work_id !== undefined && result.local_work_id !== null ? result.local_work_id : null;
+      if (localId === null) throw new Error('The import did not return a local work.');
+      showSnackbar(`Imported “${result.title || 'AO3 work'}” — opening reader.`, { variant: 'success' });
+      ctx.navigate(openRoute(localId));
+    } catch (err) {
+      importing.delete(key);
+      setButtonBusy(btn, false);
+      showSnackbar(errorMessage(err, 'Could not import this AO3 work.'), { variant: 'error' });
+    }
+  };
+}
+
+/** Shared AO3 work card renderer (always sets accessible `ariaLabel` on Import). */
+export function renderAo3WorkCard(card, { onImport, openClassName } = {}) {
+  const ao3Id = String(card && card.ao3_id !== undefined && card.ao3_id !== null ? card.ao3_id : '');
+  const localId = card && card.local_work_id !== undefined && card.local_work_id !== null ? card.local_work_id : null;
+  const title = (card && card.title) || 'Untitled AO3 work';
+  const cardEl = el('article', { class: 'ao3-work-card', dataset: { ao3Id } });
+  cardEl.appendChild(el('h3', { class: 'ao3-work-title' }, el('a', { href: ao3WorkRoute(ao3Id) }, title)));
+  const authors = Array.isArray(card.authors) ? card.authors.filter(Boolean) : [];
+  cardEl.appendChild(el('p', { class: 'ao3-work-authors' }, authors.length ? `by ${authors.join(', ')}` : 'by Anonymous'));
+  const tagWrap = renderAo3TagGroup({ fandoms: card.fandoms, tags: card.tags, maxFandoms: 3, maxTags: 8 });
+  if (tagWrap) cardEl.appendChild(tagWrap);
+  if (card.summary) cardEl.appendChild(el('p', { class: 'ao3-work-summary' }, card.summary));
+  const meta = [];
+  if (Number(card.words) > 0) meta.push(`${Number(card.words).toLocaleString()} words`);
+  if (Number(card.chapters) > 0) meta.push(`${Number(card.chapters)} ${Number(card.chapters) === 1 ? 'chapter' : 'chapters'}`);
+  if (Number(card.kudos) > 0) meta.push(`${Number(card.kudos).toLocaleString()} kudos`);
+  if (card.rating) meta.push(String(card.rating));
+  if (card.updated_at) meta.push(`Updated ${ao3Date(card.updated_at)}`);
+  if (meta.length) cardEl.appendChild(el('p', { class: 'ao3-work-meta' }, meta.join(' · ')));
+
+  const importBtn = button({
+    label: 'Import & Read',
+    icon: 'download',
+    variant: 'filled',
+    className: 'ao3-import-btn',
+    ariaLabel: `Import & Read: ${title}`,
+    onClick: () => {
+      if (typeof onImport === 'function') void onImport(ao3Id, importBtn);
+    },
+  });
+  const actions = el('div', { class: 'ao3-work-actions' });
+  actions.appendChild(linkButton({ href: ao3WorkRoute(ao3Id), label: 'Open', icon: 'book', variant: 'tonal', className: openClassName }));
+  if (localId !== null) {
+    actions.appendChild(linkButton({ href: openRoute(localId), label: 'Read locally', icon: 'read', variant: 'outlined' }));
+  }
+  actions.appendChild(importBtn);
+  cardEl.appendChild(actions);
+  return cardEl;
+}
+
+/** Shared results header bar (count + live/cached status badge). */
+export function renderAo3ResultsHead({ countText, source = 'remote', statusId } = {}) {
+  const attrs = { class: `ao3-status ${source === 'cache' ? 'ao3-status--warn' : 'ao3-status--on'}` };
+  if (statusId) attrs.id = statusId;
+  return el(
+    'div',
+    { class: 'ao3-results-head' },
+    el('span', {}, countText),
+    el('span', attrs, source === 'cache' ? 'Cached results' : 'Live from AO3'),
+  );
+}
+
+/** Shared cache/warning banner for AO3 result views. */
+export function renderAo3CacheBanner(messages, { id } = {}) {
+  const text = (Array.isArray(messages) ? messages : [messages]).filter(Boolean).join(' ');
+  if (!text) return null;
+  const attrs = { class: 'ao3-cache-banner', role: 'status' };
+  if (id) attrs.id = id;
+  return el('div', attrs, icon('info', { size: 18 }), el('span', {}, text));
 }
 
 /** `GET /api/v1/read/ao3/autocomplete` → Ao3AutocompleteResponse. */

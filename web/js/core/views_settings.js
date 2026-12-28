@@ -21,6 +21,7 @@ import {
 } from './components.js';
 import { api } from './api.js';
 import {
+  confirmAndSignOutAll,
   ensureSettingsStyles,
   setDocumentTitle,
   errorMessage,
@@ -349,43 +350,17 @@ function createSessionsPanel(ctx, state) {
 
   signOutAllBtn.addEventListener('click', async () => {
     if (signingOutAll || state.disposed) return;
-    let confirmed = false;
-    try {
-      confirmed = await confirmDialog({
-        title: 'Sign out all sessions?',
-        message: 'This signs out every device, including this one. You will need to sign in again.',
-        confirmLabel: 'Sign out all sessions',
-        cancelLabel: 'Cancel',
-        danger: true,
-      });
-    } catch {
-      confirmed = false;
-    }
-    if (!confirmed || state.disposed) return;
     signingOutAll = true;
-    alert.clear();
-    setButtonBusy(signOutAllBtn, true, 'Signing out…');
     try {
-      const result = await api.post('/api/v1/auth/sign-out-all', {});
-      if (state.disposed) return;
-      finishSignOut(ctx);
-      const revoked = result && typeof result.revoked === 'number' ? result.revoked : 0;
-      try {
-        showSnackbar(
-          revoked > 0 ? `Signed out of ${revoked} session${revoked === 1 ? '' : 's'}.` : 'Signed out of all sessions.',
-          { variant: 'success' },
-        );
-      } catch {
-        /* snackbar is best effort */
-      }
-    } catch (err) {
-      if (state.disposed) return;
-      alert.show(errorMessage(err, "Couldn't sign out all sessions. Please try again."));
+      await confirmAndSignOutAll({
+        api,
+        btn: signOutAllBtn,
+        alert,
+        isDisposed: () => state.disposed,
+        onSignedOut: () => finishSignOut(ctx),
+      });
     } finally {
-      if (!state.disposed) {
-        signingOutAll = false;
-        setButtonBusy(signOutAllBtn, false);
-      }
+      signingOutAll = false;
     }
   });
 

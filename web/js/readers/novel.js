@@ -42,20 +42,7 @@ import {
   saveNovelBookmark,
 } from './novel_flow.js';
 import { createNovelSearch } from './novel_search.js';
-
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function clampInt(value, min, max) {
-  const n = Math.round(finite(value, min));
-  return Math.max(min, Math.min(max, n));
-}
-
-function clamp01(value) {
-  return Math.max(0, Math.min(1, finite(value, 0)));
-}
+import { clamp01, clampInt, finite } from './reader_math.js';
 
 export function createNovelReader({ shell }) {
   const { ctx, work, manifest, neighbors, body, root } = shell;

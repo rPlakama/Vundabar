@@ -717,16 +717,5 @@ private fun ChangePasswordCard(state: SettingsUiState, viewModel: SettingsViewMo
     }
 }
 
-/** Render a Unix-ms timestamp as a short deterministic label (no locale dependency issues). */
-internal fun formatEpoch(ms: Long): String {
-    if (ms <= 0) return "never"
-    val seconds = ms / 1000
-    val days = seconds / 86400
-    return if (days > 0) "${days}d ago" else "${(seconds / 3600).coerceAtLeast(0)}h ago"
-}
-
-@Suppress("unused")
-@Composable
-private fun EmptyPlaceholder() {
-    EmptyState(title = "Nothing here yet")
-}
+/** Render a Unix-ms timestamp as a short elapsed-time label relative to now. */
+internal fun formatEpoch(ms: Long): String = dev.vundabar.mobile.ui.components.formatRelativeAge(ms)

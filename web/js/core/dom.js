@@ -146,15 +146,19 @@ function buttonClass(variant, extra) {
 }
 
 /** M3 button: `{ label, icon, variant='filled'|'tonal'|'outlined'|'text'|'danger', onClick, ... }`. */
-export function button({ label, icon: iconName, variant = 'filled', onClick, type = 'button', ariaLabel, disabled = false, id, className, title } = {}) {
+export function button({ label, icon: iconName, variant = 'filled', onClick, type = 'button', ariaLabel, disabled = false, id, className, title, action, dataset, pressed = null } = {}) {
   const iconOnly = !label && Boolean(iconName);
   const attrs = { class: buttonClass(variant, [iconOnly ? 'btn--icon' : '', className].filter(Boolean).join(' ')) };
   attrs.type = type || 'button';
   if (id) attrs.id = id;
   if (title) attrs.title = title;
   if (ariaLabel) attrs['aria-label'] = ariaLabel;
-  else if (iconOnly) attrs['aria-label'] = title || iconName;
+  else if (iconOnly) attrs['aria-label'] = title || action || iconName;
   if (disabled) attrs.disabled = true;
+  if (pressed !== null && pressed !== undefined) attrs['aria-pressed'] = pressed ? 'true' : 'false';
+  const data = dataset && typeof dataset === 'object' ? { ...dataset } : {};
+  if (action) data.action = action;
+  if (Object.keys(data).length) attrs.dataset = data;
   const content = [];
   if (iconName) content.push(icon(iconName, { size: 18 }));
   if (label !== undefined && label !== null && label !== '') content.push(el('span', { class: 'btn-label' }, label));
@@ -164,14 +168,16 @@ export function button({ label, icon: iconName, variant = 'filled', onClick, typ
 }
 
 /** Link styled as an M3 button (`<a class="btn btn--variant">`). */
-export function linkButton({ href, label, icon: iconName, variant = 'tonal', className, id } = {}) {
+export function linkButton({ href, label, icon: iconName, variant = 'tonal', className, id, ariaLabel, title } = {}) {
   const iconOnly = !label && Boolean(iconName);
   const attrs = {
     class: buttonClass(variant, [iconOnly ? 'btn--icon' : '', className].filter(Boolean).join(' ')),
     href: href || '#',
   };
   if (id) attrs.id = id;
-  if (iconOnly) attrs['aria-label'] = label || iconName;
+  if (title) attrs.title = title;
+  if (ariaLabel) attrs['aria-label'] = ariaLabel;
+  else if (iconOnly) attrs['aria-label'] = title || label || iconName;
   const content = [];
   if (iconName) content.push(icon(iconName, { size: 18 }));
   if (label !== undefined && label !== null && label !== '') content.push(el('span', { class: 'btn-label' }, label));

@@ -16,6 +16,7 @@ pub struct ResolvedApiKey {
     pub key_id: i64,
     pub account: AccountDto,
     pub scopes: Vec<ApiKeyScope>,
+    pub allow_external: bool,
 }
 
 /// Parse the JSON scope array stored in `api_keys.scopes`.
@@ -52,29 +53,59 @@ pub fn normalize_scopes(scopes: &[ApiKeyScope]) -> AppResult<Vec<ApiKeyScope>> {
 }
 
 /// Create a new API key. The plaintext token is returned exactly once.
+///
+/// External keys (`allow_external = true`) are member-only unless
+/// `allow_admin_external` is explicitly enabled on the server; member keys may
+/// never carry the `admin` scope.
 pub async fn create_api_key(
     db: &Db,
     account_id: i64,
     name: &str,
     scopes: &[ApiKeyScope],
+    allow_external: bool,
+    allow_admin_external: bool,
 ) -> AppResult<CreatedApiKeyResponse> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 64 {
         return Err(AppError::validation("API key name must be 1–64 characters"));
     }
     let scopes = normalize_scopes(scopes)?;
+    if allow_external {
+        let role_raw: Option<String> =
+            sqlx::query_scalar("SELECT role FROM accounts WHERE id = ?1")
+                .bind(account_id)
+                .fetch_optional(db.library())
+                .await?;
+        let Some(role_raw) = role_raw else {
+            return Err(AppError::not_found("account not found"));
+        };
+        let role = AccountRole::parse(&role_raw);
+        if scopes.contains(&ApiKeyScope::Admin)
+            && !(allow_admin_external && role == Some(AccountRole::Admin))
+        {
+            return Err(AppError::validation(
+                "external API keys cannot include the 'admin' scope unless admin bridge access is enabled on an admin account",
+            ));
+        }
+        if role != Some(AccountRole::Member) && !allow_admin_external {
+            return Err(AppError::validation(
+                "external API keys may only be created for member accounts",
+            ));
+        }
+    }
     let token = format!("vnd_{}", random_token(32)?);
     let prefix: String = token.chars().take(12).collect();
     let token_hash = hash_token(&token);
     let now = now_ms();
     let result = sqlx::query(
-        "INSERT INTO api_keys (account_id, name, prefix, token_hash, scopes, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO api_keys (account_id, name, prefix, token_hash, scopes, allow_external, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )
     .bind(account_id)
     .bind(name)
     .bind(&prefix)
     .bind(&token_hash)
     .bind(scopes_json(&scopes)?)
+    .bind(i64::from(allow_external))
     .bind(now)
     .execute(db.library())
     .await?;
@@ -85,6 +116,7 @@ pub async fn create_api_key(
             name: name.to_owned(),
             prefix,
             scopes,
+            allow_external,
             created_at: now,
             last_used: None,
         },
@@ -95,7 +127,7 @@ pub async fn create_api_key(
 /// List an account's API keys (metadata only; never the token or hash).
 pub async fn list_api_keys(db: &Db, account_id: i64) -> AppResult<Vec<ApiKeyDto>> {
     let rows = sqlx::query(
-        "SELECT id, name, prefix, scopes, created_at, last_used FROM api_keys WHERE account_id = ?1 ORDER BY id",
+        "SELECT id, name, prefix, scopes, allow_external, created_at, last_used FROM api_keys WHERE account_id = ?1 ORDER BY id",
     )
     .bind(account_id)
     .fetch_all(db.library())
@@ -108,6 +140,7 @@ pub async fn list_api_keys(db: &Db, account_id: i64) -> AppResult<Vec<ApiKeyDto>
             name: row.try_get("name")?,
             prefix: row.try_get("prefix")?,
             scopes: parse_scopes(&scopes_raw),
+            allow_external: row.try_get::<i64, _>("allow_external")? != 0,
             created_at: row.try_get("created_at")?,
             last_used: row.try_get("last_used")?,
         });
@@ -121,13 +154,22 @@ pub async fn resolve_api_key(db: &Db, token: &str) -> AppResult<Option<ResolvedA
         return Ok(None);
     }
     let token_hash = hash_token(token);
+    resolve_api_key_by_hash(db, &token_hash).await
+}
+
+/// Resolve an API key by its SHA-256 hex digest (used by both HTTP auth and
+/// the isolated internal RPC auth check without passing plaintext tokens).
+pub async fn resolve_api_key_by_hash(
+    db: &Db,
+    token_hash_hex: &str,
+) -> AppResult<Option<ResolvedApiKey>> {
     let row = sqlx::query(
-        "SELECT k.id AS key_id, k.scopes, k.last_used,
+        "SELECT k.id AS key_id, k.scopes, k.allow_external, k.last_used,
                 a.id AS account_id, a.username, a.role, a.disabled, a.created_at
          FROM api_keys k JOIN accounts a ON a.id = k.account_id
          WHERE k.token_hash = ?1",
     )
-    .bind(&token_hash)
+    .bind(token_hash_hex)
     .fetch_optional(db.library())
     .await?;
     let Some(row) = row else {
@@ -141,6 +183,7 @@ pub async fn resolve_api_key(db: &Db, token: &str) -> AppResult<Option<ResolvedA
     let role = AccountRole::parse(&role_raw).ok_or_else(|| AppError::internal("corrupt role"))?;
     let scopes_raw: String = row.try_get("scopes")?;
     let scopes = parse_scopes(&scopes_raw);
+    let allow_external = row.try_get::<i64, _>("allow_external")? != 0;
     let key_id: i64 = row.try_get("key_id")?;
     let last_used: Option<i64> = row.try_get("last_used")?;
     let now = now_ms();
@@ -161,6 +204,7 @@ pub async fn resolve_api_key(db: &Db, token: &str) -> AppResult<Option<ResolvedA
             created_at: row.try_get("created_at")?,
         },
         scopes,
+        allow_external,
     }))
 }
 
@@ -214,10 +258,21 @@ pub async fn count_api_keys(pool: &sqlx::SqlitePool, account_id: i64) -> AppResu
     Ok(count)
 }
 
+/// Revoke every external-bridge API key across all accounts (incident kill-switch).
+pub async fn revoke_external_api_keys(db: &Db) -> AppResult<u64> {
+    let result = sqlx::query("DELETE FROM api_keys WHERE allow_external = 1")
+        .execute(db.library())
+        .await?;
+    if result.rows_affected() > 0 {
+        db.bump_write_epoch();
+    }
+    Ok(result.rows_affected())
+}
+
 /// Admin listing of every API key with owner username.
 pub async fn list_all_api_keys(db: &Db) -> AppResult<Vec<vundabar_types::AdminApiKeyDto>> {
     let rows = sqlx::query(
-        "SELECT k.id, k.account_id, a.username, k.name, k.prefix, k.scopes, k.created_at, k.last_used
+        "SELECT k.id, k.account_id, a.username, k.name, k.prefix, k.scopes, k.allow_external, k.created_at, k.last_used
          FROM api_keys k JOIN accounts a ON a.id = k.account_id
          ORDER BY k.created_at DESC, k.id DESC",
     )
@@ -233,6 +288,7 @@ pub async fn list_all_api_keys(db: &Db) -> AppResult<Vec<vundabar_types::AdminAp
             name: row.try_get("name")?,
             prefix: row.try_get("prefix")?,
             scopes: parse_scopes(&scopes_raw),
+            allow_external: row.try_get::<i64, _>("allow_external")? != 0,
             created_at: row.try_get("created_at")?,
             last_used: row.try_get("last_used")?,
         });

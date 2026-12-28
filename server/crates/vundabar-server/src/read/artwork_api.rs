@@ -17,7 +17,6 @@
 //! member without a grant receives 403, and AO3 works (`library_id = None`)
 //! are visible to any authenticated reader with the `read:read` scope.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
@@ -30,7 +29,7 @@ use serde::Deserialize;
 use crate::auth::extractors::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::read::access;
-use crate::read::formats::media::{self, ArtworkRow};
+use crate::read::formats::media;
 use crate::read::formats::response::{
     ARTWORK_CACHE, ARTWORK_VERSIONED_CACHE, binary_response, etag_for, etag_from_hash,
 };
@@ -54,9 +53,10 @@ pub fn router() -> Router<Arc<AppState>> {
         )
 }
 
+use crate::http::response::read_confined_artwork_bytes;
+
 fn parse_id(raw: &str) -> AppResult<i64> {
-    raw.parse::<i64>()
-        .map_err(|_| AppError::bad_request("invalid artwork id"))
+    crate::http::extract::parse_id_i64(raw, "artwork")
 }
 
 fn validate_kind(kind: &str) -> AppResult<&'static str> {
@@ -67,34 +67,8 @@ fn validate_kind(kind: &str) -> AppResult<&'static str> {
     }
 }
 
-/// Read artwork bytes from the cache path (preferred) or the source path.
-async fn read_artwork_bytes(row: &ArtworkRow) -> Option<Vec<u8>> {
-    let candidates: Vec<PathBuf> = [row.cache_path.as_str(), row.source_path.as_str()]
-        .into_iter()
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .collect();
-    tokio::task::spawn_blocking(move || {
-        for path in candidates {
-            let Ok(meta) = std::fs::metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.len() == 0 || meta.len() > 64 * 1024 * 1024 {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&path) {
-                return Some(bytes);
-            }
-        }
-        None
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 #[derive(Debug, Default, Deserialize)]
-struct ArtworkQuery {
+pub(crate) struct ArtworkQuery {
     #[serde(default)]
     v: Option<String>,
 }
@@ -108,18 +82,29 @@ fn cache_policy(query: &ArtworkQuery) -> &'static str {
 }
 
 /// Serve one artwork entry, or `Ok(None)` when no `artwork_cache` row exists.
+/// Paths are canonicalized and confined to `cache_dir/artwork` or the work's
+/// library root (when present).
 async fn try_serve_artwork(
     state: &Arc<AppState>,
     entry_kind: &str,
     entry_id: i64,
     kind: &str,
+    library_root: Option<&std::path::Path>,
     headers: &HeaderMap,
     cache_control: &str,
 ) -> AppResult<Option<Response>> {
     let Some(row) = media::load_artwork(&state.db, entry_kind, entry_id, kind).await? else {
         return Ok(None);
     };
-    let Some(bytes) = read_artwork_bytes(&row).await else {
+    let Some(bytes) = read_confined_artwork_bytes(
+        &state.config.cache_dir,
+        &row.cache_path,
+        &row.source_path,
+        library_root,
+        64 * 1024 * 1024,
+    )
+    .await
+    else {
         return Err(AppError::not_found("artwork not found"));
     };
     // Never serve SVG/HTML/unknown bytes: require a sniffed raster magic.
@@ -156,24 +141,32 @@ async fn get_artwork_ambiguous(
 
     if let Ok(work) = access::load_work(&state.db, id).await {
         match access::require_work_access(&state.db, &auth, id).await {
-            Ok(_) => {
-                if let Some(response) =
-                    try_serve_artwork(&state, "read_work", work.id, kind, &headers, cache_control)
-                        .await?
+            Ok((_work, library)) => {
+                let lib_root = library.as_ref().map(|l| std::path::Path::new(&l.root_path));
+                if let Some(response) = try_serve_artwork(
+                    &state,
+                    "read_work",
+                    work.id,
+                    kind,
+                    lib_root,
+                    &headers,
+                    cache_control,
+                )
+                .await?
                 {
                     return Ok(response);
                 }
                 // The work exists and is readable but has no artwork; allow a
                 // series with the same id to satisfy the request, otherwise 404.
                 if let Ok(series) = access::load_series(&state.db, id).await
-                    && access::require_series_access(&state.db, &auth, id)
-                        .await
-                        .is_ok()
+                    && let Ok((_s, s_lib)) =
+                        access::require_series_access(&state.db, &auth, id).await
                     && let Some(response) = try_serve_artwork(
                         &state,
                         "read_series",
                         series.id,
                         kind,
+                        Some(std::path::Path::new(&s_lib.root_path)),
                         &headers,
                         cache_control,
                     )
@@ -189,12 +182,13 @@ async fn get_artwork_ambiguous(
 
     if let Ok(series) = access::load_series(&state.db, id).await {
         match access::require_series_access(&state.db, &auth, id).await {
-            Ok(_) => {
+            Ok((_s, s_lib)) => {
                 if let Some(response) = try_serve_artwork(
                     &state,
                     "read_series",
                     series.id,
                     kind,
+                    Some(std::path::Path::new(&s_lib.root_path)),
                     &headers,
                     cache_control,
                 )
@@ -221,7 +215,7 @@ async fn get_artwork_ambiguous(
 }
 
 /// `GET /api/v1/read/artwork/work/{id}/{kind}`
-async fn get_work_artwork(
+pub(crate) async fn get_work_artwork(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((raw_id, raw_kind)): Path<(String, String)>,
@@ -231,15 +225,26 @@ async fn get_work_artwork(
     let id = parse_id(&raw_id)?;
     let kind = validate_kind(&raw_kind)?;
     let cache_control = cache_policy(&query);
-    let (work, _library) = access::require_work_access(&state.db, &auth, id).await?;
-    match try_serve_artwork(&state, "read_work", work.id, kind, &headers, cache_control).await? {
+    let (work, library) = access::require_work_access(&state.db, &auth, id).await?;
+    let lib_root = library.as_ref().map(|l| std::path::Path::new(&l.root_path));
+    match try_serve_artwork(
+        &state,
+        "read_work",
+        work.id,
+        kind,
+        lib_root,
+        &headers,
+        cache_control,
+    )
+    .await?
+    {
         Some(response) => Ok(response),
         None => Err(AppError::not_found("artwork not found")),
     }
 }
 
 /// `GET /api/v1/read/artwork/series/{id}/{kind}`
-async fn get_series_artwork(
+pub(crate) async fn get_series_artwork(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path((raw_id, raw_kind)): Path<(String, String)>,
@@ -249,12 +254,13 @@ async fn get_series_artwork(
     let id = parse_id(&raw_id)?;
     let kind = validate_kind(&raw_kind)?;
     let cache_control = cache_policy(&query);
-    let (series, _library) = access::require_series_access(&state.db, &auth, id).await?;
+    let (series, library) = access::require_series_access(&state.db, &auth, id).await?;
     match try_serve_artwork(
         &state,
         "read_series",
         series.id,
         kind,
+        Some(std::path::Path::new(&library.root_path)),
         &headers,
         cache_control,
     )

@@ -9,6 +9,7 @@
 // progress, bookmarks and annotations.
 
 import * as wasm from '../core/wasm.js';
+import { finite } from './reader_math.js';
 
 export const NOVEL_PREFS_KEY = 'vundabar.reader.novel.prefs';
 
@@ -44,11 +45,6 @@ export const DEFAULT_NOVEL_PREFS = Object.freeze({
   spread: 1,
   mode: 'paged',
 });
-
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));

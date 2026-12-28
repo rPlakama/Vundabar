@@ -7,13 +7,13 @@ import {
   icon,
   button,
   linkButton,
-  confirmDialog,
   showSnackbar,
   errorState,
   setButtonBusy,
 } from './components.js';
 import { api } from './api.js';
 import {
+  confirmAndSignOutAll,
   ensureSettingsStyles,
   setDocumentTitle,
   errorMessage,
@@ -165,43 +165,17 @@ export async function mountAccount(root, ctx = {}) {
 
   async function signOutEverywhere() {
     if (state.signingOutAll || state.disposed) return;
-    let confirmed = false;
-    try {
-      confirmed = await confirmDialog({
-        title: 'Sign out all sessions?',
-        message: 'This signs out every device, including this one. You will need to sign in again.',
-        confirmLabel: 'Sign out all sessions',
-        cancelLabel: 'Cancel',
-        danger: true,
-      });
-    } catch {
-      confirmed = false;
-    }
-    if (!confirmed || state.disposed) return;
     state.signingOutAll = true;
-    actionAlert.clear();
-    setButtonBusy(signOutAllBtn, true, 'Signing out…');
     try {
-      const result = await api.post('/api/v1/auth/sign-out-all', {});
-      if (state.disposed) return;
-      finishSignOut(ctx);
-      const revoked = result && typeof result.revoked === 'number' ? result.revoked : 0;
-      try {
-        showSnackbar(
-          revoked > 0 ? `Signed out of ${revoked} session${revoked === 1 ? '' : 's'}.` : 'Signed out of all sessions.',
-          { variant: 'success' },
-        );
-      } catch {
-        /* snackbar is best effort */
-      }
-    } catch (err) {
-      if (state.disposed) return;
-      actionAlert.show(errorMessage(err, "Couldn't sign out all sessions. Please try again."));
+      await confirmAndSignOutAll({
+        api,
+        btn: signOutAllBtn,
+        alert: actionAlert,
+        isDisposed: () => state.disposed,
+        onSignedOut: () => finishSignOut(ctx),
+      });
     } finally {
-      if (!state.disposed) {
-        state.signingOutAll = false;
-        setButtonBusy(signOutAllBtn, false);
-      }
+      state.signingOutAll = false;
     }
   }
 

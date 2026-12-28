@@ -1245,3 +1245,61 @@ cost; enforce proxy-level rate limits if exposed.
 server log), the `/api/v1/health` + `/api/v1/meta` output, the failing request
 (without secrets/cookies) and the `git_rev`; run `scripts/check-all.sh` and
 `scripts/bench.sh` to attach current evidence.
+
+---
+
+## 18. Isolated External Bridge (`services.vundabar.externalBridge`)
+
+To safely expose a narrow read/playback API to remote clients without exposing
+`vundabar-server`, its admin/auth/AO3 surface, or C/C++ media parsers to the
+internet, enable the 3-tier privilege-separated external bridge:
+
+```
+Internet / Nginx -> /run/vundabar-external/http.sock
+  -> vundabar-external (UID: vundabar-ext, pure Rust, PrivateNetwork=true)
+  -> /run/vundabar-bridge/ext.sock (SO_PEERCRED)
+  -> vundabar-internal (UID: vundabar-int, pure Rust, PrivateNetwork=true, AF_UNIX only)
+  -> /run/vundabar-server/internal.sock (SO_PEERCRED)
+  -> vundabar-server (UID: vundabar, internal_rpc_allow_subprocesses=false)
+```
+
+### Enabling on NixOS
+
+```nix
+services.vundabar.externalBridge = {
+  enable = true;
+  listenMode = "unix";      # default: keeps PrivateNetwork=true on edge
+  proxyGroup = "nginx";     # grants Nginx access to /run/vundabar-external/http.sock
+  allowWrites = false;      # default read-only; set true to allow progress sync
+  allowSubprocesses = false; # default cache/direct-play only (no ffmpeg/unrar/mutool/ddjvu)
+  allowAdmin = false;       # set true to expose /api/v1/admin/* to opted-in admin keys
+};
+```
+
+### External API Keys & Emergency Kill-Switch
+
+- By default (`allowAdmin = false`), only **member** accounts may mint API
+  keys with `"allow_external": true`, and `"admin"` scope is rejected at
+  creation time (`422`), inside `vundabar-server`'s internal RPC auth handler,
+  and inside `vundabar-internal`.
+- When `allowAdmin = true` is set across the bridge (`services.vundabar.externalBridge.allowAdmin = true`),
+  **admin** accounts may also mint `"allow_external": true` keys carrying the
+  `"admin"` scope to manage `/api/v1/admin/*` remotely. Member keys still
+  cannot hold `"admin"`.
+- Existing API keys default to `allow_external = 0` (LAN-only).
+- Emergency revocation of all external keys (preserving LAN keys):
+  `DELETE /api/v1/admin/api-keys/external` (admin session + CSRF or admin key).
+
+### Nginx Reverse Proxy Snippet
+
+Expose only the edge Unix socket on a dedicated API subdomain, keeping the
+main Web Shell and Admin dashboard on Tailscale/LAN:
+
+```nginx
+location / {
+  proxy_pass http://unix:/run/vundabar-external/http.sock;
+  proxy_set_header X-Real-IP $remote_addr;
+  client_max_body_size 64k;
+  proxy_buffering off;
+}
+```

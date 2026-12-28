@@ -23,6 +23,7 @@
 // thread (which shows a calm inline notice) instead of polluting the console.
 
 import { createBitmapRing } from './worker_ring.js';
+import { closeBitmap } from './reader_math.js';
 
 const ring = createBitmapRing({ maxBytes: 128 * 1024 * 1024, maxEntries: 24 });
 /** @type {Map<string, ImageBitmap>} mirrored bitmaps so evictions can be closed */
@@ -53,15 +54,6 @@ function byteSize(bitmap) {
     return Math.max(1, width * height * 4);
   } catch {
     return 4 * 1024 * 1024;
-  }
-}
-
-function closeBitmap(bitmap) {
-  if (!bitmap) return;
-  try {
-    if (typeof bitmap.close === 'function') bitmap.close();
-  } catch {
-    /* already detached */
   }
 }
 

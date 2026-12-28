@@ -8,7 +8,7 @@ import { api } from './api.js';
 import { el, clampPct as clampPctBase, clearChildren, formatPct } from './components.js';
 
 const FINISHED_PHASES = new Set(['completed', 'failed', 'cancelled']);
-const PHASE_LABEL = {
+export const PHASE_LABEL = Object.freeze({
   queued: 'Queued',
   discovering: 'Discovering',
   probing: 'Probing',
@@ -17,14 +17,14 @@ const PHASE_LABEL = {
   completed: 'Completed',
   failed: 'Failed',
   cancelled: 'Cancelled',
-};
-const STATUS_LABEL = {
+});
+export const STATUS_LABEL = Object.freeze({
   queued: 'Queued',
   running: 'Running',
   completed: 'Completed',
   failed: 'Failed',
   cancelled: 'Cancelled',
-};
+});
 const LINGER_MS = 2000;
 
 /** @type {Map<string, {key:string, kind:string, label:string, sub:string, pct:number|null, done:boolean}>} */

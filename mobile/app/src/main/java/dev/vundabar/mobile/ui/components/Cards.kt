@@ -50,13 +50,22 @@ import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 private val PosterArtShape = RoundedCornerShape(14.dp)
 private val PosterCardShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
 
-/** Poster-style shelf card for a Watch item (film/episode). */
 @Composable
-fun WatchCard(
-    item: WatchItemCard,
+private fun MediaPosterCard(
+    title: String,
+    subtitle: String?,
+    artworkPath: String?,
+    paletteSeed: Long?,
+    favorited: Boolean,
+    favoriteBadgeDescription: String,
+    favoriteToggleAddLabel: String,
+    favoriteToggleRemoveLabel: String,
+    progressPct: Double,
+    showProgressBar: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onFavorite: (() -> Unit)? = null,
+    onFavoriteToggle: (() -> Unit)? = null,
+    bottomStartBadge: (@Composable () -> Unit)? = null,
 ) {
     val tv = LocalIsTelevision.current
     val interactions = remember { MutableInteractionSource() }
@@ -71,17 +80,17 @@ fun WatchCard(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics { contentDescription = "Open ${item.title}" },
+            .semantics { contentDescription = "Open $title" },
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {
             ArtworkImage(
-                path = item.posterUrl,
-                contentDescription = item.title,
-                seed = item.paletteSeed,
+                path = artworkPath,
+                contentDescription = title,
+                seed = paletteSeed,
                 modifier = Modifier.fillMaxSize(),
                 cornerRadius = 14.dp,
             )
-            if (item.favorite) {
+            if (favorited) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -89,52 +98,44 @@ fun WatchCard(
                 ) {
                     Icon(
                         Icons.Rounded.Favorite,
-                        contentDescription = "Favorite",
+                        contentDescription = favoriteBadgeDescription,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(4.dp).size(14.dp),
                     )
                 }
             }
-            if (onFavorite != null) {
+            if (onFavoriteToggle != null) {
                 OverlayActionButton(
-                    icon = if (item.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (item.favorite) "Remove from favorites" else "Add to favorites",
-                    onClick = onFavorite,
-                    tint = if (item.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    icon = if (favorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (favorited) favoriteToggleRemoveLabel else favoriteToggleAddLabel,
+                    onClick = onFavoriteToggle,
+                    tint = if (favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
-            if (item.kind == dev.vundabar.mobile.core.network.dto.WatchItemKind.Film) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(4.dp).size(16.dp),
-                    )
+            if (bottomStartBadge != null) {
+                Box(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)) {
+                    bottomStartBadge()
                 }
             }
-            CardProgressBar(
-                progressPct = item.progressPct,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            if (showProgressBar) {
+                CardProgressBar(
+                    progressPct = progressPct,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = item.title,
+            text = title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        val meta = item.episodeLabel ?: item.subtitle ?: item.year?.toString()
-        if (!meta.isNullOrBlank()) {
+        if (!subtitle.isNullOrBlank()) {
             Text(
-                text = meta,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -145,6 +146,48 @@ fun WatchCard(
     }
 }
 
+/** Poster-style shelf card for a Watch item (film/episode). */
+@Composable
+fun WatchCard(
+    item: WatchItemCard,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onFavorite: (() -> Unit)? = null,
+) {
+    MediaPosterCard(
+        title = item.title,
+        subtitle = item.episodeLabel ?: item.subtitle ?: item.year?.toString(),
+        artworkPath = item.posterUrl,
+        paletteSeed = item.paletteSeed,
+        favorited = item.favorite,
+        favoriteBadgeDescription = "Favorite",
+        favoriteToggleAddLabel = "Add to favorites",
+        favoriteToggleRemoveLabel = "Remove from favorites",
+        progressPct = item.progressPct,
+        showProgressBar = true,
+        onClick = onClick,
+        modifier = modifier,
+        onFavoriteToggle = onFavorite,
+        bottomStartBadge = if (item.kind == dev.vundabar.mobile.core.network.dto.WatchItemKind.Film) {
+            {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(4.dp).size(16.dp),
+                    )
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
 /** Poster-style shelf card for a Read work (manga/novel/book/AO3). */
 @Composable
 fun ReadCard(
@@ -153,83 +196,29 @@ fun ReadCard(
     modifier: Modifier = Modifier,
     onLike: (() -> Unit)? = null,
 ) {
-    val tv = LocalIsTelevision.current
-    val interactions = remember { MutableInteractionSource() }
-    Column(
-        modifier = modifier
-            .width(if (tv) 160.dp else 136.dp)
-            .focusHighlight(PosterCardShape, matchDescendants = false)
-            .clip(PosterCardShape)
-            .clickable(
-                interactionSource = interactions,
-                indication = ripple(),
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = "Open ${work.title}" },
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {
-            ArtworkImage(
-                path = work.coverUrl,
-                contentDescription = work.title,
-                seed = work.paletteSeed,
-                modifier = Modifier.fillMaxSize(),
-                cornerRadius = 14.dp,
-            )
-            if (work.liked) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Favorite,
-                        contentDescription = "Liked",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(4.dp).size(14.dp),
-                    )
-                }
-            }
-            if (onLike != null) {
-                OverlayActionButton(
-                    icon = if (work.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (work.liked) "Remove like" else "Like",
-                    onClick = onLike,
-                    tint = if (work.liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.TopEnd),
-                )
-            }
-            val completed = work.progressPct >= 99.5
-            if (completed || work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3) {
-                val chipText = when {
-                    completed && work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3 -> "AO3 · Read"
-                    completed -> "Read"
-                    else -> "AO3"
-                }
-                StatusChip(text = chipText, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
-            }
-            if (!completed) {
-                CardProgressBar(progressPct = work.progressPct, modifier = Modifier.align(Alignment.BottomCenter))
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = work.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val meta = work.author ?: work.seriesTitle ?: work.kind.label
-        Text(
-            text = meta,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.dp))
+    val completed = work.progressPct >= 99.5
+    val chipText = when {
+        completed && work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3 -> "AO3 · Read"
+        completed -> "Read"
+        work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3 -> "AO3"
+        else -> null
     }
+    MediaPosterCard(
+        title = work.title,
+        subtitle = work.author ?: work.seriesTitle ?: work.kind.label,
+        artworkPath = work.coverUrl,
+        paletteSeed = work.paletteSeed,
+        favorited = work.liked,
+        favoriteBadgeDescription = "Liked",
+        favoriteToggleAddLabel = "Like",
+        favoriteToggleRemoveLabel = "Remove like",
+        progressPct = work.progressPct,
+        showProgressBar = !completed,
+        onClick = onClick,
+        modifier = modifier,
+        onFavoriteToggle = onLike,
+        bottomStartBadge = chipText?.let { text -> { StatusChip(text = text) } },
+    )
 }
 
 /** A horizontally-scrolling shelf built on LazyRow (only rendered when non-empty by callers). */

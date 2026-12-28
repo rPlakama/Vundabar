@@ -22,6 +22,7 @@ vundabar-theme = { path = "../vundabar-theme" }
 vundabar-probe = { path = "../vundabar-probe" }
 vundabar-metadata = { path = "../vundabar-metadata" }
 vundabar-ao3 = { path = "../vundabar-ao3" }
+vundabar-bridge-proto = { path = "../vundabar-bridge-proto" }
 
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync", "process"] }
@@ -76,3 +77,5 @@ mobi = "0.8"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync", "process", "test-util"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "gzip"] }
+vundabar-internal = { path = "../vundabar-internal" }
+vundabar-external = { path = "../vundabar-external" }

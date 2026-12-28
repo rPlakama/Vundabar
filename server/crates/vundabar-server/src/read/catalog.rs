@@ -50,7 +50,7 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 /// ACL-filtered Read libraries.
-async fn list_libraries(
+pub(crate) async fn list_libraries(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
 ) -> AppResult<Json<Vec<LibraryDto>>> {
@@ -137,7 +137,7 @@ struct ListFilters<'a> {
     q: Option<&'a str>,
 }
 
-async fn list_library_works(
+pub(crate) async fn list_library_works(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(library_id): Path<i64>,
@@ -391,7 +391,7 @@ async fn get_library_facets(
     }))
 }
 
-async fn get_work(
+pub(crate) async fn get_work(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(work_id): Path<i64>,
@@ -429,7 +429,7 @@ async fn get_work(
     }))
 }
 
-async fn get_series(
+pub(crate) async fn get_series(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(series_id): Path<i64>,

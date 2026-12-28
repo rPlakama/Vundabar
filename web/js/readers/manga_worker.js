@@ -7,17 +7,9 @@
 // zoom and HUD; this module only draws what it is given.
 
 import { el } from '../core/components.js';
+import { closeBitmap } from './reader_math.js';
 
 const PAGE_GAP = 8;
-
-function closeBitmap(bitmap) {
-  if (!bitmap) return;
-  try {
-    if (typeof bitmap.close === 'function') bitmap.close();
-  } catch {
-    /* already detached */
-  }
-}
 
 function stageBackground(root) {
   try {

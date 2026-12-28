@@ -6,16 +6,9 @@
 // range. Both helpers are DOM-thin and shared by the novel engine.
 
 import { pageTranslateX } from './novel_measure.js';
+import { clamp01, clampPage, finite } from './reader_math.js';
 
-function finite(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-export function clamp01(value) {
-  const n = finite(value, 0);
-  return Math.max(0, Math.min(1, n));
-}
+export { clamp01, clampPage };
 
 /**
  * Translate the column track so `page` is in view.
@@ -107,13 +100,6 @@ export function scrollToBottom(scroller) {
 /** Scroll the scroll-mode scroller to the very top. */
 export function scrollToTop(scroller) {
   scrollToProgress(scroller, 0);
-}
-
-/** Clamp a page index into `0..pageCount-1` (0 for empty). */
-export function clampPage(page, pageCount) {
-  const count = Math.max(0, Math.floor(finite(pageCount, 0)));
-  if (count === 0) return 0;
-  return Math.max(0, Math.min(count - 1, Math.floor(finite(page, 0))));
 }
 
 /** Next page index or `null` at the end. */

@@ -13,6 +13,9 @@ members = [
     "crates/vundabar-probe",
     "crates/vundabar-metadata",
     "crates/vundabar-ao3",
+    "crates/vundabar-bridge-proto",
+    "crates/vundabar-internal",
+    "crates/vundabar-external",
     "crates/vundabar-server",
 ]
 

@@ -3143,6 +3143,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "vundabar-bridge-proto"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "vundabar-types",
+]
+
+[[package]]
+name = "vundabar-external"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "futures-util",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "thiserror 2.0.24",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "vundabar-bridge-proto",
+ "vundabar-types",
+]
+
+[[package]]
+name = "vundabar-internal"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "vundabar-bridge-proto",
+ "vundabar-types",
+]
+
+[[package]]
 name = "vundabar-metadata"
 version = "0.1.1"
 dependencies = [
@@ -3224,6 +3274,9 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vundabar-ao3",
+ "vundabar-bridge-proto",
+ "vundabar-external",
+ "vundabar-internal",
  "vundabar-metadata",
  "vundabar-probe",
  "vundabar-theme",

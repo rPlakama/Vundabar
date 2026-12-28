@@ -16,7 +16,6 @@
 
 import {
   button,
-  clampPct as clampPctBase,
   clearChildren,
   el,
   emptyState,
@@ -35,21 +34,7 @@ import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import * as read from './api_read.js';
 import { bulkMarkWorks, isWorkRead } from './read_actions.js';
 
-function clampPct(value) {
-  return clampPctBase(value, { decimals: 1 });
-}
-
-/** `progress_pct` is 0..100; `progress.pct` is a 0..1 fraction (defensive fallback). */
-function workPct(work) {
-  if (work && typeof work.progress_pct === 'number' && Number.isFinite(work.progress_pct)) {
-    return clampPct(work.progress_pct);
-  }
-  const progress = work && work.progress;
-  if (progress && typeof progress.pct === 'number' && Number.isFinite(progress.pct)) {
-    return clampPct(progress.pct <= 1 ? progress.pct * 100 : progress.pct);
-  }
-  return 0;
-}
+const workPct = read.workPct;
 
 function errorDetail(error, validId) {
   const status = Number(error && error.status) || 0;

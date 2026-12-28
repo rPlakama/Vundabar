@@ -176,8 +176,8 @@
   min-height: 52px;
   box-shadow: var(--md-sys-elevation-level2);
   transition:
-    transform var(--md-sys-motion-duration-medium1) var(--md-sys-easing-standard),
-    opacity var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
+    transform var(--md-sys-motion-duration-medium1) var(--md-sys-motion-easing-standard),
+    opacity var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
 }
 
 /* Floating bottom pill: overlays the reading surface without reserving layout
@@ -202,8 +202,8 @@
   color: var(--md-sys-color-on-surface);
   box-shadow: var(--md-sys-elevation-level2);
   transition:
-    transform var(--md-sys-motion-duration-medium1) var(--md-sys-easing-standard),
-    opacity var(--md-sys-motion-duration-short4) var(--md-sys-easing-standard);
+    transform var(--md-sys-motion-duration-medium1) var(--md-sys-motion-easing-standard),
+    opacity var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
 }
 
 .reader-stage[data-hud-hidden="true"] .reader-hud--top {
@@ -248,7 +248,7 @@
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-easing-standard);
+  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
 }
 
 .reader-icon-btn:hover {

@@ -347,9 +347,9 @@ interface VundabarApi {
         @Query("limit") limit: Int = 50,
     ): Ao3TagSearchResponse
 
-    @GET("api/v1/read/ao3/tags/{tag}/works")
+    @GET("api/v1/read/ao3/tags/works")
     suspend fun ao3TagWorks(
-        @Path("tag") tag: String,
+        @Query("name") tag: String,
         @QueryMap params: Map<String, String> = emptyMap(),
     ): Ao3TagWorksResponse
 

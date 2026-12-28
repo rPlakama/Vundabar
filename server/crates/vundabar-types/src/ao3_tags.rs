@@ -97,9 +97,14 @@ pub struct Ao3TagSearchResponse {
     pub warning: Option<String>,
 }
 
-/// Query parameters for `GET /api/v1/read/ao3/tags/{tag}/works`.
+/// Query parameters for `GET /api/v1/read/ao3/tags/works` and
+/// `GET /api/v1/read/ao3/tags/{tag}/works`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ao3TagWorksQuery {
+    /// Target AO3 tag name (used by `GET /api/v1/read/ao3/tags/works?name=...`,
+    /// which survives `/`, `.`, `?`, `#`, `&`, `*` across routers and proxies).
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub q: Option<String>,
     #[serde(default)]

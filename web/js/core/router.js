@@ -664,7 +664,7 @@ export function createRouter({ routes = [], api, shell = null, onRoute = null } 
     if (url.origin !== window.location.origin) return;
     const pathname = url.pathname;
     if (pathname.startsWith('/api/') || pathname.startsWith('/wasm/') || pathname.startsWith('/css/') || pathname.startsWith('/js/')) return;
-    if (/\.[a-zA-Z0-9]{1,8}$/.test(pathname)) return;
+    if (!pathname.startsWith('/read/ao3/tag/') && /\.[a-zA-Z0-9]{1,8}$/.test(pathname)) return;
     event.preventDefault();
     navigate(pathname + url.search + url.hash);
   }

@@ -25,9 +25,9 @@ const KIND_LABELS = Object.freeze({
   pseud: 'Creator',
 });
 
-/** SPA route for browsing live works under an AO3 tag. */
+/** SPA route for browsing live works under an AO3 tag (query-safe for `/`, `.`, `?`, `#`, `&`). */
 export function ao3TagRoute(tag) {
-  return `/read/ao3/tag/${encodeURIComponent(String(tag ?? '').trim())}`;
+  return `/read/ao3/tag?name=${encodeURIComponent(String(tag ?? '').trim())}`;
 }
 
 /** SPA route for an AO3 work detail page. */
@@ -145,10 +145,10 @@ export function searchAo3Tags(params = {}, { signal } = {}) {
   return api.get(`${READ}/ao3/tags/search${toQuery(params)}`, signal ? { signal } : {});
 }
 
-/** `GET /api/v1/read/ao3/tags/:tag/works` → Ao3TagWorksResponse. */
+/** `GET /api/v1/read/ao3/tags/works?name=...` → Ao3TagWorksResponse (proxy/slash-safe). */
 export function getAo3TagWorks(tag, params = {}, { signal } = {}) {
-  const encoded = encodeURIComponent(String(tag ?? '').trim());
-  return api.get(`${READ}/ao3/tags/${encoded}/works${toQuery(params)}`, signal ? { signal } : {});
+  const clean = String(tag ?? '').trim();
+  return api.get(`${READ}/ao3/tags/works${toQuery({ ...params, name: clean })}`, signal ? { signal } : {});
 }
 
 /** Build one clickable AO3 tag chip (`<a>` linking to `/read/ao3/tag/:tag`). */

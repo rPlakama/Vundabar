@@ -47,6 +47,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/read/ao3/autocomplete", get(autocomplete))
         .route("/api/v1/read/ao3/known-tags", get(known_tags))
         .route("/api/v1/read/ao3/tags/search", get(search_tags))
+        .route("/api/v1/read/ao3/tags/works", get(tag_works_query))
         .route("/api/v1/read/ao3/tags/{tag}/works", get(tag_works))
 }
 
@@ -285,6 +286,17 @@ async fn search_tags(
     }
 }
 
+/// `GET /api/v1/read/ao3/tags/works?name=<tag>&...` — proxy- and slash-safe
+/// query-parameter route for AO3 tags containing `/`, `.`, `?`, `#`, `&`, `*`.
+async fn tag_works_query(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    ApiQuery(query): ApiQuery<Ao3TagWorksQuery>,
+) -> AppResult<Json<Ao3TagWorksResponse>> {
+    let raw_tag = query.name.clone().unwrap_or_default();
+    tag_works_inner(state, auth, raw_tag, query).await
+}
+
 /// `GET /api/v1/read/ao3/tags/{tag}/works` — live works listing for a clicked
 /// AO3 tag, cached for 10 min unless `?refresh=true`, with local-work fallback.
 async fn tag_works(
@@ -292,6 +304,15 @@ async fn tag_works(
     auth: AuthUser,
     Path(raw_tag): Path<String>,
     ApiQuery(query): ApiQuery<Ao3TagWorksQuery>,
+) -> AppResult<Json<Ao3TagWorksResponse>> {
+    tag_works_inner(state, auth, raw_tag, query).await
+}
+
+async fn tag_works_inner(
+    state: Arc<AppState>,
+    auth: AuthUser,
+    raw_tag: String,
+    query: Ao3TagWorksQuery,
 ) -> AppResult<Json<Ao3TagWorksResponse>> {
     auth.require_scope(ApiKeyScope::ReadRead)?;
     let tag = raw_tag.trim().to_owned();

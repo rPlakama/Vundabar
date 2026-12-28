@@ -666,6 +666,29 @@ async fn ao3_live_tag_search_autocomplete_caching_and_clickable_tag_works() {
     assert_eq!(tw3.source, "remote");
     assert_eq!(mock.requests.lock().unwrap().len(), reqs_after_tw1 + 1);
 
+    // 4b. Proxy/slash-safe query-parameter endpoint (`/tags/works?name=...`)
+    //     handles `/`, `&`, `.`, `?`, `#`, and spaces without path decoding issues.
+    let r = bob
+        .get("/api/v1/read/ao3/tags/works?name=Alice%2FBob&sort=kudos")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let tw_q_cached: Ao3TagWorksResponse = r.json();
+    assert_eq!(tw_q_cached.tag, "Alice/Bob");
+    assert_eq!(tw_q_cached.source, "cache");
+    assert_eq!(mock.requests.lock().unwrap().len(), reqs_after_tw1 + 1);
+
+    let r = bob
+        .get("/api/v1/read/ao3/tags/works?name=Dr.%20Who%20%26%20Friends%20%3F%231")
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let tw_q_special: Ao3TagWorksResponse = r.json();
+    assert_eq!(tw_q_special.tag, "Dr. Who & Friends ?#1");
+    let special_path = mock.requests.lock().unwrap().last().unwrap().path.clone();
+    assert_eq!(
+        special_path,
+        "/tags/Dr*d*%20Who%20*a*%20Friends%20*q**h*1/works"
+    );
+
     // 5. Known tags browser returns harvested tags (including `Found Family` from
     //    tag_works) with per-kind counts and ZERO upstream calls.
     let before_known = mock.requests.lock().unwrap().len();

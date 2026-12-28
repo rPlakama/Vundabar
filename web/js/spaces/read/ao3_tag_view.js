@@ -11,12 +11,12 @@ import {
   emptyState,
   linkButton,
   renderSkeleton,
+  setButtonBusy,
 } from '../../core/components.js';
 import * as read from './api_read.js';
 import { AO3_RATINGS, AO3_SORTS, createAo3TagField } from './ao3_filters.js';
 import { joinAo3Tags } from './ao3_tag_list.js';
 import {
-  ao3TagRoute,
   createAo3Importer,
   getAo3TagWorks,
   renderAo3CacheBanner,
@@ -28,7 +28,8 @@ export async function mount(root, ctx) {
   let disposed = false;
   let loadSeq = 0;
   const importCard = createAo3Importer(ctx);
-  const tag = String((ctx.params && ctx.params.tag) || '').trim();
+  const qParam = (name) => (ctx.query && typeof ctx.query.get === 'function' ? String(ctx.query.get(name) || '') : '');
+  const tag = String(qParam('name') || (ctx.params && ctx.params.tag) || '').trim();
 
   const page = el('div', { class: 'page read-page ao3-page ao3-tag-page', id: 'ao3-tag-page' });
   const backRow = el(
@@ -59,7 +60,6 @@ export async function mount(root, ctx) {
     el('div', { class: 'page-header-actions' }, refreshBtn),
   );
 
-  const qParam = (name) => (ctx.query && typeof ctx.query.get === 'function' ? String(ctx.query.get(name) || '') : '');
   const state = {
     q: qParam('q'),
     tag: qParam('tag'),
@@ -154,6 +154,7 @@ export async function mount(root, ctx) {
 
   function syncUrl() {
     const params = new URLSearchParams();
+    params.set('name', tag);
     if (state.q) params.set('q', state.q);
     if (state.tag) params.set('tag', state.tag);
     if (state.rating) params.set('rating', state.rating);
@@ -161,7 +162,7 @@ export async function mount(root, ctx) {
     if (state.page > 1) params.set('page', String(state.page));
     const qs = params.toString();
     try {
-      window.history.replaceState(window.history.state, '', qs ? `${ao3TagRoute(tag)}?${qs}` : ao3TagRoute(tag));
+      window.history.replaceState(window.history.state, '', `/read/ao3/tag?${qs}`);
     } catch {
       /* ignore */
     }

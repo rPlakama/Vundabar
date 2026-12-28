@@ -139,7 +139,7 @@ fun FloatingUpNextBanner(
 
     LaunchedEffect(visible, ended, nextEpisode?.id) {
         if (!visible || !ended) return@LaunchedEffect
-        val targetId = nextEpisode?.id ?: return@LaunchedEffect
+        val targetId = nextEpisode.id
         countdownLeft = PlayerUpNextLogic.COUNTDOWN_SECONDS
         while (countdownLeft > 0) {
             delay(1_000L)

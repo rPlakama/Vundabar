@@ -237,10 +237,7 @@ async fn maybe_trigger_post_scan_auto_match(
         }
         MediaSpace::Read => {
             crate::read::metadata_review::trigger_read_library_auto_match(
-                state,
-                library.id,
-                limit,
-                None,
+                state, library.id, limit, None,
             )
             .await
         }

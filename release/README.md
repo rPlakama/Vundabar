@@ -1,5 +1,41 @@
 # Release artifacts
 
+## 0.1.2
+
+Release `0.1.2` adds the 3-tier isolated external bridge (`vundabar-external` ↔
+`vundabar-internal` ↔ `vundabar-server`) with opt-in `allowAdmin` support,
+prev/next episode controls with up-next banner and force-landscape playback,
+and cross-codebase `/inherit` deduplication and bug fixes across server, web,
+and mobile.
+
+### Android
+
+- Built cleanly as an unsigned R8-minified, resource-shrunk release APK via
+  `nix build .#mobile-release`
+  (`/nix/store/h1pqs5r8i5w0c1rvz8zpiwx70wijnv27-vundabar-mobile-release-0.1.2`,
+  `dev.vundabar.mobile`, versionCode `12`, versionName `0.1.2`).
+- **Signing & publishing deferred:** the local `0.0.4`–`0.1.1` signing keystore
+  (`.nix-state/release/vundabar-release.jks` / `release.env`) is not present on
+  this host, so no unsigned APK was committed into `release/`. Restore the
+  keystore and run `source .nix-state/release/release.env && nix run .#publish-mobile-release`
+  to publish a signed `vundabar-0.1.2-mobile-release.apk`.
+
+### Server & External Bridge
+
+The server and bridge binaries are Nix-first (no standalone binaries committed):
+
+- `.#server`: `/nix/store/mxnk9cj241lp92pcyvcabg7pmzhczdqq-vundabar-server-0.1.2`
+- `.#server-compat`: `/nix/store/j7m9x3zx8dzrirxb6vv3bf59maaiayd3-vundabar-server-compat-0.1.2`
+- `.#vundabar-internal`: `/nix/store/l34pxmiy99wxifvdbxnp4734fpgm2132-vundabar-internal-0.1.2`
+- `.#vundabar-external`: `/nix/store/sbmnr6xsin2sfp0k13hc1qcq6pcl3i3y-vundabar-external-0.1.2`
+
+**Smoke test (2026-12-28):** launched `vundabar-server 0.1.2` (`git_rev`
+`a5cc97d`) with an isolated temp `VUNDABAR_CONFIG`: `/api/v1/health` returned
+HTTP 200 with `"version":"0.1.2","git_rev":"a5cc97d"`,
+`/css/reader_manga.css`, `/js/core/api_helpers.js`, and
+`/js/readers/reader_math.js` returned HTTP 200, and `SIGTERM` exited cleanly
+with status `0`.
+
 ## 0.1.1
 
 Release `0.1.1` patches Google TV / remote player HUD retraction: the player

@@ -10,15 +10,33 @@ and mobile.
 
 ### Android
 
-- Built cleanly as an unsigned R8-minified, resource-shrunk release APK via
-  `nix build .#mobile-release`
-  (`/nix/store/h1pqs5r8i5w0c1rvz8zpiwx70wijnv27-vundabar-mobile-release-0.1.2`,
-  `dev.vundabar.mobile`, versionCode `12`, versionName `0.1.2`).
-- **Signing & publishing deferred:** the local `0.0.4`–`0.1.1` signing keystore
-  (`.nix-state/release/vundabar-release.jks` / `release.env`) is not present on
-  this host, so no unsigned APK was committed into `release/`. Restore the
-  keystore and run `source .nix-state/release/release.env && nix run .#publish-mobile-release`
-  to publish a signed `vundabar-0.1.2-mobile-release.apk`.
+- `vundabar-0.1.2-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `12`, versionName `0.1.2`, 5,697,676 bytes).
+- `vundabar-0.1.2-mobile-release.apk.sha256` — SHA-256
+  `26005e975bd8f3dde7e73750377666f003f0e3bcba293ead2b1037fa401f11c2`.
+- Debug APK (`.#mobile`): `/nix/store/pdalb2yzf7r5a4332mxb9xqhi2v0l977-vundabar-mobile-0.1.2`
+
+Built with `nix build .#mobile-release`
+(`/nix/store/h1pqs5r8i5w0c1rvz8zpiwx70wijnv27-vundabar-mobile-release-0.1.2`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`).
+This is a **new** keystore (the `0.0.4`–`0.1.1` key was absent on this host), so
+devices with `0.1.1` installed must uninstall before installing `0.1.2`.
+Back up `.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so
+future releases can upgrade `0.1.2` in place.
+
+**Verification (2026-12-28):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='12'`, `versionName='0.1.2'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. No `adb` binary/device was connected on this host.
+
+Previous `0.1.1` release artifacts remain in Git history at tag `v0.1.1`.
 
 ### Server & External Bridge
 

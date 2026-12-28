@@ -1250,6 +1250,10 @@ server log), the `/api/v1/health` + `/api/v1/meta` output, the failing request
 
 ## 18. Isolated External Bridge (`services.vundabar.externalBridge`)
 
+> For full architecture diagrams, option tables, Cloudflare Tunnel + Caddy setup,
+> exposed/blocked routes, and troubleshooting, see
+> **[docs/external-bridge.md](external-bridge.md)**.
+
 To safely expose a narrow read/playback API to remote clients without exposing
 `vundabar-server`, its admin/auth/AO3 surface, or C/C++ media parsers to the
 internet, enable the 3-tier privilege-separated external bridge:

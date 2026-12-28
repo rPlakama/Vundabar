@@ -54,7 +54,7 @@ let
     data = lib.importJSON ./deps.json;
   };
 
-  mobileVersion = "0.1.1";
+  mobileVersion = "0.1.2";
 
   mkMobilePackage =
     {

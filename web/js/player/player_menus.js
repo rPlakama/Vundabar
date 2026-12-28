@@ -3,12 +3,36 @@
 // the keyboard-shortcut reference dialog.
 
 import { el, formatDuration, openDialog, openMenu } from '../core/components.js';
+import { t } from '../core/i18n.js';
 import { QUALITY_OPTIONS } from './player_preferences.js';
+
+export function getShortcuts() {
+  return [
+    ['Space, K', t('player.shortcut.playPause')],
+    ['J, L or ←, →', t('player.shortcut.seek10')],
+    ['Shift + ← / →', t('player.shortcut.seek30')],
+    ['Shift + P / N', t('player.shortcut.episode')],
+    ['Timeline focused: ←, → / ↑, ↓', t('player.shortcut.timelineSeek')],
+    ['Timeline focused: Home, End', t('player.shortcut.timelineJump')],
+    ['↑, ↓', t('player.shortcut.volume')],
+    ['M', t('player.shortcut.mute')],
+    ['F', t('player.shortcut.fullscreen')],
+    ['C', t('player.shortcut.subtitles')],
+    ['G, H', t('player.shortcut.subtitleOffset')],
+    ['<, >', t('player.shortcut.speed')],
+    ['P', t('player.shortcut.pip')],
+    ['PageUp, PageDown', t('player.shortcut.chapter')],
+    ['0–9', t('player.shortcut.percent')],
+    ['?', t('player.shortcut.help')],
+    ['Escape', t('player.shortcut.escape')],
+  ];
+}
 
 export const SHORTCUTS = Object.freeze([
   ['Space, K', 'Play or pause'],
   ['J, L or ←, →', 'Seek back or forward 10 seconds'],
   ['Shift + ← / →', 'Seek back or forward 30 seconds'],
+  ['Shift + P / N', 'Previous or next episode'],
   ['Timeline focused: ←, → / ↑, ↓', 'Seek back or forward 5 seconds'],
   ['Timeline focused: Home, End', 'Jump to the start or end'],
   ['↑, ↓', 'Volume up or down 5%'],
@@ -40,16 +64,16 @@ function chapterRows(chapters, currentMs) {
 }
 
 export function openChaptersDialog({ chapters, getPositionMs, onSeek }) {
-  const list = el('div', { class: 'player-chapter-list', role: 'group', 'aria-label': 'Chapters' });
+  const list = el('div', { class: 'player-chapter-list', role: 'group', 'aria-label': t('player.chapters') });
   const items = Array.isArray(chapters) ? chapters.filter((chapter) => chapter && Number.isFinite(Number(chapter.start_ms))) : [];
   const body = el('div', { class: 'player-chapter-dialog' }, list);
   let dialogApi = null;
   if (!items.length) {
-    list.append(el('p', { class: 'muted' }, 'No chapters were reported for this title.'));
+    list.append(el('p', { class: 'muted' }, t('player.noChapters')));
   } else {
     const current = typeof getPositionMs === 'function' ? Number(getPositionMs()) || 0 : 0;
     for (const row of chapterRows(items, current)) {
-      const label = row.chapter.title ? String(row.chapter.title) : `Chapter ${items.indexOf(row.chapter) + 1}`;
+      const label = row.chapter.title ? String(row.chapter.title) : t('player.chapterNumber', { number: items.indexOf(row.chapter) + 1 });
       const btn = el(
         'button',
         {
@@ -69,17 +93,17 @@ export function openChaptersDialog({ chapters, getPositionMs, onSeek }) {
   }
   dialogApi = openDialog({
     id: 'player-chapters-dialog',
-    title: 'Chapters',
+    title: t('player.chapters'),
     size: 'medium',
     body,
-    actions: [{ id: 'player-chapters-close', label: 'Close', variant: 'text' }],
+    actions: [{ id: 'player-chapters-close', label: t('common.close'), variant: 'text' }],
   });
   return dialogApi;
 }
 
 export function openShortcutsDialog() {
   const list = el('dl', { class: 'player-shortcut-list' });
-  for (const [keys, description] of SHORTCUTS) {
+  for (const [keys, description] of getShortcuts()) {
     list.append(
       el('dt', { class: 'player-shortcut-keys' }, ...keys.split(', ').flatMap((part, index) => [index ? ' / ' : null, el('kbd', {}, part)])),
       el('dd', { class: 'player-shortcut-desc' }, description),
@@ -87,10 +111,10 @@ export function openShortcutsDialog() {
   }
   return openDialog({
     id: 'player-shortcuts-dialog',
-    title: 'Keyboard shortcuts',
+    title: t('player.shortcuts'),
     size: 'medium',
     body: list,
-    actions: [{ id: 'player-shortcuts-close', label: 'Close', variant: 'text' }],
+    actions: [{ id: 'player-shortcuts-close', label: t('common.close'), variant: 'text' }],
   });
 }
 
@@ -108,7 +132,7 @@ export function openMoreMenu({
   onOpenShortcuts,
 } = {}) {
   const chapterItems = Array.isArray(chapters) ? chapters : [];
-  const items = [{ heading: true, label: 'Quality' }];
+  const items = [{ heading: true, label: t('player.quality') }];
   for (const option of QUALITY_OPTIONS) {
     items.push({
       label: option.label,
@@ -122,7 +146,7 @@ export function openMoreMenu({
   items.push(
     { separator: true },
     {
-      label: 'Chapters',
+      label: t('player.chapters'),
       icon: 'list',
       id: 'player-menu-chapters',
       disabled: chapterItems.length === 0,
@@ -132,7 +156,7 @@ export function openMoreMenu({
       },
     },
     {
-      label: 'Stats for nerds',
+      label: t('player.statsTitle'),
       icon: 'info',
       id: 'player-menu-stats',
       onSelect: () => {
@@ -140,7 +164,7 @@ export function openMoreMenu({
       },
     },
     {
-      label: 'Picture in picture',
+      label: t('player.pip'),
       icon: 'pip',
       id: 'player-menu-pip',
       disabled: !pipSupported,
@@ -149,7 +173,7 @@ export function openMoreMenu({
       },
     },
     {
-      label: 'Keyboard shortcuts',
+      label: t('player.shortcuts'),
       icon: 'help',
       id: 'player-menu-shortcuts',
       onSelect: () => {
@@ -158,7 +182,7 @@ export function openMoreMenu({
       },
     },
   );
-  return openMenu(anchor, items, { align: 'end', label: 'Playback options' });
+  return openMenu(anchor, items, { align: 'end', label: t('player.more') });
 }
 
 export default openMoreMenu;

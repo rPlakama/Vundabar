@@ -4,13 +4,15 @@
 // replays the offline progress ledger once online.
 
 import { initTheme } from './core/theme.js';
+import { initI18n } from './core/i18n.js';
 import { api } from './core/api.js';
 import { loadWasm } from './core/wasm.js';
 import { createRouter } from './core/router.js';
 import { initShell } from './core/shell.js';
 import { routes } from './core/space_registry.js';
 
-// Resolve + apply dark/light/auto before anything awaits network work.
+// Resolve + apply locale and dark/light/auto before anything awaits network work.
+initI18n();
 initTheme();
 
 const AUTH_ROUTES = new Set(['/login', '/setup']);

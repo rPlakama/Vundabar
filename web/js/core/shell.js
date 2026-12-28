@@ -5,6 +5,7 @@
 // Admin routes keep the global chrome (last media space nav, nothing active).
 
 import { api } from './api.js';
+import { onLocaleChange, t } from './i18n.js';
 import { SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
 import { el, icon, clearChildren, openMenu, closeOpenMenu } from './components.js';
 import { initScanHud } from './scan_hud.js';
@@ -202,7 +203,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
         'aria-current': active ? 'page' : undefined,
       },
       icon(item.icon, { size: 22 }),
-      el('span', { class: 'nav-label' }, item.label),
+      el('span', { class: 'nav-label' }, t(`nav.${item.id}`) || item.label),
     );
   }
 
@@ -218,20 +219,20 @@ export function initShell({ api: apiArg = api, router } = {}) {
     if (!els.drawer) return;
     closeOpenMenu();
     clearChildren(els.drawer);
-    const closeBtn = el('button', { class: 'icon-btn nav-drawer-close', type: 'button', 'aria-label': 'Close navigation' }, icon('close', { size: 22 }));
+    const closeBtn = el('button', { class: 'icon-btn nav-drawer-close', type: 'button', 'aria-label': t('shell.closeNavigation') }, icon('close', { size: 22 }));
     closeBtn.addEventListener('click', () => closeDrawer({ restoreFocus: true }));
     els.drawer.appendChild(
       el('div', { class: 'nav-drawer-top' },
-        el('span', { class: 'nav-drawer-heading' }, 'Navigation'),
+        el('span', { class: 'nav-drawer-heading' }, t('shell.navigation')),
         closeBtn,
       ),
     );
     els.drawer.appendChild(buildNavList(destinations, activeId));
     const footer = el('div', { class: 'nav-drawer-footer' });
-    footer.appendChild(el('a', { class: 'nav-footer-link', href: '/settings' }, icon('settings', { size: 20 }), el('span', { class: 'nav-label' }, 'Settings')));
-    footer.appendChild(el('a', { class: 'nav-footer-link', href: '/account' }, icon('account', { size: 20 }), el('span', { class: 'nav-label' }, 'Account')));
+    footer.appendChild(el('a', { class: 'nav-footer-link', href: '/settings' }, icon('settings', { size: 20 }), el('span', { class: 'nav-label' }, t('shell.settings'))));
+    footer.appendChild(el('a', { class: 'nav-footer-link', href: '/account' }, icon('account', { size: 20 }), el('span', { class: 'nav-label' }, t('shell.account'))));
     if (authIsAdmin(auth)) {
-      footer.appendChild(el('a', { class: 'nav-footer-link nav-footer-link--admin', href: '/admin/overview' }, icon('admin', { size: 20 }), el('span', { class: 'nav-label' }, 'Admin')));
+      footer.appendChild(el('a', { class: 'nav-footer-link nav-footer-link--admin', href: '/admin/overview' }, icon('admin', { size: 20 }), el('span', { class: 'nav-label' }, t('shell.admin'))));
     }
     const note = el('p', { class: 'nav-drawer-note', id: 'nav-drawer-note' }, '');
     footer.appendChild(note);
@@ -289,12 +290,15 @@ export function initShell({ api: apiArg = api, router } = {}) {
       els.bottomBar.appendChild(buildNavList(core, activeId));
     }
     if (els.spaceSwitcher) {
+      els.spaceSwitcher.setAttribute('aria-label', t('shell.mediaSpace'));
       let activeBtn = null;
       for (const btn of els.spaceSwitcher.querySelectorAll('[data-space]')) {
         const id = btn.getAttribute('data-space');
         const active = space === id;
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.classList.toggle('is-active', active);
+        const span = btn.querySelector('span');
+        if (span && (id === 'watch' || id === 'read')) span.textContent = t(`space.${id}`);
         if (active) activeBtn = btn;
       }
       syncSpaceIndicator(activeBtn);
@@ -303,10 +307,22 @@ export function initShell({ api: apiArg = api, router } = {}) {
       els.searchForm.setAttribute('action', '/search');
     }
     if (els.searchInput) {
-      const label = 'Search';
+      const label = t('shell.search');
       els.searchInput.setAttribute('placeholder', label);
       els.searchInput.setAttribute('aria-label', label);
       if (els.searchLabel) els.searchLabel.textContent = label;
+    }
+    const skipLink = document.querySelector('.skip-link');
+    if (skipLink) skipLink.textContent = t('shell.skipToContent');
+    if (els.drawerButton) {
+      els.drawerButton.setAttribute('aria-label', drawerOpen ? t('shell.closeNavigation') : t('shell.openNavigation'));
+    }
+    if (els.drawer) els.drawer.setAttribute('aria-label', t('shell.mainNavigation'));
+    if (els.rail) els.rail.setAttribute('aria-label', t('shell.mainNavigation'));
+    if (els.bottomBar) els.bottomBar.setAttribute('aria-label', t('shell.mainNavigation'));
+    if (els.offlineChip) {
+      const offlineSpan = els.offlineChip.querySelector('span');
+      if (offlineSpan) offlineSpan.textContent = t('shell.offline');
     }
     // Sync the global search field with /search (and legacy /<space>/search?q=...)
     const onSearchRoute = pathname === '/search' || pathname === '/watch/search' || pathname === '/read/search';
@@ -333,8 +349,8 @@ export function initShell({ api: apiArg = api, router } = {}) {
       if (username) els.accountAvatar.textContent = username.slice(0, 1).toUpperCase();
       else els.accountAvatar.appendChild(icon('account', { size: 22 }));
     }
-    if (els.accountName) els.accountName.textContent = username || 'Sign in';
-    els.accountButton.setAttribute('aria-label', username ? `Account menu for ${username}` : 'Account menu');
+    if (els.accountName) els.accountName.textContent = username || t('shell.signIn');
+    els.accountButton.setAttribute('aria-label', username ? t('shell.accountMenuFor', { username }) : t('shell.accountMenu'));
   }
 
   async function signOut() {
@@ -353,18 +369,18 @@ export function initShell({ api: apiArg = api, router } = {}) {
     const auth = bus.getAuthState();
     const items = [];
     if (auth && auth.authenticated && auth.account) {
-      items.push({ heading: true, label: `Signed in as ${auth.account.username}` });
-      items.push({ label: 'Account', icon: 'account', href: '/account' });
-      items.push({ label: 'Settings', icon: 'settings', href: '/settings' });
+      items.push({ heading: true, label: auth.account.username });
+      items.push({ label: t('shell.account'), icon: 'account', href: '/account' });
+      items.push({ label: t('shell.settings'), icon: 'settings', href: '/settings' });
       items.push({ label: 'API keys', icon: 'key', href: '/settings/api-keys' });
-      if (authIsAdmin(auth)) items.push({ label: 'Admin', icon: 'admin', href: '/admin/overview' });
+      if (authIsAdmin(auth)) items.push({ label: t('shell.admin'), icon: 'admin', href: '/admin/overview' });
       items.push({ separator: true });
-      items.push({ label: 'Sign out', icon: 'logout', danger: true, onSelect: () => { void signOut(); } });
+      items.push({ label: t('shell.signOut'), icon: 'logout', danger: true, onSelect: () => { void signOut(); } });
     } else {
-      items.push({ label: 'Sign in', icon: 'account', href: '/login' });
-      items.push({ label: 'Settings', icon: 'settings', href: '/settings' });
+      items.push({ label: t('shell.signIn'), icon: 'account', href: '/login' });
+      items.push({ label: t('shell.settings'), icon: 'settings', href: '/settings' });
     }
-    openMenu(els.accountButton, items, { align: 'end', label: 'Account menu' });
+    openMenu(els.accountButton, items, { align: 'end', label: t('shell.accountMenu') });
   }
 
   /* ---------------- events ---------------- */
@@ -519,6 +535,11 @@ export function initShell({ api: apiArg = api, router } = {}) {
   unsubs.push(bus.on('auth:changed', () => refresh()));
   unsubs.push(bus.on('meta:changed', () => {
     applyBranding();
+    renderNav();
+  }));
+  unsubs.push(onLocaleChange(() => {
+    applyBranding();
+    renderAccount();
     renderNav();
   }));
 

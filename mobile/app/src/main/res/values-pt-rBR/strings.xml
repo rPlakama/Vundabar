@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vundabar</string>
+
+    <!-- Navigation & common -->
+    <string name="common_back">Voltar</string>
+    <string name="common_close">Fechar</string>
+    <string name="common_dismiss">Dispensar</string>
+    <string name="common_retry">Tentar novamente</string>
+    <string name="common_play">Reproduzir</string>
+    <string name="common_pause">Pausar</string>
+    <string name="common_replay">Assistir novamente</string>
+    <string name="common_settings">Configurações</string>
+    <string name="common_selected">Selecionado</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Configurações</string>
+    <string name="settings_tab_appearance">Aparência</string>
+    <string name="settings_tab_playback">Reprodução</string>
+    <string name="settings_tab_account">Conta</string>
+    <string name="settings_appearance_heading">Aparência</string>
+    <string name="settings_theme_label">Tema</string>
+    <string name="settings_language_label">Idioma</string>
+    <string name="settings_language_system">Sistema</string>
+    <string name="settings_language_hint">Base inicial de tradução (English e Português (Brasil)).</string>
+    <string name="settings_player_orientation_label">Orientação do reprodutor</string>
+    <string name="settings_player_orientation_landscape">Horizontal (forçado)</string>
+    <string name="settings_player_orientation_auto">Rotação automática</string>
+
+    <!-- Watch player -->
+    <string name="player_title">Reprodutor</string>
+    <string name="player_preparing">Preparando reprodução…</string>
+    <string name="player_start_failed">Não foi possível iniciar a reprodução</string>
+    <string name="player_now_playing">Reproduzindo agora</string>
+    <string name="player_problem">Problema na reprodução: %1$s</string>
+    <string name="player_seek_back_10">Voltar 10 segundos</string>
+    <string name="player_seek_forward_10">Avançar 10 segundos</string>
+    <string name="player_prev_episode">Episódio anterior</string>
+    <string name="player_next_episode">Próximo episódio</string>
+    <string name="player_next_chapter">Próx. cap.</string>
+    <string name="player_skip_intro">Pular abertura</string>
+    <string name="player_up_next">A seguir</string>
+    <string name="player_start_episode">Iniciar episódio</string>
+    <string name="player_starts_when_ended">Começa quando este episódio terminar</string>
+    <string name="player_starts_in">Começa em %1$ds</string>
+    <string name="player_pip">Picture-in-picture</string>
+    <string name="player_lock_controls">Bloquear controles</string>
+    <string name="player_unlock_controls">Desbloquear controles</string>
+    <string name="player_controls_locked_hint">Controles bloqueados — toque no cadeado para desbloquear</string>
+    <string name="player_back_again_exit">Pressione voltar novamente para sair</string>
+    <string name="player_playing">Reproduzindo</string>
+    <string name="player_paused">Pausado</string>
+    <string name="player_brightness_pct">Brilho %1$d%%</string>
+    <string name="player_volume_pct">Volume %1$d%%</string>
+    <string name="player_timeline_desc">Linha do tempo</string>
+    <string name="player_subtitles">Legendas</string>
+    <string name="player_audio_tracks">Faixas de áudio</string>
+    <string name="player_speed">Velocidade de reprodução</string>
+    <string name="player_aspect_ratio">Proporção</string>
+    <string name="player_display_aspect">Tela e proporção</string>
+    <string name="player_settings">Configurações do reprodutor</string>
+    <string name="player_close_settings">Fechar configurações</string>
+    <string name="player_tab_tracks">Faixas</string>
+    <string name="player_tab_playback">Reprodução</string>
+    <string name="player_tab_display">Tela</string>
+    <string name="player_audio">Áudio</string>
+    <string name="player_audio_default">Faixa de áudio padrão</string>
+    <string name="player_off">Desativado</string>
+    <string name="player_quality">Qualidade</string>
+    <string name="player_audio_decode">Decodificação de áudio</string>
+    <string name="player_night_mode">Modo noturno (DRC)</string>
+    <string name="player_night_mode_desc">Reduz picos altos ao transcodificar áudio.</string>
+    <string name="player_stats_title">Estatísticas técnicas</string>
+    <string name="player_stats_close">Fechar estatísticas</string>
+    <string name="player_orientation_lock">Forçar horizontal</string>
+    <string name="player_orientation_auto">Rotação automática</string>
+    <string name="player_orientation_label">Orientação</string>
+    <string name="player_orientation_osd_landscape">Horizontal travado</string>
+    <string name="player_orientation_osd_auto">Rotação automática</string>
+</resources>

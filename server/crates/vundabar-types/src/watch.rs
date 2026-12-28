@@ -218,6 +218,9 @@ pub struct WatchItemDetail {
     pub palette: Option<PaletteScheme>,
     pub collections: Vec<CollectionRef>,
     pub playable: bool,
+    /// For episodes: the previous episode in the series (for "Previous Episode").
+    #[serde(default)]
+    pub previous_episode: Option<WatchItemCard>,
     /// For episodes: the next episode in the series (for "Next Up").
     pub next_episode: Option<WatchItemCard>,
 }

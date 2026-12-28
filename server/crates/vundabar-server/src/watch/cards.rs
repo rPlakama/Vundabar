@@ -533,15 +533,18 @@ pub fn pick_next_up(
     fallback
 }
 
-/// Next episode after `(season, episode)` in a series, preferring an unwatched
-/// one so "Next Episode" never points at something already seen.
-pub async fn next_episode_after(
+/// Previous and next episodes relative to `(season, episode)` in a series.
+/// Fetches the series episodes once (no extra query):
+/// - `previous`: immediately preceding episode in `(season, episode, id)` order.
+/// - `next`: first unwatched episode after `(season, episode)`, falling back
+///   to the immediate next episode when all remaining episodes are watched.
+pub async fn adjacent_episodes(
     state: &AppState,
     account_id: i64,
     series_id: i64,
     season_number: i32,
     episode_number: i32,
-) -> AppResult<Option<WatchItemCard>> {
+) -> AppResult<(Option<WatchItemCard>, Option<WatchItemCard>)> {
     let sql = format!(
         "SELECT {CARD_COLUMNS} FROM watch_items i
          LEFT JOIN watch_series s ON s.id = i.series_id
@@ -557,24 +560,38 @@ pub async fn next_episode_after(
         .map(card_source_from_row)
         .collect::<AppResult<Vec<_>>>()?;
     let current = (season_number, episode_number);
-    let after: Vec<CardSource> = sources
+    let episode_key = |source: &CardSource| {
+        (
+            source.season_number.unwrap_or(1),
+            source.episode_number.unwrap_or(0),
+        )
+    };
+    let prev_id = sources
+        .iter()
+        .rev()
+        .find(|source| episode_key(source) < current)
+        .map(|source| source.id);
+    let mut batch: Vec<CardSource> = sources
         .into_iter()
-        .filter(|source| {
-            (
-                source.season_number.unwrap_or(1),
-                source.episode_number.unwrap_or(0),
-            ) > current
-        })
+        .filter(|source| Some(source.id) == prev_id || episode_key(source) > current)
         .collect();
-    if after.is_empty() {
-        return Ok(None);
+    if batch.is_empty() {
+        return Ok((None, None));
     }
-    let cards = cards_for_sources(state, account_id, &after).await?;
-    let unwatched = cards
+    let cards = cards_for_sources(state, account_id, &batch).await?;
+    batch.clear();
+    let previous = prev_id.and_then(|id| cards.iter().find(|card| card.id == id).cloned());
+    let after_cards: Vec<&WatchItemCard> = cards
+        .iter()
+        .filter(|card| Some(card.id) != prev_id)
+        .collect();
+    let next = after_cards
         .iter()
         .find(|card| !card.progress.as_ref().is_some_and(|p| p.watched))
+        .copied()
+        .or_else(|| after_cards.first().copied())
         .cloned();
-    Ok(unwatched.or_else(|| cards.first().cloned()))
+    Ok((previous, next))
 }
 
 /// Load the item chars (genres/tags/studios/people) for one item.

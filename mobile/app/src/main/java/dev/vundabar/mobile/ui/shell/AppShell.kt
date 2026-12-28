@@ -104,6 +104,7 @@ import dev.vundabar.mobile.ui.navigation.extendedDestinations
 import dev.vundabar.mobile.ui.navigation.primaryDestinations
 import dev.vundabar.mobile.ui.navigation.spaceForRoute
 import dev.vundabar.mobile.ui.theme.AppearancePrefs
+import dev.vundabar.mobile.ui.theme.ProvideAppLocale
 import dev.vundabar.mobile.ui.theme.VundabarTheme
 import kotlinx.coroutines.launch
 
@@ -118,21 +119,23 @@ fun VundabarRoot() {
     val pending by app.pendingCount.collectAsStateWithLifecycle()
     val scan by app.activeScan.collectAsStateWithLifecycle()
 
-    VundabarTheme(appearance = appearance, brandAccentHex = branding.accent) {
-        val active = credentials
-        if (active == null || !active.isConfigured || !active.hasCredential) {
-            ConnectScreen()
-        } else {
-            CompositionLocalProvider(LocalServerBaseUrl provides active.baseUrl) {
-                MainShell(
-                    app = app,
-                    credentials = active,
-                    appearance = appearance,
-                    branding = branding,
-                    online = online,
-                    pendingCount = pending,
-                    scan = scan,
-                )
+    ProvideAppLocale(language = appearance.language) {
+        VundabarTheme(appearance = appearance, brandAccentHex = branding.accent) {
+            val active = credentials
+            if (active == null || !active.isConfigured || !active.hasCredential) {
+                ConnectScreen()
+            } else {
+                CompositionLocalProvider(LocalServerBaseUrl provides active.baseUrl) {
+                    MainShell(
+                        app = app,
+                        credentials = active,
+                        appearance = appearance,
+                        branding = branding,
+                        online = online,
+                        pendingCount = pending,
+                        scan = scan,
+                    )
+                }
             }
         }
     }

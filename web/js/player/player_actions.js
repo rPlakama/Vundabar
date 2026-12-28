@@ -3,6 +3,7 @@
 // track picker, More/chapter/shortcut dialogs, and Up-Next handoff.
 
 import { clamp } from './player_media_clock.js';
+import { t } from '../core/i18n.js';
 import { openChaptersDialog, openMoreMenu as openMoreMenuDialog, openShortcutsDialog } from './player_menus.js';
 import {
   PLAYBACK_SPEEDS,
@@ -133,13 +134,13 @@ export function createPlayerActions({
     // Burn-in (PGS/VobSub) tracks are selectable too; only load errors exclude a track.
     const usable = tracks.filter((track) => track && !errors[String(track.index)]);
     if (!usable.length) {
-      osd('No text subtitles available');
+      osd(t('player.subtitlesUnavailable'));
       return;
     }
     if (state.selectedSubtitle !== null && state.selectedSubtitle !== undefined) {
       manualSubtitle = true;
       player.selectSubtitle(null);
-      osd('Subtitles off');
+      osd(t('player.subtitlesOff'));
       return;
     }
     // Prefer text/ASS tracks; fall back to burn-in only when no text track is usable.
@@ -150,32 +151,32 @@ export function createPlayerActions({
     if (preferred && preferred.index !== undefined) {
       manualSubtitle = true;
       player.selectSubtitle(Number(preferred.index));
-      osd('Subtitles on');
+      osd(t('player.subtitlesOn'));
     }
   }
 
   function adjustSubtitleOffset(deltaMs) {
     if (selectedSubtitleIsBurnIn()) {
-      osd('Subtitle timing is unavailable for burn-in subtitles');
+      osd(t('player.subtitleTimingUnavailable'));
       return;
     }
     const raw = Number(deltaMs) || 0;
     const current = Number(devicePrefs.subtitleOffsetMs) || 0;
     const normalized = Math.round(clamp(current + raw, -10_000, 10_000) / 100) * 100;
     if (normalized === current) {
-      osd('Subtitle timing at limit');
+      osd(t('player.subtitleTimingLimit'));
       return;
     }
     updateDevicePrefs({ subtitleOffsetMs: normalized });
     const player = engine();
     if (player) player.setSubtitleOffset(normalized);
-    if (normalized === 0) osd('Subtitle timing reset');
-    else osd(`Subtitles ${normalized > 0 ? 'delayed' : 'advanced'} by ${Math.abs(normalized)} ms`);
+    if (normalized === 0) osd(t('player.subtitleTimingReset'));
+    else osd(t(normalized > 0 ? 'player.subtitleDelayed' : 'player.subtitleAdvanced', { ms: Math.abs(normalized) }));
   }
 
   function setSubtitleStyle(style) {
     if (selectedSubtitleIsBurnIn()) {
-      osd('Caption style is unavailable for burn-in subtitles');
+      osd(t('player.captionStyleUnavailable'));
       return;
     }
     const next = SUBTITLE_STYLES.some((option) => option.value === style) ? style : 'system';
@@ -183,7 +184,7 @@ export function createPlayerActions({
     updateDevicePrefs({ subtitleStyle: next });
     applySubtitleStyle();
     const label = SUBTITLE_STYLES.find((option) => option.value === next)?.label || next;
-    osd(`Caption style: ${label}`);
+    osd(t('player.captionStyleOsd', { label }));
   }
 
   function applyQualityCap(cap) {
@@ -193,7 +194,7 @@ export function createPlayerActions({
     updateDevicePrefs({ qualityCap: value });
     if (player) player.setQualityCap(value);
     const label = QUALITY_OPTIONS.find((option) => option.value === value)?.label || 'Original';
-    osd(`Quality: ${label}`);
+    osd(t('player.qualityOsd', { label }));
   }
 
   function stepSpeed(direction) {
@@ -211,7 +212,7 @@ export function createPlayerActions({
     const value = PLAYBACK_SPEEDS[index];
     if (!Number.isFinite(value) || value === current || !player) return;
     player.setRate(value);
-    osd(`Playback speed ${value}×`);
+    osd(t('player.speedOsd', { rate: `${value}×` }));
   }
 
   function jumpChapter(direction) {
@@ -234,11 +235,11 @@ export function createPlayerActions({
     }
     if (!target) return;
     void player.seek(Number(target.start_ms));
-    osd(target.title ? `Chapter: ${target.title}` : `Chapter ${chapters.indexOf(target) + 1}`);
+    osd(target.title ? t('player.chapterNamed', { title: target.title }) : t('player.chapterNumber', { number: chapters.indexOf(target) + 1 }));
   }
 
-  function goToNextEpisode(next) {
-    if (!next || !next.id) return;
+  function goToEpisode(target) {
+    if (!target || !target.id) return;
     writeTrackHandoff(composeTrackHandoff({ carried: carriedPrefs, manualAudio, manualSubtitle, trackState: trackState() }));
     const player = engine();
     if (player) {
@@ -248,7 +249,11 @@ export function createPlayerActions({
         /* ignore */
       }
     }
-    if (typeof navigate === 'function') navigate(`/watch/play/${next.id}`);
+    if (typeof navigate === 'function') navigate(`/watch/play/${target.id}`);
+  }
+
+  function goToNextEpisode(next) {
+    goToEpisode(next);
   }
 
   function closeExtraDialog() {
@@ -367,7 +372,7 @@ export function createPlayerActions({
       onSubtitleSync: () => {
         const player = engine();
         if (player && typeof player.syncSubtitles === 'function' && player.syncSubtitles()) {
-          osd('Subtitles synced');
+          osd(t('player.subtitlesSynced'));
         }
       },
       onSubtitleStyle: (style) => setSubtitleStyle(style),
@@ -416,6 +421,7 @@ export function createPlayerActions({
     applyQualityCap,
     stepSpeed,
     jumpChapter,
+    goToEpisode,
     goToNextEpisode,
     openMoreMenu,
     openShortcuts,

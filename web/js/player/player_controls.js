@@ -3,6 +3,7 @@
 // auto-hide hover/focus guards; orchestration stays in `player_view.js`.
 
 import { openMenu } from '../core/components.js';
+import { t } from '../core/i18n.js';
 import { PLAYBACK_SPEEDS } from './player_preferences.js';
 
 function blurOnPointerClick(event) {
@@ -20,6 +21,8 @@ export function bindPlayerControls({
   isOverlayOpen,
   togglePlayback,
   onBack,
+  onPrevEpisode,
+  onNextEpisode,
   onSeekRelative,
   onOpenTracks,
   onOpenMore,
@@ -44,10 +47,22 @@ export function bindPlayerControls({
     idle();
   }
 
+  if (refs.prevEpisodeBtn) {
+    refs.prevEpisodeBtn.addEventListener('click', (event) => {
+      blurOnPointerClick(event);
+      if (typeof onPrevEpisode === 'function') onPrevEpisode();
+    }, { signal });
+  }
   refs.playBtn.addEventListener('click', (event) => {
     blurOnPointerClick(event);
     togglePlayback(event);
   }, { signal });
+  if (refs.nextEpisodeBtn) {
+    refs.nextEpisodeBtn.addEventListener('click', (event) => {
+      blurOnPointerClick(event);
+      if (typeof onNextEpisode === 'function') onNextEpisode();
+    }, { signal });
+  }
   refs.bigPlayBtn.addEventListener('click', (event) => {
     blurOnPointerClick(event);
     togglePlayback(event);
@@ -83,7 +98,7 @@ export function bindPlayerControls({
     speedMenu = openMenu(
       refs.speedBtn,
       PLAYBACK_SPEEDS.map((value) => ({
-        label: `${value}×${value === 1 ? ' — Normal' : ''}`,
+        label: `${value}×${value === 1 ? ` — ${t('common.normal')}` : ''}`,
         icon: value === rate ? 'check' : undefined,
         onSelect: () => {
           const engine = player();
@@ -91,7 +106,7 @@ export function bindPlayerControls({
           if (typeof onRateChange === 'function') onRateChange(value);
         },
       })),
-      { align: 'end', label: 'Playback speed' },
+      { align: 'end', label: t('player.speed') },
     );
   }, { signal });
   refs.trackBtn.addEventListener('click', () => {

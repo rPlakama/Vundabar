@@ -102,6 +102,7 @@ class DtoJsonTest {
              "palette":{"seed_argb":4281575065,"source_hex":"#336699","dark":{"primary":"#aabbcc","on-primary":"#112233"},"light":{}},
              "collections":[{"id":9,"name":"Favourites"}],
              "playable":true,
+             "previous_episode":{"id":6,"library_id":1,"series_id":2,"kind":"episode","title":"E01","duration_ms":1500000,"added_at":1,"favorite":false,"progress_pct":100.0},
              "next_episode":{"id":8,"library_id":1,"series_id":2,"kind":"episode","title":"E03","duration_ms":1500000,"added_at":2,"favorite":false,"progress_pct":0.0}}
             """.trimIndent()
         val detail = VundabarJson.decodeFromString<WatchItemDetail>(json)
@@ -122,6 +123,7 @@ class DtoJsonTest {
         assertEquals("#112233", detail.palette?.dark?.onPrimary)
         assertEquals(9L, detail.collections.first().id)
         assertTrue(detail.playable)
+        assertEquals(6L, detail.previousEpisode?.id)
         assertEquals(8L, detail.nextEpisode?.id)
     }
 

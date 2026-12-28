@@ -6,6 +6,7 @@
 
 import { el, icon, button, formField, formatDate, openDialog, showSnackbar } from './components.js';
 import { api } from './api.js';
+import { SUPPORTED_LOCALES, getLocale, setLocale, t } from './i18n.js';
 import {
   getAccentColor,
   getAmoledDark,
@@ -34,9 +35,9 @@ import {
 // --- Shared metadata --------------------------------------------------------
 
 const THEME_OPTIONS = [
-  { value: 'dark', label: 'Dark', icon: 'moon' },
-  { value: 'light', label: 'Light', icon: 'sun' },
-  { value: 'auto', label: 'Auto', icon: 'auto' },
+  { value: 'dark', labelKey: 'settings.theme.dark', icon: 'moon' },
+  { value: 'light', labelKey: 'settings.theme.light', icon: 'sun' },
+  { value: 'auto', labelKey: 'settings.theme.auto', icon: 'auto' },
 ];
 
 const API_SCOPES = [
@@ -181,7 +182,7 @@ function onDispose(ctx, state) {
 
 // --- Appearance (theme radio group; shared by Settings & Account) -----------
 
-function buildThemeSection({ idPrefix, headingId, title, description }) {
+function buildThemeSection({ idPrefix, headingId, title, description, onLocaleChanged }) {
   const labelId = `${idPrefix}-label`;
   const status = el('p', {
     class: 'visually-hidden',
@@ -196,6 +197,7 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
   });
   const current = currentThemePreference();
   for (const option of THEME_OPTIONS) {
+    const optionLabel = t(option.labelKey);
     const inputId = `${idPrefix}-${option.value}`;
     const input = el('input', {
       class: 'settings-theme-input',
@@ -213,9 +215,9 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
       if (!input.checked) return;
       try {
         setThemePreference(option.value);
-        status.textContent = `Theme set to ${option.label}.`;
+        status.textContent = t('settings.theme.status', { label: optionLabel });
       } catch {
-        status.textContent = 'Theme could not be changed in this browser.';
+        status.textContent = t('settings.theme.error');
       }
     });
     const label = el(
@@ -223,17 +225,32 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
       { class: 'settings-theme-option', htmlFor: inputId },
       input,
       icon(option.icon, { size: 20 }),
-      el('span', { class: 'settings-theme-option-label' }, option.label),
+      el('span', { class: 'settings-theme-option-label' }, optionLabel),
     );
     group.append(label);
   }
+  const languageField = formField({
+    id: `${idPrefix}-language`,
+    name: 'interface_language',
+    label: t('settings.language.label'),
+    type: 'select',
+    value: getLocale(),
+    options: SUPPORTED_LOCALES.map((loc) => ({ value: loc.code, label: loc.nativeLabel })),
+    hint: t('settings.language.hint'),
+  });
+  languageField.input.addEventListener('change', () => {
+    const next = setLocale(languageField.input.value);
+    const chosen = SUPPORTED_LOCALES.find((loc) => loc.code === next);
+    status.textContent = t('settings.language.status', { label: chosen ? chosen.nativeLabel : next });
+    if (typeof onLocaleChanged === 'function') onLocaleChanged(next);
+  });
   const amoledField = formField({
     id: `${idPrefix}-amoled`,
     name: 'amoled_dark',
-    label: 'AMOLED black',
+    label: t('settings.amoled.label'),
     type: 'toggle',
     value: getAmoledDark(),
-    hint: 'Use true black surfaces in dark mode.',
+    hint: t('settings.amoled.hint'),
   });
   amoledField.input.addEventListener('change', () => {
     const enabled = setAmoledDark(Boolean(amoledField.input.checked));
@@ -261,7 +278,7 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
     'aria-label': 'Accent color hex value',
   });
   const resetBtn = button({
-    label: 'Reset',
+    label: t('common.reset'),
     variant: 'text',
     onClick: () => applyAccent(null),
   });
@@ -305,10 +322,11 @@ function buildThemeSection({ idPrefix, headingId, title, description }) {
     { class: 'card settings-section settings-appearance', 'aria-labelledby': headingId },
     el('h2', { class: 'section-title', id: headingId }, title),
     el('p', { class: 'muted settings-section-desc' }, description),
-    el('p', { class: 'field-label settings-theme-label', id: labelId }, 'Theme'),
+    el('p', { class: 'field-label settings-theme-label', id: labelId }, t('settings.theme.label')),
     group,
+    el('div', { class: 'settings-language-row' }, languageField.wrapper),
     el('div', { class: 'settings-amoled-row' }, amoledField.wrapper),
-    el('p', { class: 'field-label settings-accent-label', id: accentLabelId }, 'Accent color'),
+    el('p', { class: 'field-label settings-accent-label', id: accentLabelId }, t('settings.accent.label')),
     accentRow,
     status,
   );

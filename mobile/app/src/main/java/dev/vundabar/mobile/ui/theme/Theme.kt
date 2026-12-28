@@ -1,7 +1,14 @@
 package dev.vundabar.mobile.ui.theme
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.content.res.AssetManager
+import android.content.res.Configuration
+import android.content.res.Resources
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import java.util.Locale
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +68,22 @@ enum class AudioDecodePreference(val wire: String, val label: String) {
     ForceServerTranscode("force_server_transcode", "Server transcode"),
 }
 
+/** Interface language override (initial i18n groundwork). */
+enum class AppLanguage(val tag: String, val label: String) {
+    SYSTEM("", "System"),
+    EN("en", "English"),
+    PT_BR("pt-BR", "Português (Brasil)"),
+}
+
+/** Watch player orientation policy (defaults to forcing horizontal/landscape on mobile). */
+enum class PlayerOrientationMode(val wire: String) {
+    Landscape("landscape"),
+    Auto("auto"),
+    ;
+
+    fun toggled(): PlayerOrientationMode = if (this == Landscape) Auto else Landscape
+}
+
 /** Persisted appearance & playback preferences (plain SharedPreferences; never secrets). */
 @Immutable
 data class AppearancePrefs(
@@ -75,6 +98,10 @@ data class AppearancePrefs(
     val audioDecodePreference: AudioDecodePreference = AudioDecodePreference.Auto,
     /** Request dynamic range compression (night mode) when transcoding audio. */
     val audioNightMode: Boolean = false,
+    /** Interface language override (`""` follows system locale). */
+    val language: AppLanguage = AppLanguage.SYSTEM,
+    /** Watch player orientation policy (defaults to forced landscape/horizontal). */
+    val playerOrientationMode: PlayerOrientationMode = PlayerOrientationMode.Landscape,
 )
 
 @Singleton
@@ -97,6 +124,10 @@ class AppearanceStore @Inject constructor(
 
     fun setAudioNightMode(enabled: Boolean) = update { it.copy(audioNightMode = enabled) }
 
+    fun setLanguage(language: AppLanguage) = update { it.copy(language = language) }
+
+    fun setPlayerOrientationMode(mode: PlayerOrientationMode) = update { it.copy(playerOrientationMode = mode) }
+
     private fun update(transform: (AppearancePrefs) -> AppearancePrefs) {
         val next = transform(_state.value)
         if (next == _state.value) return
@@ -107,6 +138,8 @@ class AppearanceStore @Inject constructor(
             .putString(KEY_ACCENT, next.userAccentHex)
             .putString(KEY_AUDIO_DECODE, next.audioDecodePreference.wire)
             .putBoolean(KEY_AUDIO_NIGHT_MODE, next.audioNightMode)
+            .putString(KEY_LANGUAGE, next.language.tag)
+            .putString(KEY_PLAYER_ORIENTATION, next.playerOrientationMode.wire)
             .apply()
         _state.value = next
     }
@@ -117,6 +150,12 @@ class AppearanceStore @Inject constructor(
         val audioDecodeWire = prefs.getString(KEY_AUDIO_DECODE, AudioDecodePreference.Auto.wire)
         val audioDecode = AudioDecodePreference.entries.firstOrNull { it.wire == audioDecodeWire }
             ?: AudioDecodePreference.Auto
+        val languageTag = prefs.getString(KEY_LANGUAGE, "").orEmpty()
+        val language = AppLanguage.entries.firstOrNull { it.tag.equals(languageTag, ignoreCase = true) }
+            ?: AppLanguage.SYSTEM
+        val orientationWire = prefs.getString(KEY_PLAYER_ORIENTATION, PlayerOrientationMode.Landscape.wire)
+        val orientation = PlayerOrientationMode.entries.firstOrNull { it.wire == orientationWire }
+            ?: PlayerOrientationMode.Landscape
         return AppearancePrefs(
             themeMode = mode,
             dynamicCoverPalette = prefs.getBoolean(KEY_DYNAMIC, true),
@@ -124,6 +163,8 @@ class AppearanceStore @Inject constructor(
             userAccentHex = prefs.getString(KEY_ACCENT, null)?.takeIf { it.isNotBlank() },
             audioDecodePreference = audioDecode,
             audioNightMode = prefs.getBoolean(KEY_AUDIO_NIGHT_MODE, false),
+            language = language,
+            playerOrientationMode = orientation,
         )
     }
 
@@ -135,7 +176,42 @@ class AppearanceStore @Inject constructor(
         const val KEY_ACCENT = "user_accent_hex"
         const val KEY_AUDIO_DECODE = "audio_decode_preference"
         const val KEY_AUDIO_NIGHT_MODE = "audio_night_mode"
+        const val KEY_LANGUAGE = "app_language"
+        const val KEY_PLAYER_ORIENTATION = "player_orientation_mode"
     }
+}
+
+/**
+ * Applies an in-app [AppLanguage] override via a wrapped [Context] +
+ * [Configuration] so `stringResource()` updates immediately without restarting
+ * the Activity or disturbing Hilt's Activity unwrapping.
+ */
+@Composable
+fun ProvideAppLocale(
+    language: AppLanguage,
+    content: @Composable () -> Unit,
+) {
+    val baseContext = LocalContext.current
+    val baseConfig = LocalConfiguration.current
+    val localized = remember(baseContext, baseConfig, language) {
+        if (language.tag.isBlank()) {
+            baseContext to baseConfig
+        } else {
+            val locale = Locale.forLanguageTag(language.tag)
+            val config = Configuration(baseConfig).apply { setLocale(locale) }
+            val configContext = baseContext.createConfigurationContext(config)
+            val wrapper = object : ContextWrapper(baseContext) {
+                override fun getResources(): Resources = configContext.resources
+                override fun getAssets(): AssetManager = configContext.assets
+            }
+            wrapper to config
+        }
+    }
+    CompositionLocalProvider(
+        LocalContext provides localized.first,
+        LocalConfiguration provides localized.second,
+        content = content,
+    )
 }
 
 /** Whether the resolved app theme is dark (set by [VundabarTheme], read by cover scopes). */

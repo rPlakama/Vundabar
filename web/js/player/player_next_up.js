@@ -1,17 +1,33 @@
 // Vundabar Web Shell — Up Next controller for the Watch player.
 //
-// Shows a non-modal Up Next card near the end of an episode (credits/outro or
-// final 20 s) and, when the episode ends with auto-play-next enabled, a
-// cancelable countdown that navigates to the next episode. The ended-state
-// actions (Next episode / Replay / Details) are built here too, so the player
-// view only orchestrates lifecycle and track handoff.
+// Shows a non-modal Up Next card near the end of an episode (credits/outro
+// segment, ending chapter, or final 30 s fallback) and, when the episode ends
+// with auto-play-next enabled, a cancelable countdown that navigates to the
+// next episode. The ended-state actions (Next episode / Replay / Details) are
+// built here too, so the player view only orchestrates lifecycle and handoff.
 
 import { el, icon } from '../core/components.js';
+import { t } from '../core/i18n.js';
 
 const COUNTDOWN_SECONDS = 10;
-const PRE_END_MAX_LEAD_MS = 60_000;
-const PRE_END_FALLBACK_LEAD_MS = 20_000;
-const MIN_PRE_END_RUNTIME_MS = 10 * 60_000;
+const PRE_END_MAX_LEAD_MS = 180_000;
+const PRE_END_FALLBACK_LEAD_MS = 30_000;
+const MIN_PRE_END_RUNTIME_MS = 60_000;
+
+function isEndingChapterTitle(title) {
+  if (typeof title !== 'string') return false;
+  const lower = title.trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.includes('ending') ||
+    lower.includes('closing') ||
+    lower.includes('outro') ||
+    lower.includes('end credits') ||
+    lower.includes('credits') ||
+    lower === 'ed' ||
+    lower.startsWith('ed ')
+  );
+}
 
 function episodeTag(item) {
   const season = item && item.season_number;
@@ -23,9 +39,10 @@ function episodeTag(item) {
 }
 
 function nextLabel(item) {
-  if (!item) return 'Next episode';
+  const fallback = t('player.nextEpisode');
+  if (!item) return fallback;
   const tag = episodeTag(item);
-  return tag ? `${tag} · ${item.title || 'Next episode'}` : item.title || 'Next episode';
+  return tag ? `${tag} · ${item.title || fallback}` : item.title || fallback;
 }
 
 export function createNextUpController({
@@ -41,23 +58,27 @@ export function createNextUpController({
 } = {}) {
   const overlayTitle = el('p', { class: 'player-upnext-title' });
   const overlayCount = el('p', { class: 'player-upnext-count' });
+  const progressFill = el('div', { class: 'player-upnext-progress-fill' });
+  const progressBar = el('div', { class: 'player-upnext-progress', 'aria-hidden': 'true' }, progressFill);
+  progressBar.hidden = true;
   const playNowBtn = el(
     'button',
     { id: 'player-upnext-play', type: 'button', class: 'btn btn--filled', onClick: () => navigateNext() },
     icon('next', { size: 18 }),
-    el('span', {}, 'Play now'),
+    el('span', {}, t('player.startEpisode')),
   );
   const dismissBtn = el(
     'button',
     { id: 'player-upnext-dismiss', type: 'button', class: 'btn btn--text', onClick: () => dismiss() },
-    el('span', {}, 'Dismiss'),
+    el('span', {}, t('common.dismiss')),
   );
   const overlay = el(
     'div',
-    { id: 'player-upnext', class: 'player-upnext', role: 'region', 'aria-label': 'Up next' },
-    el('p', { class: 'player-upnext-kicker' }, 'Up next'),
+    { id: 'player-upnext', class: 'player-upnext', role: 'region', 'aria-label': t('player.upNext') },
+    el('p', { class: 'player-upnext-kicker' }, t('player.upNext')),
     overlayTitle,
     overlayCount,
+    progressBar,
     el('div', { class: 'player-upnext-actions' }, playNowBtn, dismissBtn),
   );
   overlay.hidden = true;
@@ -83,8 +104,9 @@ export function createNextUpController({
   function showOverlay(preEnd) {
     if (!overlay) return;
     overlayTitle.textContent = nextLabel(next);
-    overlayCount.textContent = preEnd ? 'Starts when this episode ends' : '';
+    overlayCount.textContent = preEnd ? t('player.startsWhenEnded') : '';
     overlayCount.hidden = !preEnd && !countdownTimer;
+    progressBar.hidden = !countdownTimer;
     overlay.hidden = false;
   }
 
@@ -92,6 +114,8 @@ export function createNextUpController({
     if (!overlay) return;
     overlay.hidden = true;
     overlayCount.textContent = '';
+    progressBar.hidden = true;
+    progressFill.style.width = '0%';
   }
 
   function navigateNext() {
@@ -117,37 +141,57 @@ export function createNextUpController({
     }
   }
 
+  function updateCountdownProgress(secondsLeft) {
+    const pct = Math.max(0, Math.min(100, ((COUNTDOWN_SECONDS - secondsLeft) / COUNTDOWN_SECONDS) * 100));
+    progressFill.style.width = `${pct}%`;
+  }
+
   function startCountdown() {
     if (countdownTimer) return;
     countdownLeft = COUNTDOWN_SECONDS;
     overlayCount.hidden = false;
-    overlayCount.textContent = `Starts in ${countdownLeft}s`;
-    if (typeof onAnnounce === 'function') onAnnounce(`Next episode starts in ${COUNTDOWN_SECONDS} seconds.`);
+    progressBar.hidden = false;
+    overlayCount.textContent = t('player.startsIn', { seconds: countdownLeft });
+    updateCountdownProgress(countdownLeft);
+    if (typeof onAnnounce === 'function') onAnnounce(t('player.startsInAnnounce', { seconds: COUNTDOWN_SECONDS }));
     countdownTimer = setInterval(() => {
       countdownLeft -= 1;
       if (countdownLeft <= 0) {
+        updateCountdownProgress(0);
         stopCountdown();
         if (currentState === 'ended' && !dismissed && isAutoPlayNext && isAutoPlayNext()) navigateNext();
         return;
       }
-      overlayCount.textContent = `Starts in ${countdownLeft}s`;
+      overlayCount.textContent = t('player.startsIn', { seconds: countdownLeft });
+      updateCountdownProgress(countdownLeft);
     }, 1000);
   }
 
-  function preEndStartMs() {
+  function preEndStartMs(durationHintMs = 0) {
     const item = (detail && detail.item) || {};
-    const duration = Number(item.duration_ms) || 0;
+    const duration = Math.max(Number(durationHintMs) || 0, Number(item.duration_ms) || 0);
     if (duration < MIN_PRE_END_RUNTIME_MS) return 0;
-    const segments = Array.isArray(detail.segments) ? detail.segments : [];
+    const segments = Array.isArray(detail && detail.segments) ? detail.segments : [];
     const outro = segments
       .filter((segment) => segment && segment.kind === 'outro')
       .map((segment) => Number(segment.start_ms))
       .filter((value) => Number.isFinite(value) && value > 0 && value < duration)
       .sort((a, b) => a - b)[0];
-    const start = Number.isFinite(outro)
-      ? Math.max(outro, duration - PRE_END_MAX_LEAD_MS)
-      : duration - PRE_END_FALLBACK_LEAD_MS;
-    return Math.max(0, Math.min(duration - 1000, start));
+    if (Number.isFinite(outro)) {
+      const start = Math.max(outro, duration - PRE_END_MAX_LEAD_MS);
+      return Math.max(0, Math.min(duration - 1000, start));
+    }
+    const chapters = Array.isArray(detail && detail.chapters) ? detail.chapters : [];
+    const endingChapter = chapters
+      .filter((chapter) => chapter && isEndingChapterTitle(chapter.title))
+      .map((chapter) => Number(chapter.start_ms))
+      .filter((value) => Number.isFinite(value) && value > duration * 0.45 && value < duration)
+      .sort((a, b) => a - b)[0];
+    if (Number.isFinite(endingChapter)) {
+      const start = Math.max(endingChapter, duration - PRE_END_MAX_LEAD_MS);
+      return Math.max(0, Math.min(duration - 1000, start));
+    }
+    return Math.max(0, Math.min(duration - 1000, duration - PRE_END_FALLBACK_LEAD_MS));
   }
 
   function handleTime(payload) {
@@ -156,18 +200,25 @@ export function createNextUpController({
       if (!overlay.hidden) hideOverlay();
       return;
     }
-    const start = preEndStartMs();
+    const payloadDuration = Number(payload && payload.durationMs) || 0;
+    const itemDuration = Number(detail && detail.item && detail.item.duration_ms) || 0;
+    const duration = Math.max(payloadDuration, itemDuration);
+    const start = preEndStartMs(duration);
     const position = Number(payload && payload.positionMs) || 0;
-    const duration = Number(detail && detail.item && detail.item.duration_ms) || 0;
     const nearEnd = start > 0 && position >= start && position < Math.max(start + 1, duration - 200);
     if (nearEnd) {
+      const remainingMs = Math.max(0, duration - position);
+      const windowMs = Math.max(1000, duration - start);
+      const pct = Math.max(0, Math.min(100, ((windowMs - remainingMs) / windowMs) * 100));
       if (overlay.hidden) {
         showOverlay(true);
         if (!announced) {
           announced = true;
-          if (typeof onAnnounce === 'function') onAnnounce(`Up next: ${nextLabel(next)}`);
+          if (typeof onAnnounce === 'function') onAnnounce(t('player.upNextAnnounce', { title: nextLabel(next) }));
         }
       }
+      progressBar.hidden = false;
+      progressFill.style.width = `${pct}%`;
     } else if (!overlay.hidden) {
       hideOverlay();
     }
@@ -208,7 +259,7 @@ export function createNextUpController({
           },
         },
         icon('next', { size: 18 }),
-        el('span', {}, 'Next episode'),
+        el('span', {}, t('player.nextEpisode')),
       );
       endedActions.append(
         nextLink,
@@ -216,11 +267,11 @@ export function createNextUpController({
           'button',
           { id: 'player-replay', type: 'button', class: 'btn btn--tonal', onClick: () => onReplay && onReplay() },
           icon('refresh', { size: 18 }),
-          el('span', {}, 'Replay'),
+          el('span', {}, t('common.replay')),
         ),
       );
       if (itemId) {
-        endedActions.append(el('a', { class: 'btn btn--text', href: `/watch/item/${itemId}` }, el('span', {}, 'Details')));
+        endedActions.append(el('a', { class: 'btn btn--text', href: `/watch/item/${itemId}` }, el('span', {}, t('common.details'))));
       }
       return;
     }
@@ -229,14 +280,14 @@ export function createNextUpController({
         'button',
         { id: 'player-replay', type: 'button', class: 'btn btn--filled', onClick: () => onReplay && onReplay() },
         icon('refresh', { size: 18 }),
-        el('span', {}, 'Replay'),
+        el('span', {}, t('common.replay')),
       ),
     );
     if (typeof getFallback === 'function') {
       const fallback = getFallback() || {};
       if (fallback.href) {
         endedActions.append(
-          el('a', { class: 'btn btn--tonal', href: fallback.href }, el('span', {}, fallback.label || 'View details')),
+          el('a', { class: 'btn btn--tonal', href: fallback.href }, el('span', {}, fallback.label || t('common.viewDetails'))),
         );
       }
     }
@@ -251,7 +302,7 @@ export function createNextUpController({
     stopCountdown();
     hideOverlay();
     if (endedTitle) {
-      endedTitle.textContent = next ? "You've finished this episode" : "You've finished this title";
+      endedTitle.textContent = next ? t('player.finishedEpisode') : t('player.finishedTitle');
     }
     buildEndedActions();
   }

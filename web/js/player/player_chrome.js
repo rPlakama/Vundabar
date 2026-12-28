@@ -8,6 +8,7 @@
 // so contrast holds over worst-case bright frames in both themes.
 
 import { el, icon } from '../core/components.js';
+import { t } from '../core/i18n.js';
 
 function iconButton({ id, label, iconName, className = '', pressed = null, controls = null, expanded = null, title = '' }) {
   const attrs = {
@@ -26,7 +27,7 @@ function iconButton({ id, label, iconName, className = '', pressed = null, contr
 
 /** Build the complete player stage DOM (not yet attached to the document). */
 export function buildPlayerChrome() {
-  const heading = el('h1', { id: 'player-heading', class: 'visually-hidden' }, 'Watch');
+  const heading = el('h1', { id: 'player-heading', class: 'visually-hidden' }, t('space.watch'));
 
   const video = document.createElement('video');
   video.id = 'video-el';
@@ -34,13 +35,13 @@ export function buildPlayerChrome() {
   video.setAttribute('playsinline', '');
   video.setAttribute('preload', 'metadata');
   video.setAttribute('tabindex', '-1');
-  video.setAttribute('aria-label', 'Video playback');
+  video.setAttribute('aria-label', t('player.videoLabel'));
   // NOTE: the native `controls` attribute is intentionally never set.
 
-  const topTitle = el('p', { id: 'player-top-title', class: 'player-title' }, 'Preparing playback…');
+  const topTitle = el('p', { id: 'player-top-title', class: 'player-title' }, t('player.preparing'));
   const topSubtitle = el('p', { id: 'player-top-subtitle', class: 'player-subtitle' });
   topSubtitle.hidden = true;
-  const backBtn = iconButton({ id: 'player-back', label: 'Back to details', iconName: 'back', className: 'player-back' });
+  const backBtn = iconButton({ id: 'player-back', label: t('player.backToDetails'), iconName: 'back', className: 'player-back' });
   const topBar = el(
     'div',
     { class: 'player-overlay player-overlay--top' },
@@ -50,18 +51,18 @@ export function buildPlayerChrome() {
 
   const spinner = el(
     'div',
-    { id: 'player-spinner', class: 'player-spinner', role: 'status', 'aria-label': 'Loading playback' },
+    { id: 'player-spinner', class: 'player-spinner', role: 'status', 'aria-label': t('player.loading') },
     el('span', { class: 'player-spinner-ring', 'aria-hidden': 'true' }),
   );
   const loadingStatus = el('p', { id: 'player-loading-status', class: 'player-loading-status' }, '');
   loadingStatus.hidden = true;
-  const bigPlayBtn = iconButton({ id: 'player-big-play', label: 'Play', iconName: 'play', className: 'player-big-play' });
+  const bigPlayBtn = iconButton({ id: 'player-big-play', label: t('common.play'), iconName: 'play', className: 'player-big-play' });
   const center = el('div', { class: 'player-center' }, spinner, loadingStatus, bigPlayBtn);
 
   const skipSlot = el('div', { id: 'player-skip-slot', class: 'player-skip-slot' });
 
   const endedActions = el('div', { id: 'player-ended-actions', class: 'player-ended-actions' });
-  const endedTitle = el('p', { id: 'player-ended-title', class: 'player-ended-title' }, 'Finished');
+  const endedTitle = el('p', { id: 'player-ended-title', class: 'player-ended-title' }, t('player.finished'));
   const ended = el('div', { id: 'player-ended', class: 'player-ended' }, endedTitle, endedActions);
   ended.hidden = true;
 
@@ -88,7 +89,7 @@ export function buildPlayerChrome() {
       class: 'player-timeline',
       role: 'slider',
       tabindex: '0',
-      'aria-label': 'Seek',
+      'aria-label': t('player.seek'),
       'aria-valuemin': '0',
       'aria-valuemax': '0',
       'aria-valuenow': '0',
@@ -98,10 +99,24 @@ export function buildPlayerChrome() {
   );
   const timelineWrap = el('div', { class: 'player-timeline-wrap' }, trickplayPreview, timelineEl);
 
-  const playBtn = iconButton({ id: 'player-play', label: 'Play', iconName: 'play' });
-  const skipBackBtn = iconButton({ id: 'player-skip-back', label: 'Back 10 seconds', iconName: 'back', title: 'Back 10 seconds' });
-  const skipForwardBtn = iconButton({ id: 'player-skip-forward', label: 'Forward 10 seconds', iconName: 'forward', title: 'Forward 10 seconds' });
-  const muteBtn = iconButton({ id: 'player-mute', label: 'Mute', iconName: 'volume', pressed: false });
+  const prevEpisodeBtn = iconButton({
+    id: 'player-prev-episode',
+    label: t('player.prevEpisode'),
+    iconName: 'prev',
+    title: t('player.prevEpisode'),
+  });
+  prevEpisodeBtn.hidden = true;
+  const playBtn = iconButton({ id: 'player-play', label: t('common.play'), iconName: 'play' });
+  const nextEpisodeBtn = iconButton({
+    id: 'player-next-episode-btn',
+    label: t('player.nextEpisode'),
+    iconName: 'next',
+    title: t('player.nextEpisode'),
+  });
+  nextEpisodeBtn.hidden = true;
+  const skipBackBtn = iconButton({ id: 'player-skip-back', label: t('player.back10'), iconName: 'back', title: t('player.back10') });
+  const skipForwardBtn = iconButton({ id: 'player-skip-forward', label: t('player.forward10'), iconName: 'forward', title: t('player.forward10') });
+  const muteBtn = iconButton({ id: 'player-mute', label: t('player.mute'), iconName: 'volume', pressed: false });
   const volumeSlider = el('input', {
     id: 'player-volume-slider',
     class: 'player-volume-slider',
@@ -110,9 +125,9 @@ export function buildPlayerChrome() {
     max: '100',
     step: '1',
     value: '100',
-    'aria-label': 'Volume',
+    'aria-label': t('player.volume'),
   });
-  const volume = el('div', { id: 'player-volume', class: 'player-volume', role: 'group', 'aria-label': 'Volume' }, muteBtn, volumeSlider);
+  const volume = el('div', { id: 'player-volume', class: 'player-volume', role: 'group', 'aria-label': t('player.volume') }, muteBtn, volumeSlider);
   const timeEl = el('span', { id: 'player-time', class: 'player-time' }, '0:00 / 0:00');
 
   const speedLabel = el('span', { id: 'player-speed-label', class: 'player-speed-label' }, '1×');
@@ -122,39 +137,49 @@ export function buildPlayerChrome() {
       id: 'player-speed',
       type: 'button',
       class: 'player-text-btn player-speed-btn',
-      'aria-label': 'Playback speed',
+      'aria-label': t('player.speed'),
       'aria-haspopup': 'menu',
-      title: 'Playback speed',
+      title: t('player.speed'),
     },
     icon('speed', { size: 20 }),
     speedLabel,
   );
-  const trackBtn = iconButton({ id: 'player-track-picker', label: 'Audio and subtitles', iconName: 'subtitles', title: 'Audio & subtitles' });
+  const trackBtn = iconButton({ id: 'player-track-picker', label: t('player.tracks'), iconName: 'subtitles', title: t('player.tracksTitle') });
   trackBtn.setAttribute('aria-haspopup', 'dialog');
-  const moreBtn = iconButton({ id: 'player-more', label: 'More playback options', iconName: 'more', title: 'More options' });
+  const moreBtn = iconButton({ id: 'player-more', label: t('player.more'), iconName: 'more', title: t('player.moreTitle') });
   moreBtn.setAttribute('aria-haspopup', 'menu');
-  const fullscreenBtn = iconButton({ id: 'player-fullscreen', label: 'Enter fullscreen', iconName: 'fullscreen', pressed: false, title: 'Fullscreen' });
+  const fullscreenBtn = iconButton({ id: 'player-fullscreen', label: t('player.fullscreenEnter'), iconName: 'fullscreen', pressed: false, title: t('player.fullscreen') });
 
-  const controlsLeft = el('div', { class: 'player-controls-group player-controls-left' }, playBtn, skipBackBtn, skipForwardBtn, volume, timeEl);
+  const controlsLeft = el(
+    'div',
+    { class: 'player-controls-group player-controls-left' },
+    prevEpisodeBtn,
+    playBtn,
+    nextEpisodeBtn,
+    skipBackBtn,
+    skipForwardBtn,
+    volume,
+    timeEl,
+  );
   const controlsRight = el('div', { class: 'player-controls-group player-controls-right' }, speedBtn, trackBtn, moreBtn, fullscreenBtn);
-  const controls = el('div', { class: 'player-controls', role: 'group', 'aria-label': 'Playback controls' }, controlsLeft, controlsRight);
+  const controls = el('div', { class: 'player-controls', role: 'group', 'aria-label': t('player.controls') }, controlsLeft, controlsRight);
   const bottomBar = el('div', { id: 'player-bottom', class: 'player-overlay player-overlay--bottom' }, timelineWrap, controls);
   const osd = el('p', { id: 'player-osd', class: 'player-osd', role: 'status', 'aria-live': 'polite' });
   osd.hidden = true;
 
-  const statsCloseBtn = iconButton({ id: 'player-stats-close', label: 'Close playback statistics', iconName: 'close', className: 'player-stats-close' });
+  const statsCloseBtn = iconButton({ id: 'player-stats-close', label: t('player.statsClose'), iconName: 'close', className: 'player-stats-close' });
   const statsList = el('dl', { id: 'player-stats-list', class: 'player-stats-list' });
   const statsEl = el(
     'aside',
-    { id: 'player-stats', class: 'player-stats', 'aria-label': 'Playback statistics' },
-    el('div', { class: 'player-stats-head' }, el('p', { class: 'player-stats-title' }, 'Stats for nerds'), statsCloseBtn),
+    { id: 'player-stats', class: 'player-stats', 'aria-label': t('player.statsLabel') },
+    el('div', { class: 'player-stats-head' }, el('p', { class: 'player-stats-title' }, t('player.statsTitle')), statsCloseBtn),
     statsList,
   );
   statsEl.hidden = true;
 
   const stage = el(
     'div',
-    { id: 'player-stage', class: 'player-stage', tabindex: '-1', role: 'region', 'aria-label': 'Video player' },
+    { id: 'player-stage', class: 'player-stage', tabindex: '-1', role: 'region', 'aria-label': t('player.region') },
     heading,
     video,
     topBar,
@@ -192,7 +217,9 @@ export function buildPlayerChrome() {
     progressEl,
     ticksEl,
     bottomBar,
+    prevEpisodeBtn,
     playBtn,
+    nextEpisodeBtn,
     skipBackBtn,
     skipForwardBtn,
     volume,

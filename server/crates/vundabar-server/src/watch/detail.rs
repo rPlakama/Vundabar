@@ -76,17 +76,17 @@ pub async fn get_item(
     let collections =
         crate::collections::collection_refs_for(&state.db, account_id, MediaSpace::Watch, item.id)
             .await?;
-    let next_episode = match (
+    let (previous_episode, next_episode) = match (
         item.kind.as_str(),
         item.series_id,
         item.season_number,
         item.episode_number,
     ) {
         ("episode", Some(series_id), Some(season_number), Some(episode_number)) => {
-            cards::next_episode_after(&state, account_id, series_id, season_number, episode_number)
+            cards::adjacent_episodes(&state, account_id, series_id, season_number, episode_number)
                 .await?
         }
-        _ => None,
+        _ => (None, None),
     };
 
     Ok(Json(WatchItemDetail {
@@ -106,6 +106,7 @@ pub async fn get_item(
         palette,
         collections,
         playable,
+        previous_episode,
         next_episode,
     }))
 }

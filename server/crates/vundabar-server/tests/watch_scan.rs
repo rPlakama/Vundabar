@@ -138,6 +138,7 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert!(detail.playable);
     assert!(detail.palette.is_some());
     assert!(detail.collections.is_empty());
+    assert!(detail.previous_episode.is_none());
     assert!(detail.next_episode.is_none());
     let media = detail.media_file.as_ref().expect("film media file");
     assert_eq!(media.container, "mp4");
@@ -204,6 +205,7 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert_eq!(season.season_number, 1);
     assert_eq!(season.title, "Season 01");
     assert_eq!(season.poster_url, series_summary.poster_url);
+    assert!(detail.previous_episode.is_none());
     assert_eq!(detail.next_episode.as_ref().map(|c| c.id), Some(e02.id));
     assert!(detail.playable);
     assert!(detail.palette.is_some());
@@ -318,6 +320,10 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
     assert!(detail.chapters.is_empty());
     assert!(detail.segments.is_empty());
     assert!(
+        detail.previous_episode.as_ref().map(|c| c.id) == Some(e01.id),
+        "E02 has E01 as previous episode"
+    );
+    assert!(
         detail.next_episode.is_some(),
         "E02 has S02E01 as next episode"
     );
@@ -339,6 +345,7 @@ async fn scan_populates_catalog_nfo_streams_chapters_and_segments() {
         detail.streams.iter().filter(|s| s.kind == "video").count(),
         1
     );
+    assert_eq!(detail.previous_episode.as_ref().map(|c| c.id), Some(e02.id));
     assert!(detail.next_episode.is_none());
 
     // --- series detail ------------------------------------------------------

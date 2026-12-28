@@ -19,10 +19,12 @@ import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.feature.watch.player.SubtitlePrefs
 import dev.vundabar.mobile.feature.watch.player.SubtitlePrefsStore
+import dev.vundabar.mobile.ui.theme.AppLanguage
 import dev.vundabar.mobile.ui.theme.AppThemeMode
 import dev.vundabar.mobile.ui.theme.AppearancePrefs
 import dev.vundabar.mobile.ui.theme.AppearanceStore
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
+import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,6 +126,8 @@ class SettingsViewModel @Inject constructor(
     // ---- Appearance --------------------------------------------------------
 
     fun setThemeMode(mode: AppThemeMode) = appearance.setThemeMode(mode)
+    fun setLanguage(language: AppLanguage) = appearance.setLanguage(language)
+    fun setPlayerOrientationMode(mode: PlayerOrientationMode) = appearance.setPlayerOrientationMode(mode)
     fun setDynamicCoverPalette(enabled: Boolean) = appearance.setDynamicCoverPalette(enabled)
     fun setAmoledDark(enabled: Boolean) = appearance.setAmoledDark(enabled)
     fun setUserAccentHex(hex: String?) = appearance.setUserAccentHex(hex)

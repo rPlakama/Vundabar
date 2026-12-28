@@ -16,6 +16,7 @@ import {
   icon,
   showSnackbar,
 } from '../core/components.js';
+import { t } from '../core/i18n.js';
 import { getItem } from '../spaces/watch/api_watch.js';
 import { createPlayerActions } from './player_actions.js';
 import { PlaybackEngine } from './playback_engine.js';
@@ -130,7 +131,7 @@ export async function mount(root, ctx = {}) {
     onNextEpisode: (next) => actions && actions.goToNextEpisode(next),
     onAnnounce: (text) => announcer.announce(text),
     getFallback: () => {
-      const fallback = { href: fallbackPath(), label: detail && detail.series ? 'Back to series' : 'View details' };
+      const fallback = { href: fallbackPath(), label: detail && detail.series ? t('player.backToSeries') : t('common.viewDetails') };
       return fallback;
     },
   });
@@ -140,6 +141,7 @@ export async function mount(root, ctx = {}) {
     stage,
     fullscreenBtn: refs.fullscreenBtn,
     getEngine: () => engine,
+    onPrevEpisode: (prev) => actions && actions.goToEpisode(prev),
     onNextEpisode: (next) => actions && actions.goToNextEpisode(next),
   });
 
@@ -186,9 +188,30 @@ export async function mount(root, ctx = {}) {
   }
 
   function backLabel() {
-    if (detail && detail.series && detail.series.id) return 'Back to series';
-    if (detail) return 'Back to details';
-    return 'Back to Watch';
+    if (detail && detail.series && detail.series.id) return t('player.backToSeries');
+    if (detail) return t('player.backToDetails');
+    return t('player.backToWatch');
+  }
+
+  function syncEpisodeNavButtons() {
+    const item = detail && detail.item;
+    const prev = detail && detail.previous_episode;
+    const next = detail && detail.next_episode;
+    const isEpisode = !!(item && item.kind === 'episode');
+    if (refs.prevEpisodeBtn) {
+      refs.prevEpisodeBtn.hidden = !isEpisode && !prev;
+      refs.prevEpisodeBtn.disabled = !prev;
+      const label = prev && prev.title ? t('player.prevEpisodeTitled', { title: prev.title }) : t('player.prevEpisode');
+      refs.prevEpisodeBtn.setAttribute('aria-label', label);
+      refs.prevEpisodeBtn.setAttribute('title', label);
+    }
+    if (refs.nextEpisodeBtn) {
+      refs.nextEpisodeBtn.hidden = !isEpisode && !next;
+      refs.nextEpisodeBtn.disabled = !next;
+      const label = next && next.title ? t('player.nextEpisodeTitled', { title: next.title }) : t('player.nextEpisode');
+      refs.nextEpisodeBtn.setAttribute('aria-label', label);
+      refs.nextEpisodeBtn.setAttribute('title', label);
+    }
   }
 
   function overlayOpen() {
@@ -267,9 +290,9 @@ export async function mount(root, ctx = {}) {
     refs.volumeSlider.setAttribute('aria-valuetext', `${pct}%`);
     const silent = muted || volumeLevel === 0;
     refs.muteBtn.replaceChildren(icon(silent ? 'mute' : 'volume', { size: 24 }));
-    refs.muteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+    refs.muteBtn.setAttribute('aria-label', muted ? t('player.unmute') : t('player.mute'));
     refs.muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
-    refs.muteBtn.setAttribute('title', muted ? 'Unmute' : 'Mute');
+    refs.muteBtn.setAttribute('title', muted ? t('player.unmute') : t('player.mute'));
     if (!disposed) actions.updateDevicePrefs({ volume: volumeLevel, muted });
   }
 
@@ -279,7 +302,7 @@ export async function mount(root, ctx = {}) {
     rate = value;
     const label = `${value}×`;
     refs.speedLabel.textContent = label;
-    refs.speedBtn.setAttribute('aria-label', `Playback speed (${label})`);
+    refs.speedBtn.setAttribute('aria-label', t('player.speedValue', { rate: label }));
     presenter.refreshStats();
   }
 
@@ -358,7 +381,7 @@ export async function mount(root, ctx = {}) {
 
   function applyDetail() {
     const item = (detail && detail.item) || {};
-    const title = item.title || 'Untitled';
+    const title = item.title || t('player.untitled');
     refs.heading.textContent = title;
     refs.topTitle.textContent = title;
     const sub = detailSubtitle();
@@ -366,16 +389,17 @@ export async function mount(root, ctx = {}) {
     refs.topSubtitle.hidden = !sub;
     refs.backBtn.setAttribute('aria-label', backLabel());
     refs.backBtn.setAttribute('title', backLabel());
-    ctx.setTitle?.(`${title} — Watch`);
+    ctx.setTitle?.(`${title} — ${t('space.watch')}`);
+    syncEpisodeNavButtons();
     timeline.reset(Number(item.duration_ms) || 0);
     nextUp.setDetail(detail);
     timeline.renderTicks(detail && detail.chapters);
     if (!detail.playable || !detail.media_file) {
-      ctx.setTitle?.('Not playable — Watch');
+      ctx.setTitle?.(`${t('player.notPlayable')} — ${t('space.watch')}`);
       actions.closeOverlays();
       presenter.showErrorState({
-        title: 'Not playable',
-        message: 'No playable media file was found for this title. It may still be processing, or the video file is missing.',
+        title: t('player.notPlayable'),
+        message: t('player.notPlayableMessage'),
         retry: () => {
           void load();
         },
@@ -417,7 +441,7 @@ export async function mount(root, ctx = {}) {
     actions.closeOverlays();
     presenter.hideError();
     presenter.setLoadingVisual();
-    refs.topTitle.textContent = 'Preparing playback…';
+    refs.topTitle.textContent = t('player.preparing');
     refs.topSubtitle.hidden = true;
     try {
       const [data, prefs] = await Promise.all([
@@ -432,21 +456,21 @@ export async function mount(root, ctx = {}) {
       if (disposed) return;
       const status = Number(error && error.status) || 0;
       const message = status === 404 || status === 403
-        ? 'This title is not available for playback. It may have been removed, or you may not have access to its library.'
-        : (error && error.message ? String(error.message) : 'Could not load this title.');
-      refs.heading.textContent = 'Playback unavailable';
-      refs.topTitle.textContent = 'Playback unavailable';
+        ? t('player.notAvailableMessage')
+        : (error && error.message ? String(error.message) : t('player.loadError'));
+      refs.heading.textContent = t('player.unavailable');
+      refs.topTitle.textContent = t('player.unavailable');
       refs.topSubtitle.hidden = true;
-      ctx.setTitle?.('Playback unavailable');
+      ctx.setTitle?.(t('player.unavailable'));
       actions.closeOverlays();
       presenter.showErrorState({
-        title: status === 404 ? 'Title not found' : 'Could not start playback',
+        title: status === 404 ? t('player.titleNotFound') : t('player.startFailed'),
         message,
         retry: () => {
           void load();
         },
         backHref: '/watch/home',
-        backLabel: 'Back to Watch',
+        backLabel: t('player.backToWatch'),
       });
     }
   }
@@ -506,6 +530,14 @@ export async function mount(root, ctx = {}) {
     isOverlayOpen: overlayOpen,
     togglePlayback,
     onBack: leave,
+    onPrevEpisode: () => {
+      const prev = detail && detail.previous_episode;
+      if (prev) actions.goToEpisode(prev);
+    },
+    onNextEpisode: () => {
+      const next = detail && detail.next_episode;
+      if (next) actions.goToNextEpisode(next);
+    },
     onSeekRelative: seekRelativeStep,
     onOpenTracks: () => actions.openTrackPicker(),
     onOpenMore: () => actions.openMoreMenu(),
@@ -541,6 +573,14 @@ export async function mount(root, ctx = {}) {
     onSpeedStep: (direction) => actions.stepSpeed(direction),
     onTogglePip: () => platform.togglePip(),
     onChapter: (direction) => actions.jumpChapter(direction),
+    onPrevEpisode: () => {
+      const prev = detail && detail.previous_episode;
+      if (prev) actions.goToEpisode(prev);
+    },
+    onNextEpisode: () => {
+      const next = detail && detail.next_episode;
+      if (next) actions.goToNextEpisode(next);
+    },
     onOpenHelp: () => actions.openShortcuts(),
     onCloseStats: () => {
       presenter.setStats(false);
@@ -618,17 +658,17 @@ export async function mount(root, ctx = {}) {
   presenter.applyState('loading', true);
 
   if (!validId) {
-    refs.heading.textContent = 'Playback unavailable';
-    refs.topTitle.textContent = 'Playback unavailable';
-    ctx.setTitle?.('Playback unavailable');
+    refs.heading.textContent = t('player.unavailable');
+    refs.topTitle.textContent = t('player.unavailable');
+    ctx.setTitle?.(t('player.unavailable'));
     presenter.showErrorState({
-      title: 'Invalid playback link',
-      message: 'This playback link does not point to a valid title. Pick something from your library.',
+      title: t('player.invalidLink'),
+      message: t('player.invalidLinkMessage'),
       retry: () => {
         if (typeof ctx.rerender === 'function') ctx.rerender();
       },
       backHref: '/watch/home',
-      backLabel: 'Back to Watch',
+      backLabel: t('player.backToWatch'),
     });
     return;
   }

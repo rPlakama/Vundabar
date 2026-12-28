@@ -5,6 +5,8 @@
 // Every integration is feature-detected and failure-tolerant; unsupported
 // controls stay hidden and platform calls never throw into playback.
 
+import { t } from '../core/i18n.js';
+
 function mediaSessionSupported() {
   return typeof navigator !== 'undefined' && !!navigator.mediaSession;
 }
@@ -17,7 +19,7 @@ function absoluteUrl(url) {
   }
 }
 
-export function createPlaybackPlatform({ video, stage, fullscreenBtn, getEngine, onNextEpisode } = {}) {
+export function createPlaybackPlatform({ video, stage, fullscreenBtn, getEngine, onPrevEpisode, onNextEpisode } = {}) {
   const engine = () => (typeof getEngine === 'function' ? getEngine() : null);
   let lastState = 'idle';
   let wakeLock = null;
@@ -59,8 +61,8 @@ export function createPlaybackPlatform({ video, stage, fullscreenBtn, getEngine,
     if (!fullscreenBtn) return;
     const active = isFullscreen();
     fullscreenBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    fullscreenBtn.setAttribute('aria-label', active ? 'Exit fullscreen' : 'Enter fullscreen');
-    fullscreenBtn.setAttribute('title', active ? 'Exit fullscreen' : 'Fullscreen');
+    fullscreenBtn.setAttribute('aria-label', active ? t('player.fullscreenExit') : t('player.fullscreenEnter'));
+    fullscreenBtn.setAttribute('title', active ? t('player.fullscreenExit') : t('player.fullscreen'));
     fullscreenBtn.hidden = !fullscreenSupported();
   }
 
@@ -230,6 +232,13 @@ export function createPlaybackPlatform({ video, stage, fullscreenBtn, getEngine,
       const player = engine();
       if (player && details && Number.isFinite(Number(details.seekTime))) void player.seek(Number(details.seekTime) * 1000);
     });
+    const prev = detail && detail.previous_episode;
+    setHandler(
+      'previoustrack',
+      prev && typeof onPrevEpisode === 'function'
+        ? () => onPrevEpisode(prev)
+        : null,
+    );
     const next = detail && detail.next_episode;
     setHandler(
       'nexttrack',
@@ -265,7 +274,7 @@ export function createPlaybackPlatform({ video, stage, fullscreenBtn, getEngine,
     video.removeEventListener('webkitendfullscreen', onFullscreenChange);
     }
     if (mediaSessionSupported()) {
-      for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'nexttrack']) setHandler(action, null);
+      for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto', 'previoustrack', 'nexttrack']) setHandler(action, null);
       try {
         navigator.mediaSession.metadata = null;
         navigator.mediaSession.playbackState = 'none';

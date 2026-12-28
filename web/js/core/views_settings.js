@@ -37,6 +37,7 @@ import {
   makePage,
 } from './settings_shared.js';
 import { buildPlaybackSection } from './settings_playback.js';
+import { t } from './i18n.js';
 
 export { mountApiKeys } from './views_api_keys.js';
 export { mountAccount } from './views_account.js';
@@ -450,24 +451,27 @@ export async function mountSettings(root, ctx = {}) {
   const tabSpecs = [
     {
       id: 'appearance',
-      label: 'Appearance',
+      label: t('settings.tab.appearance'),
       nodes: [
         buildThemeSection({
           idPrefix: 'settings-theme',
           headingId: 'settings-appearance-heading',
-          title: 'Appearance',
-          description: 'Choose how Vundabar looks on this device. Your preference is saved in this browser.',
+          title: t('settings.appearance.title'),
+          description: t('settings.appearance.description'),
+          onLocaleChanged: () => {
+            if (typeof ctx.rerender === 'function') ctx.rerender();
+          },
         }),
       ],
     },
     {
       id: 'playback',
-      label: 'Playback',
+      label: t('settings.tab.playback'),
       nodes: [playbackSection.node],
     },
     {
       id: 'account',
-      label: 'Account',
+      label: t('settings.tab.account'),
       nodes: [
         buildPasswordSection(ctx, state, () => {
           void sessionsPanel.refresh();
@@ -503,7 +507,7 @@ export async function mountSettings(root, ctx = {}) {
     }
   }
 
-  const tablist = el('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': 'Settings sections' });
+  const tablist = el('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': t('settings.tabs.label') });
   const panels = [];
   for (let i = 0; i < tabSpecs.length; i += 1) {
     const spec = tabSpecs[i];
@@ -559,8 +563,8 @@ export async function mountSettings(root, ctx = {}) {
   selectTab(activeTab);
   root.append(
     makePage(
-      'Settings',
-      'Appearance, playback defaults, password, active sessions, and account shortcuts.',
+      t('settings.title'),
+      t('settings.subtitle'),
       tablist,
       ...panels,
     ),

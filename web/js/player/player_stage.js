@@ -3,6 +3,7 @@
 // Stats-for-Nerds panel. Keeps the route view focused on orchestration.
 
 import { el, errorState, icon } from '../core/components.js';
+import { t } from '../core/i18n.js';
 import { focusFirst } from './player_a11y.js';
 import { renderPlayerStats } from './player_stats.js';
 
@@ -68,7 +69,7 @@ export function createPlayerStage({
     if (statsOpen) renderStats();
   }
 
-  function showErrorState({ title = 'Playback unavailable', message = '', retry = null, backHref = '/watch/home', backLabel: backText = 'Back to Watch' } = {}) {
+  function showErrorState({ title = t('player.unavailable'), message = '', retry = null, backHref = '/watch/home', backLabel: backText = t('player.backToWatch') } = {}) {
     currentState = 'error';
     stage.dataset.state = 'error';
     loadingMessage = '';
@@ -80,7 +81,7 @@ export function createPlayerStage({
     platform.syncState('error');
     const retryFn = typeof retry === 'function' ? retry : null;
     const card = el('div', { class: 'player-error-card' });
-    card.append(errorState({ title, message, retry: retryFn, retryLabel: 'Retry' }));
+    card.append(errorState({ title, message, retry: retryFn, retryLabel: t('common.retry') }));
     if (backHref) {
       card.append(
         el(
@@ -111,9 +112,9 @@ export function createPlayerStage({
   function handleLoading(payload) {
     const reason = payload && payload.reason ? String(payload.reason) : '';
     let text = '';
-    if (reason === 'reconnect' || reason === 'session-expired') text = 'Reconnecting…';
+    if (reason === 'reconnect' || reason === 'session-expired') text = t('player.reconnecting');
     else if (reason === 'transcode-fallback' || reason === 'hardware-transcode-failed' || reason === 'hardware-decode-failed') {
-      text = 'Switching playback mode…';
+      text = t('player.switchingMode');
     }
     loadingMessage = text;
     refs.loadingStatus.textContent = text;
@@ -126,7 +127,7 @@ export function createPlayerStage({
     const retryable = !payload || payload.retryable !== false;
     if (timeline) timeline.clearSkip();
     showErrorState({
-      title: 'Playback failed',
+      title: t('player.playbackFailed'),
       message,
       retry: retryable
         ? () => {
@@ -137,7 +138,7 @@ export function createPlayerStage({
           }
         : null,
       backHref: typeof getFallbackPath === 'function' ? getFallbackPath() : '/watch/home',
-      backLabel: typeof getBackLabel === 'function' ? getBackLabel() : 'Back to Watch',
+      backLabel: typeof getBackLabel === 'function' ? getBackLabel() : t('player.backToWatch'),
     });
   }
 
@@ -149,13 +150,13 @@ export function createPlayerStage({
     stage.dataset.state = currentState;
     const showPause = currentState === 'playing' || ((currentState === 'buffering' || currentState === 'loading') && playIntent === true);
     const endedNow = currentState === 'ended';
-    const playLabel = showPause ? 'Pause' : endedNow ? 'Replay' : 'Play';
+    const playLabel = showPause ? t('common.pause') : endedNow ? t('common.replay') : t('common.play');
     refs.playBtn.replaceChildren(icon(showPause ? 'pause' : 'play', { size: 24 }));
     refs.playBtn.setAttribute('aria-label', playLabel);
     refs.playBtn.setAttribute('title', playLabel);
     refs.bigPlayBtn.replaceChildren(icon('play', { size: 32 }));
-    refs.bigPlayBtn.setAttribute('aria-label', endedNow ? 'Replay' : 'Play');
-    refs.spinner.setAttribute('aria-label', currentState === 'buffering' ? 'Buffering playback' : 'Loading playback');
+    refs.bigPlayBtn.setAttribute('aria-label', endedNow ? t('common.replay') : t('common.play'));
+    refs.spinner.setAttribute('aria-label', currentState === 'buffering' ? t('player.buffering') : t('player.loading'));
     refs.ended.hidden = !endedNow;
     if (currentState !== 'loading' && loadingMessage) {
       loadingMessage = '';
@@ -177,7 +178,7 @@ export function createPlayerStage({
       const prefs = (typeof getAccountPrefs === 'function' ? getAccountPrefs() : null) || {};
       const next = detail && detail.next_episode;
       const autoNext = next && prefs.auto_play_next !== false;
-      if (!autoNext) announcer.announce(next ? 'Episode finished. Next episode is ready.' : 'Playback finished.');
+      if (!autoNext) announcer.announce(t(next ? 'player.episodeFinishedAnnounce' : 'player.playbackFinishedAnnounce'));
       focusFirst(refs.endedActions, refs.ended);
     } else if (!endedNow && focusInEnded) {
       try {
@@ -187,10 +188,10 @@ export function createPlayerStage({
       }
     }
     if (!endedNow && currentState !== previousState) {
-      if (currentState === 'playing') announcer.announce('Playing');
-      else if (currentState === 'paused') announcer.announce('Paused');
-      else if (currentState === 'buffering') announcer.announce('Buffering');
-      else if (currentState === 'loading' && !loadingMessage) announcer.announce('Loading playback');
+      if (currentState === 'playing') announcer.announce(t('player.playing'));
+      else if (currentState === 'paused') announcer.announce(t('player.paused'));
+      else if (currentState === 'buffering') announcer.announce(t('player.bufferingState'));
+      else if (currentState === 'loading' && !loadingMessage) announcer.announce(t('player.loading'));
     }
     refreshStats();
   }

@@ -79,8 +79,12 @@ import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.StatusChip
+import androidx.compose.ui.res.stringResource
+import dev.vundabar.mobile.R
+import dev.vundabar.mobile.ui.theme.AppLanguage
 import dev.vundabar.mobile.ui.theme.AppThemeMode
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
+import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import dev.vundabar.mobile.ui.theme.VundabarAccentPresets
 import dev.vundabar.mobile.ui.theme.parseHexColor
 import kotlinx.coroutines.launch
@@ -154,10 +158,10 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 },
             )
@@ -167,10 +171,15 @@ fun SettingsScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 PrimaryTabRow(selectedTabIndex = selectedTabIndex) {
                     SettingsTab.entries.forEachIndexed { index, tab ->
+                        val tabTitle = when (tab) {
+                            SettingsTab.Appearance -> stringResource(R.string.settings_tab_appearance)
+                            SettingsTab.Playback -> stringResource(R.string.settings_tab_playback)
+                            SettingsTab.Account -> stringResource(R.string.settings_tab_account)
+                        }
                         Tab(
                             selected = selectedTabIndex == index,
                             onClick = { selectedTabIndex = index },
-                            text = { Text(tab.label, maxLines = 1) },
+                            text = { Text(tabTitle, maxLines = 1) },
                         )
                     }
                 }
@@ -198,10 +207,10 @@ fun SettingsScreen(
 
                     when (selectedTab) {
                         SettingsTab.Appearance -> {
-                            item { SettingsSectionTitle("Appearance") }
+                            item { SettingsSectionTitle(stringResource(R.string.settings_appearance_heading)) }
                             item {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Theme", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(stringResource(R.string.settings_theme_label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         AppThemeMode.entries.forEach { mode ->
                                             FilterChip(
@@ -209,6 +218,46 @@ fun SettingsScreen(
                                                 onClick = { viewModel.setThemeMode(mode) },
                                                 label = { Text(mode.label) },
                                                 leadingIcon = if (state.appearance.themeMode == mode) {
+                                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    }
+                                    Text(stringResource(R.string.settings_language_label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        AppLanguage.entries.forEach { lang ->
+                                            val label = if (lang == AppLanguage.SYSTEM) stringResource(R.string.settings_language_system) else lang.label
+                                            FilterChip(
+                                                selected = state.appearance.language == lang,
+                                                onClick = { viewModel.setLanguage(lang) },
+                                                label = { Text(label) },
+                                                leadingIcon = if (state.appearance.language == lang) {
+                                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        stringResource(R.string.settings_language_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(stringResource(R.string.settings_player_orientation_label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PlayerOrientationMode.entries.forEach { mode ->
+                                            val label = when (mode) {
+                                                PlayerOrientationMode.Landscape -> stringResource(R.string.settings_player_orientation_landscape)
+                                                PlayerOrientationMode.Auto -> stringResource(R.string.settings_player_orientation_auto)
+                                            }
+                                            FilterChip(
+                                                selected = state.appearance.playerOrientationMode == mode,
+                                                onClick = { viewModel.setPlayerOrientationMode(mode) },
+                                                label = { Text(label) },
+                                                leadingIcon = if (state.appearance.playerOrientationMode == mode) {
                                                     { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                                                 } else {
                                                     null

@@ -15,9 +15,14 @@
 // removes them and any pending timers/ghost nodes.
 
 import { clearChildren, clamp, el, formatDuration, icon } from '../core/components.js';
+import { t } from '../core/i18n.js';
 
-const SKIP_LABELS = { intro: 'Skip Intro', recap: 'Skip Recap', outro: 'Skip Credits', preview: 'Skip Preview' };
-const SKIP_FALLBACK = 'Skip';
+const SKIP_LABEL_KEYS = {
+  intro: 'player.skipIntro',
+  recap: 'player.skipRecap',
+  outro: 'player.skipOutro',
+  preview: 'player.skipPreview',
+};
 
 function fmt(ms) {
   const value = Number(ms);
@@ -101,7 +106,7 @@ export function createTimelineController({ refs, trickplay, onSeek, onSeekRelati
     const key = `${seg.kind}:${seg.start_ms}:${seg.end_ms}`;
     if (skipEl && skipKey === key) return;
     clearSkip();
-    const label = SKIP_LABELS[seg.kind] || SKIP_FALLBACK;
+    const label = SKIP_LABEL_KEYS[seg.kind] ? t(SKIP_LABEL_KEYS[seg.kind]) : t('player.skip');
     const button = el(
       'button',
       {

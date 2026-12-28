@@ -2,9 +2,6 @@ package dev.vundabar.mobile.feature.watch.player
 
 import android.content.Context
 import android.media.AudioManager
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
-import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -41,6 +38,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -60,6 +58,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.vundabar.mobile.PipStateHolder
+import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.AuthHeaders
 import dev.vundabar.mobile.core.network.dto.PlaybackTier
 import dev.vundabar.mobile.core.rust.RustPlayerBridge
@@ -68,6 +67,7 @@ import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import dev.vundabar.mobile.ui.tv.PlayerFocusTier
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
 import java.io.File
@@ -110,6 +110,7 @@ fun PlayerScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
     var endedReported by remember { mutableStateOf(false) }
+    var upNextDismissed by remember(state.loadGeneration) { mutableStateOf(false) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsLocked by remember { mutableStateOf(false) }
@@ -284,51 +285,31 @@ fun PlayerScreen(
         }
     }
 
-    // Platform MediaSession for Bluetooth / lock-screen controls.
-    val mediaSession = remember(context) {
-        MediaSession(context, "VundabarWatchPlayer").apply {
-            setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = resumePlayback()
-                override fun onPause() = pausePlayback()
-                override fun onSeekTo(pos: Long) = seekToAbsolute(pos)
-                override fun onFastForward() = seekToAbsolute(currentAbsolutePos() + 10_000L)
-                override fun onRewind() = seekToAbsolute(currentAbsolutePos() - 10_000L)
-            })
-            isActive = true
-        }
+    // Platform MediaSession for Bluetooth / lock-screen controls + PiP eligibility.
+    val currentOnOpenNext by rememberUpdatedState(onOpenNext)
+    val openEpisodeMidway: (Long) -> Unit = { targetId ->
+        if (durationMs > 0L) currentVm.reportProgress(currentAbsolutePos(), durationMs, force = true)
+        currentVm.stopSession()
+        currentOnOpenNext(targetId)
     }
-    DisposableEffect(mediaSession) {
-        onDispose {
-            mediaSession.isActive = false
-            mediaSession.release()
-        }
+    val openEpisodeCompleted: (Long) -> Unit = { nextId ->
+        if (durationMs > 0L) currentVm.reportProgress(durationMs, durationMs, force = true)
+        currentVm.stopSession()
+        currentOnOpenNext(nextId)
     }
-
-    // Update PiP eligibility and MediaSession playback state.
-    LaunchedEffect(isPlaying, state.ended, positionMs, state.playbackSpeed, activity) {
-        val videoStream = state.playback?.videoStreams?.firstOrNull()
-        val ratio = if (videoStream?.width != null && videoStream.height != null && videoStream.width > 0 && videoStream.height > 0) {
-            Rational(videoStream.width, videoStream.height)
-        } else {
-            Rational(16, 9)
-        }
-        PipStateHolder.updateActivityPipParams(activity, enabled = isPlaying && !state.ended, ratio = ratio)
-        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or
-            PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND
-        val pbState = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-        mediaSession.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(actions)
-                .setState(pbState, positionMs, state.playbackSpeed)
-                .build(),
-        )
-    }
-    DisposableEffect(activity) {
-        onDispose {
-            PipStateHolder.updateActivityPipParams(activity, enabled = false)
-        }
-    }
+    PlayerMediaSessionEffect(
+        context = context,
+        activity = activity,
+        state = state,
+        isPlaying = isPlaying,
+        positionMs = positionMs,
+        onResume = ::resumePlayback,
+        onPause = ::pausePlayback,
+        onSeekTo = ::seekToAbsolute,
+        onStepSeek = { delta -> seekToAbsolute(currentAbsolutePos() + delta) },
+        onSkipPrevious = { currentState.detail?.previousEpisode?.let { openEpisodeMidway(it.id) } },
+        onSkipNext = { currentState.detail?.nextEpisode?.let { openEpisodeMidway(it.id) } },
+    )
 
     // Pause cleanly on screen-lock / app background when NOT in PiP (NO background audio).
     DisposableEffect(lifecycleOwner, inPipMode) {
@@ -535,6 +516,13 @@ fun PlayerScreen(
     }
 
     PlayerImmersiveEffect(activity = activity)
+    PlayerOrientationEffect(activity = activity, mode = state.orientationMode, isTv = tv, inPipMode = inPipMode)
+
+    val toggleOrientation: () -> Unit = {
+        val next = state.orientationMode.toggled()
+        viewModel.toggleOrientationMode()
+        showOsd(context.getString(if (next == PlayerOrientationMode.Landscape) R.string.player_orientation_osd_landscape else R.string.player_orientation_osd_auto))
+    }
 
     val leave: () -> Unit = {
         if (durationMs > 0L) {
@@ -563,16 +551,16 @@ fun PlayerScreen(
     val playback = state.playback
     when {
         state.loading && playback == null -> Column(modifier = Modifier.fillMaxSize()) {
-            PageHeading(title = "Player", onBack = leave)
-            LoadingState("Preparing playback…")
+            PageHeading(title = stringResource(R.string.player_title), onBack = leave)
+            LoadingState(stringResource(R.string.player_preparing))
         }
         state.error != null && playback == null -> Column(modifier = Modifier.fillMaxSize()) {
-            PageHeading(title = "Player", onBack = leave)
-            ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = "Couldn't start playback")
+            PageHeading(title = stringResource(R.string.player_title), onBack = leave)
+            ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load, title = stringResource(R.string.player_start_failed))
         }
         playback == null -> Column(modifier = Modifier.fillMaxSize()) {
-            PageHeading(title = "Player", onBack = leave)
-            LoadingState("Preparing playback…")
+            PageHeading(title = stringResource(R.string.player_title), onBack = leave)
+            LoadingState(stringResource(R.string.player_preparing))
         }
         else -> {
             val plan = playback
@@ -688,6 +676,9 @@ fun PlayerScreen(
 
                 if (!inPipMode) {
                     val showSkipIntro = intro != null && !controlsLocked && !state.ended
+                    val upNextPreEnd = remember(positionMs, durationMs, plan.segments, plan.chapters, state.ended) {
+                        if (state.ended) null else PlayerUpNextLogic.computePreEndProgress(positionMs, durationMs, plan.segments, plan.chapters)
+                    }
                     PlayerHudOverlay(
                         visible = controlsVisible,
                         state = state,
@@ -705,51 +696,45 @@ fun PlayerScreen(
                         canEnterPip = activity != null,
                         playerError = playerError,
                         hasSkipIntro = showSkipIntro,
+                        upNextBannerActive = state.detail?.nextEpisode != null && !upNextDismissed,
                         focusRefs = focusRefs,
                         onBack = leave,
                         onEnterPip = { PipStateHolder.requestEnterPip(activity) },
                         onToggleLock = { controlsLocked = !controlsLocked },
                         onRetry = { playerError = null; viewModel.load() },
-                        onOpenNext = { nextId ->
-                            if (durationMs > 0L) viewModel.reportProgress(durationMs, durationMs, force = true)
-                            onOpenNext(nextId)
-                        },
+                        onOpenEpisode = openEpisodeMidway,
+                        onOpenNext = openEpisodeCompleted,
                         onReplay = {
                             viewModel.dismissEnded()
                             endedReported = false
+                            upNextDismissed = false
                             seekToAbsolute(0L)
                             resumePlayback()
                         },
-                        onSeekTo = { target ->
-                            noteHudInteraction()
-                            seekToAbsolute(target)
-                        },
-                        onStepSeek = { delta ->
-                            noteHudInteraction()
-                            stepSeek(delta)
-                        },
-                        onScrubChange = {
-                            noteHudInteraction()
-                            scrubFraction = it
-                        },
+                        onSeekTo = { target -> noteHudInteraction(); seekToAbsolute(target) },
+                        onStepSeek = { delta -> noteHudInteraction(); stepSeek(delta) },
+                        onScrubChange = { noteHudInteraction(); scrubFraction = it },
                         onScrubFinish = {
                             noteHudInteraction()
                             val target = scrubFraction
-                            if (target != null && durationMs > 0L) {
-                                seekToAbsolute((target * durationMs).toLong())
-                            }
+                            if (target != null && durationMs > 0L) seekToAbsolute((target * durationMs).toLong())
                             scrubFraction = null
                         },
-                        onTogglePlayback = {
-                            noteHudInteraction()
-                            togglePlayback()
-                        },
-                        onOpenSettingsTab = { tab ->
-                            noteHudInteraction()
-                            settingsInitialTab = tab
-                            showSettingsSheet = true
-                        },
+                        onTogglePlayback = { noteHudInteraction(); togglePlayback() },
+                        onToggleOrientation = { noteHudInteraction(); toggleOrientation() },
+                        onOpenSettingsTab = { tab -> noteHudInteraction(); settingsInitialTab = tab; showSettingsSheet = true },
                         onDismissHud = ::dismissHud,
+                    )
+
+                    FloatingUpNextBanner(
+                        nextEpisode = state.detail?.nextEpisode,
+                        preEndProgress = upNextPreEnd,
+                        ended = state.ended,
+                        dismissed = upNextDismissed,
+                        hudVisible = controlsVisible,
+                        onStartEpisode = openEpisodeCompleted,
+                        onDismiss = { upNextDismissed = true },
+                        modifier = Modifier.align(Alignment.BottomStart),
                     )
 
                     FloatingSkipIntroPill(
@@ -758,12 +743,7 @@ fun PlayerScreen(
                         focusRequester = if (showSkipIntro && playerError == null && !state.ended) focusRefs.auxiliary else null,
                         upTarget = focusRefs.centerPlay,
                         downTarget = focusRefs.scrubber,
-                        onSkip = {
-                            intro?.let { seg ->
-                                seekToAbsolute(seg.endMs)
-                                viewModel.reportProgress(seg.endMs, durationMs, force = true)
-                            }
-                        },
+                        onSkip = { intro?.let { seg -> seekToAbsolute(seg.endMs); viewModel.reportProgress(seg.endMs, durationMs, force = true) } },
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
@@ -781,6 +761,8 @@ fun PlayerScreen(
                     audioNightMode = state.audioNightMode,
                     playbackSpeed = state.playbackSpeed,
                     aspectMode = state.aspectMode,
+                    orientationMode = state.orientationMode,
+                    showOrientationOption = !tv,
                     showStats = state.showStats,
                     onSelectAudio = { idx -> viewModel.chooseAudio(idx, positionMs); showSettingsSheet = false },
                     onSelectSubtitle = { track -> viewModel.chooseSubtitle(track, positionMs); showSettingsSheet = false },
@@ -789,6 +771,7 @@ fun PlayerScreen(
                     onToggleAudioNightMode = { enabled -> viewModel.setAudioNightMode(enabled, positionMs) },
                     onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
                     onCycleAspect = viewModel::cycleAspectMode,
+                    onToggleOrientation = toggleOrientation,
                     onToggleStats = viewModel::toggleStats,
                     onDismiss = { showSettingsSheet = false },
                 )

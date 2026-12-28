@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -54,14 +55,17 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.WatchChapterDto
+import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.formatDuration
@@ -116,11 +120,13 @@ fun PlayerHudOverlay(
     canEnterPip: Boolean,
     playerError: String?,
     hasSkipIntro: Boolean,
+    upNextBannerActive: Boolean = false,
     focusRefs: PlayerFocusRefs,
     onBack: () -> Unit,
     onEnterPip: () -> Unit,
     onToggleLock: () -> Unit,
     onRetry: () -> Unit,
+    onOpenEpisode: (Long) -> Unit,
     onOpenNext: (Long) -> Unit,
     onReplay: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -128,6 +134,7 @@ fun PlayerHudOverlay(
     onScrubChange: (Float) -> Unit,
     onScrubFinish: () -> Unit,
     onTogglePlayback: () -> Unit,
+    onToggleOrientation: () -> Unit,
     onOpenSettingsTab: (PlayerSettingsTab) -> Unit,
     onDismissHud: () -> Unit,
 ) {
@@ -157,6 +164,7 @@ fun PlayerHudOverlay(
                     .filter { it > 0.01f && it < 0.99f }
             }
         }
+        val hasEndedNextInHud = state.ended && state.detail?.nextEpisode != null && !upNextBannerActive
         val hasAuxiliary = !controlsLocked && (playerError != null || state.ended || hasSkipIntro)
         val centerDownTarget = if (hasAuxiliary) focusRefs.auxiliary else focusRefs.scrubber
         val scrubberUpTarget = if (hasAuxiliary) focusRefs.auxiliary else focusRefs.centerPlay
@@ -180,10 +188,17 @@ fun PlayerHudOverlay(
             }
 
             if (!controlsLocked) {
+                val showEpisodeNav = state.detail?.item?.isEpisode == true ||
+                    state.detail?.previousEpisode != null ||
+                    state.detail?.nextEpisode != null
                 CenterTransportCluster(
                     isPlaying = isPlaying,
+                    showEpisodeNav = showEpisodeNav,
+                    previousEpisode = state.detail?.previousEpisode,
+                    nextEpisode = state.detail?.nextEpisode,
                     focusRefs = focusRefs,
                     downTarget = centerDownTarget,
+                    onOpenEpisode = onOpenEpisode,
                     onSeekBack = { onStepSeek(-10_000L) },
                     onTogglePlayback = onTogglePlayback,
                     onSeekForward = { onStepSeek(10_000L) },
@@ -198,7 +213,7 @@ fun PlayerHudOverlay(
                     .padding(horizontal = 24.dp, vertical = 14.dp),
             ) {
                 TopPlayerBar(
-                    title = state.detail?.item?.title ?: "Now playing",
+                    title = state.detail?.item?.title ?: stringResource(R.string.player_now_playing),
                     subtitle = buildString {
                         append(state.tierLabel.ifBlank { plan.tier.label })
                         if (state.qualityCap != PlayerQualityCap.Original) append(" · ${state.qualityCap.label}")
@@ -229,7 +244,7 @@ fun PlayerHudOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "Playback problem: $playerError",
+                                        stringResource(R.string.player_problem, playerError),
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -242,7 +257,7 @@ fun PlayerHudOverlay(
                                                 down = focusRefs.scrubber
                                             }
                                             .focusHighlight(FocusHighlightDefaults.ButtonShape),
-                                    ) { Text("Retry") }
+                                    ) { Text(stringResource(R.string.common_retry)) }
                                 }
                             }
                         }
@@ -261,7 +276,7 @@ fun PlayerHudOverlay(
                         }
                         if (state.ended) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                val nextEp = state.detail?.nextEpisode
+                                val nextEp = state.detail?.nextEpisode?.takeIf { hasEndedNextInHud }
                                 nextEp?.let { next ->
                                     FilledTonalButton(
                                         onClick = { onOpenNext(next.id) },
@@ -275,7 +290,7 @@ fun PlayerHudOverlay(
                                     ) {
                                         Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Next episode")
+                                        Text(stringResource(R.string.player_next_episode))
                                     }
                                 }
                                 FilledTonalButton(
@@ -287,7 +302,7 @@ fun PlayerHudOverlay(
                                             down = focusRefs.scrubber
                                         }
                                         .focusHighlight(FocusHighlightDefaults.ButtonShape),
-                                ) { Text("Replay") }
+                                ) { Text(stringResource(R.string.common_replay)) }
                             }
                         }
                         if (previewPosMs != null && state.trickplay != null) {
@@ -320,8 +335,11 @@ fun PlayerHudOverlay(
                             aspectLabel = state.aspectMode.label,
                             hasSubtitles = state.selectedSubtitle != null,
                             nextChapterStart = if (!state.ended) nextChapterStart else null,
+                            showOrientationToggle = !tv,
+                            orientationMode = state.orientationMode,
                             focusRefs = focusRefs,
                             onSeekTo = onSeekTo,
+                            onToggleOrientation = onToggleOrientation,
                             onOpenSettingsTab = onOpenSettingsTab,
                             onDismissHud = onDismissHud,
                         )
@@ -370,7 +388,7 @@ fun FloatingSkipIntroPill(
         ) {
             Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Skip intro", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.player_skip_intro), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -404,7 +422,7 @@ private fun TopPlayerBar(
                     }
                     .focusHighlight(CircleShape),
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -434,7 +452,7 @@ private fun TopPlayerBar(
                         }
                         .focusHighlight(CircleShape),
                 ) {
-                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in picture")
+                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = stringResource(R.string.player_pip))
                 }
             }
         } else {
@@ -465,7 +483,9 @@ private fun TopPlayerBar(
                 ) {
                     Icon(
                         imageVector = if (controlsLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = if (controlsLocked) "Unlock controls" else "Lock controls",
+                        contentDescription = stringResource(
+                            if (controlsLocked) R.string.player_unlock_controls else R.string.player_lock_controls,
+                        ),
                     )
                 }
             }
@@ -476,8 +496,12 @@ private fun TopPlayerBar(
 @Composable
 private fun CenterTransportCluster(
     isPlaying: Boolean,
+    showEpisodeNav: Boolean,
+    previousEpisode: WatchItemCard?,
+    nextEpisode: WatchItemCard?,
     focusRefs: PlayerFocusRefs,
     downTarget: FocusRequester,
+    onOpenEpisode: (Long) -> Unit,
     onSeekBack: () -> Unit,
     onTogglePlayback: () -> Unit,
     onSeekForward: () -> Unit,
@@ -489,11 +513,41 @@ private fun CenterTransportCluster(
         label = "playButtonCorner",
     )
     val playShape = RoundedCornerShape(playCorner)
+    val hasPrev = previousEpisode != null
+    val hasNext = nextEpisode != null
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(28.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (showEpisodeNav) 18.dp else 28.dp),
     ) {
+        if (showEpisodeNav) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = if (hasPrev) 0.42f else 0.22f),
+                contentColor = Color.White.copy(alpha = if (hasPrev) 1f else 0.38f),
+            ) {
+                IconButton(
+                    onClick = { previousEpisode?.let { onOpenEpisode(it.id) } },
+                    enabled = hasPrev,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .focusRequester(focusRefs.centerPrevEp)
+                        .focusProperties {
+                            up = focusRefs.topBack
+                            down = downTarget
+                            left = FocusRequester.Cancel
+                            right = focusRefs.centerBack
+                        }
+                        .focusHighlight(CircleShape),
+                ) {
+                    Icon(
+                        Icons.Rounded.SkipPrevious,
+                        contentDescription = stringResource(R.string.player_prev_episode),
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+        }
         Surface(
             shape = CircleShape,
             color = Color.Black.copy(alpha = 0.42f),
@@ -507,12 +561,12 @@ private fun CenterTransportCluster(
                     .focusProperties {
                         up = focusRefs.topBack
                         down = downTarget
-                        left = FocusRequester.Cancel
+                        left = if (showEpisodeNav && hasPrev) focusRefs.centerPrevEp else FocusRequester.Cancel
                         right = focusRefs.centerPlay
                     }
                     .focusHighlight(CircleShape),
             ) {
-                Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", modifier = Modifier.size(30.dp))
+                Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.player_seek_back_10), modifier = Modifier.size(30.dp))
             }
         }
         FilledTonalIconButton(
@@ -531,7 +585,7 @@ private fun CenterTransportCluster(
         ) {
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
+                contentDescription = stringResource(if (isPlaying) R.string.common_pause else R.string.common_play),
                 modifier = Modifier.size(36.dp),
             )
         }
@@ -549,11 +603,39 @@ private fun CenterTransportCluster(
                         up = focusRefs.topBack
                         down = downTarget
                         left = focusRefs.centerPlay
-                        right = FocusRequester.Cancel
+                        right = if (showEpisodeNav && hasNext) focusRefs.centerNextEp else FocusRequester.Cancel
                     }
                     .focusHighlight(CircleShape),
             ) {
-                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", modifier = Modifier.size(30.dp))
+                Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.player_seek_forward_10), modifier = Modifier.size(30.dp))
+            }
+        }
+        if (showEpisodeNav) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = if (hasNext) 0.42f else 0.22f),
+                contentColor = Color.White.copy(alpha = if (hasNext) 1f else 0.38f),
+            ) {
+                IconButton(
+                    onClick = { nextEpisode?.let { onOpenEpisode(it.id) } },
+                    enabled = hasNext,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .focusRequester(focusRefs.centerNextEp)
+                        .focusProperties {
+                            up = focusRefs.topBack
+                            down = downTarget
+                            left = focusRefs.centerForward
+                            right = FocusRequester.Cancel
+                        }
+                        .focusHighlight(CircleShape),
+                ) {
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = stringResource(R.string.player_next_episode),
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
             }
         }
     }

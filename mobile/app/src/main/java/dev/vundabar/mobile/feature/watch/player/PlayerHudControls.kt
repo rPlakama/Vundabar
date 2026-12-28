@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.ScreenLockLandscape
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
@@ -53,6 +55,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -63,10 +66,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.rust.RustPlayerBridge
 import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
 import dev.vundabar.mobile.ui.components.focusHighlight
+import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import dev.vundabar.mobile.ui.tv.PlayerFocusTier
 import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
 import dev.vundabar.mobile.ui.tv.RemoteKey
@@ -76,9 +81,11 @@ import dev.vundabar.mobile.ui.tv.toRemoteKey
 /** Deterministic D-pad focus targets spanning every vertical tier of [PlayerHudOverlay]. */
 class PlayerFocusRefs {
     val topBack = FocusRequester()
+    val centerPrevEp = FocusRequester()
     val centerBack = FocusRequester()
     val centerPlay = FocusRequester()
     val centerForward = FocusRequester()
+    val centerNextEp = FocusRequester()
     val auxiliary = FocusRequester()
     val scrubber = FocusRequester()
     val bottomFirst = FocusRequester()
@@ -400,8 +407,11 @@ internal fun BottomActionBar(
     aspectLabel: String,
     hasSubtitles: Boolean,
     nextChapterStart: Long?,
+    showOrientationToggle: Boolean,
+    orientationMode: PlayerOrientationMode,
     focusRefs: PlayerFocusRefs,
     onSeekTo: (Long) -> Unit,
+    onToggleOrientation: () -> Unit,
     onOpenSettingsTab: (PlayerSettingsTab) -> Unit,
     onDismissHud: () -> Unit,
 ) {
@@ -409,9 +419,12 @@ internal fun BottomActionBar(
     val audioFocus = remember { FocusRequester() }
     val speedFocus = remember { FocusRequester() }
     val aspectFocus = remember { FocusRequester() }
+    val orientationFocus = remember { FocusRequester() }
     val settingsFocus = remember { FocusRequester() }
     val firstSubtitles = nextChapterStart == null
     val effectiveSubtitlesFocus = if (firstSubtitles) focusRefs.bottomFirst else subtitlesFocus
+    val aspectRightTarget = if (showOrientationToggle) orientationFocus else settingsFocus
+    val settingsLeftTarget = if (showOrientationToggle) orientationFocus else aspectFocus
 
     Row(
         modifier = Modifier
@@ -440,7 +453,7 @@ internal fun BottomActionBar(
         if (nextChapterStart != null) {
             QuickHudChip(
                 icon = Icons.Rounded.SkipNext,
-                label = "Next ch.",
+                label = stringResource(R.string.player_next_chapter),
                 onClick = { onSeekTo(nextChapterStart) },
                 modifier = Modifier
                     .focusRequester(focusRefs.bottomFirst)
@@ -455,7 +468,7 @@ internal fun BottomActionBar(
         QuickHudChip(
             icon = Icons.Rounded.Subtitles,
             label = if (hasSubtitles) "CC" else null,
-            contentDescription = "Subtitles",
+            contentDescription = stringResource(R.string.player_subtitles),
             active = hasSubtitles,
             onClick = { onOpenSettingsTab(PlayerSettingsTab.Tracks) },
             modifier = Modifier
@@ -470,7 +483,7 @@ internal fun BottomActionBar(
         QuickHudChip(
             icon = Icons.Rounded.Audiotrack,
             label = null,
-            contentDescription = "Audio tracks",
+            contentDescription = stringResource(R.string.player_audio_tracks),
             onClick = { onOpenSettingsTab(PlayerSettingsTab.Tracks) },
             modifier = Modifier
                 .focusRequester(audioFocus)
@@ -484,7 +497,7 @@ internal fun BottomActionBar(
         QuickHudChip(
             icon = Icons.Rounded.Speed,
             label = if (kotlin.math.abs(playbackSpeed - 1f) > 0.01f) "%.2g×".format(playbackSpeed) else null,
-            contentDescription = "Playback speed",
+            contentDescription = stringResource(R.string.player_speed),
             active = kotlin.math.abs(playbackSpeed - 1f) > 0.01f,
             onClick = { onOpenSettingsTab(PlayerSettingsTab.Playback) },
             modifier = Modifier
@@ -499,7 +512,7 @@ internal fun BottomActionBar(
         QuickHudChip(
             icon = Icons.Rounded.AspectRatio,
             label = if (aspectLabel != "Fit") aspectLabel else null,
-            contentDescription = "Display and aspect ratio",
+            contentDescription = stringResource(R.string.player_display_aspect),
             active = aspectLabel != "Fit",
             onClick = { onOpenSettingsTab(PlayerSettingsTab.Display) },
             modifier = Modifier
@@ -508,20 +521,40 @@ internal fun BottomActionBar(
                     up = focusRefs.scrubber
                     down = FocusRequester.Cancel
                     left = speedFocus
-                    right = settingsFocus
+                    right = aspectRightTarget
                 },
         )
+        if (showOrientationToggle) {
+            val isForcedLandscape = orientationMode == PlayerOrientationMode.Landscape
+            QuickHudChip(
+                icon = if (isForcedLandscape) Icons.Rounded.ScreenLockLandscape else Icons.Rounded.ScreenRotation,
+                label = null,
+                contentDescription = stringResource(
+                    if (isForcedLandscape) R.string.player_orientation_lock else R.string.player_orientation_auto,
+                ),
+                active = isForcedLandscape,
+                onClick = onToggleOrientation,
+                modifier = Modifier
+                    .focusRequester(orientationFocus)
+                    .focusProperties {
+                        up = focusRefs.scrubber
+                        down = FocusRequester.Cancel
+                        left = aspectFocus
+                        right = settingsFocus
+                    },
+            )
+        }
         QuickHudChip(
             icon = Icons.Rounded.Tune,
             label = null,
-            contentDescription = "Playback settings",
+            contentDescription = stringResource(R.string.player_settings),
             onClick = { onOpenSettingsTab(PlayerSettingsTab.Playback) },
             modifier = Modifier
                 .focusRequester(settingsFocus)
                 .focusProperties {
                     up = focusRefs.scrubber
                     down = FocusRequester.Cancel
-                    left = aspectFocus
+                    left = settingsLeftTarget
                     right = FocusRequester.Cancel
                 },
         )

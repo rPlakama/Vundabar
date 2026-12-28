@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.ScreenLockLandscape
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.FilterChip
@@ -66,6 +68,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -75,6 +78,7 @@ import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
@@ -84,6 +88,7 @@ import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.formatDuration
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
+import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import kotlinx.coroutines.delay
 
 /** Telemetry snapshot for the Stats-for-Nerds diagnostic card. */
@@ -122,7 +127,7 @@ fun PlayerStatsOverlay(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Stats for Nerds",
+                    text = stringResource(R.string.player_stats_title),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -131,7 +136,7 @@ fun PlayerStatsOverlay(
                     onClick = onClose,
                     modifier = Modifier.size(48.dp).focusHighlight(CircleShape),
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close stats", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.player_stats_close), modifier = Modifier.size(18.dp))
                 }
             }
             StatLine("Engine", stats.engine)
@@ -333,6 +338,8 @@ fun TrackAndSettingsSheet(
     audioNightMode: Boolean,
     playbackSpeed: Float,
     aspectMode: PlayerAspectMode,
+    orientationMode: PlayerOrientationMode,
+    showOrientationOption: Boolean,
     showStats: Boolean,
     onSelectAudio: (Int?) -> Unit,
     onSelectSubtitle: (SubtitleTrackDto?) -> Unit,
@@ -341,6 +348,7 @@ fun TrackAndSettingsSheet(
     onToggleAudioNightMode: (Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onCycleAspect: () -> Unit,
+    onToggleOrientation: () -> Unit,
     onToggleStats: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -363,7 +371,7 @@ fun TrackAndSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Player settings",
+                    text = stringResource(R.string.player_settings),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -372,15 +380,20 @@ fun TrackAndSettingsSheet(
                     onClick = onDismiss,
                     modifier = Modifier.focusHighlight(CircleShape),
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close settings")
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.player_close_settings))
                 }
             }
             SecondaryTabRow(selectedTabIndex = activeTab.ordinal) {
                 PlayerSettingsTab.entries.forEach { tab ->
+                    val tabLabel = when (tab) {
+                        PlayerSettingsTab.Tracks -> stringResource(R.string.player_tab_tracks)
+                        PlayerSettingsTab.Playback -> stringResource(R.string.player_tab_playback)
+                        PlayerSettingsTab.Display -> stringResource(R.string.player_tab_display)
+                    }
                     Tab(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
-                        text = { Text(tab.label) },
+                        text = { Text(tabLabel) },
                         modifier = Modifier.focusHighlight(RoundedCornerShape(8.dp)),
                     )
                 }
@@ -544,7 +557,7 @@ fun TrackAndSettingsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text("Aspect ratio", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                Text(stringResource(R.string.player_aspect_ratio), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                 FilterChip(
                                     selected = true,
                                     onClick = onCycleAspect,
@@ -553,6 +566,35 @@ fun TrackAndSettingsSheet(
                                         .focusRequester(firstFocus)
                                         .focusHighlight(FocusHighlightDefaults.ChipShape),
                                 )
+                            }
+                        }
+                        if (showOrientationOption) {
+                            item(key = "orientation") {
+                                val isLandscape = orientationMode == PlayerOrientationMode.Landscape
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        if (isLandscape) Icons.Rounded.ScreenLockLandscape else Icons.Rounded.ScreenRotation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(stringResource(R.string.player_orientation_label), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                    FilterChip(
+                                        selected = isLandscape,
+                                        onClick = onToggleOrientation,
+                                        label = {
+                                            Text(
+                                                stringResource(
+                                                    if (isLandscape) R.string.player_orientation_lock else R.string.player_orientation_auto,
+                                                ),
+                                            )
+                                        },
+                                        modifier = Modifier.focusHighlight(FocusHighlightDefaults.ChipShape),
+                                    )
+                                }
                             }
                         }
                         item(key = "stats") {
@@ -568,7 +610,7 @@ fun TrackAndSettingsSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Text("Stats for Nerds", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                    Text(stringResource(R.string.player_stats_title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                     Switch(checked = showStats, onCheckedChange = null)
                                 }
                             }

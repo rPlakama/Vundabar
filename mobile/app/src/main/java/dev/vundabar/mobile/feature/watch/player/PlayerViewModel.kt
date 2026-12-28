@@ -20,6 +20,7 @@ import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.ui.theme.AppearanceStore
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
+import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,6 +54,7 @@ data class PlayerUiState(
     val subtitlePrefs: SubtitlePrefs = SubtitlePrefs(),
     val playbackSpeed: Float = 1.0f,
     val aspectMode: PlayerAspectMode = PlayerAspectMode.Fit,
+    val orientationMode: PlayerOrientationMode = PlayerOrientationMode.Landscape,
     val showStats: Boolean = false,
     val message: String? = null,
     val ended: Boolean = false,
@@ -103,6 +105,7 @@ class PlayerViewModel @Inject constructor(
                 _state.value = _state.value.copy(
                     audioDecodePreference = prefs.audioDecodePreference,
                     audioNightMode = prefs.audioNightMode,
+                    orientationMode = prefs.playerOrientationMode,
                 )
             }
         }
@@ -317,6 +320,12 @@ class PlayerViewModel @Inject constructor(
 
     fun cycleAspectMode() {
         _state.value = _state.value.copy(aspectMode = _state.value.aspectMode.next())
+    }
+
+    fun toggleOrientationMode() {
+        val next = _state.value.orientationMode.toggled()
+        appearance.setPlayerOrientationMode(next)
+        _state.value = _state.value.copy(orientationMode = next)
     }
 
     fun toggleStats() {

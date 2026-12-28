@@ -257,6 +257,8 @@ data class WatchItemDetail(
     val palette: PaletteSchemeDto? = null,
     val collections: List<CollectionRef> = emptyList(),
     val playable: Boolean = false,
+    @SerialName("previous_episode")
+    val previousEpisode: WatchItemCard? = null,
     @SerialName("next_episode")
     val nextEpisode: WatchItemCard? = null,
 )

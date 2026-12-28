@@ -187,6 +187,20 @@ export function bindPlayerShortcuts(handlers) {
       return;
     }
 
+    if (key === 'P' && event.shiftKey) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (typeof handlers.onPrevEpisode === 'function') handlers.onPrevEpisode();
+      return;
+    }
+
+    if (key === 'N' && event.shiftKey) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (typeof handlers.onNextEpisode === 'function') handlers.onNextEpisode();
+      return;
+    }
+
     if (key === 'p' || key === 'P') {
       event.preventDefault();
       if (event.repeat) return;

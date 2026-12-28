@@ -1,26 +1,51 @@
 //! Disposable GPUI window child (`vundabar-desktop-ui`).
 //!
 //! Connects to the core daemon's `daemon.sock`, binds desktop keyboard
-//! shortcuts (`1` Watch, `2` Read, `/` Search, `alt-left` Back, `r` Refresh,
-//! `ctrl-q` Quit Core), and opens a single Material Design 3 window. Closing
-//! the window exits this child process while leaving `vundabar-desktop --daemon`
-//! running in the background.
+//! shortcuts (`1` Watch, `2` Read, `/` Search, `p` mpv modal, `?` shortcuts,
+//! `alt-left` Back, `ctrl-r`/`r` Refresh, `escape` Close/Exit, `ctrl-q` Quit Core),
+//! and opens a single Material Design 3 window.
 
 pub mod bridge;
 pub mod chrome;
 pub mod components;
+pub mod dialogs;
+pub mod dialogs_admin;
+pub mod dialogs_read;
+pub mod i18n;
 pub mod loaders;
+pub mod loaders_admin;
+pub mod loaders_read;
+pub mod loaders_watch;
+pub mod manga_layout;
+pub mod modal_mpv;
+pub mod novel_blocks;
+pub mod novel_paginator;
+pub mod novel_prefs;
 pub mod route;
 pub mod shell;
 pub mod state;
 pub mod text_input;
 pub mod theme;
+pub mod views_admin;
+pub mod views_admin_ops;
+pub mod views_admin_settings;
 pub mod views_ao3;
-pub mod views_global;
-pub mod views_read;
-pub mod views_reader;
-pub mod views_watch;
-pub mod views_watch_extra;
+pub mod views_ao3_detail;
+pub mod views_auth;
+pub mod views_detail_shared;
+pub mod views_lists;
+pub mod views_read_catalog;
+pub mod views_read_detail;
+pub mod views_reader_manga;
+pub mod views_reader_novel;
+pub mod views_reader_novel_panels;
+pub mod views_reader_shared;
+pub mod views_search;
+pub mod views_settings;
+pub mod views_translations;
+pub mod views_watch_catalog;
+pub mod views_watch_detail;
+pub mod widgets;
 
 use std::path::PathBuf;
 
@@ -32,7 +57,8 @@ use gpui::{
 use crate::trace;
 use crate::ui::bridge::DaemonBridge;
 use crate::ui::shell::{
-    FocusSearch, GoBack, QuitCore, RefreshHome, ShellView, SwitchToRead, SwitchToWatch,
+    EscapeAction, FocusSearch, GoBack, OpenMpvModal, OpenShortcuts, QuitCore, RefreshHome,
+    ShellView, SwitchToRead, SwitchToWatch,
 };
 
 /// Launch the GPUI event loop connected to `daemon_socket`.
@@ -47,6 +73,10 @@ pub fn run_ui(daemon_socket: PathBuf) {
             KeyBinding::new("/", FocusSearch, None),
             KeyBinding::new("alt-left", GoBack, None),
             KeyBinding::new("r", RefreshHome, None),
+            KeyBinding::new("ctrl-r", RefreshHome, None),
+            KeyBinding::new("p", OpenMpvModal, None),
+            KeyBinding::new("shift-/", OpenShortcuts, None),
+            KeyBinding::new("escape", EscapeAction, None),
             KeyBinding::new("ctrl-q", QuitCore, None),
         ]);
 

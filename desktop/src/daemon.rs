@@ -113,11 +113,17 @@ impl CoreInner {
                 if let Some(ref rh) = read_home {
                     let _ = self.store.save_read_home(rh).await;
                 }
+                let caps = &health.capabilities;
+                let ao3_avail = caps.iter().any(|c| c == "ao3");
+                let tr_avail = caps.iter().any(|c| c == "translation");
                 self.next_snapshot(|s| {
                     s.server_url = client.origin().to_owned();
                     s.server_version = Some(health.version.clone());
                     s.connectivity = ServerConnectivity::Online;
                     s.authenticated = true;
+                    s.needs_setup = false;
+                    s.ao3_available = ao3_avail;
+                    s.translations_available = tr_avail;
                     s.username = Some(me.account.username.clone());
                     s.role = Some(me.account.role);
                     s.offline_permanent_count = ledger.permanent_count;
@@ -133,15 +139,24 @@ impl CoreInner {
                 .await;
             }
             Err(ApiClientError::Unauthorized(_)) => {
+                let needs_setup = client
+                    .auth_status()
+                    .await
+                    .map(|st| st.needs_setup)
+                    .unwrap_or(false);
                 self.next_snapshot(|s| {
                     s.server_url = client.origin().to_owned();
                     s.server_version = Some(health.version.clone());
                     s.connectivity = ServerConnectivity::AuthRequired;
                     s.authenticated = false;
+                    s.needs_setup = needs_setup;
                     s.offline_permanent_count = ledger.permanent_count;
                     s.offline_cache_bytes = ledger.cache_bytes;
-                    s.last_error =
-                        Some("Sign in or set VUNDABAR_API_KEY to load your library.".to_owned());
+                    s.last_error = Some(if needs_setup {
+                        "First-run setup required — create the admin account.".to_owned()
+                    } else {
+                        "Sign in or set VUNDABAR_API_KEY to load your library.".to_owned()
+                    });
                 })
                 .await;
             }
@@ -233,6 +248,7 @@ pub async fn run_daemon(paths: DesktopPaths, auto_spawn_ui: bool) -> io::Result<
     let cached_watch = store.load_watch_home().await.ok().flatten();
     let cached_read = store.load_read_home().await.ok().flatten();
     let ledger = store.ledger_summary().await.unwrap_or_default();
+    let prefs = store.load_prefs().await.unwrap_or_default();
 
     let initial_snapshot = DesktopStateSnapshot {
         seq: 1,
@@ -241,10 +257,17 @@ pub async fn run_daemon(paths: DesktopPaths, auto_spawn_ui: bool) -> io::Result<
         connectivity: ServerConnectivity::Connecting,
         active_space: profile.active_space,
         authenticated: profile.auth_mode != AuthMode::None,
+        needs_setup: false,
+        external_bridge_limited: false,
+        ao3_available: true,
+        translations_available: true,
         username: (!profile.username.is_empty()).then(|| profile.username.clone()),
         role: None,
         offline_permanent_count: ledger.permanent_count,
         offline_cache_bytes: ledger.cache_bytes,
+        active_scans: Vec::new(),
+        active_jobs: Vec::new(),
+        prefs,
         watch_home: cached_watch,
         read_home: cached_read,
         now_playing: None,
@@ -302,6 +325,10 @@ pub async fn run_daemon(paths: DesktopPaths, auto_spawn_ui: bool) -> io::Result<
         Arc::clone(&core),
         shutdown_rx.clone(),
     ));
+    let sse_task = tokio::spawn(crate::sse::run_sse_loop(
+        Arc::clone(&core),
+        shutdown_rx.clone(),
+    ));
 
     trace::mark("daemon.ready");
 
@@ -311,6 +338,7 @@ pub async fn run_daemon(paths: DesktopPaths, auto_spawn_ui: bool) -> io::Result<
         reason: "shutdown".to_owned(),
     });
     probe_task.abort();
+    sse_task.abort();
     ipc_task.abort();
     daemon_task.abort();
 
@@ -549,7 +577,7 @@ async fn handle_daemon_client(stream: UnixStream, core: Arc<CoreInner>) {
             incoming = read_frame(&mut reader) => {
                 match incoming {
                     Ok(DaemonFrame::Request { id, request }) => {
-                        let rep = handle_rpc(&core, request).await;
+                        let rep = handle_rpc(&core, *request).await;
                         if write_frame(
                             &mut writer,
                             &DaemonFrame::Reply {

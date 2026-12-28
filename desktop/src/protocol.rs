@@ -5,16 +5,17 @@
 //! ```text
 //! u32 payload_len | u8 kind | u8 flags | u16 reserved | payload[payload_len]
 //! ```
-//! Payloads are capped at [`MAX_FRAME_PAYLOAD`] (16 MiB for large chapters/pages).
-//! Handshake version mismatches are rejected loudly with [`DaemonFrame::Reject`].
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use vundabar_types::{AccountRole, MediaSpace, ReadHomeDto, WatchHomeDto};
+use vundabar_types::{AccountRole, MediaSpace, ReadHomeDto, WatchHomeDto, WatchSegmentDto};
+
+use crate::prefs::DesktopPrefs;
+pub use crate::protocol_rpc::UiRequest;
 
 /// Current framed core/UI protocol version.
-pub const PROTO_VERSION: u16 = 1;
+pub const PROTO_VERSION: u16 = 2;
 
 /// Fixed frame header size in bytes (`u32 + u8 + u8 + u16`).
 pub const FRAME_HEADER_LEN: usize = 8;
@@ -72,14 +73,98 @@ pub enum ServerConnectivity {
     AuthRequired,
 }
 
-/// Live native `mpv` playback state mirrored to the GPUI UI.
+/// Track exposed by `mpv`'s `track-list` JSON property.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MpvTrack {
+    pub id: i64,
+    pub kind: String,
+    pub lang: Option<String>,
+    pub title: Option<String>,
+    pub codec: Option<String>,
+    pub selected: bool,
+}
+
+/// Chapter exposed by `mpv` / Vundabar detail metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MpvChapter {
+    pub index: i64,
+    pub title: String,
+    pub start_ms: i64,
+}
+
+/// Live scan entry pushed from SSE `/api/v1/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveScanState {
+    pub library_id: i64,
+    pub library_name: String,
+    pub phase: String,
+    pub files_total: u64,
+    pub files_done: u64,
+    pub done: bool,
+}
+
+/// Live job entry pushed from SSE `/api/v1/events`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveJobState {
+    pub job_id: String,
+    pub kind: String,
+    pub label: String,
+    pub status: String,
+    pub pct: Option<f32>,
+    pub message: Option<String>,
+    pub done: bool,
+}
+
+/// Live native `mpv` playback state mirrored to the GPUI mini-dock and modal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NowPlayingState {
     pub item_id: i64,
     pub title: String,
     pub paused: bool,
     pub position_ms: i64,
     pub duration_ms: i64,
+    #[serde(default = "default_volume")]
+    pub volume: f64,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default = "default_speed")]
+    pub speed: f64,
+    #[serde(default)]
+    pub sub_delay_secs: f64,
+    #[serde(default)]
+    pub audio_tracks: Vec<MpvTrack>,
+    #[serde(default)]
+    pub sub_tracks: Vec<MpvTrack>,
+    #[serde(default)]
+    pub selected_aid: Option<i64>,
+    #[serde(default)]
+    pub selected_sid: Option<i64>,
+    #[serde(default)]
+    pub chapters: Vec<MpvChapter>,
+    #[serde(default)]
+    pub current_chapter: Option<i64>,
+    #[serde(default)]
+    pub skip_segments: Vec<WatchSegmentDto>,
+    #[serde(default)]
+    pub playback_mode: String,
+    #[serde(default)]
+    pub fallback_hls_url: Option<String>,
+    #[serde(default)]
+    pub next_item_id: Option<i64>,
+    #[serde(default)]
+    pub next_item_title: Option<String>,
+    #[serde(default)]
+    pub auto_play_next: bool,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+fn default_volume() -> f64 {
+    100.0
+}
+
+fn default_speed() -> f64 {
+    1.0
 }
 
 /// Published desktop state snapshot rendered by `vundabar-desktop-ui`.
@@ -91,16 +176,34 @@ pub struct DesktopStateSnapshot {
     pub connectivity: ServerConnectivity,
     pub active_space: DesktopSpace,
     pub authenticated: bool,
+    #[serde(default)]
+    pub needs_setup: bool,
+    #[serde(default)]
+    pub external_bridge_limited: bool,
+    #[serde(default = "default_true")]
+    pub ao3_available: bool,
+    #[serde(default = "default_true")]
+    pub translations_available: bool,
     pub username: Option<String>,
     #[serde(default)]
     pub role: Option<AccountRole>,
     pub offline_permanent_count: i64,
     pub offline_cache_bytes: i64,
+    #[serde(default)]
+    pub active_scans: Vec<LiveScanState>,
+    #[serde(default)]
+    pub active_jobs: Vec<LiveJobState>,
+    #[serde(default)]
+    pub prefs: DesktopPrefs,
     pub watch_home: Option<WatchHomeDto>,
     pub read_home: Option<ReadHomeDto>,
     #[serde(default)]
     pub now_playing: Option<NowPlayingState>,
     pub last_error: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Client role sent during handshake.
@@ -109,159 +212,6 @@ pub struct DesktopStateSnapshot {
 pub enum ClientRole {
     Ui,
     Control,
-}
-
-/// Typed intent / RPC dispatched from the UI child to the core daemon.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "method", rename_all = "snake_case")]
-pub enum UiRequest {
-    // --- Shell & Auth ---
-    SetSpace {
-        space: DesktopSpace,
-    },
-    RefreshHome,
-    SetServer {
-        server_url: String,
-        api_key: Option<String>,
-    },
-    Login {
-        server_url: String,
-        username: String,
-        password: String,
-    },
-    Logout,
-    QuitCore,
-
-    // --- Artwork / Page Asset Cache ---
-    FetchAsset {
-        path: String,
-    },
-
-    // --- Universal Search ---
-    Search {
-        query: String,
-        limit: u32,
-    },
-
-    // --- Watch Space ---
-    GetWatchLibraryItems {
-        library_id: i64,
-        sort: Option<String>,
-        unwatched: Option<bool>,
-        cursor: Option<String>,
-    },
-    GetWatchLibrarySeries {
-        library_id: i64,
-    },
-    GetWatchItem {
-        item_id: i64,
-    },
-    GetWatchSeries {
-        series_id: i64,
-    },
-    SetWatchFavorite {
-        item_id: i64,
-        favorite: bool,
-    },
-    SetWatchPlayed {
-        item_id: i64,
-        played: bool,
-    },
-    GetWatchLikes,
-    GetWatchHistory,
-    GetWatchCollections,
-    GetWatchCollectionDetail {
-        collection_id: i64,
-    },
-    PlayWatchItem {
-        item_id: i64,
-        start_secs: f64,
-    },
-    PlayerTogglePause,
-    PlayerSeek {
-        delta_secs: f64,
-    },
-    PlayerStop,
-
-    // --- Read Space ---
-    GetReadLibraryWorks {
-        library_id: i64,
-        sort: Option<String>,
-        unread: Option<bool>,
-        cursor: Option<String>,
-    },
-    GetReadLibrarySeries {
-        library_id: i64,
-    },
-    GetReadWork {
-        work_id: i64,
-    },
-    GetReadSeries {
-        series_id: i64,
-    },
-    GetReadPages {
-        work_id: i64,
-    },
-    GetReadChapter {
-        work_id: i64,
-        chapter_idx: i64,
-        original: bool,
-    },
-    SetReadLike {
-        work_id: i64,
-        liked: bool,
-    },
-    UpdateReadProgress {
-        work_id: i64,
-        chapter_idx: Option<i64>,
-        page: Option<i64>,
-        pct: Option<f64>,
-        completed: Option<bool>,
-    },
-    GetReadLikes,
-    GetReadHistory,
-    GetReadCollections,
-    GetReadCollectionDetail {
-        collection_id: i64,
-    },
-    Ao3Search {
-        query: String,
-        page: u32,
-    },
-    Ao3Import {
-        ao3_work_id: i64,
-    },
-
-    // --- Collections Mutation ---
-    CreateCollection {
-        space: MediaSpace,
-        name: String,
-    },
-    AddToCollection {
-        collection_id: i64,
-        space: MediaSpace,
-        entry_id: i64,
-    },
-    DeleteCollection {
-        collection_id: i64,
-    },
-
-    // --- Account & Admin ---
-    ListApiKeys,
-    CreateApiKey {
-        name: String,
-    },
-    RevokeApiKey {
-        key_id: i64,
-    },
-    ListSessions,
-    GetAdminOverview,
-    GetAdminLibraries,
-    TriggerLibraryScan {
-        library_id: i64,
-    },
-    GetAdminUsers,
-    GetAdminTasks,
 }
 
 /// Wire frame kind discriminant (`u8` in the 8-byte header).
@@ -330,7 +280,7 @@ pub enum DaemonFrame {
     StateSnapshot(Box<DesktopStateSnapshot>),
     Request {
         id: u64,
-        request: UiRequest,
+        request: Box<UiRequest>,
     },
     Reply {
         id: u64,

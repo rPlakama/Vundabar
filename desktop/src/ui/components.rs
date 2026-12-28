@@ -105,11 +105,7 @@ pub fn cover_box(
 }
 
 /// Compact M3 pill badge (kind / space / status / tag).
-pub fn pill_badge(
-    label: impl Into<SharedString>,
-    bg: gpui::Rgba,
-    fg: gpui::Rgba,
-) -> Div {
+pub fn pill_badge(label: impl Into<SharedString>, bg: gpui::Rgba, fg: gpui::Rgba) -> Div {
     div()
         .px(px(8.0))
         .py(px(2.0))
@@ -135,7 +131,11 @@ pub fn filter_chip(
         .rounded(px(999.0))
         .cursor_pointer()
         .border_1()
-        .border_color(if selected { t.primary } else { t.outline_variant })
+        .border_color(if selected {
+            t.primary
+        } else {
+            t.outline_variant
+        })
         .bg(if selected {
             t.secondary_container
         } else {
@@ -498,26 +498,47 @@ pub fn loading_state(label: &str, t: DesktopTheme) -> Div {
         .child(SharedString::from(label.to_owned()))
 }
 
-/// M3 error alert panel.
+/// M3 error alert panel with optional Retry button element.
 pub fn error_state(title: &str, message: &str, t: DesktopTheme) -> Div {
-    div()
+    error_state_with_action(title, message, None, t)
+}
+
+/// M3 error alert panel supporting an actionable Retry button.
+pub fn error_state_with_action(
+    title: &str,
+    message: &str,
+    action: Option<AnyElement>,
+    t: DesktopTheme,
+) -> Div {
+    let mut row = div()
         .flex()
-        .flex_col()
-        .gap(px(4.0))
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
         .p(px(16.0))
         .rounded(px(14.0))
         .bg(t.error_container)
         .child(
             div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.on_error_container)
-                .child(SharedString::from(title.to_owned())),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.on_error_container)
-                .child(SharedString::from(message.to_owned())),
-        )
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.on_error_container)
+                        .child(SharedString::from(title.to_owned())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.on_error_container)
+                        .child(SharedString::from(message.to_owned())),
+                ),
+        );
+    if let Some(act) = action {
+        row = row.child(act);
+    }
+    row
 }

@@ -1,9 +1,12 @@
 //! 1:1 Desktop route table matching Vundabar Web Shell's SPA routes.
 
+use serde::{Deserialize, Serialize};
+
 use crate::protocol::DesktopSpace;
 
 /// Settings view tab (exact Web & Mobile parity).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SettingsTab {
     #[default]
     Appearance,
@@ -11,20 +14,36 @@ pub enum SettingsTab {
     Account,
 }
 
-/// Admin dashboard tab (exact Web parity).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Admin dashboard tab (all 6 Web parity tabs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AdminTab {
     #[default]
     Overview,
     Libraries,
     Users,
     Tasks,
+    Activity,
+    Settings,
+}
+
+impl AdminTab {
+    pub const ALL: [(Self, &'static str); 6] = [
+        (Self::Overview, "Overview"),
+        (Self::Libraries, "Libraries"),
+        (Self::Users, "Users"),
+        (Self::Tasks, "Tasks"),
+        (Self::Activity, "Activity"),
+        (Self::Settings, "Settings"),
+    ];
 }
 
 /// Every route supported by the native GPUI desktop client.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Route {
     Auth,
+    Setup,
 
     // Watch Space
     WatchHome,
@@ -36,6 +55,7 @@ pub enum Route {
     WatchCollection { id: i64 },
     WatchLikes,
     WatchHistory,
+    WatchSearch { query: String },
 
     // Read Space
     ReadHome,
@@ -47,7 +67,11 @@ pub enum Route {
     ReadCollection { id: i64 },
     ReadLikes,
     ReadHistory,
+    ReadSearch { query: String },
     ReadAo3,
+    ReadAo3Work { ao3_id: String },
+    ReadAo3Tag { tag: String },
+    ReadTranslations,
 
     // Fullscreen Readers
     ReaderNovel { work_id: i64, chapter_idx: i64 },
@@ -78,7 +102,8 @@ impl Route {
             | Self::WatchCollections
             | Self::WatchCollection { .. }
             | Self::WatchLikes
-            | Self::WatchHistory => Some(DesktopSpace::Watch),
+            | Self::WatchHistory
+            | Self::WatchSearch { .. } => Some(DesktopSpace::Watch),
             Self::ReadHome
             | Self::ReadLibraries
             | Self::ReadLibrary { .. }
@@ -88,10 +113,18 @@ impl Route {
             | Self::ReadCollection { .. }
             | Self::ReadLikes
             | Self::ReadHistory
+            | Self::ReadSearch { .. }
             | Self::ReadAo3
+            | Self::ReadAo3Work { .. }
+            | Self::ReadAo3Tag { .. }
+            | Self::ReadTranslations
             | Self::ReaderNovel { .. }
             | Self::ReaderManga { .. } => Some(DesktopSpace::Read),
-            Self::Auth | Self::Search { .. } | Self::Settings { .. } | Self::Admin { .. } => None,
+            Self::Auth
+            | Self::Setup
+            | Self::Search { .. }
+            | Self::Settings { .. }
+            | Self::Admin { .. } => None,
         }
     }
 
@@ -113,6 +146,13 @@ impl Route {
                 id,
                 name: format!("Library #{id}"),
             }),
+            ["read", "ao3", "work", ao3_id] => Some(Self::ReadAo3Work {
+                ao3_id: (*ao3_id).to_owned(),
+            }),
+            ["read", "ao3", "tag", tag] => Some(Self::ReadAo3Tag {
+                tag: (*tag).to_owned(),
+            }),
+            ["read", "translations"] => Some(Self::ReadTranslations),
             _ => None,
         }
     }

@@ -2,31 +2,32 @@
 //!
 //! Reuses `vundabar_theme::palette_for_seed` so Desktop Linux renders the exact
 //! same WCAG 2.2 AA HCT tonal roles as the Web Shell and Android client,
-//! including Light, Dark, AMOLED pure-black, and cover-derived dynamic palettes.
+//! including Auto (system via `gsettings`), Light, Dark, AMOLED pure-black,
+//! and cover-derived dynamic palettes.
+
+use std::process::Command;
 
 use gpui::{Rgba, rgb};
 use vundabar_theme::{
     BASELINE_SEED_ARGB, PaletteRoles, PaletteScheme, argb_from_hex, palette_for_seed,
 };
 
-/// User-selectable surface polarity (1:1 with Web Shell & Android).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThemeMode {
-    #[default]
-    Dark,
-    Amoled,
-    Light,
-}
+pub use crate::prefs::ThemeModePref as ThemeMode;
 
-impl ThemeMode {
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Dark",
-            Self::Amoled => "AMOLED",
-            Self::Light => "Light",
-        }
+/// Resolve OS light/dark preference on Linux via `gsettings` (fallback: dark).
+#[must_use]
+pub fn detect_system_prefers_light() -> bool {
+    let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
     }
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    text.contains("default") && !text.contains("dark")
 }
 
 /// Semantic M3 color roles ready for GPUI styling.
@@ -73,6 +74,13 @@ impl DesktopTheme {
     #[must_use]
     pub fn from_scheme(mode: ThemeMode, scheme: &PaletteScheme) -> Self {
         match mode {
+            ThemeMode::Auto => {
+                if detect_system_prefers_light() {
+                    Self::from_roles(&scheme.light, false)
+                } else {
+                    Self::from_roles(&scheme.dark, false)
+                }
+            }
             ThemeMode::Light => Self::from_roles(&scheme.light, false),
             ThemeMode::Dark => Self::from_roles(&scheme.dark, false),
             ThemeMode::Amoled => Self::from_roles(&scheme.dark, true),

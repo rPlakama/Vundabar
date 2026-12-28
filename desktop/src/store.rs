@@ -253,6 +253,10 @@ impl DesktopStore {
             .await;
     }
 
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     async fn save_snapshot<T: serde::Serialize>(
         &self,
         key: &str,
@@ -290,7 +294,7 @@ impl DesktopStore {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

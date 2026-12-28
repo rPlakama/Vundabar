@@ -37,6 +37,8 @@ pub struct BridgeState {
     pub cover_seq: u64,
     pub core_version: Option<String>,
     pub toast: Option<String>,
+    pub event_seq: u64,
+    pub last_event_kind: Option<String>,
     pub snapshot: DesktopStateSnapshot,
 }
 
@@ -273,9 +275,13 @@ async fn run_bridge_loop(
                             s.activate_seq = s.activate_seq.saturating_add(1);
                         });
                     }
-                    Ok(DaemonFrame::Event { message, .. }) => {
+                    Ok(DaemonFrame::Event { kind, message }) => {
                         update_shared(&shared, |s| {
-                            s.toast = Some(message);
+                            s.event_seq = s.event_seq.saturating_add(1);
+                            s.last_event_kind = Some(kind);
+                            if !message.is_empty() {
+                                s.toast = Some(message);
+                            }
                         });
                     }
                     Ok(DaemonFrame::Bye { .. }) | Err(_) => {
@@ -303,7 +309,7 @@ async fn run_bridge_loop(
                 if let Some(reply_tx) = item.reply_tx {
                     pending.insert(id, reply_tx);
                 }
-                if write_frame(&mut writer, &DaemonFrame::Request { id, request: item.request }).await.is_err() {
+                if write_frame(&mut writer, &DaemonFrame::Request { id, request: Box::new(item.request) }).await.is_err() {
                     pending.remove(&id);
                     break;
                 }

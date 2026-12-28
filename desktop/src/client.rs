@@ -83,7 +83,10 @@ impl VundabarClient {
             return None;
         }
         match self.auth_mode {
-            AuthMode::ApiKey => Some(format!("Authorization: Bearer {}", self.credential.expose())),
+            AuthMode::ApiKey => Some(format!(
+                "Authorization: Bearer {}",
+                self.credential.expose()
+            )),
             AuthMode::Session => {
                 let (cookie, _) = split_session_credential(self.credential.expose());
                 (!cookie.is_empty()).then(|| format!("Cookie: {cookie}"))
@@ -108,15 +111,23 @@ impl VundabarClient {
         username: &str,
         password: &str,
     ) -> Result<(AuthMeResponse, SecretString), ApiClientError> {
-        let url = format!("{}/api/v1/auth/login", self.origin);
         let body = LoginRequest {
             username: username.to_owned(),
             password: password.to_owned(),
         };
+        self.post_session_auth("/api/v1/auth/login", &body).await
+    }
+
+    pub(crate) async fn post_session_auth<B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<(AuthMeResponse, SecretString), ApiClientError> {
+        let url = format!("{}{path}", self.origin);
         let resp = self
             .http
             .post(&url)
-            .json(&body)
+            .json(body)
             .send()
             .await
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
@@ -150,10 +161,44 @@ impl VundabarClient {
         Ok((me, SecretString::new(packed)))
     }
 
+    /// Open a long-lived SSE response stream (`GET /api/v1/events`) without a read timeout.
+    pub async fn open_sse_stream(&self) -> Result<reqwest::Response, ApiClientError> {
+        let url = format!("{}/api/v1/events", self.origin);
+        let sse_client = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| ApiClientError::Transport(e.to_string()))?;
+        let mut req = sse_client
+            .get(&url)
+            .header(ACCEPT, "text/event-stream")
+            .header(USER_AGENT, DESKTOP_USER_AGENT);
+        req = self.apply_auth(req, false)?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| ApiClientError::Transport(e.to_string()))?;
+        let status = resp.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(ApiClientError::Unauthorized(status.as_u16()));
+        }
+        if !status.is_success() {
+            return Err(ApiClientError::Http {
+                status: status.as_u16(),
+                detail: format!("sse connect failed ({status})"),
+            });
+        }
+        Ok(resp)
+    }
+
     /// `POST /api/v1/auth/logout`.
     pub async fn logout(&self) -> Result<(), ApiClientError> {
         let _: serde_json::Value = self
-            .request_json(Method::POST, "/api/v1/auth/logout", true, Option::<&()>::None)
+            .request_json(
+                Method::POST,
+                "/api/v1/auth/logout",
+                true,
+                Option::<&()>::None,
+            )
             .await?;
         Ok(())
     }
@@ -223,6 +268,23 @@ impl VundabarClient {
             .await
     }
 
+    pub(crate) async fn put_json<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ApiClientError> {
+        self.request_json(Method::PUT, path, true, Some(body)).await
+    }
+
+    pub(crate) async fn patch_json<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ApiClientError> {
+        self.request_json(Method::PATCH, path, true, Some(body))
+            .await
+    }
+
     pub(crate) async fn delete_json<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -231,7 +293,7 @@ impl VundabarClient {
             .await
     }
 
-    async fn request_json<B: Serialize, T: DeserializeOwned>(
+    pub(crate) async fn request_json<B: Serialize, T: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
@@ -365,6 +427,9 @@ mod tests {
 
     #[test]
     fn encode_query_handles_tags_and_spaces() {
-        assert_eq!(encode_query_component("@AO3 !@horror"), "%40AO3%20%21%40horror");
+        assert_eq!(
+            encode_query_component("@AO3 !@horror"),
+            "%40AO3%20%21%40horror"
+        );
     }
 }

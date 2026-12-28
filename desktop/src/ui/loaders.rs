@@ -1,422 +1,50 @@
-//! Async RPC data loaders for [`ShellView`] (keeps `shell.rs` under 800 LOC).
+//! Shared async RPC data loaders & confirm-action execution for [`ShellView`].
 
 use gpui::Context;
-use vundabar_types::{
-    AdminOverview, AdminUserDto, ApiKeyDto, CollectionDetailDto, CollectionDto, LibraryDto,
-    PageManifestDto, ReadChapterContent, ReadListDto, ReadSeriesDetail, ReadSeriesPage,
-    ReadWorkDetail, ReadWorksPage, ScheduledTaskDto, SearchResponse, SessionDto, WatchItemDetail,
-    WatchItemsPage, WatchListDto, WatchSeriesDetail, WatchSeriesSummary,
-};
+use vundabar_types::{ApiKeyDto, ApiKeyScope, CreatedApiKeyResponse, SearchResponse, SessionDto};
 
+use crate::prefs::DesktopPrefs;
 use crate::protocol::UiRequest;
-use crate::ui::route::AdminTab;
 use crate::ui::shell::ShellView;
+use crate::ui::state::ConfirmAction;
 
 impl ShellView {
-    pub(crate) fn load_watch_library(&mut self, library_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        let tab_series = self.nav.data.watch_lib_tab_series;
-        let sort = Some(self.nav.data.watch_lib_sort.clone());
-        let unwatched = self.nav.data.watch_lib_unwatched.then_some(true);
-        let bridge = self.bridge.clone();
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            if tab_series {
-                let res = bridge
-                    .call::<Vec<WatchSeriesSummary>>(UiRequest::GetWatchLibrarySeries {
-                        library_id,
-                    })
-                    .await;
-                let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
-                    match res {
-                        Ok(list) => v.nav.data.watch_series_list = list,
-                        Err(e) => v.nav.data.error = Some(e),
-                    }
-                    cx.notify();
-                });
-            } else {
-                let res = bridge
-                    .call::<WatchItemsPage>(UiRequest::GetWatchLibraryItems {
-                        library_id,
-                        sort,
-                        unwatched,
-                        cursor: None,
-                    })
-                    .await;
-                let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
-                    match res {
-                        Ok(page) => v.nav.data.watch_items_page = Some(page),
-                        Err(e) => v.nav.data.error = Some(e),
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_watch_item(&mut self, item_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<WatchItemDetail>(UiRequest::GetWatchItem { item_id })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(detail) => {
-                        v.nav.data.active_palette = detail.palette.clone();
-                        v.nav.data.watch_item = Some(detail);
-                    }
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_watch_series(&mut self, series_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        self.nav.data.watch_series_season_idx = 0;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<WatchSeriesDetail>(UiRequest::GetWatchSeries { series_id })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(detail) => {
-                        v.nav.data.active_palette = detail.palette.clone();
-                        v.nav.data.watch_series = Some(detail);
-                    }
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_watch_likes(&mut self, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge.call::<WatchListDto>(UiRequest::GetWatchLikes).await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(list) => v.nav.data.watch_likes = Some(list),
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_watch_history(&mut self, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<WatchListDto>(UiRequest::GetWatchHistory)
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(list) => v.nav.data.watch_history = Some(list),
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_watch_collections(&mut self, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<Vec<CollectionDto>>(UiRequest::GetWatchCollections)
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(list) => v.nav.data.watch_collections = list,
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_read_library(&mut self, library_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        let tab_series = self.nav.data.read_lib_tab_series;
-        let sort = Some(self.nav.data.read_lib_sort.clone());
-        let unread = self.nav.data.read_lib_unread.then_some(true);
-        let bridge = self.bridge.clone();
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            if tab_series {
-                let res = bridge
-                    .call::<ReadSeriesPage>(UiRequest::GetReadLibrarySeries { library_id })
-                    .await;
-                let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
-                    match res {
-                        Ok(sp) => v.nav.data.read_series_page = Some(sp),
-                        Err(e) => v.nav.data.error = Some(e),
-                    }
-                    cx.notify();
-                });
-            } else {
-                let res = bridge
-                    .call::<ReadWorksPage>(UiRequest::GetReadLibraryWorks {
-                        library_id,
-                        sort,
-                        unread,
-                        cursor: None,
-                    })
-                    .await;
-                let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
-                    match res {
-                        Ok(page) => v.nav.data.read_works_page = Some(page),
-                        Err(e) => v.nav.data.error = Some(e),
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_read_work(&mut self, work_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<ReadWorkDetail>(UiRequest::GetReadWork { work_id })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(detail) => {
-                        v.nav.data.active_palette = detail.palette.clone();
-                        v.nav.data.read_work = Some(detail);
-                    }
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_read_series(&mut self, series_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<ReadSeriesDetail>(UiRequest::GetReadSeries { series_id })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(detail) => {
-                        v.nav.data.active_palette = detail.palette.clone();
-                        v.nav.data.read_series = Some(detail);
-                    }
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_read_likes(&mut self, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge.call::<ReadListDto>(UiRequest::GetReadLikes).await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(list) => v.nav.data.read_likes = Some(list),
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_read_history(&mut self, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge.call::<ReadListDto>(UiRequest::GetReadHistory).await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(list) => v.nav.data.read_history = Some(list),
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_read_collections(&mut self, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let res = bridge
-                .call::<Vec<CollectionDto>>(UiRequest::GetReadCollections)
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(list) => v.nav.data.read_collections = list,
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_collection_detail(
-        &mut self,
-        collection_id: i64,
-        is_read: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.nav.data.loading = true;
-        let bridge = self.bridge.clone();
-        let req = if is_read {
-            UiRequest::GetReadCollectionDetail { collection_id }
-        } else {
-            UiRequest::GetWatchCollectionDetail { collection_id }
+    pub(crate) fn persist_prefs(&self) {
+        let novel_json =
+            serde_json::to_string(&self.nav.data.novel_prefs).unwrap_or_else(|_| "{}".to_owned());
+        let manga_json =
+            serde_json::to_string(&self.nav.data.manga_prefs).unwrap_or_else(|_| "{}".to_owned());
+        let prefs = DesktopPrefs {
+            theme_mode: self.nav.theme_mode,
+            locale: self.nav.locale.code().to_owned(),
+            novel_prefs_json: novel_json,
+            manga_prefs_json: manga_json,
+            mpv_prefs: self.nav.data.mpv_prefs.clone(),
+            cache_limit_bytes: self.bridge.state().snapshot.prefs.cache_limit_bytes,
+            last_route_json: None,
+            window_state_json: None,
         };
-        cx.spawn(async move |this, cx| {
-            let res = bridge.call::<CollectionDetailDto>(req).await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                match res {
-                    Ok(detail) => {
-                        if is_read {
-                            v.nav.data.read_collection_detail = Some(detail);
-                        } else {
-                            v.nav.data.watch_collection_detail = Some(detail);
-                        }
-                    }
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.bridge.send(UiRequest::SavePrefs { prefs });
     }
 
-    pub(crate) fn load_novel_chapter(
+    pub(crate) fn load_search_scoped(
         &mut self,
-        work_id: i64,
-        chapter_idx: i64,
+        space: String,
+        query: String,
         cx: &mut Context<Self>,
     ) {
         self.nav.data.loading = true;
         self.nav.data.error = None;
-        let original = self.nav.data.reader_show_original;
+        self.nav.data.search_scope = space.clone();
         let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let work_res = bridge
-                .call::<ReadWorkDetail>(UiRequest::GetReadWork { work_id })
-                .await;
-            let ch_res = bridge
-                .call::<ReadChapterContent>(UiRequest::GetReadChapter {
-                    work_id,
-                    chapter_idx,
-                    original,
-                })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                if let Ok(w) = work_res {
-                    v.nav.data.active_palette = w.palette.clone();
-                    v.nav.data.novel_work = Some(w);
-                }
-                match ch_res {
-                    Ok(ch) => {
-                        let pct = ((chapter_idx + 1) as f64 / ch.total_chapters.max(1) as f64) * 100.0;
-                        v.bridge.send(UiRequest::UpdateReadProgress {
-                            work_id,
-                            chapter_idx: Some(chapter_idx),
-                            page: None,
-                            pct: Some(pct),
-                            completed: None,
-                        });
-                        v.nav.data.novel_chapter = Some(ch);
-                    }
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_manga_manifest(&mut self, work_id: i64, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| {
-            let work_res = bridge
-                .call::<ReadWorkDetail>(UiRequest::GetReadWork { work_id })
-                .await;
-            let man_res = bridge
-                .call::<PageManifestDto>(UiRequest::GetReadPages { work_id })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.nav.data.loading = false;
-                if let Ok(w) = work_res {
-                    v.nav.data.active_palette = w.palette.clone();
-                    v.nav.data.manga_work = Some(w);
-                }
-                match man_res {
-                    Ok(m) => v.nav.data.manga_manifest = Some(m),
-                    Err(e) => v.nav.data.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn load_search(&mut self, query: String, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
-        let bridge = self.bridge.clone();
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let res = bridge
-                .call::<SearchResponse>(UiRequest::Search { query, limit: 36 })
+                .call::<SearchResponse>(UiRequest::SearchScoped {
+                    space,
+                    query,
+                    limit: 48,
+                })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.nav.data.loading = false;
@@ -450,64 +78,182 @@ impl ShellView {
         .detach();
     }
 
-    pub(crate) fn load_admin_tab(&mut self, tab: AdminTab, cx: &mut Context<Self>) {
-        self.nav.data.loading = true;
-        self.nav.data.error = None;
+    pub(crate) fn create_api_key_rpc(
+        &mut self,
+        name: String,
+        scopes: Vec<ApiKeyScope>,
+        allow_external: bool,
+        cx: &mut Context<Self>,
+    ) {
         let bridge = self.bridge.clone();
-        cx.spawn(async move |this, cx| match tab {
-            AdminTab::Overview => {
+        cx.spawn(async move |this, cx| {
+            let res = bridge
+                .call::<CreatedApiKeyResponse>(UiRequest::CreateApiKey {
+                    name,
+                    scopes,
+                    allow_external,
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                match res {
+                    Ok(created) => {
+                        v.nav.data.created_api_key_token = Some(created.token);
+                        v.bridge.set_toast("API key created — copy it now");
+                        v.load_account_data(cx);
+                    }
+                    Err(e) => v.bridge.set_toast(format!("API key failed: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn run_identify_search(
+        &mut self,
+        space: vundabar_types::MediaSpace,
+        is_series: bool,
+        target_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.form_a.value.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.nav.data.identify_loading = true;
+        self.nav.data.identify_error = None;
+        let bridge = self.bridge.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if space == vundabar_types::MediaSpace::Watch {
+                let req = if is_series {
+                    UiRequest::WatchSeriesIdentify {
+                        series_id: target_id,
+                        query,
+                    }
+                } else {
+                    UiRequest::WatchItemIdentify {
+                        item_id: target_id,
+                        query,
+                    }
+                };
                 let res = bridge
-                    .call::<AdminOverview>(UiRequest::GetAdminOverview)
+                    .call::<vundabar_types::WatchIdentifySearchResponse>(req)
                     .await;
                 let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
+                    v.nav.data.identify_loading = false;
                     match res {
-                        Ok(ov) => v.nav.data.admin_overview = Some(ov),
-                        Err(e) => v.nav.data.error = Some(e),
+                        Ok(r) => v.nav.data.identify_watch_results = r.candidates,
+                        Err(e) => v.nav.data.identify_error = Some(e),
                     }
                     cx.notify();
                 });
-            }
-            AdminTab::Libraries => {
-                let res = bridge
-                    .call::<Vec<LibraryDto>>(UiRequest::GetAdminLibraries)
-                    .await;
-                let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
-                    match res {
-                        Ok(libs) => v.nav.data.admin_libraries = libs,
-                        Err(e) => v.nav.data.error = Some(e),
+            } else {
+                let req = if is_series {
+                    UiRequest::ReadSeriesIdentify {
+                        series_id: target_id,
+                        query,
                     }
-                    cx.notify();
-                });
-            }
-            AdminTab::Users => {
-                let res = bridge
-                    .call::<Vec<AdminUserDto>>(UiRequest::GetAdminUsers)
-                    .await;
-                let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
-                    match res {
-                        Ok(users) => v.nav.data.admin_users = users,
-                        Err(e) => v.nav.data.error = Some(e),
+                } else {
+                    UiRequest::ReadWorkIdentify {
+                        work_id: target_id,
+                        query,
                     }
-                    cx.notify();
-                });
-            }
-            AdminTab::Tasks => {
+                };
                 let res = bridge
-                    .call::<Vec<ScheduledTaskDto>>(UiRequest::GetAdminTasks)
+                    .call::<vundabar_types::IdentifySearchResponse>(req)
                     .await;
                 let _ = this.update(cx, |v, cx| {
-                    v.nav.data.loading = false;
+                    v.nav.data.identify_loading = false;
                     match res {
-                        Ok(tasks) => v.nav.data.admin_tasks = tasks,
-                        Err(e) => v.nav.data.error = Some(e),
+                        Ok(r) => v.nav.data.identify_read_results = r.candidates,
+                        Err(e) => v.nav.data.identify_error = Some(e),
                     }
                     cx.notify();
                 });
             }
         })
         .detach();
+    }
+
+    pub(crate) fn execute_confirm_action(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
+        match action {
+            ConfirmAction::DeleteCollection {
+                collection_id,
+                is_read,
+            } => {
+                self.bridge
+                    .send(UiRequest::DeleteCollection { collection_id });
+                self.bridge.set_toast("Collection deleted");
+                let target = if is_read {
+                    crate::ui::route::Route::ReadCollections
+                } else {
+                    crate::ui::route::Route::WatchCollections
+                };
+                self.navigate(target, cx);
+            }
+            ConfirmAction::RevokeApiKey { key_id } => {
+                self.bridge.send(UiRequest::RevokeApiKey { key_id });
+                self.bridge.set_toast("API key revoked");
+                self.load_account_data(cx);
+            }
+            ConfirmAction::RevokeSession { session_id } => {
+                self.bridge.send(UiRequest::RevokeSession { session_id });
+                self.bridge.set_toast("Session revoked");
+                self.load_account_data(cx);
+            }
+            ConfirmAction::SignOutAll => {
+                self.bridge.send(UiRequest::SignOutAll);
+                self.bridge.set_toast("Signed out all sessions");
+                self.navigate(crate::ui::route::Route::Auth, cx);
+            }
+            ConfirmAction::DeleteAdminLibrary { library_id } => {
+                self.bridge
+                    .send(UiRequest::DeleteAdminLibrary { library_id });
+                self.bridge.set_toast("Library deleted");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::DeleteAdminUser { user_id } => {
+                self.bridge.send(UiRequest::DeleteAdminUser { user_id });
+                self.bridge.set_toast("User deleted");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::RevokeAdminSession { session_id } => {
+                self.bridge
+                    .send(UiRequest::RevokeAdminSession { session_id });
+                self.bridge.set_toast("Session revoked");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::RevokeAdminApiKey { key_id } => {
+                self.bridge.send(UiRequest::RevokeAdminApiKey { key_id });
+                self.bridge.set_toast("API key revoked");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::RevokeAllExternalKeys => {
+                self.bridge.send(UiRequest::RevokeAllExternalApiKeys);
+                self.bridge.set_toast("All external API keys revoked");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::PurgeCache => {
+                self.bridge.send(UiRequest::PurgeCache);
+                self.bridge.set_toast("Purgeable cache cleared");
+            }
+            ConfirmAction::ResetReadProgress { work_id } => {
+                self.bridge.send(UiRequest::ResetReadProgress { work_id });
+                self.bridge.set_toast("Reading progress cleared");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::PruneActivity { keep_days } => {
+                self.bridge
+                    .send(UiRequest::PruneAdminActivity { keep_days });
+                self.bridge.set_toast("Old activity logs pruned");
+                self.load_route_data(cx);
+            }
+            ConfirmAction::DisconnectAo3 => {
+                self.bridge.send(UiRequest::Ao3DeleteSession);
+                self.nav.data.ao3_session = None;
+                self.bridge.set_toast("AO3 session disconnected");
+            }
+        }
     }
 }

@@ -74,6 +74,7 @@ let
     src = desktopSrc;
     cargoLock.lockFile = ./Cargo.lock;
     cargoRoot = "desktop";
+    buildAndTestSubdir = "desktop";
 
     doCheck = false;
 
@@ -105,17 +106,21 @@ let
         --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath gpuRuntimeLibs}" \
         --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
 
-      install -Dm644 desktop/vundabar-desktop.desktop \
+      src_root="$PWD"
+      if [ ! -f "$src_root/desktop/vundabar-desktop.desktop" ] && [ -f "$src_root/../desktop/vundabar-desktop.desktop" ]; then
+        src_root="$src_root/.."
+      fi
+      install -Dm644 "$src_root/desktop/vundabar-desktop.desktop" \
         "$out/share/applications/vundabar-desktop.desktop"
       ${pkgs.desktop-file-utils}/bin/desktop-file-validate \
         "$out/share/applications/vundabar-desktop.desktop"
 
-      install -Dm644 web/favicon.svg \
+      install -Dm644 "$src_root/web/favicon.svg" \
         "$out/share/icons/hicolor/scalable/apps/vundabar-desktop.svg"
       for size in 16 24 32 48 64 128 256 512; do
         install -d "$out/share/icons/hicolor/''${size}x''${size}/apps"
         ${pkgs.librsvg}/bin/rsvg-convert -w "$size" -h "$size" \
-          web/favicon.svg \
+          "$src_root/web/favicon.svg" \
           -o "$out/share/icons/hicolor/''${size}x''${size}/apps/vundabar-desktop.png"
       done
     '';

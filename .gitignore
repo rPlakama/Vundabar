@@ -5,6 +5,8 @@ ivikwe/
 
 /server/target/
 /desktop/target/
+/desktop/gen/
+/desktop/permissions/
 /mobile/.gradle/
 /mobile/build/
 /mobile/app/build/

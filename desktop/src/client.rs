@@ -14,10 +14,10 @@ use reqwest::{Client, Method, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
-use vundabar_types::{AuthMeResponse, HealthResponse, LoginRequest, ReadHomeDto, WatchHomeDto};
+use vundabar_types::{AuthMeResponse, HealthResponse, LoginRequest};
 
+use crate::config::{AuthMode, ServerProfile};
 use crate::secret::SecretString;
-use crate::store::{AuthMode, ServerProfile};
 
 /// User-Agent sent by the Vundabar Desktop Linux client.
 pub const DESKTOP_USER_AGENT: &str = concat!("Vundabar-Desktop/", env!("CARGO_PKG_VERSION"));
@@ -203,16 +203,6 @@ impl VundabarClient {
         Ok(())
     }
 
-    /// `GET /api/v1/watch/home` (Watch Space home shelves).
-    pub async fn watch_home(&self) -> Result<WatchHomeDto, ApiClientError> {
-        self.get_json("/api/v1/watch/home", true).await
-    }
-
-    /// `GET /api/v1/read/home` (Read Space home shelves).
-    pub async fn read_home(&self) -> Result<ReadHomeDto, ApiClientError> {
-        self.get_json("/api/v1/read/home", true).await
-    }
-
     /// Fetch raw bytes (covers, posters, manga pages) from a server-relative path.
     pub async fn get_bytes(&self, path: &str) -> Result<(Vec<u8>, Option<String>), ApiClientError> {
         let url = if path.starts_with("http://") || path.starts_with("https://") {
@@ -274,15 +264,6 @@ impl VundabarClient {
         body: &B,
     ) -> Result<T, ApiClientError> {
         self.request_json(Method::PUT, path, true, Some(body)).await
-    }
-
-    pub(crate) async fn patch_json<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &B,
-    ) -> Result<T, ApiClientError> {
-        self.request_json(Method::PATCH, path, true, Some(body))
-            .await
     }
 
     pub(crate) async fn delete_json<T: DeserializeOwned>(

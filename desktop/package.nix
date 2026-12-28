@@ -1,8 +1,8 @@
-# Nix packaging for Vundabar Desktop Linux (Musika headless-core + GPUI lineage).
+# Nix packaging for Vundabar Desktop Linux (Tauri 2 + WebKitGTK 4.1 + native mpv).
 #
-# Builds two binaries from `desktop/`:
-#   - `vundabar-desktop`    lean headless core daemon + launcher (no GPU/display libs in wrapper)
-#   - `vundabar-desktop-ui` disposable GPUI window child (Wayland/X11/Vulkan wrapper)
+# Builds a single `vundabar-desktop` binary that loads the configured Vundabar
+# Server live Web UI directly for 1:1 parity, with a local connect/offline
+# screen and hybrid native `mpv` JSON IPC playback.
 #
 # Also installs and validates `vundabar-desktop.desktop` plus the full hicolor
 # icon ladder (scalable SVG + 16..512 PNG via `rsvg-convert`).
@@ -13,26 +13,23 @@
 let
   version = (lib.importTOML ./Cargo.toml).package.version;
 
-  # App-scoped typeface exposed via XDG_DATA_DIRS (never installed system-wide).
-  fonts = [ pkgs.overused-grotesk ];
-  fontDataDirs = lib.makeSearchPath "share" fonts;
-
   gpuRuntimeLibs = with pkgs; [
+    webkitgtk_4_1
+    gtk3
+    libsoup_3
+    glib-networking
+    openssl
+    librsvg
+    cairo
+    pango
+    atk
+    gdk-pixbuf
     wayland
     libxkbcommon
-    libx11
-    libxcursor
-    libxrandr
-    libxi
-    libxcb
-    fontconfig
-    freetype
-    libglvnd
-    vulkan-loader
   ];
 
-  # Clean source allowlist: includes `desktop/`, the shared workspace crates
-  # (`server/crates/vundabar-types` + `vundabar-theme`), and `web/favicon.svg`.
+  # Clean source allowlist: includes `desktop/`, the shared `server/crates`
+  # tree (for `vundabar-types`), and `web/favicon.svg`.
   desktopSrc =
     let
       root = ../.;
@@ -46,6 +43,8 @@ let
       ];
       excludedPrefixes = [
         "desktop/target"
+        "desktop/gen"
+        "desktop/permissions"
         "server/target"
         "server/crates/vundabar-wasm/pkg"
       ];
@@ -80,32 +79,24 @@ let
 
     nativeBuildInputs = [
       pkgs.pkg-config
-      pkgs.makeWrapper
+      pkgs.wrapGAppsHook3
       pkgs.librsvg
       pkgs.desktop-file-utils
     ];
 
-    buildInputs =
-      [
-        pkgs.openssl
-        pkgs.sqlite
-      ]
-      ++ gpuRuntimeLibs;
+    buildInputs = gpuRuntimeLibs;
 
-    SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+    gappsWrapperArgs = [
+      "--prefix"
+      "PATH"
+      ":"
+      "${lib.makeBinPath [ pkgs.mpv ]}"
+      "--set-default"
+      "SSL_CERT_FILE"
+      "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+    ];
 
-    # Keep GPU/Wayland runtime paths isolated to the disposable GPUI child so
-    # the headless core daemon never inherits display stack paths.
     postInstall = ''
-      wrapProgram "$out/bin/vundabar-desktop" \
-        --prefix XDG_DATA_DIRS : "${fontDataDirs}" \
-        --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-
-      wrapProgram "$out/bin/vundabar-desktop-ui" \
-        --prefix XDG_DATA_DIRS : "${fontDataDirs}" \
-        --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath gpuRuntimeLibs}" \
-        --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-
       src_root="$PWD"
       if [ ! -f "$src_root/desktop/vundabar-desktop.desktop" ] && [ -f "$src_root/../desktop/vundabar-desktop.desktop" ]; then
         src_root="$src_root/.."
@@ -126,16 +117,18 @@ let
     '';
 
     meta = {
-      description = "Vundabar Linux Desktop client (headless core daemon + disposable GPUI window)";
+      description = "Vundabar Linux Desktop client (Tauri 2 WebView + native mpv IPC)";
       mainProgram = "vundabar-desktop";
       platforms = [ "x86_64-linux" ];
     };
   };
 in
 {
-  inherit desktop gpuRuntimeLibs fontDataDirs;
+  inherit desktop gpuRuntimeLibs;
   devShellInputs = gpuRuntimeLibs ++ [
+    pkgs.wrapGAppsHook3
     pkgs.librsvg
     pkgs.desktop-file-utils
+    pkgs.mpv
   ];
 }

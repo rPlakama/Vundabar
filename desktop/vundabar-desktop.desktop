@@ -2,7 +2,7 @@
 Type=Application
 Name=Vundabar
 GenericName=Media Library
-Comment=Self-hosted Watch and Read desktop client (Musika headless-core + GPUI)
+Comment=Self-hosted Watch and Read desktop client (Tauri 2 + native mpv)
 Exec=vundabar-desktop
 Icon=vundabar-desktop
 Terminal=false

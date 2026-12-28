@@ -3,16 +3,11 @@ name = "vundabar-desktop"
 version = "0.1.2"
 edition = "2024"
 rust-version = "1.97"
-description = "Vundabar Linux Desktop client — headless core daemon + disposable GPUI window (Musika lineage)"
+description = "Vundabar Linux Desktop client — Tauri 2 WebView wrapper over the live Web UI + native mpv IPC"
 
 [[bin]]
 name = "vundabar-desktop"
-path = "src/bin/vundabar-desktop.rs"
-
-[[bin]]
-name = "vundabar-desktop-ui"
-path = "src/bin/vundabar-desktop-ui.rs"
-required-features = ["gpuui"]
+path = "src/main.rs"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -28,24 +23,18 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
+[build-dependencies]
+tauri-build = "2.8.1"
+
 [dependencies]
 vundabar-types = { path = "../server/crates/vundabar-types" }
-vundabar-theme = { path = "../server/crates/vundabar-theme" }
-libc = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "zstd", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+tauri = { version = "2.13.1", features = [] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "process", "fs"] }
-gpui = { version = "=0.2.2", optional = true, default-features = false, features = ["wayland", "x11", "font-kit"] }
-
-[features]
-default = ["gpuui"]
-gpuui = ["dep:gpui"]
-
-[patch.crates-io]
-xattr = { path = "vendor/xattr" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "fs"] }
+url = "2"
 
 [profile.release]
 lto = "fat"

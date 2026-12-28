@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vundabar Desktop</title>
+  <link rel="stylesheet" href="connect.css">
+</head>
+<body>
+  <main class="shell">
+    <section class="card" aria-labelledby="connect-title">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <div>
+          <h1 id="connect-title">Vundabar</h1>
+          <p class="subtitle">Connect to your self-hosted Watch &amp; Read server.</p>
+        </div>
+      </div>
+
+      <form id="connect-form" class="form">
+        <label class="field">
+          <span class="label">Server URL</span>
+          <input id="server-url" type="url" required placeholder="http://127.0.0.1:8097" autocomplete="url" spellcheck="false">
+        </label>
+
+        <label class="field">
+          <span class="label">API Key <span class="opt">(optional, for mpv auth)</span></span>
+          <input id="api-key" type="password" placeholder="vnd_..." autocomplete="off" spellcheck="false">
+          <span class="hint">Leave blank to reuse your Web UI session cookie automatically.</span>
+        </label>
+
+        <p id="status" class="status" role="status" hidden></p>
+
+        <div class="actions">
+          <button id="connect-btn" class="btn btn-primary" type="submit">Connect</button>
+        </div>
+      </form>
+
+      <p class="footnote">Shortcuts inside Vundabar: <kbd>P</kbd> mpv controls · <kbd>Ctrl+Shift+S</kbd> change server · <kbd>F11</kbd> fullscreen</p>
+    </section>
+  </main>
+  <script src="connect.js"></script>
+</body>
+</html>

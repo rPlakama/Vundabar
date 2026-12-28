@@ -11,6 +11,7 @@ use crate::protocol::{NowPlayingState, UiRequest};
 use crate::ui::components::{
     filled_btn, filter_chip, format_duration, outlined_btn, pill_badge, tonal_btn,
 };
+use crate::ui::route::Route;
 use crate::ui::shell::ShellView;
 use crate::ui::theme::DesktopTheme;
 use crate::ui::widgets::{destructive_btn, scrub_bar, section_card, stepper_row, toggle_chip};
@@ -67,6 +68,13 @@ impl ShellView {
                         div()
                             .flex()
                             .gap(px(6.0))
+                            .child(outlined_btn("mpv-m-detail", "Item Detail", t).on_click({
+                                let item_id = np.item_id;
+                                cx.listener(move |this, _, _, cx| {
+                                    this.nav.data.modal = None;
+                                    this.navigate(Route::WatchItem { id: item_id }, cx);
+                                })
+                            }))
                             .child(outlined_btn("mpv-m-close", "Hide (Esc)", t).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.nav.data.modal = None;
@@ -99,14 +107,34 @@ impl ShellView {
         }
 
         // Scrub bar + quick chapter jumps
-        let cur_secs = (np.position_ms as f64) / 1000.0;
         let dur_secs = (np.duration_ms as f64) / 1000.0;
         let mut transport = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_center()
-            .gap(px(8.0))
+            .gap(px(8.0));
+        if !np.chapters.is_empty() {
+            let cur_ch = np.current_chapter.unwrap_or(0);
+            let max_ch = (np.chapters.len() as i64).saturating_sub(1);
+            transport = transport.child(outlined_btn("mpv-m-pch", "⏮ Ch", t).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.bridge.send(UiRequest::PlayerJumpChapter {
+                        chapter_idx: (cur_ch - 1).max(0),
+                    });
+                    cx.notify();
+                }),
+            ));
+            transport = transport.child(outlined_btn("mpv-m-nch", "Ch ⏭", t).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.bridge.send(UiRequest::PlayerJumpChapter {
+                        chapter_idx: (cur_ch + 1).min(max_ch),
+                    });
+                    cx.notify();
+                }),
+            ));
+        }
+        transport = transport
             .child(
                 outlined_btn("mpv-m-b30", "−30s", t).on_click(cx.listener(|this, _, _, cx| {
                     this.bridge
@@ -272,6 +300,17 @@ impl ShellView {
                     .into_any_element(),
                 t,
             ));
+        if cur_delay.abs() > 0.01 {
+            controls_card = controls_card.child(div().flex().justify_end().child(
+                outlined_btn("mpv-m-dreset", "Reset Subtitle Delay (0.00s)", t).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.bridge
+                            .send(UiRequest::PlayerSetSubtitleDelay { delay_secs: 0.0 });
+                        cx.notify();
+                    }),
+                ),
+            ));
+        }
 
         let mut speed_presets = div().flex().flex_wrap().gap(px(6.0));
         for rate in [0.75_f64, 1.0, 1.25, 1.5, 2.0] {
@@ -415,7 +454,6 @@ impl ShellView {
                 )),
             );
         }
-        let _ = cur_secs;
         body = body.child(footer);
 
         div()
@@ -427,6 +465,13 @@ impl ShellView {
             .items_center()
             .justify_center()
             .p(px(24.0))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.nav.data.modal = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .id("mpv-modal-panel")
@@ -439,6 +484,9 @@ impl ShellView {
                     .bg(t.surface_container)
                     .border_1()
                     .border_color(t.outline_variant)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(body),
             )
     }

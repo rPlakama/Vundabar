@@ -93,7 +93,7 @@ impl ShellView {
                         view.last_activate_seq = st.activate_seq;
                         cx.activate(true);
                     }
-                    let mut dirty = false;
+                    let mut dirty = view.bridge.expire_toast_if_stale();
                     if st.snapshot.seq != view.last_snapshot_seq {
                         view.last_snapshot_seq = st.snapshot.seq;
                         if !view.prefs_hydrated && st.connected {
@@ -110,11 +110,18 @@ impl ShellView {
                     }
                     if st.event_seq != view.last_event_seq {
                         view.last_event_seq = st.event_seq;
-                        if matches!(
-                            st.last_event_kind.as_deref(),
-                            Some("library_updated" | "scan_complete" | "translation_updated")
-                        ) {
-                            view.load_route_data(cx);
+                        match st.last_event_kind.as_deref() {
+                            Some("space_changed") => {
+                                let target = match st.snapshot.active_space {
+                                    DesktopSpace::Watch => Route::WatchHome,
+                                    DesktopSpace::Read => Route::ReadHome,
+                                };
+                                view.navigate(target, cx);
+                            }
+                            Some("library_updated" | "scan_complete" | "translation_updated") => {
+                                view.load_route_data(cx);
+                            }
+                            _ => {}
                         }
                         dirty = true;
                     }
@@ -396,6 +403,7 @@ impl ShellView {
     fn render_nav_rail(
         &self,
         st: &BridgeState,
+        vp_w: f32,
         t: DesktopTheme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -435,11 +443,12 @@ impl ShellView {
             },
         ));
 
+        let rail_w = if vp_w >= 1100.0 { 200.0 } else { 152.0 };
         let rail = div()
             .flex()
             .flex_col()
             .justify_between()
-            .w(px(200.0))
+            .w(px(rail_w))
             .flex_none()
             .p(px(12.0))
             .bg(t.surface_container_low)
@@ -567,6 +576,8 @@ impl ShellView {
         let mut scroller = div()
             .id("main-scroll-area")
             .flex_1()
+            .min_w_0()
+            .w_full()
             .overflow_y_scroll()
             .p(px(24.0))
             .flex()
@@ -645,28 +656,6 @@ impl ShellView {
         };
 
         scroller = scroller.child(body);
-        if let Some(ref toast) = st.toast {
-            scroller = scroller.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mt(px(12.0))
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .rounded(px(10.0))
-                    .bg(t.secondary_container)
-                    .text_color(t.on_secondary_container)
-                    .text_xs()
-                    .child(SharedString::from(toast.clone()))
-                    .child(outlined_btn("toast-dismiss", "×", t).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.bridge.clear_toast();
-                            cx.notify();
-                        },
-                    ))),
-            );
-        }
         scroller
     }
 }
@@ -675,7 +664,8 @@ impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.bridge.state();
         let t = self.active_theme();
-        let compact = f32::from(window.viewport_size().width) < 820.0;
+        let vp_w = f32::from(window.viewport_size().width);
+        let compact = vp_w < 760.0;
 
         let mut root = div()
             .id("vundabar-desktop-root")
@@ -723,12 +713,10 @@ impl Render for ShellView {
                 }
             }))
             .on_action(cx.listener(|this, _: &EscapeAction, _, cx| {
-                if this.nav.data.modal.is_some() {
-                    this.nav.data.modal = None;
-                    cx.notify();
-                } else if this.nav.route.is_immersive() {
-                    this.go_back(cx);
-                }
+                this.handle_escape(cx);
+            }))
+            .on_key_down(cx.listener(|this, ev, window, cx| {
+                this.handle_context_key_down(ev, window, cx);
             }))
             .on_action(cx.listener(|this, _: &QuitCore, _, cx| {
                 this.bridge.send(UiRequest::QuitCore);
@@ -752,6 +740,9 @@ impl Render for ShellView {
                 }
                 _ => root,
             };
+            if let Some(toast) = self.render_floating_toast(&st, t, cx) {
+                root = root.child(toast);
+            }
             if let Some(modal) = self.render_modal_overlay(&st, window, t, cx) {
                 root = root.child(modal);
             }
@@ -762,9 +753,9 @@ impl Render for ShellView {
         if let Some(banner) = self.render_offline_banner(&st, t, cx) {
             root = root.child(banner);
         }
-        let mut body_row = div().flex().flex_1().overflow_hidden();
+        let mut body_row = div().flex().flex_1().w_full().min_w_0().overflow_hidden();
         if !compact || self.nav.data.nav_drawer_open {
-            body_row = body_row.child(self.render_nav_rail(&st, t, cx));
+            body_row = body_row.child(self.render_nav_rail(&st, vp_w, t, cx));
         }
         body_row = body_row.child(self.render_main_content(&st, window, t, cx));
         root = root.child(body_row);
@@ -774,6 +765,9 @@ impl Render for ShellView {
         }
         if let Some(hud) = self.render_scan_hud(&st, t, cx) {
             root = root.child(hud);
+        }
+        if let Some(toast) = self.render_floating_toast(&st, t, cx) {
+            root = root.child(toast);
         }
         if let Some(modal) = self.render_modal_overlay(&st, window, t, cx) {
             root = root.child(modal);

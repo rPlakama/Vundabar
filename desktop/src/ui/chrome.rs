@@ -104,18 +104,102 @@ impl ShellView {
                     )),
             );
 
-        div()
+        let mut right = div().flex().items_center().flex_none().gap(px(6.0));
+        if compact {
+            right = right.child(
+                div()
+                    .id("topbar-search-btn")
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .rounded(px(999.0))
+                    .border_1()
+                    .border_color(t.outline)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.surface_container_highest))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let q = this.search_input.value.trim().to_owned();
+                        this.navigate(Route::Search { query: q }, cx);
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(0.0))
+                                    .left(px(0.0))
+                                    .w(px(10.0))
+                                    .h(px(10.0))
+                                    .rounded(px(999.0))
+                                    .border_1()
+                                    .border_color(t.on_surface),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(1.0))
+                                    .right(px(0.0))
+                                    .w(px(5.0))
+                                    .h(px(2.0))
+                                    .rounded(px(1.0))
+                                    .bg(t.on_surface),
+                            ),
+                    ),
+            );
+        }
+        right = right
+            .child(pill_badge(status_label, status_bg, status_fg))
+            .child(
+                outlined_btn("topbar-help", "?", t).on_click(cx.listener(|this, _, _, cx| {
+                    this.nav.data.modal = Some(ModalState::KeyboardShortcuts);
+                    cx.notify();
+                })),
+            )
+            .child(
+                div()
+                    .id("topbar-account")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(999.0))
+                    .bg(t.primary_container)
+                    .text_color(t.on_primary_container)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(
+                            Route::Settings {
+                                tab: SettingsTab::Account,
+                            },
+                            cx,
+                        );
+                    }))
+                    .child(SharedString::from(avatar_text)),
+            );
+
+        let mut bar = div()
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .w_full()
+            .min_w_0()
+            .gap(px(10.0))
             .px(px(16.0))
             .py(px(10.0))
             .bg(t.surface_container_low)
             .border_b_1()
             .border_color(t.outline_variant)
-            .child(left)
-            .child(
+            .child(left);
+        if !compact {
+            bar = bar.child(
                 div()
                     .flex()
                     .items_center()
@@ -137,45 +221,9 @@ impl ShellView {
                         },
                         cx,
                     )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .gap(px(8.0))
-                    .child(pill_badge(status_label, status_bg, status_fg))
-                    .child(outlined_btn("topbar-help", "?", t).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.nav.data.modal = Some(ModalState::KeyboardShortcuts);
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        div()
-                            .id("topbar-account")
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(999.0))
-                            .bg(t.primary_container)
-                            .text_color(t.on_primary_container)
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate(
-                                    Route::Settings {
-                                        tab: SettingsTab::Account,
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(SharedString::from(avatar_text)),
-                    ),
-            )
+            );
+        }
+        bar.child(right)
     }
 
     fn space_pill(
@@ -448,6 +496,52 @@ impl ShellView {
                                 ))),
                         ),
                 ),
+        )
+    }
+
+    /// Floating auto-dismissing snackbar overlay (never hidden inside scroll).
+    pub(crate) fn render_floating_toast(
+        &self,
+        st: &BridgeState,
+        t: DesktopTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let toast = st.toast.as_ref()?;
+        let bottom_px = if st.snapshot.now_playing.is_some() {
+            72.0
+        } else {
+            20.0
+        };
+        let bottom_px =
+            if !st.snapshot.active_scans.is_empty() || !st.snapshot.active_jobs.is_empty() {
+                bottom_px + 96.0
+            } else {
+                bottom_px
+            };
+        Some(
+            div()
+                .absolute()
+                .bottom(px(bottom_px))
+                .right(px(24.0))
+                .max_w(px(460.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(12.0))
+                .bg(t.secondary_container)
+                .border_1()
+                .border_color(t.outline_variant)
+                .text_color(t.on_secondary_container)
+                .text_xs()
+                .child(SharedString::from(toast.clone()))
+                .child(outlined_btn("toast-dismiss", "×", t).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.bridge.clear_toast();
+                        cx.notify();
+                    },
+                ))),
         )
     }
 }

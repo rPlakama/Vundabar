@@ -121,6 +121,13 @@ impl ShellView {
                 .items_center()
                 .justify_center()
                 .p(px(24.0))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.nav.data.modal = None;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .id("modal-card")
@@ -136,6 +143,9 @@ impl ShellView {
                         .bg(t.surface_container)
                         .border_1()
                         .border_color(t.outline_variant)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .child(inner),
                 )
                 .into_any_element(),

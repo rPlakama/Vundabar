@@ -70,6 +70,8 @@ pub fn scrub_bar(
 /// M3 tonal surface card with optional title & subtitle.
 pub fn section_card(title: Option<&str>, subtitle: Option<&str>, t: DesktopTheme) -> Div {
     let mut card = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(10.0))

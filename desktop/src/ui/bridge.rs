@@ -37,6 +37,7 @@ pub struct BridgeState {
     pub cover_seq: u64,
     pub core_version: Option<String>,
     pub toast: Option<String>,
+    pub toast_at: Option<std::time::Instant>,
     pub event_seq: u64,
     pub last_event_kind: Option<String>,
     pub snapshot: DesktopStateSnapshot,
@@ -178,13 +179,35 @@ impl DaemonBridge {
 
     /// Clear transient toast banner.
     pub fn clear_toast(&self) {
-        update_shared(&self.shared, |s| s.toast = None);
+        update_shared(&self.shared, |s| {
+            s.toast = None;
+            s.toast_at = None;
+        });
+    }
+
+    /// Auto-dismiss toast banner after 4 seconds.
+    pub fn expire_toast_if_stale(&self) -> bool {
+        let mut expired = false;
+        update_shared(&self.shared, |s| {
+            if s.toast.is_some()
+                && s.toast_at
+                    .is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(4))
+            {
+                s.toast = None;
+                s.toast_at = None;
+                expired = true;
+            }
+        });
+        expired
     }
 
     /// Show a local UI toast banner.
     pub fn set_toast(&self, msg: impl Into<String>) {
         let text = msg.into();
-        update_shared(&self.shared, |s| s.toast = Some(text));
+        update_shared(&self.shared, |s| {
+            s.toast = Some(text);
+            s.toast_at = Some(std::time::Instant::now());
+        });
     }
 }
 
@@ -281,6 +304,7 @@ async fn run_bridge_loop(
                             s.last_event_kind = Some(kind);
                             if !message.is_empty() {
                                 s.toast = Some(message);
+                                s.toast_at = Some(std::time::Instant::now());
                             }
                         });
                     }

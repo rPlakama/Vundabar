@@ -464,6 +464,8 @@ pub fn section_header(
 /// M3 empty state panel.
 pub fn empty_state(title: &str, message: &str, t: DesktopTheme) -> Div {
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -511,7 +513,10 @@ pub fn error_state_with_action(
     t: DesktopTheme,
 ) -> Div {
     let mut row = div()
+        .w_full()
+        .min_w_0()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(12.0))

@@ -23,6 +23,7 @@ pub mod novel_paginator;
 pub mod novel_prefs;
 pub mod route;
 pub mod shell;
+pub mod shortcuts;
 pub mod state;
 pub mod text_input;
 pub mod theme;

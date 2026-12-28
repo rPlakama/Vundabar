@@ -472,8 +472,13 @@ async fn dispatch_ipc_command(raw: &str, core: &Arc<CoreInner>) -> String {
             .to_string(),
     };
     if verb != "status" && verb != "ping" {
+        let kind = if verb == "space" {
+            "space_changed"
+        } else {
+            "ipc_ran"
+        };
         let _ = core.events.send(DaemonFrame::Event {
-            kind: "ipc_ran".to_owned(),
+            kind: kind.to_owned(),
             message: format!("IPC · {canonical}"),
         });
     }

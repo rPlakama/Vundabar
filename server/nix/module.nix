@@ -600,7 +600,7 @@ in
         User = cfg.user;
         Group = cfg.group;
         UMask = "0077";
-        ExecStartPre = "${pkgs.coreutils}/bin/install -m 0600 -o ${cfg.user} -g ${cfg.group} ${generatedConfig} ${cfg.dataDir}/env.yaml";
+        ExecStartPre = "${pkgs.coreutils}/bin/install -m 0600 ${generatedConfig} ${cfg.dataDir}/env.yaml";
         ExecStart = "${coreStartScript}";
         Restart = "on-failure";
         RestartSec = "5s";
@@ -644,7 +644,7 @@ in
         ];
         # Library roots are strictly read-only; the service may only write
         # under its state/cache/transcode directories.
-        BindPaths = lib.optionals (allReadOnlyRoots != [ ]) (map (p: "${p}:${p}:ro") allReadOnlyRoots);
+        BindReadOnlyPaths = allReadOnlyRoots;
       }
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;
@@ -671,9 +671,10 @@ in
         TimeoutStopSec = "15";
 
         # Maximum kernel/network isolation: zero IP stack, zero disk state.
+        # Keep the host user namespace so SO_PEERCRED resolves vundabar-external's
+        # real numeric UID instead of overflowuid (65534).
         PrivateNetwork = true;
         RestrictAddressFamilies = [ "AF_UNIX" ];
-        PrivateUsers = true;
         PrivateDevices = true;
         CapabilityBoundingSet = "";
         MemoryDenyWriteExecute = true;
@@ -711,7 +712,8 @@ in
 
       serviceConfig = {
         User = eb.userExternal;
-        Group = if eb.proxyGroup != null then eb.proxyGroup else eb.extRpcGroup;
+        Group = eb.extRpcGroup;
+        SupplementaryGroups = lib.optionals (eb.proxyGroup != null) [ eb.proxyGroup ];
         UMask = "0007";
         ExecStart = "${lib.getExe eb.externalPackage}";
         Restart = "on-failure";

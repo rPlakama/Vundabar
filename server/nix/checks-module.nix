@@ -69,11 +69,17 @@ in
     test "${toString svc.TimeoutStopSec}" = "30"
     test "${svc.User}" = "vundabar"
     test "${lib.concatStringsSep "," svc.ReadOnlyPaths}" = "/mnt/media/anime,/mnt/media/manga"
+    test "${lib.concatStringsSep "," svc.BindReadOnlyPaths}" = "/mnt/media/anime,/mnt/media/manga"
+    test "${toString (svc ? BindPaths)}" = ""
     test "${lib.concatStringsSep "," (map toString fwPorts)}" = "8097"
-    # env.yaml is installed 0600 before the service starts.
+    # env.yaml is installed 0600 before the service starts without chown
+    # (SystemCallFilter excludes @privileged/@chown, which would trigger SIGSYS).
     case "${generated}" in
       *"install -m 0600"*) ;;
       *) echo "ExecStartPre must install env.yaml with mode 0600" >&2; exit 1 ;;
+    esac
+    case "${generated}" in
+      *" -o "*|*" -g "*) echo "ExecStartPre must not pass -o/-g (SIGSYS under ~@privileged)" >&2; exit 1 ;;
     esac
 
     # Custom host/port, firewall, groups, and environment options.
@@ -102,11 +108,14 @@ in
       *) echo "vundabar.service must deny Tailscale 100.64.0.0/10" >&2; exit 1 ;;
     esac
     test "${lib.boolToString bridgeInt.PrivateNetwork}" = "true"
+    test "${toString (bridgeInt ? PrivateUsers)}" = ""
     test "${lib.concatStringsSep "," bridgeInt.RestrictAddressFamilies}" = "AF_UNIX"
     test "${bridgeInt.CapabilityBoundingSet}" = ""
     test "${lib.boolToString bridgeInt.MemoryDenyWriteExecute}" = "true"
     test "${lib.concatStringsSep "," bridgeInt.ReadWritePaths}" = "/run/vundabar-bridge"
     test "${lib.boolToString bridgeExt.PrivateNetwork}" = "true"
+    test "${bridgeExt.Group}" = "vundabar-ext-rpc"
+    test "${lib.concatStringsSep "," bridgeExt.SupplementaryGroups}" = "nginx"
     test "${lib.concatStringsSep "," bridgeExt.RestrictAddressFamilies}" = "AF_UNIX"
     test "${bridgeExt.CapabilityBoundingSet}" = ""
     test "${lib.boolToString bridgeExt.MemoryDenyWriteExecute}" = "true"

@@ -4,6 +4,8 @@ import android.content.Context
 import coil3.annotation.ExperimentalCoilApi
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.CacheStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
@@ -12,6 +14,7 @@ import dev.vundabar.mobile.core.auth.ServerOrigin
 import javax.inject.Inject
 import javax.inject.Singleton
 import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 
 /**
  * Coil 3 image pipeline for artwork (`/api/v1/watch/artwork/...`,
@@ -44,6 +47,17 @@ class ImagePipeline @Inject constructor(
                         ),
                     )
                 }
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizePercent(platformContext, MEMORY_CACHE_MAX_PERCENT)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(platformContext.cacheDir.resolve(DISK_CACHE_DIR).toOkioPath())
+                        .maxSizeBytes(DISK_CACHE_MAX_BYTES)
+                        .build()
+                }
                 .crossfade(true)
                 .build()
         }
@@ -64,5 +78,11 @@ class ImagePipeline @Inject constructor(
         if (path.startsWith("http://") || path.startsWith("https://")) return path
         val base = credentials.current()?.baseUrl?.takeIf { it.isNotBlank() } ?: return path
         return ServerOrigin.resolve(base, path)
+    }
+
+    private companion object {
+        const val MEMORY_CACHE_MAX_PERCENT = 0.20
+        const val DISK_CACHE_DIR = "image_cache"
+        const val DISK_CACHE_MAX_BYTES = 128L * 1024L * 1024L
     }
 }

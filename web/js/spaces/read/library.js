@@ -54,11 +54,24 @@ function setButtonLabel(btn, text) {
   else btn.textContent = text;
 }
 
-function applyLike(work, next) {
+function revertFavoriteButton(event, title, liked) {
+  const node = event && (event.currentTarget || event.target);
+  const btn = node && typeof node.closest === 'function' ? node.closest('.media-card-favorite') : null;
+  if (!btn) return;
+  const on = Boolean(liked);
+  const name = title || 'Untitled';
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.setAttribute('aria-label', on ? `Remove ${name} from favourites` : `Add ${name} to favourites`);
+  btn.setAttribute('title', on ? 'Remove from favourites' : 'Add to favourites');
+  btn.replaceChildren(icon(on ? 'heart-filled' : 'heart', { size: 20 }));
+}
+
+function applyLike(work, next, event) {
   const previous = Boolean(work.liked);
   work.liked = Boolean(next);
   read.likeWork(work, next).catch((err) => {
     work.liked = previous;
+    revertFavoriteButton(event, work.title, previous);
     showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
   });
 }
@@ -360,7 +373,7 @@ export async function mount(root, ctx) {
     const downloaded = downloadedIds.has(String(work.id));
     return read.workCard(work, {
       downloaded,
-      onFavorite: (next) => applyLike(work, next),
+      onFavorite: (next, event) => applyLike(work, next, event),
       subtitle: [work.author, work.series_title, read.workKindLabel(work.kind)].filter(Boolean).join(' · '),
     });
   }

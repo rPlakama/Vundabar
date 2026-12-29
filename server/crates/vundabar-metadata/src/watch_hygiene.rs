@@ -513,6 +513,26 @@ pub fn normalize_comparable_title(s: &str) -> String {
 /// * Exact normalized title or original_title match: `+8`
 /// * Whole-word prefix match (`cand.starts_with(query_norm + " ")`): `+4`
 /// * Year within `±1` year: `+2`
+fn score_normalized_title(query_norm: &str, norm: &str) -> u32 {
+    if norm == query_norm {
+        8
+    } else if norm.len() > query_norm.len()
+        && norm.starts_with(query_norm)
+        && norm.as_bytes().get(query_norm.len()) == Some(&b' ')
+    {
+        4
+    } else {
+        0
+    }
+}
+
+fn score_year(query_year: Option<i32>, candidate_year: Option<i32>) -> u32 {
+    match (query_year, candidate_year) {
+        (Some(qy), Some(cy)) if qy > 0 && (cy - qy).abs() <= 1 => 2,
+        _ => 0,
+    }
+}
+
 #[must_use]
 pub fn score_watch_candidate(
     query_norm: &str,
@@ -524,25 +544,15 @@ pub fn score_watch_candidate(
     if query_norm.is_empty() {
         return 0;
     }
-    let score_one = |cand: &str| -> u32 {
-        let norm = normalize_comparable_title(cand);
-        if norm == query_norm {
-            8
-        } else if norm.len() > query_norm.len()
-            && norm.starts_with(query_norm)
-            && norm.as_bytes().get(query_norm.len()) == Some(&b' ')
-        {
-            4
-        } else {
-            0
-        }
+    let title_score = score_normalized_title(query_norm, &normalize_comparable_title(title));
+    let orig_score = if title_score < 8 {
+        original_title.map_or(0, |orig| {
+            score_normalized_title(query_norm, &normalize_comparable_title(orig))
+        })
+    } else {
+        0
     };
-    let title_score = score_one(title).max(original_title.map_or(0, score_one));
-    let year_score = match (query_year, candidate_year) {
-        (Some(qy), Some(cy)) if qy > 0 && (cy - qy).abs() <= 1 => 2,
-        _ => 0,
-    };
-    title_score + year_score
+    title_score.max(orig_score) + score_year(query_year, candidate_year)
 }
 
 /// Score candidates via Jellyfin's 8/4/2 ±1-year formula (stable sort so ties
@@ -550,41 +560,43 @@ pub fn score_watch_candidate(
 /// matching cross-provider duplicates without overwriting higher-priority data.
 #[must_use]
 pub fn rank_and_merge_watch_candidates(
-    mut candidates: Vec<vundabar_types::WatchIdentifyCandidate>,
+    candidates: Vec<vundabar_types::WatchIdentifyCandidate>,
     query_norm: &str,
     query_year: Option<i32>,
 ) -> Vec<vundabar_types::WatchIdentifyCandidate> {
-    candidates.sort_by(|a, b| {
-        let sa = score_watch_candidate(
-            query_norm,
-            query_year,
-            &a.title,
-            a.original_title.as_deref(),
-            a.year,
-        );
-        let sb = score_watch_candidate(
-            query_norm,
-            query_year,
-            &b.title,
-            b.original_title.as_deref(),
-            b.year,
-        );
-        sb.cmp(&sa)
-    });
+    let mut keyed: Vec<(u32, String, vundabar_types::WatchIdentifyCandidate)> = candidates
+        .into_iter()
+        .map(|cand| {
+            let norm_title = normalize_comparable_title(&cand.title);
+            let score = if query_norm.is_empty() {
+                0
+            } else {
+                let title_score = score_normalized_title(query_norm, &norm_title);
+                let orig_score = if title_score < 8 {
+                    cand.original_title.as_deref().map_or(0, |orig| {
+                        score_normalized_title(query_norm, &normalize_comparable_title(orig))
+                    })
+                } else {
+                    0
+                };
+                title_score.max(orig_score) + score_year(query_year, cand.year)
+            };
+            (score, norm_title, cand)
+        })
+        .collect();
+    keyed.sort_by_key(|a| std::cmp::Reverse(a.0));
 
-    let mut merged: Vec<vundabar_types::WatchIdentifyCandidate> =
-        Vec::with_capacity(candidates.len());
-    for cand in candidates {
-        let cand_norm = normalize_comparable_title(&cand.title);
-        let existing = merged.iter_mut().find(|m| {
-            let same_title = normalize_comparable_title(&m.title) == cand_norm;
+    let mut merged: Vec<(String, vundabar_types::WatchIdentifyCandidate)> =
+        Vec::with_capacity(keyed.len());
+    for (_, cand_norm, cand) in keyed {
+        let existing = merged.iter_mut().find(|(m_norm, m)| {
             let year_ok = match (m.year, cand.year) {
                 (Some(y1), Some(y2)) => (y1 - y2).abs() <= 1,
                 _ => true,
             };
-            same_title && year_ok
+            *m_norm == cand_norm && year_ok
         });
-        if let Some(target) = existing {
+        if let Some((_, target)) = existing {
             if target.year.is_none() {
                 target.year = cand.year;
             }
@@ -610,10 +622,10 @@ pub fn rank_and_merge_watch_candidates(
                 target.genres = cand.genres;
             }
         } else {
-            merged.push(cand);
+            merged.push((cand_norm, cand));
         }
     }
-    merged
+    merged.into_iter().map(|(_, cand)| cand).collect()
 }
 
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]

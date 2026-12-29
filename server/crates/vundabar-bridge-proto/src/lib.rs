@@ -20,7 +20,8 @@ pub use dto::{
 };
 pub use framing::{
     FrameError, MAX_CONTROL_FRAME_BYTES, MAX_STREAM_CHUNK_BYTES, read_control_frame,
-    read_stream_chunk, write_control_frame, write_stream_chunk, write_stream_eof,
+    read_stream_chunk, read_stream_chunk_into, write_control_frame, write_stream_chunk,
+    write_stream_eof,
 };
 pub use peercred::{bind_group_socket, serve_unix_listener, verify_peer_uid};
 pub use protocol::{ByteRange, ExternalEnvelope, ExternalRequest};

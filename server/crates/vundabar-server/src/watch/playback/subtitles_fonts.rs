@@ -14,6 +14,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use sqlx::Row;
+use tokio_util::io::ReaderStream;
 use vundabar_types::ApiKeyScope;
 
 use crate::auth::extractors::AuthUser;
@@ -26,6 +27,9 @@ use super::extract::{
 };
 use super::media::{self, MediaFileRow, parse_id_i64, parse_index_i32};
 use super::singleflight::SingleFlight;
+
+/// Upper bound on an embedded font attachment we are willing to serve.
+const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Coalesces parallel cold-cache font requests (e.g. JASSUB fetching 20+
 /// embedded MKV fonts at once) onto one single-pass `-t 0` FFmpeg dump.
@@ -79,6 +83,16 @@ pub(crate) fn normalize_font_mime(raw: &str) -> &'static str {
     }
 }
 
+async fn try_open_font(path: &FsPath) -> AppResult<Option<(tokio::fs::File, u64)>> {
+    let Some((file, len)) = super::open_streamable_file(path).await.ok().flatten() else {
+        return Ok(None);
+    };
+    if len > MAX_FONT_BYTES {
+        return Err(AppError::validation("font attachment is too large"));
+    }
+    Ok(Some((file, len)))
+}
+
 /// GET `/api/v1/watch/fonts/{media_file_id}/{attachment_index}` — raw MKV
 /// attachment bytes (cached under `cache_dir/fonts`).
 pub(crate) async fn get_font(
@@ -108,9 +122,9 @@ pub(crate) async fn get_font(
     let dir = state.config.cache_dir.join("fonts");
     let cache_path = dir.join(format!("{media_file_id}-{attachment_index}-{safe_name}"));
 
-    let bytes = match tokio::fs::read(&cache_path).await {
-        Ok(bytes) if !bytes.is_empty() => bytes,
-        _ => {
+    let (file, len) = match try_open_font(&cache_path).await? {
+        Some(pair) => pair,
+        None => {
             // Batch-dump every missing attachment for this MKV in one `-t 0`
             // FFmpeg pass so parallel JASSUB font fetches share a single dump.
             if let Err(err) = ensure_fonts_extracted(&state, &media).await {
@@ -121,19 +135,19 @@ pub(crate) async fn get_font(
                     "batch font extraction fell back to single attachment"
                 );
             }
-            match tokio::fs::read(&cache_path).await {
-                Ok(bytes) if !bytes.is_empty() => bytes,
-                _ => extract_attachment(&media, attachment_index, &dir, &cache_path).await?,
+            match try_open_font(&cache_path).await? {
+                Some(pair) => pair,
+                None => extract_attachment(&media, attachment_index, &dir, &cache_path).await?,
             }
         }
     };
 
     let content_type = normalize_font_mime(&mime_type);
-    let content_length = HeaderValue::from_str(&bytes.len().to_string())
+    let content_length = HeaderValue::from_str(&len.to_string())
         .map_err(|_| AppError::internal("invalid content length"))?;
     let disposition = HeaderValue::from_str(&format!("inline; filename=\"{safe_name}\""))
         .unwrap_or_else(|_| HeaderValue::from_static("inline"));
-    let mut response = Response::new(Body::from(bytes));
+    let mut response = Response::new(Body::from_stream(ReaderStream::new(file)));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -278,7 +292,7 @@ async fn extract_attachment(
     attachment_index: i32,
     dir: &FsPath,
     cache_path: &FsPath,
-) -> AppResult<Vec<u8>> {
+) -> AppResult<(tokio::fs::File, u64)> {
     tokio::fs::create_dir_all(dir).await?;
     let tmp_path = dir.join(format!(
         ".{}-{}.{}.tmp",
@@ -300,9 +314,21 @@ async fn extract_attachment(
         tracing::error!(media_file_id = media.id, attachment_index, log = %outcome.stderr, "font attachment extraction failed");
         return Err(AppError::internal("failed to extract font attachment"));
     }
-    let bytes = match tokio::fs::read(&tmp_path).await {
-        Ok(bytes) if !bytes.is_empty() => bytes,
-        Ok(_) => {
+    let file = match tokio::fs::File::open(&tmp_path).await {
+        Ok(file) => file,
+        Err(err) => {
+            remove_tmp(&tmp_path).await;
+            tracing::error!(error = %err, media_file_id = media.id, attachment_index, "open extracted font attachment");
+            return Err(AppError::internal("failed to extract font attachment"));
+        }
+    };
+    let meta = match file.metadata().await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_FONT_BYTES => meta,
+        Ok(meta) if meta.len() > MAX_FONT_BYTES => {
+            remove_tmp(&tmp_path).await;
+            return Err(AppError::validation("font attachment is too large"));
+        }
+        _ => {
             remove_tmp(&tmp_path).await;
             tracing::error!(
                 media_file_id = media.id,
@@ -311,18 +337,13 @@ async fn extract_attachment(
             );
             return Err(AppError::internal("failed to extract font attachment"));
         }
-        Err(err) => {
-            remove_tmp(&tmp_path).await;
-            tracing::error!(error = %err, media_file_id = media.id, attachment_index, "read extracted font attachment");
-            return Err(AppError::internal("failed to extract font attachment"));
-        }
     };
     if let Err(err) = tokio::fs::rename(&tmp_path, cache_path).await {
         remove_tmp(&tmp_path).await;
         tracing::error!(error = %err, media_file_id = media.id, attachment_index, "cache extracted font attachment");
         return Err(AppError::internal("failed to cache font attachment"));
     }
-    Ok(bytes)
+    Ok((file, meta.len()))
 }
 
 #[cfg(test)]

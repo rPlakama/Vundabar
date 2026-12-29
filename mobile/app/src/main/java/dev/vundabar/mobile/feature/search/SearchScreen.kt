@@ -54,9 +54,12 @@ import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.WideContent
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class SearchUiState(
@@ -83,6 +86,7 @@ class SearchViewModel @Inject constructor(
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
 
     private var initializedFor: String? = null
+    private var searchJob: Job? = null
 
     fun init(initialQuery: String) {
         val key = initialQuery.trim()
@@ -107,6 +111,7 @@ class SearchViewModel @Inject constructor(
 
     fun onSubmit() {
         if (_state.value.query.isBlank()) {
+            searchJob?.cancel()
             // Clearing the query (clear button, or removing the last chip) returns
             // to the initial prompt instead of leaving a blank results area.
             _state.value = _state.value.copy(
@@ -142,15 +147,20 @@ class SearchViewModel @Inject constructor(
     fun retry() = onSubmit()
 
     private fun execute() {
+        searchJob?.cancel()
         val s = _state.value
         val q = s.query.trim()
         if (q.isEmpty()) return
         _state.value = s.copy(loading = true, error = null, searchedOnce = true)
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             try {
                 val response = api.search("all", q, limit = 40)
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(loading = false, response = response, error = null)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(loading = false, error = e.userMessage())
             }
         }

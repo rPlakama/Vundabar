@@ -199,6 +199,13 @@ export function createMangaRenderer({ workId, title, body, root, getZoom, getPan
     return canvasWrap;
   }
 
+  function closeLoadedBitmaps(loaded) {
+    if (!Array.isArray(loaded)) return;
+    for (const item of loaded) {
+      if (item && item.bitmap) closeBitmap(item.bitmap);
+    }
+  }
+
   /**
    * Show loaded page bitmaps (`[{key, idx, slot, bitmap}]`).
    * Returns `'worker' | 'fallback' | 'retry'`; `'retry'` asks the engine to
@@ -206,11 +213,14 @@ export function createMangaRenderer({ workId, title, body, root, getZoom, getPan
    * main-thread fallback).
    */
   function show(loaded, layout) {
-    if (destroyed) return 'fallback';
+    if (destroyed) {
+      closeLoadedBitmaps(loaded);
+      return 'fallback';
+    }
     if (fallbackMain || !worker) {
-      const keep = new Set(loaded.map((item) => item.key));
+      const keep = new Set(loaded.map((item) => item.bitmap));
       for (const item of lastMainBitmaps) {
-        if (!keep.has(item.key)) closeBitmap(item.bitmap);
+        if (!keep.has(item.bitmap)) closeBitmap(item.bitmap);
       }
       lastMainBitmaps = loaded;
       drawMainFallback(loaded, layout);
@@ -230,6 +240,7 @@ export function createMangaRenderer({ workId, title, body, root, getZoom, getPan
       );
       return 'worker';
     } catch {
+      closeLoadedBitmaps(loaded);
       switchToMainFallback();
       return 'retry';
     }

@@ -43,6 +43,7 @@ pub enum ApiClientError {
 #[derive(Clone)]
 pub struct VundabarClient {
     http: Client,
+    sse_http: Client,
     origin: String,
     auth_mode: AuthMode,
     credential: SecretString,
@@ -61,8 +62,14 @@ impl VundabarClient {
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
+        // Dedicated client without total/read timeout for long-lived SSE streams.
+        let sse_http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| ApiClientError::Transport(e.to_string()))?;
         Ok(Self {
             http,
+            sse_http,
             origin,
             auth_mode: profile.auth_mode,
             credential: profile.credential.clone(),
@@ -180,11 +187,8 @@ impl VundabarClient {
     /// Open a long-lived SSE response stream (`GET /api/v1/events`) without a read timeout.
     pub async fn open_sse_stream(&self) -> Result<reqwest::Response, ApiClientError> {
         let url = format!("{}/api/v1/events", self.origin);
-        let sse_client = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|e| ApiClientError::Transport(e.to_string()))?;
-        let mut req = sse_client
+        let mut req = self
+            .sse_http
             .get(&url)
             .header(ACCEPT, "text/event-stream")
             .header(USER_AGENT, DESKTOP_USER_AGENT);
@@ -219,17 +223,44 @@ impl VundabarClient {
         Ok(())
     }
 
-    /// Fetch raw bytes (covers, posters, manga pages) from a server-relative path.
+    /// Fetch raw bytes (covers, posters, manga pages). Credentials are attached
+    /// strictly when the resolved URL matches `self.origin` (scheme + host + port).
     pub async fn get_bytes(&self, path: &str) -> Result<(Vec<u8>, Option<String>), ApiClientError> {
-        let url = if path.starts_with("http://") || path.starts_with("https://") {
-            path.to_owned()
-        } else if path.starts_with('/') {
-            format!("{}{path}", self.origin)
-        } else {
-            format!("{}/{path}", self.origin)
+        let (url, same_origin) = match url::Url::parse(path) {
+            Ok(parsed) => {
+                let scheme = parsed.scheme();
+                if scheme != "http" && scheme != "https" {
+                    return Err(ApiClientError::InvalidOrigin(
+                        "asset URL must use http or https".to_owned(),
+                    ));
+                }
+                let same = is_same_origin(&self.origin, parsed.as_str());
+                (parsed.into(), same)
+            }
+            Err(url::ParseError::RelativeUrlWithoutBase) => {
+                if path.starts_with("//") {
+                    return Err(ApiClientError::InvalidOrigin(
+                        "protocol-relative URLs are not allowed".to_owned(),
+                    ));
+                }
+                let full = if path.starts_with('/') {
+                    format!("{}{path}", self.origin)
+                } else {
+                    format!("{}/{path}", self.origin)
+                };
+                let same = is_same_origin(&self.origin, &full);
+                (full, same)
+            }
+            Err(_) => {
+                return Err(ApiClientError::InvalidOrigin(
+                    "invalid asset URL".to_owned(),
+                ));
+            }
         };
         let mut req = self.http.get(&url).header(ACCEPT, "*/*");
-        req = self.apply_auth(req, false)?;
+        if same_origin {
+            req = self.apply_auth(req, false)?;
+        }
         let resp = req
             .send()
             .await
@@ -253,7 +284,7 @@ impl VundabarClient {
             .bytes()
             .await
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
-        Ok((bytes.to_vec(), ct))
+        Ok((Vec::from(bytes), ct))
     }
 
     pub(crate) async fn get_json<T: DeserializeOwned>(
@@ -370,6 +401,15 @@ fn split_session_credential(packed: &str) -> (&str, &str) {
     }
 }
 
+/// Return `true` only when `target_url` matches `origin` on scheme, host, and effective port.
+#[must_use]
+pub fn is_same_origin(origin: &str, target_url: &str) -> bool {
+    let (Ok(base), Ok(target)) = (url::Url::parse(origin), url::Url::parse(target_url)) else {
+        return false;
+    };
+    base.origin().is_tuple() && base.origin() == target.origin()
+}
+
 /// Normalize a user-supplied server origin (`http://` or `https://`, stripped trailing `/`).
 pub fn normalize_origin(raw: &str) -> Result<String, ApiClientError> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -404,7 +444,7 @@ pub(crate) fn encode_query_component(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_query_component, normalize_origin};
+    use super::{encode_query_component, is_same_origin, normalize_origin};
 
     #[test]
     fn normalize_origin_validates_scheme_and_strips_slashes() {
@@ -420,6 +460,35 @@ mod tests {
         );
         assert!(normalize_origin("ftp://example.org").is_err());
         assert!(normalize_origin("   ").is_err());
+    }
+
+    #[test]
+    fn is_same_origin_matches_scheme_host_and_port() {
+        assert!(is_same_origin(
+            "https://media.example.org",
+            "https://media.example.org:443/api/v1/read/artwork/1"
+        ));
+        assert!(is_same_origin(
+            "http://127.0.0.1:8097",
+            "http://127.0.0.1:8097/api/v1/health"
+        ));
+        assert!(!is_same_origin(
+            "http://127.0.0.1:8097",
+            "https://127.0.0.1:8097/api/v1/health"
+        ));
+        assert!(!is_same_origin(
+            "http://127.0.0.1:8097",
+            "http://127.0.0.1:9999/api/v1/health"
+        ));
+        assert!(!is_same_origin(
+            "https://media.example.org",
+            "https://media.example.org.evil.com/steal"
+        ));
+        assert!(!is_same_origin(
+            "https://media.example.org",
+            "https://media.example.org@evil.com/steal"
+        ));
+        assert!(!is_same_origin("data:text/plain,a", "data:text/plain,b"));
     }
 
     #[test]

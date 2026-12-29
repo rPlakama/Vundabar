@@ -7,6 +7,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.vundabar.mobile.core.network.dto.VundabarJson
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -66,6 +69,31 @@ class OfflineDatabase @Inject constructor(
             }
         }
         return out
+    }
+
+    fun pendingCount(): Int =
+        db.compileStatement("SELECT COUNT(*) FROM $TABLE_PROGRESS").use { stmt ->
+            stmt.simpleQueryForLong().toInt()
+        }
+
+    fun latestPending(space: SyncSpace, entryId: Long): QueuedProgress? {
+        db.query(
+            TABLE_PROGRESS,
+            arrayOf("space", "entry_id", "payload_json", "queued_at"),
+            "space = ? AND entry_id = ?",
+            arrayOf(space.wire, entryId.toString()),
+            null,
+            null,
+            "queued_at DESC",
+            "1",
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val resolvedSpace = when (cursor.getString(0)) {
+                SyncSpace.Watch.wire -> SyncSpace.Watch
+                else -> SyncSpace.Read
+            }
+            return QueuedProgress(resolvedSpace, cursor.getLong(1), cursor.getString(2), cursor.getLong(3))
+        }
     }
 
     fun removePending(space: SyncSpace, entryId: Long): Int =
@@ -167,18 +195,38 @@ class OfflineDatabase @Inject constructor(
 
     // ---- Offline page files ------------------------------------------------
 
-    /** Persist a fetched page image for offline reading; returns the file path. */
-    fun savePageFile(workId: Long, pageIndex: Long, bytes: ByteArray): String {
+    /** Persist a fetched page image for offline reading via temp file + atomic rename. */
+    fun savePageFile(workId: Long, pageIndex: Long, bytes: ByteArray): String =
+        savePageFile(workId, pageIndex, bytes.inputStream())
+
+    /** Stream a page image into a temp file and atomically rename into place. */
+    fun savePageFile(workId: Long, pageIndex: Long, input: InputStream): String {
         val dir = File(context.filesDir, "offline/pages/$workId").apply { mkdirs() }
-        val file = File(dir, "$pageIndex.page")
-        file.writeBytes(bytes)
+        val target = File(dir, "$pageIndex.page")
+        val tmp = File.createTempFile("page-$pageIndex-", ".tmp", dir)
+        var renamed = false
+        try {
+            FileOutputStream(tmp).use { out ->
+                input.copyTo(out, STREAM_BUFFER_BYTES)
+                out.flush()
+            }
+            if (!tmp.renameTo(target)) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    throw IOException("Failed to move downloaded page into place: ${target.name}")
+                }
+            }
+            renamed = true
+        } finally {
+            if (!renamed) tmp.delete()
+        }
         val values = ContentValues().apply {
             put("work_id", workId)
             put("page_index", pageIndex)
-            put("file_path", file.absolutePath)
+            put("file_path", target.absolutePath)
         }
         db.insertWithOnConflict(TABLE_PAGE_FILES, null, values, SQLiteDatabase.CONFLICT_REPLACE)
-        return file.absolutePath
+        return target.absolutePath
     }
 
     fun pageFile(workId: Long, pageIndex: Long): File? {
@@ -218,7 +266,17 @@ class OfflineDatabase @Inject constructor(
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
         override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
             db.enableWriteAheadLogging()
+        }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            super.onOpen(db)
+            if (!db.isReadOnly) {
+                db.rawQuery("PRAGMA cache_size = -8192", null).use { it.moveToFirst() }
+                db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() }
+                db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
+            }
         }
 
         override fun onCreate(db: SQLiteDatabase) {
@@ -279,6 +337,7 @@ class OfflineDatabase @Inject constructor(
         const val TABLE_PAYLOAD = "payload_cache"
         const val TABLE_DOWNLOADS = "offline_downloads"
         const val TABLE_PAGE_FILES = "offline_page_files"
+        const val STREAM_BUFFER_BYTES = 16 * 1024
     }
 }
 

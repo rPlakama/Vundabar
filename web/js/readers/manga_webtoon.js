@@ -14,10 +14,11 @@ import { finite } from './reader_math.js';
 const DEFAULT_GAP = 8;
 const PLACEHOLDER_ASPECT = 2 / 3; // height / width for an unloaded page
 const BUFFER_PX = 320;
+const KEEP_RADIUS = 5;
 
 /** Pure JS fallback for `readerWebtoonTotalHeight`. */
 export function fallbackTotalHeight(pageHeights, gap = DEFAULT_GAP) {
-  const heights = Array.isArray(pageHeights) ? pageHeights : [];
+  const heights = pageHeights && typeof pageHeights.length === 'number' ? pageHeights : [];
   const g = Math.max(0, finite(gap, DEFAULT_GAP));
   let total = 0;
   for (let i = 0; i < heights.length; i += 1) {
@@ -29,7 +30,7 @@ export function fallbackTotalHeight(pageHeights, gap = DEFAULT_GAP) {
 
 /** Pure JS fallback for `readerWebtoonPageAtScroll`. */
 export function fallbackPageAtScroll({ scrollTop, viewportHeight, pageHeights, gap = DEFAULT_GAP }) {
-  const heights = Array.isArray(pageHeights) ? pageHeights : [];
+  const heights = pageHeights && typeof pageHeights.length === 'number' ? pageHeights : [];
   if (!heights.length) return 0;
   const g = Math.max(0, finite(gap, DEFAULT_GAP));
   const focus = Math.max(0, finite(scrollTop, 0)) + Math.max(0, finite(viewportHeight, 0)) * 0.5;
@@ -44,7 +45,7 @@ export function fallbackPageAtScroll({ scrollTop, viewportHeight, pageHeights, g
 
 /** Pure JS fallback for `readerWebtoonScrollForPage`. */
 export function fallbackScrollForPage({ page, pageHeights, gap = DEFAULT_GAP }) {
-  const heights = Array.isArray(pageHeights) ? pageHeights : [];
+  const heights = pageHeights && typeof pageHeights.length === 'number' ? pageHeights : [];
   if (!heights.length) return 0;
   const g = Math.max(0, finite(gap, DEFAULT_GAP));
   const index = Math.max(0, Math.min(heights.length - 1, Math.floor(finite(page, 0))));
@@ -140,15 +141,19 @@ export function createWebtoonView({
   gap = DEFAULT_GAP,
   isOffline,
   getCachedPage,
+  fetchPage,
   onPageChange,
   onNeedCache,
   reducedMotion = false,
 }) {
   const pageCount = pages.length;
   const blobUrls = new Map();
+  const loadingPages = new Set();
+  const dirtyIndices = new Set();
   const cleanups = [];
   let destroyed = false;
-  let heights = pages.map(() => 0);
+  let needsFullMeasure = true;
+  const heights = new Float64Array(pageCount);
   let total = 0;
   let currentPage = 0;
   let progress = 0;
@@ -195,6 +200,8 @@ export function createWebtoonView({
     const wrapper = wrappers[idx];
     if (!wrapper || wrapper.dataset.loaded === 'true') return;
     wrapper.classList.add('is-missing');
+    dirtyIndices.add(idx);
+    scheduleMeasure();
     let banner = wrapper.querySelector('.manga-webtoon-missing');
     if (!banner) {
       banner = el('div', { class: 'manga-webtoon-missing', role: 'status' });
@@ -204,11 +211,25 @@ export function createWebtoonView({
         wrapper.classList.remove('is-missing');
         if (banner) banner.remove();
         wrapper.dataset.loaded = '';
+        dirtyIndices.add(idx);
+        scheduleMeasure();
         loadPage(idx);
       });
       banner.appendChild(retry);
       wrapper.appendChild(banner);
     }
+  }
+
+  function applyBlob(idx, blob) {
+    if (destroyed || !blob) return false;
+    const img = images[idx];
+    if (!img) return false;
+    revokeUrl(idx);
+    const url = URL.createObjectURL(blob);
+    blobUrls.set(idx, url);
+    img.dataset.fromCache = 'true';
+    img.src = url;
+    return true;
   }
 
   async function applyCached(idx) {
@@ -218,14 +239,7 @@ export function createWebtoonView({
     } catch {
       blob = null;
     }
-    if (destroyed || !blob) return false;
-    revokeUrl(idx);
-    const url = URL.createObjectURL(blob);
-    blobUrls.set(idx, url);
-    const img = images[idx];
-    img.dataset.fromCache = 'true';
-    img.src = url;
-    return true;
+    return applyBlob(idx, blob);
   }
 
   async function loadPage(idx) {
@@ -233,19 +247,41 @@ export function createWebtoonView({
     const img = images[idx];
     const wrapper = wrappers[idx];
     if (!img || !wrapper) return;
-    if (img.dataset.loaded === 'true') return;
-    wrapper.classList.remove('is-missing');
-    const banner = wrapper.querySelector('.manga-webtoon-missing');
-    if (banner) banner.remove();
-    if (isOfflineNow()) {
-      const ok = await applyCached(idx);
-      if (!ok && !destroyed && wrapper.dataset.loaded !== 'true') {
-        markMissing(idx, `Page ${idx + 1} isn't cached offline.`);
+    if (img.dataset.loaded === 'true' || loadingPages.has(idx)) return;
+    loadingPages.add(idx);
+    try {
+      wrapper.classList.remove('is-missing');
+      const banner = wrapper.querySelector('.manga-webtoon-missing');
+      if (banner) banner.remove();
+      // Always prefer the offline ledger so prefetched/previously viewed pages
+      // are reused as blob URLs without issuing duplicate HTTP requests.
+      const cachedOk = await applyCached(idx);
+      if (cachedOk || destroyed) return;
+      if (isOfflineNow()) {
+        if (!destroyed && wrapper.dataset.loaded !== 'true') {
+          markMissing(idx, `Page ${idx + 1} isn't cached offline.`);
+        }
+        return;
       }
-      return;
+      if (typeof fetchPage === 'function') {
+        try {
+          const blob = await fetchPage(idx);
+          if (destroyed) return;
+          // Page may have been evicted or already loaded while the fetch was in flight.
+          if (img.dataset.loaded === 'true' || Math.abs(idx - currentPage) > KEEP_RADIUS) return;
+          if (applyBlob(idx, blob)) return;
+        } catch {
+          if (!destroyed && wrapper.dataset.loaded !== 'true') {
+            markMissing(idx, `Page ${idx + 1} could not be loaded.`);
+          }
+          return;
+        }
+      }
+      img.dataset.source = 'network';
+      img.src = pageUrl(idx);
+    } finally {
+      loadingPages.delete(idx);
     }
-    img.dataset.source = 'network';
-    img.src = pageUrl(idx);
   }
 
   async function handleImageError(idx) {
@@ -275,8 +311,9 @@ export function createWebtoonView({
     if (nw > 0 && nh > 0) {
       wrapper.style.aspectRatio = `${nw} / ${nh}`;
     }
+    dirtyIndices.add(idx);
     scheduleMeasure();
-    if (typeof onNeedCache === 'function') {
+    if (img.dataset.fromCache !== 'true' && typeof onNeedCache === 'function') {
       try {
         onNeedCache(idx);
       } catch {
@@ -319,14 +356,33 @@ export function createWebtoonView({
   function measure() {
     if (destroyed) return;
     let changed = false;
-    const next = new Array(pageCount);
-    for (let i = 0; i < pageCount; i += 1) {
-      const h = wrappers[i] ? wrappers[i].offsetHeight : 0;
-      next[i] = h > 0 ? h : 0;
-      if (next[i] !== heights[i]) changed = true;
+    if (needsFullMeasure) {
+      needsFullMeasure = false;
+      dirtyIndices.clear();
+      for (let i = 0; i < pageCount; i += 1) {
+        const raw = wrappers[i] ? wrappers[i].offsetHeight : 0;
+        const h = raw > 0 ? raw : 0;
+        if (h !== heights[i]) {
+          heights[i] = h;
+          changed = true;
+        }
+      }
+    } else if (dirtyIndices.size) {
+      for (const idx of dirtyIndices) {
+        const raw = wrappers[idx] ? wrappers[idx].offsetHeight : 0;
+        const h = raw > 0 ? raw : 0;
+        if (h !== heights[idx]) {
+          heights[idx] = h;
+          changed = true;
+        }
+      }
+      dirtyIndices.clear();
+    } else {
+      return;
     }
-    heights = next;
-    total = webtoonTotalHeight(heights, gap);
+    if (changed || total === 0) {
+      total = webtoonTotalHeight(heights, gap);
+    }
     if (changed && pendingPage !== null) {
       // Keep the requested page anchored after late-loading images change the strip.
       const target = pendingPage;
@@ -347,9 +403,8 @@ export function createWebtoonView({
   }
 
   function evictDistantPages(center) {
-    const keepRadius = 10;
     for (let idx = 0; idx < pageCount; idx += 1) {
-      if (Math.abs(idx - center) <= keepRadius) continue;
+      if (Math.abs(idx - center) <= KEEP_RADIUS) continue;
       const img = images[idx];
       const wrapper = wrappers[idx];
       if (!img || !wrapper) continue;
@@ -483,6 +538,7 @@ export function createWebtoonView({
   function onResize() {
     const page = currentPage;
     pendingPage = page;
+    needsFullMeasure = true;
     scheduleMeasure();
   }
 
@@ -521,6 +577,7 @@ export function createWebtoonView({
   }
 
   function refresh() {
+    needsFullMeasure = true;
     measure();
     updateFromScroll();
   }

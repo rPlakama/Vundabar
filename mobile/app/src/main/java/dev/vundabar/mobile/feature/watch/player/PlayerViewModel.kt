@@ -22,6 +22,7 @@ import dev.vundabar.mobile.ui.theme.AppearanceStore
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
 import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PlayerUiState(
     val loading: Boolean = true,
@@ -95,7 +97,13 @@ class PlayerViewModel @Inject constructor(
     private var lastKnownGoodPositionMs: Long = 0L
     private var hadPlaybackError: Boolean = false
     private var heartbeatJob: Job? = null
+    private var planJob: Job? = null
+    private var trickplayJob: Job? = null
     private var activeSessionId: String? = null
+    /** Cached device codec/HDR/passthrough snapshot (probed once off the main thread). */
+    private val deviceCapabilities: DeviceCapabilities by lazy {
+        DeviceMediaCapabilities.probe(context)
+    }
     /** True once the user picked a subtitle (including Off) in this player. */
     private var subtitleChoiceExplicit: Boolean = false
 
@@ -113,13 +121,17 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun load() {
+        planJob?.cancel()
+        trickplayJob?.cancel()
         _state.value = _state.value.copy(loading = true, error = null, message = null)
         hadPlaybackError = false
         subtitleChoiceExplicit = false
-        viewModelScope.launch {
+        planJob = viewModelScope.launch {
             val creds = credentialsStore.current()
             val localFile = runCatching { watchDownloads.localPlayableFile(itemId) }.getOrNull()
+            if (!isActive) return@launch
             val detail = runCatching { api.watchItem(itemId) }.getOrNull()
+            if (!isActive) return@launch
             val progress = detail?.item?.progress
             val resumeAt = if (progress != null && !progress.watched && progress.positionMs > 5_000L && (detail.item.progressPct < 95.0)) {
                 progress.positionMs
@@ -167,9 +179,11 @@ class PlayerViewModel @Inject constructor(
                     rung = PlaybackFallbackRung.DirectPlayHw,
                     qualityCap = _state.value.qualityCap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(plan, detail, creds, resumeAt, PlaybackFallbackRung.DirectPlayHw, null)
                 fetchTrickplayAsync()
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(
                     loading = false,
                     error = e.userMessage(),
@@ -187,11 +201,13 @@ class PlayerViewModel @Inject constructor(
         val plan = current.playback ?: return
         if (current.selectedAudioIndex == streamIndex) return
         if (plan.tier == PlaybackTier.DirectPlay || current.isOfflinePlayback) {
+            planJob?.cancel()
             _state.value = current.copy(selectedAudioIndex = streamIndex, message = null)
             return
         }
-        viewModelScope.launch {
-            _state.value = current.copy(message = "Switching audio…")
+        planJob?.cancel()
+        _state.value = current.copy(message = "Switching audio…")
+        planJob = viewModelScope.launch {
             try {
                 val next = requestPlan(
                     startPositionMs = atPositionMs,
@@ -200,8 +216,10 @@ class PlayerViewModel @Inject constructor(
                     rung = current.fallbackRung,
                     qualityCap = current.qualityCap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, current.selectedSubtitle)
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(message = e.userMessage())
             }
         }
@@ -220,11 +238,13 @@ class PlayerViewModel @Inject constructor(
         val needsServerPlan = plan != null && !current.isOfflinePlayback &&
             PlayerMediaFactory.requiresBurnInPlanChange(current.selectedSubtitle, subtitle)
         if (!needsServerPlan) {
+            planJob?.cancel()
             _state.value = current.copy(selectedSubtitle = subtitle, message = null)
             return
         }
+        planJob?.cancel()
         _state.value = current.copy(message = "Switching subtitles…")
-        viewModelScope.launch {
+        planJob = viewModelScope.launch {
             try {
                 val next = requestPlan(
                     startPositionMs = atPositionMs,
@@ -233,8 +253,10 @@ class PlayerViewModel @Inject constructor(
                     rung = current.fallbackRung,
                     qualityCap = current.qualityCap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, subtitle)
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(message = e.userMessage())
             }
         }
@@ -244,8 +266,9 @@ class PlayerViewModel @Inject constructor(
     fun setQualityCap(cap: PlayerQualityCap, atPositionMs: Long) {
         val current = _state.value
         if (current.qualityCap == cap || current.isOfflinePlayback) return
+        planJob?.cancel()
         _state.value = current.copy(qualityCap = cap, message = "Switching quality to ${cap.label}…")
-        viewModelScope.launch {
+        planJob = viewModelScope.launch {
             try {
                 val rung = if (cap == PlayerQualityCap.Original) PlaybackFallbackRung.DirectPlayHw else PlaybackFallbackRung.HlsHwTranscode
                 val next = requestPlan(
@@ -255,8 +278,10 @@ class PlayerViewModel @Inject constructor(
                     rung = rung,
                     qualityCap = cap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(next, current.detail, current.credentials, atPositionMs, rung, current.selectedSubtitle)
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(message = e.userMessage())
             }
         }
@@ -275,8 +300,9 @@ class PlayerViewModel @Inject constructor(
             _state.value = current.copy(audioDecodePreference = pref)
             return
         }
+        planJob?.cancel()
         _state.value = current.copy(audioDecodePreference = pref, message = "Updating audio decode…")
-        viewModelScope.launch {
+        planJob = viewModelScope.launch {
             try {
                 val next = requestPlan(
                     startPositionMs = atPositionMs,
@@ -285,8 +311,10 @@ class PlayerViewModel @Inject constructor(
                     rung = current.fallbackRung,
                     qualityCap = current.qualityCap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, current.selectedSubtitle)
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(message = e.userMessage())
             }
         }
@@ -301,8 +329,9 @@ class PlayerViewModel @Inject constructor(
             _state.value = current.copy(audioNightMode = enabled)
             return
         }
+        planJob?.cancel()
         _state.value = current.copy(audioNightMode = enabled, message = if (enabled) "Enabling night mode…" else "Disabling night mode…")
-        viewModelScope.launch {
+        planJob = viewModelScope.launch {
             try {
                 val next = requestPlan(
                     startPositionMs = atPositionMs,
@@ -311,8 +340,10 @@ class PlayerViewModel @Inject constructor(
                     rung = current.fallbackRung,
                     qualityCap = current.qualityCap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(next, current.detail, current.credentials, atPositionMs, current.fallbackRung, current.selectedSubtitle)
             } catch (e: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(message = e.userMessage())
             }
         }
@@ -344,6 +375,7 @@ class PlayerViewModel @Inject constructor(
             ?: return false
         val resumeAt = atPositionMs.takeIf { it > 0L } ?: lastKnownGoodPositionMs
         if (current.isOfflinePlayback || nextRung == PlaybackFallbackRung.DirectPlaySw) {
+            planJob?.cancel()
             _state.value = current.copy(
                 fallbackRung = nextRung,
                 startPositionMs = resumeAt,
@@ -353,7 +385,8 @@ class PlayerViewModel @Inject constructor(
             )
             return true
         }
-        viewModelScope.launch {
+        planJob?.cancel()
+        planJob = viewModelScope.launch {
             _state.value = _state.value.copy(message = "Falling back to ${nextRung.label}…")
             try {
                 val next = requestPlan(
@@ -363,9 +396,11 @@ class PlayerViewModel @Inject constructor(
                     rung = nextRung,
                     qualityCap = current.qualityCap,
                 )
+                if (!isActive) return@launch
                 applyNewPlan(next, current.detail, current.credentials, resumeAt, nextRung, current.selectedSubtitle)
                 _state.value = _state.value.copy(message = "Recovered with ${nextRung.label}")
             } catch (_: ApiException) {
+                if (!isActive) return@launch
                 _state.value = _state.value.copy(message = errorMessage)
             }
         }
@@ -420,6 +455,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        planJob?.cancel()
+        trickplayJob?.cancel()
         stopActiveSession()
         super.onCleared()
     }
@@ -433,7 +470,7 @@ class PlayerViewModel @Inject constructor(
     ): PlaybackInfo {
         val forceTranscode = rung == PlaybackFallbackRung.HlsHwTranscode || rung == PlaybackFallbackRung.HlsSwTranscode
         val forceSoftware = rung == PlaybackFallbackRung.HlsSwTranscode
-        val caps = DeviceMediaCapabilities.probe(context)
+        val caps = withContext(Dispatchers.Default) { deviceCapabilities }
         val containers = if (rung == PlaybackFallbackRung.HlsRemux) {
             listOf("mp4") // force server remux out of MKV
         } else {
@@ -532,9 +569,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun fetchTrickplayAsync() {
-        viewModelScope.launch {
+        trickplayJob?.cancel()
+        trickplayJob = viewModelScope.launch {
             runCatching { api.trickplay(itemId) }
                 .onSuccess { manifest ->
+                    if (!isActive) return@onSuccess
                     if (manifest.available && manifest.tiles.isNotEmpty()) {
                         _state.value = _state.value.copy(trickplay = manifest)
                     }

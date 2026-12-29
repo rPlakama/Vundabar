@@ -14,6 +14,10 @@
 //!   shell.
 //! * Unknown `/api/*` paths → JSON error envelope (never HTML).
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use include_dir::{Dir, include_dir};
@@ -24,6 +28,27 @@ static ASSETS: Dir<'_> = include_dir!("$OUT_DIR/assets");
 fn etag_for(bytes: &[u8]) -> String {
     let hex = vundabar_metadata::artwork::sha256_hex(bytes);
     format!("\"{}\"", &hex[..32])
+}
+
+fn collect_etags(dir: &Dir<'_>, map: &mut HashMap<String, String>) {
+    for file in dir.files() {
+        map.insert(
+            file.path().to_string_lossy().into_owned(),
+            etag_for(file.contents()),
+        );
+    }
+    for subdir in dir.dirs() {
+        collect_etags(subdir, map);
+    }
+}
+
+fn cached_etags() -> &'static HashMap<String, String> {
+    static ETAGS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    ETAGS.get_or_init(|| {
+        let mut map = HashMap::new();
+        collect_etags(&ASSETS, &mut map);
+        map
+    })
 }
 
 fn cache_control(rel: &str) -> &'static str {
@@ -129,7 +154,10 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
 }
 
 fn file_response(rel: &str, bytes: &'static [u8], request_headers: &HeaderMap) -> Response {
-    let tag = etag_for(bytes);
+    let tag: Cow<'static, str> = match cached_etags().get(rel) {
+        Some(cached) => Cow::Borrowed(cached.as_str()),
+        None => Cow::Owned(etag_for(bytes)),
+    };
     if crate::http::response::etag_matches(request_headers, &tag) {
         let mut response = Response::new(axum::body::Body::empty());
         *response.status_mut() = StatusCode::NOT_MODIFIED;

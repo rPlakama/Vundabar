@@ -240,6 +240,50 @@ pub(crate) async fn load_artwork_sets(db: &Db, space: MediaSpace) -> AppResult<A
     Ok(sets)
 }
 
+/// Load poster/cover presence sets from `media.db:artwork_cache` for specific
+/// entry IDs only (indexed `IN (...)` lookups, zero full-table scan).
+pub(crate) async fn load_artwork_sets_for(
+    db: &Db,
+    space: MediaSpace,
+    item_ids: &[i64],
+    series_ids: &[i64],
+) -> AppResult<ArtworkSets> {
+    let mut sets = ArtworkSets {
+        items: HashSet::new(),
+        series: HashSet::new(),
+    };
+    if item_ids.is_empty() && series_ids.is_empty() {
+        return Ok(sets);
+    }
+    let (space_str, kind_str, item_kind, series_kind) = match space {
+        MediaSpace::Watch => ("watch", "poster", "watch_item", "watch_series"),
+        MediaSpace::Read => ("read", "cover", "read_work", "read_series"),
+    };
+    const CHUNK: usize = 500;
+    for (entry_kind, ids, target) in [
+        (item_kind, item_ids, &mut sets.items),
+        (series_kind, series_ids, &mut sets.series),
+    ] {
+        for chunk in ids.chunks(CHUNK) {
+            let in_sql = crate::db::placeholders(4, chunk.len());
+            let sql = format!(
+                "SELECT entry_id FROM artwork_cache WHERE space = ?1 AND kind = ?2 AND entry_kind = ?3 AND entry_id IN ({in_sql})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(space_str)
+                .bind(kind_str)
+                .bind(entry_kind);
+            for &id in chunk {
+                query = query.bind(id);
+            }
+            for row in query.fetch_all(db.media()).await? {
+                target.insert(row.try_get("entry_id")?);
+            }
+        }
+    }
+    Ok(sets)
+}
+
 /// Poster URL for a Watch hit.
 ///
 /// URL shapes mirror the Watch catalog (`watch/cards.rs`) so search results
@@ -425,6 +469,7 @@ async fn build_watch(db: &Db, budget_mib: u64) -> AppResult<IndexBuild> {
         entries.push(entry);
     }
 
+    drop(artwork);
     finish_entries(entries).await
 }
 
@@ -521,6 +566,7 @@ async fn build_read(db: &Db, budget_mib: u64) -> AppResult<IndexBuild> {
         entries.push(entry);
     }
 
+    drop(artwork);
     finish_entries(entries).await
 }
 

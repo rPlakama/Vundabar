@@ -215,30 +215,36 @@ fun MangaReaderScreen(
         )
     }
 
-    // Jump when the view model requests initial resume or volume transition.
-    LaunchedEffect(state.navigationTick, webtoon, slots.size) {
+    val currentLayoutKey = Triple(webtoon, twoPageSpread, coverSingle)
+    var appliedLayoutKey by remember { mutableStateOf(currentLayoutKey) }
+
+    // Jump only when the view model requests initial resume or volume transition.
+    LaunchedEffect(state.navigationTick) {
         val targetPage = when {
             state.jumpToEnd -> pages.lastIndex
             state.jumpPage != null -> state.jumpPage.coerceIn(0, pages.lastIndex)
             else -> 0
         }
+        currentPage = targetPage
         if (webtoon) {
             listState.scrollToItem(targetPage)
         } else {
             pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, targetPage))
         }
-        currentPage = targetPage
     }
 
-    // Preserve reading position across mode / spread toggles.
-    LaunchedEffect(webtoon, twoPageSpread, coverSingle) {
+    // Preserve reading position across mode / spread toggles without racing initial resume.
+    LaunchedEffect(currentLayoutKey) {
+        if (currentLayoutKey == appliedLayoutKey) return@LaunchedEffect
         val clamped = currentPage.coerceIn(0, pages.lastIndex)
         if (webtoon) listState.scrollToItem(clamped)
         else pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, clamped))
+        appliedLayoutKey = currentLayoutKey
     }
 
-    // Emit page progress changes.
-    LaunchedEffect(webtoon, slots) {
+    // Emit page progress changes once the active layout matches the restored position.
+    LaunchedEffect(webtoon, slots, appliedLayoutKey) {
+        if (appliedLayoutKey != currentLayoutKey) return@LaunchedEffect
         if (webtoon) {
             snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { index ->
                 currentPage = index.coerceIn(0, pages.lastIndex)

@@ -5,7 +5,10 @@
 //! paragraphs; larger-font (`\fs >= 28`) or fully bold paragraphs become
 //! headings and split chapters. Inline bold/italic map to `<strong>`/`<em>`.
 
+use std::io::Read;
 use std::path::Path;
+
+const MAX_RTF_BYTES: u64 = 64 * 1024 * 1024;
 
 use super::reflowable::{
     ExtractError, ExtractedBook, collapse_ws, finalize_chapters, title_from_stem,
@@ -74,7 +77,14 @@ impl RtfParagraph {
             }
         }
         self.sync_tags();
-        self.html.push_str(&html_escape(&ch.to_string()));
+        match ch {
+            '&' => self.html.push_str("&amp;"),
+            '<' => self.html.push_str("&lt;"),
+            '>' => self.html.push_str("&gt;"),
+            '"' => self.html.push_str("&quot;"),
+            '\'' => self.html.push_str("&#39;"),
+            other => self.html.push(other),
+        }
     }
 
     fn push_break(&mut self, bold: bool, italic: bool) {
@@ -117,17 +127,27 @@ fn cp1252_char(byte: u8) -> char {
     }
 }
 
-fn hex_pair(chars: &[char], start: usize) -> Option<u8> {
-    let hi = chars.get(start)?.to_digit(16)?;
-    let lo = chars.get(start + 1)?.to_digit(16)?;
-    u8::try_from(hi * 16 + lo).ok()
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_pair(bytes: &[u8], start: usize) -> Option<u8> {
+    let hi = hex_digit(*bytes.get(start)?)?;
+    let lo = hex_digit(*bytes.get(start + 1)?)?;
+    Some(hi * 16 + lo)
 }
 
 fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
-    let chars: Vec<char> = input.chars().collect();
+    let bytes = input.as_bytes();
     let mut blocks: Vec<(bool, String, String)> = Vec::new();
     let mut para = RtfParagraph::new();
     let mut stack: Vec<(bool, bool, bool)> = Vec::new();
+    let mut word_buf = String::with_capacity(16);
     let mut bold = false;
     let mut italic = false;
     let mut skip = false;
@@ -141,14 +161,13 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
         *para = RtfParagraph::new();
     };
 
-    while index < chars.len() {
-        let ch = chars[index];
-        match ch {
-            '{' => {
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => {
                 stack.push((bold, italic, skip));
                 index += 1;
             }
-            '}' => {
+            b'}' => {
                 if let Some((saved_bold, saved_italic, saved_skip)) = stack.pop() {
                     bold = saved_bold;
                     italic = saved_italic;
@@ -156,34 +175,36 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                 }
                 index += 1;
             }
-            '\\' => {
-                let Some(&next) = chars.get(index + 1) else {
+            b'\\' => {
+                let Some(&next) = bytes.get(index + 1) else {
                     break;
                 };
                 match next {
-                    '\\' | '{' | '}' => {
+                    b'\\' | b'{' | b'}' => {
                         if !skip && !skip_fallback {
-                            para.push_char(next, bold, italic);
+                            para.push_char(char::from(next), bold, italic);
                         }
                         skip_fallback = false;
                         index += 2;
                     }
-                    '\'' => {
-                        if let Some(byte) = hex_pair(&chars, index + 2) {
+                    b'\'' => {
+                        if let Some(byte) = hex_pair(bytes, index + 2) {
                             if skip_fallback {
                                 skip_fallback = false;
                             } else if !skip {
                                 para.push_char(cp1252_char(byte), bold, italic);
                             }
+                            index += 4;
+                        } else {
+                            index += 2;
                         }
-                        index += 4;
                     }
-                    '*' => {
+                    b'*' => {
                         // `{\*\...}` destination: skip until the group closes.
                         skip = true;
                         index += 2;
                     }
-                    '\n' | '\r' => {
+                    b'\n' | b'\r' => {
                         if !skip {
                             flush(&mut para, &mut blocks);
                         }
@@ -192,39 +213,38 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                     c if c.is_ascii_alphabetic() => {
                         let word_start = index + 1;
                         let mut cursor = word_start;
-                        while cursor < chars.len() && chars[cursor].is_ascii_alphabetic() {
+                        while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
                             cursor += 1;
                         }
-                        let word: String = chars[word_start..cursor]
-                            .iter()
-                            .collect::<String>()
-                            .to_ascii_lowercase();
+                        word_buf.clear();
+                        for &b in &bytes[word_start..cursor] {
+                            word_buf.push(char::from(b.to_ascii_lowercase()));
+                        }
                         let mut has_param = false;
                         let param_start = cursor;
-                        if cursor < chars.len()
-                            && (chars[cursor] == '-' || chars[cursor].is_ascii_digit())
+                        if cursor < bytes.len()
+                            && (bytes[cursor] == b'-' || bytes[cursor].is_ascii_digit())
                         {
                             cursor += 1;
-                            while cursor < chars.len() && chars[cursor].is_ascii_digit() {
+                            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                                 cursor += 1;
                             }
                             has_param = cursor > param_start;
                         }
                         let param: i32 = if has_param {
-                            chars[param_start..cursor]
-                                .iter()
-                                .collect::<String>()
-                                .parse()
+                            std::str::from_utf8(&bytes[param_start..cursor])
+                                .ok()
+                                .and_then(|s| s.parse().ok())
                                 .unwrap_or(0)
                         } else {
                             0
                         };
                         // A single space after a control word is a delimiter.
-                        if cursor < chars.len() && chars[cursor] == ' ' {
+                        if cursor < bytes.len() && bytes[cursor] == b' ' {
                             cursor += 1;
                         }
                         index = cursor;
-                        match word.as_str() {
+                        match word_buf.as_str() {
                             "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "header"
                             | "footer" | "footnote" | "annotation" => {
                                 skip = true;
@@ -254,13 +274,7 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                                     italic = !has_param || param != 0;
                                 }
                             }
-                            "plain" => {
-                                if !skip {
-                                    bold = false;
-                                    italic = false;
-                                }
-                            }
-                            "pard" => {
+                            "plain" | "pard" => {
                                 if !skip {
                                     bold = false;
                                     italic = false;
@@ -283,25 +297,39 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                             _ => {}
                         }
                     }
-                    '~' => {
+                    b'~' => {
                         if !skip && !skip_fallback {
                             para.push_char(' ', bold, italic);
                         }
                         skip_fallback = false;
                         index += 2;
                     }
-                    '-' | '_' => {
+                    b'-' | b'_' => {
                         index += 2;
                     }
                     _ => {
-                        index += 2;
+                        let step = input[index + 1..].chars().next().map_or(1, char::len_utf8);
+                        index += 1 + step;
                     }
                 }
             }
-            '\r' | '\n' => {
+            b'\r' | b'\n' => {
                 index += 1;
             }
-            other => {
+            b if b < 0x80 => {
+                if !skip {
+                    if skip_fallback {
+                        skip_fallback = false;
+                    } else {
+                        para.push_char(char::from(b), bold, italic);
+                    }
+                }
+                index += 1;
+            }
+            _ => {
+                let Some(other) = input[index..].chars().next() else {
+                    break;
+                };
                 if !skip {
                     if skip_fallback {
                         skip_fallback = false;
@@ -309,7 +337,7 @@ fn rtf_blocks(input: &str) -> Vec<(bool, String, String)> {
                         para.push_char(other, bold, italic);
                     }
                 }
-                index += 1;
+                index += other.len_utf8();
             }
         }
     }
@@ -360,9 +388,31 @@ fn rtf_to_chapters(
         .collect()
 }
 
+fn read_bounded(path: &Path) -> Result<Vec<u8>, ExtractError> {
+    let meta = std::fs::metadata(path).map_err(|err| ExtractError(format!("read RTF: {err}")))?;
+    if meta.len() > MAX_RTF_BYTES {
+        return Err(ExtractError(format!(
+            "RTF file exceeds {} MiB limit",
+            MAX_RTF_BYTES / (1024 * 1024)
+        )));
+    }
+    let file = std::fs::File::open(path).map_err(|err| ExtractError(format!("read RTF: {err}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RTF_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| ExtractError(format!("read RTF: {err}")))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_RTF_BYTES {
+        return Err(ExtractError(format!(
+            "RTF file exceeds {} MiB limit",
+            MAX_RTF_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Extract a `.rtf` file.
 pub fn extract_rtf(path: &Path) -> Result<ExtractedBook, ExtractError> {
-    let bytes = std::fs::read(path).map_err(|err| ExtractError(format!("read RTF: {err}")))?;
+    let bytes = read_bounded(path)?;
     let decoded = match std::str::from_utf8(&bytes) {
         Ok(text) => text.to_owned(),
         Err(_) => {

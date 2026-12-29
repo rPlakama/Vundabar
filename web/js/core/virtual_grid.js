@@ -166,8 +166,17 @@ export function virtualGrid({
 
   function relayout() {
     if (state.destroyed) return;
-    clearNodes();
     measure();
+    for (const [index, node] of state.nodes.entries()) {
+      if (index < state.items.length) {
+        positionNode(node, index);
+      } else {
+        if (node.isConnected) node.remove();
+        state.nodes.delete(index);
+      }
+    }
+    state.lastStart = -1;
+    state.lastEnd = -1;
     renderWindow();
   }
 
@@ -220,9 +229,27 @@ export function virtualGrid({
     },
     update(nextItems) {
       if (state.destroyed) return;
-      state.items = Array.isArray(nextItems) ? nextItems.slice() : [];
-      clearNodes();
+      const prevItems = state.items;
+      const next = Array.isArray(nextItems) ? nextItems.slice() : [];
+      state.items = next;
+      const prevCols = state.columns;
+      const prevWidth = state.cardWidth;
+      const prevHeight = state.itemHeight;
       measure();
+      const layoutChanged =
+        prevCols !== state.columns ||
+        Math.abs(prevWidth - state.cardWidth) > 0.01 ||
+        prevHeight !== state.itemHeight;
+      for (const [index, node] of state.nodes.entries()) {
+        if (index >= next.length || prevItems[index] !== next[index]) {
+          if (node.isConnected) node.remove();
+          state.nodes.delete(index);
+        } else if (layoutChanged) {
+          positionNode(node, index);
+        }
+      }
+      state.lastStart = -1;
+      state.lastEnd = -1;
       renderWindow();
     },
     refresh() {

@@ -529,7 +529,6 @@ impl SearchService {
         if hits.is_empty() {
             return Ok(());
         }
-        let artwork = nucleo_index::load_artwork_sets(&self.db, space).await?;
         let mut episode_series: HashMap<i64, i64> = HashMap::new();
         if space == MediaSpace::Watch {
             let episode_ids: Vec<i64> = hits
@@ -538,7 +537,7 @@ impl SearchService {
                 .map(|h| h.entry_id)
                 .collect();
             if !episode_ids.is_empty() {
-                let placeholders = vec!["?"; episode_ids.len()].join(",");
+                let placeholders = crate::db::qmarks(episode_ids.len());
                 let sql = format!(
                     "SELECT id, series_id FROM watch_items WHERE series_id IS NOT NULL AND id IN ({placeholders})"
                 );
@@ -553,6 +552,23 @@ impl SearchService {
                 }
             }
         }
+        let mut item_ids: Vec<i64> = hits
+            .iter()
+            .filter(|h| h.kind != "series")
+            .map(|h| h.entry_id)
+            .collect();
+        item_ids.sort_unstable();
+        item_ids.dedup();
+        let mut series_ids: Vec<i64> = hits
+            .iter()
+            .filter(|h| h.kind == "series")
+            .map(|h| h.entry_id)
+            .chain(episode_series.values().copied())
+            .collect();
+        series_ids.sort_unstable();
+        series_ids.dedup();
+        let artwork =
+            nucleo_index::load_artwork_sets_for(&self.db, space, &item_ids, &series_ids).await?;
         for hit in hits.iter_mut() {
             hit.poster_url = match space {
                 MediaSpace::Watch => nucleo_index::watch_poster_url(
@@ -607,6 +623,12 @@ impl SearchService {
         if let Some(state) = self.cached(space, revision) {
             return Ok(state);
         }
+        // Release the stale cached index before allocating its replacement so
+        // peak RSS does not hold old and new indexes simultaneously. Lock is
+        // dropped before deallocating `stale` and before any `.await`.
+        // Concurrent readers already wait on `build_lock` for a matching rev.
+        let stale = self.slot(space).lock().take();
+        drop(stale);
         let budget_mib = self.config.search_index_budget_mib;
         let state = match nucleo_index::build_index(&self.db, space, budget_mib).await? {
             IndexBuild::Ready(index) => IndexState::Ready(Arc::new(index)),

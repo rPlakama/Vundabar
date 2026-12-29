@@ -54,7 +54,7 @@ class OfflineStore @Inject constructor(
 
     suspend fun pendingProgress(): List<QueuedProgress> = withContext(Dispatchers.IO) { db.pendingProgress() }
 
-    suspend fun pendingCount(): Int = withContext(Dispatchers.IO) { db.pendingProgress().size }
+    suspend fun pendingCount(): Int = withContext(Dispatchers.IO) { db.pendingCount() }
 
     suspend fun removePending(space: SyncSpace, entryId: Long) = withContext(Dispatchers.IO) {
         db.removePending(space, entryId)
@@ -62,14 +62,12 @@ class OfflineStore @Inject constructor(
     }
 
     suspend fun latestQueuedWatch(itemId: Long): WatchProgressUpdate? = withContext(Dispatchers.IO) {
-        db.pendingProgress()
-            .lastOrNull { it.space == SyncSpace.Watch && it.entryId == itemId }
+        db.latestPending(SyncSpace.Watch, itemId)
             ?.let { QueuedProgressCodec.decodeWatch(it.payloadJson) }
     }
 
     suspend fun latestQueuedRead(workId: Long): ReadProgressUpdate? = withContext(Dispatchers.IO) {
-        db.pendingProgress()
-            .lastOrNull { it.space == SyncSpace.Read && it.entryId == workId }
+        db.latestPending(SyncSpace.Read, workId)
             ?.let { QueuedProgressCodec.decodeRead(it.payloadJson) }
     }
 
@@ -166,8 +164,7 @@ class OfflineStore @Inject constructor(
                 val total = pages.size.coerceAtLeast(1)
                 pages.forEachIndexed { index, page ->
                     val absolute = imagePipeline.resolveUrl(page.url)
-                    val bytes = fetchBytes(absolute)
-                    db.savePageFile(workId, page.index, bytes)
+                    downloadPageToFile(workId, page.index, absolute)
                     if (index == 0 || index == pages.lastIndex || index % 4 == 0) {
                         onProgress((index + 1).toFloat() / total.toFloat())
                     }
@@ -186,8 +183,8 @@ class OfflineStore @Inject constructor(
         }
     }
 
-    /** Fetch raw bytes for an absolute same-origin URL through the authenticated OkHttp client. */
-    private fun fetchBytes(absoluteUrl: String): ByteArray {
+    /** Stream raw page bytes for an absolute same-origin URL directly to disk through OkHttp. */
+    private fun downloadPageToFile(workId: Long, pageIndex: Long, absoluteUrl: String) {
         val request = Request.Builder().url(absoluteUrl).build()
         okHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -197,10 +194,13 @@ class OfflineStore @Inject constructor(
                     status = response.code,
                 )
             }
-            return response.body?.bytes() ?: throw ApiException(
+            val body = response.body ?: throw ApiException(
                 code = "download_failed",
                 message = "Download returned an empty body.",
             )
+            body.byteStream().use { stream ->
+                db.savePageFile(workId, pageIndex, stream)
+            }
         }
     }
 

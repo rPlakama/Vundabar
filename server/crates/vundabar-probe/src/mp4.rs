@@ -66,7 +66,7 @@ fn find_and_read_moov(file: &File, file_size: u64) -> Option<Vec<u8>> {
         if offset + 8 > file_size {
             break;
         }
-        let n = file.read_at(&mut hdr, offset).ok()?;
+        let n = crate::mkv::read_up_to_at(file, &mut hdr, offset)?;
         let (box_size, box_type, hdr_len) = read_box_header(&hdr[..n], 0)?;
         let effective_size = if box_size == 0 {
             file_size.saturating_sub(offset)
@@ -82,12 +82,8 @@ fn find_and_read_moov(file: &File, file_size: u64) -> Option<Vec<u8>> {
                 return None;
             }
             let mut buf = vec![0u8; payload_len];
-            let read = file
-                .read_at(&mut buf, offset.checked_add(hdr_len as u64)?)
-                .ok()?;
-            if read < payload_len {
-                return None;
-            }
+            let payload_offset = offset.checked_add(hdr_len as u64)?;
+            file.read_exact_at(&mut buf, payload_offset).ok()?;
             return Some(buf);
         }
         offset = offset.checked_add(effective_size)?;

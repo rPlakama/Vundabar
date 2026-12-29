@@ -189,9 +189,27 @@ fn iter_elements<'a>(buf: &'a [u8], mut f: impl FnMut(u32, &'a [u8]) -> bool) {
     }
 }
 
+/// Loop `read_at` until `buf` is filled or EOF is reached, retrying `EINTR`.
+pub(crate) fn read_up_to_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> Option<usize> {
+    let mut total = 0usize;
+    while !buf.is_empty() {
+        match file.read_at(buf, offset) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n;
+                buf = &mut buf[n..];
+                offset = offset.checked_add(n as u64)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    (total > 0).then_some(total)
+}
+
 fn read_element_at(file: &File, offset: u64, expected_id: u32) -> Option<Vec<u8>> {
     let mut hdr = [0u8; 16];
-    let n = file.read_at(&mut hdr, offset).ok()?;
+    let n = read_up_to_at(file, &mut hdr, offset)?;
     let (id, size, hdr_len) = read_element_header(&hdr[..n], 0)?;
     if id != expected_id {
         return None;
@@ -201,10 +219,9 @@ fn read_element_at(file: &File, offset: u64, expected_id: u32) -> Option<Vec<u8>
         return None;
     }
     let mut buf = vec![0u8; size_usize];
-    let read = file
-        .read_at(&mut buf, offset.checked_add(hdr_len as u64)?)
-        .ok()?;
-    (read >= size_usize).then_some(buf)
+    let payload_offset = offset.checked_add(hdr_len as u64)?;
+    file.read_exact_at(&mut buf, payload_offset).ok()?;
+    Some(buf)
 }
 
 fn read_vint_id(buf: &[u8], pos: usize) -> Option<(u32, usize)> {

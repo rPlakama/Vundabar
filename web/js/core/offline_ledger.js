@@ -15,6 +15,7 @@
 
 import {
   getRecord,
+  getRecords,
   putRecord,
   deleteRecord,
   deleteRecords,
@@ -487,22 +488,18 @@ async function unmarkDownloaded(workId, space) {
     if (!validId(workId)) return false;
     const id = String(workId);
     const onlySpace = SPACES.includes(space) ? space : '';
+    const keys = await getAllKeys('permanent');
     const victims = [];
-    for (const k of await getAllKeys('permanent')) {
+    for (const k of keys) {
       if (isWorkContentKey(k, id)) {
         victims.push(k);
         continue;
       }
-      if (isContentKey(k) || !onlySpace) continue;
-      if (k === key.meta(onlySpace, id)) victims.push(k);
-    }
-    if (!onlySpace) {
-      // Remove meta records for this work in any space (canonical `${space}:${id}`).
-      for (const k of await getAllKeys('permanent')) {
-        if (isContentKey(k)) continue;
-        if (k === key.meta('watch', id) || k === key.meta('read', id) || k.endsWith(`:${id}`)) {
-          victims.push(k);
-        }
+      if (isContentKey(k)) continue;
+      if (onlySpace) {
+        if (k === key.meta(onlySpace, id)) victims.push(k);
+      } else if (k === key.meta('watch', id) || k === key.meta('read', id) || k.endsWith(`:${id}`)) {
+        victims.push(k);
       }
     }
     const unique = [...new Set(victims)];
@@ -518,10 +515,11 @@ async function unmarkDownloaded(workId, space) {
 async function listDownloaded(space) {
   try {
     const filter = SPACES.includes(space) ? space : '';
+    const keys = await getAllKeys('permanent');
+    const metaKeys = keys.filter((k) => !isContentKey(k));
+    const records = await getRecords('permanent', metaKeys);
     const metas = [];
-    for (const k of await getAllKeys('permanent')) {
-      if (isContentKey(k)) continue;
-      const value = await getRecord('permanent', k);
+    for (const value of records.values()) {
       if (!value || typeof value !== 'object' || !validId(value.workId)) continue;
       if (filter && value.space !== filter) continue;
       metas.push(value);

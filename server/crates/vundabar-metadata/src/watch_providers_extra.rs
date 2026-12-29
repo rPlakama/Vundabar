@@ -44,7 +44,7 @@ pub(crate) async fn search_imdb(
     if !response.is_success() {
         return Err(ProviderError::Status(response.status));
     }
-    parse_imdb_search(&response.text(), year, is_series)
+    parse_imdb_search_bytes(&response.body, year, is_series)
 }
 
 pub fn parse_imdb_search(
@@ -52,8 +52,16 @@ pub fn parse_imdb_search(
     year: Option<i32>,
     is_series: bool,
 ) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    parse_imdb_search_bytes(json.as_bytes(), year, is_series)
+}
+
+pub(crate) fn parse_imdb_search_bytes(
+    json: &[u8],
+    year: Option<i32>,
+    is_series: bool,
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
     let parsed: Value =
-        serde_json::from_str(json).map_err(|err| ProviderError::Parse(err.to_string()))?;
+        serde_json::from_slice(json).map_err(|err| ProviderError::Parse(err.to_string()))?;
     let Some(items) = parsed.get("d").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -140,10 +148,9 @@ pub(crate) async fn lookup_tvmaze_by_imdb(
     if !response.is_success() {
         return Err(ProviderError::Status(response.status));
     }
-    let show: Value = serde_json::from_str(&response.text())
+    let show: Value = serde_json::from_slice(&response.body)
         .map_err(|err| ProviderError::Parse(format!("invalid TVMaze JSON: {err}")))?;
-    let wrapped = serde_json::json!([{ "show": show }]);
-    parse_tvmaze_search(&wrapped.to_string())
+    Ok(parse_tvmaze_show(&show).into_iter().collect())
 }
 
 pub(crate) async fn lookup_omdb_by_imdb(
@@ -171,7 +178,7 @@ pub(crate) async fn lookup_omdb_by_imdb(
     if !response.is_success() {
         return Err(ProviderError::Status(response.status));
     }
-    parse_omdb_title(&response.text())
+    parse_omdb_title_bytes(&response.body)
 }
 
 pub(crate) async fn search_tvmaze(
@@ -189,7 +196,7 @@ pub(crate) async fn search_tvmaze(
     if !response.is_success() {
         return Err(ProviderError::Status(response.status));
     }
-    parse_tvmaze_search(&response.text())
+    parse_tvmaze_search_bytes(&response.body)
 }
 
 pub(crate) async fn search_jikan(
@@ -212,7 +219,7 @@ pub(crate) async fn search_jikan(
     if !response.is_success() {
         return Err(ProviderError::Status(response.status));
     }
-    parse_jikan_search(&response.text())
+    parse_jikan_search_bytes(&response.body)
 }
 
 pub(crate) async fn search_omdb(
@@ -247,7 +254,7 @@ pub(crate) async fn search_omdb(
     if !response.is_success() {
         return Err(ProviderError::Status(response.status));
     }
-    let exact = parse_omdb_title(&response.text())?;
+    let exact = parse_omdb_title_bytes(&response.body)?;
     if !exact.is_empty() {
         return Ok(exact);
     }
@@ -271,78 +278,86 @@ pub(crate) async fn search_omdb(
     if !search_resp.is_success() {
         return Err(ProviderError::Status(search_resp.status));
     }
-    parse_omdb_search(&search_resp.text())
+    parse_omdb_search_bytes(&search_resp.body)
 }
 
 /// Parse TVMaze `/search/shows` JSON response.
 pub fn parse_tvmaze_search(json: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
-    let items: Vec<Value> = serde_json::from_str(json)
+    parse_tvmaze_search_bytes(json.as_bytes())
+}
+
+pub(crate) fn parse_tvmaze_search_bytes(
+    json: &[u8],
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let items: Vec<Value> = serde_json::from_slice(json)
         .map_err(|err| ProviderError::Parse(format!("invalid TVMaze JSON: {err}")))?;
-    let mut out = Vec::new();
-    for entry in items.into_iter().take(MAX_RESULTS) {
-        let Some(show) = entry.get("show") else {
-            continue;
-        };
-        let Some(id) = show.get("id").and_then(Value::as_i64) else {
-            continue;
-        };
-        let Some(title) = show
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let year = show
-            .get("premiered")
-            .and_then(Value::as_str)
-            .and_then(|s| s.get(..4))
-            .and_then(|y| y.parse::<i32>().ok());
-        let overview = show
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(strip_html_tags)
-            .filter(|s| !s.is_empty());
-        let poster_url = show
-            .get("image")
-            .and_then(|img| img.get("original").or_else(|| img.get("medium")))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let rating = show
-            .get("rating")
-            .and_then(|r| r.get("average"))
-            .and_then(Value::as_f64)
-            .map(|v| v as f32);
-        let genres = show
-            .get("genres")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.push(ProviderCandidate {
-            provider: "tvmaze".to_owned(),
-            external_id: id.to_string(),
-            title: title.to_owned(),
-            original_title: None,
-            year,
-            overview,
-            poster_url,
-            backdrop_url: None,
-            rating,
-            genres,
-        });
-    }
-    Ok(out)
+    Ok(items
+        .iter()
+        .take(MAX_RESULTS)
+        .filter_map(|entry| entry.get("show").and_then(parse_tvmaze_show))
+        .collect())
+}
+
+fn parse_tvmaze_show(show: &Value) -> Option<ProviderCandidate> {
+    let id = show.get("id").and_then(Value::as_i64)?;
+    let title = show
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let year = show
+        .get("premiered")
+        .and_then(Value::as_str)
+        .and_then(|s| s.get(..4))
+        .and_then(|y| y.parse::<i32>().ok());
+    let overview = show
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(strip_html_tags)
+        .filter(|s| !s.is_empty());
+    let poster_url = show
+        .get("image")
+        .and_then(|img| img.get("original").or_else(|| img.get("medium")))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let rating = show
+        .get("rating")
+        .and_then(|r| r.get("average"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32);
+    let genres = show
+        .get("genres")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ProviderCandidate {
+        provider: "tvmaze".to_owned(),
+        external_id: id.to_string(),
+        title: title.to_owned(),
+        original_title: None,
+        year,
+        overview,
+        poster_url,
+        backdrop_url: None,
+        rating,
+        genres,
+    })
 }
 
 /// Parse Jikan v4 `/anime` JSON response.
 pub fn parse_jikan_search(json: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
-    let root: Value = serde_json::from_str(json)
+    parse_jikan_search_bytes(json.as_bytes())
+}
+
+pub(crate) fn parse_jikan_search_bytes(
+    json: &[u8],
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let root: Value = serde_json::from_slice(json)
         .map_err(|err| ProviderError::Parse(format!("invalid Jikan JSON: {err}")))?;
     let Some(list) = root.get("data").and_then(Value::as_array) else {
         return Ok(Vec::new());
@@ -429,7 +444,11 @@ pub fn parse_jikan_search(json: &str) -> Result<Vec<ProviderCandidate>, Provider
 
 /// Parse OMDb exact-title (`?t=`) JSON response.
 pub fn parse_omdb_title(json: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
-    let root: Value = serde_json::from_str(json)
+    parse_omdb_title_bytes(json.as_bytes())
+}
+
+pub(crate) fn parse_omdb_title_bytes(json: &[u8]) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let root: Value = serde_json::from_slice(json)
         .map_err(|err| ProviderError::Parse(format!("invalid OMDb JSON: {err}")))?;
     if root.get("Response").and_then(Value::as_str) != Some("True") {
         return Ok(Vec::new());
@@ -496,7 +515,13 @@ pub fn parse_omdb_title(json: &str) -> Result<Vec<ProviderCandidate>, ProviderEr
 
 /// Parse OMDb list-search (`?s=`) JSON response.
 pub fn parse_omdb_search(json: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
-    let root: Value = serde_json::from_str(json)
+    parse_omdb_search_bytes(json.as_bytes())
+}
+
+pub(crate) fn parse_omdb_search_bytes(
+    json: &[u8],
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let root: Value = serde_json::from_slice(json)
         .map_err(|err| ProviderError::Parse(format!("invalid OMDb JSON: {err}")))?;
     let Some(list) = root.get("Search").and_then(Value::as_array) else {
         return Ok(Vec::new());

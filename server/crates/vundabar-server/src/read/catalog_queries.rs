@@ -517,25 +517,54 @@ pub fn annotation_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<Annotatio
 // Neighbors: library sequence ordering
 // ---------------------------------------------------------------------------
 
-/// Ordering key for works within a library: `(series key, natural work key,
-/// title)`. Series works share the series' natural `sort_title`; standalone
-/// works use their own natural `sort_title`, so standalone works sort alongside
-/// series by title while every series stays contiguous in volume/chapter order.
-fn order_key(work: &ReadWorkRow, series_sort: &HashMap<i64, String>) -> (String, String, String) {
-    let series_key = work
-        .series_id
-        .and_then(|series_id| series_sort.get(&series_id).cloned())
-        .filter(|key| !key.trim().is_empty())
-        .unwrap_or_else(|| natural_work_key(work));
-    (
-        series_key,
-        natural_work_key(work),
-        work.title.to_lowercase(),
-    )
+/// Ordering CTE matching `(series key, natural work key, lowercase title, id)`.
+/// Series works share the series' `sort_title`; standalone works (and series
+/// with blank `sort_title`) fall back to the work's own `sort_title`.
+const NEIGHBORS_CTE: &str = "WITH ordered AS (
+    SELECT w.id,
+           CASE
+               WHEN s.sort_title IS NOT NULL AND trim(s.sort_title) <> '' THEN s.sort_title
+               ELSE w.sort_title
+           END AS series_key,
+           w.sort_title AS work_key,
+           lower(w.title) AS title_key
+    FROM read_works w
+    LEFT JOIN read_series s ON s.id = w.series_id AND s.library_id = w.library_id
+    WHERE w.library_id = ?1
+)";
+
+async fn fetch_neighbor(
+    db: &Db,
+    library_id: i64,
+    key: (&str, &str, &str, i64),
+    after: bool,
+) -> AppResult<Option<ReadWorkRow>> {
+    let (op, dir) = if after { (">", "ASC") } else { ("<", "DESC") };
+    let sql = format!(
+        "{NEIGHBORS_CTE}
+         SELECT {WORK_COLUMNS} FROM read_works
+         WHERE id = (
+             SELECT id FROM ordered
+             WHERE (series_key, work_key, title_key, id) {op} (?2, ?3, ?4, ?5)
+             ORDER BY series_key {dir}, work_key {dir}, title_key {dir}, id {dir}
+             LIMIT 1
+         )"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(library_id)
+        .bind(key.0)
+        .bind(key.1)
+        .bind(key.2)
+        .bind(key.3)
+        .fetch_optional(db.library())
+        .await?
+        .map(|row| work_from_row(&row))
+        .transpose()
 }
 
-/// Compute the neighbor chain for a work. AO3 works (`library_id = None`) have
-/// no library sequence: `index = 0`, `total = 1`, no neighbors.
+/// Compute the neighbor chain for a work via targeted SQL queries (`LIMIT 1`
+/// for prev/next plus one aggregate count query for position/total). AO3 works
+/// (`library_id = None`) have no library sequence: `index = 0`, `total = 1`.
 pub async fn resolve_neighbors(
     db: &Db,
     account_id: i64,
@@ -549,44 +578,63 @@ pub async fn resolve_neighbors(
             total: 1,
         });
     };
-    let works = list_library_works(db, library_id).await?;
-    let series_rows = sqlx::query("SELECT id, sort_title FROM read_series WHERE library_id = ?1")
+    let work_key = natural_work_key(work);
+    let series_key = match work.series_id {
+        Some(series_id) => sqlx::query_scalar::<_, String>(
+            "SELECT sort_title FROM read_series WHERE id = ?1 AND library_id = ?2 LIMIT 1",
+        )
+        .bind(series_id)
         .bind(library_id)
-        .fetch_all(db.library())
+        .fetch_optional(db.library())
+        .await?
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or_else(|| work_key.clone()),
+        None => work_key.clone(),
+    };
+    let title_key = work.title.to_lowercase();
+    let key = (
+        series_key.as_str(),
+        work_key.as_str(),
+        title_key.as_str(),
+        work.id,
+    );
+
+    let count_sql = format!(
+        "{NEIGHBORS_CTE}
+         SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE
+                    WHEN (series_key, work_key, title_key, id) < (?2, ?3, ?4, ?5) THEN 1
+                    ELSE 0
+                END), 0) AS position
+         FROM ordered"
+    );
+    let count_row = sqlx::query(sqlx::AssertSqlSafe(count_sql))
+        .bind(library_id)
+        .bind(key.0)
+        .bind(key.1)
+        .bind(key.2)
+        .bind(key.3)
+        .fetch_one(db.library())
         .await?;
-    let mut series_sort: HashMap<i64, String> = HashMap::new();
-    for row in series_rows {
-        series_sort.insert(row.try_get("id")?, row.try_get("sort_title")?);
-    }
-    let mut ordered: Vec<&ReadWorkRow> = works.iter().collect();
-    ordered.sort_by(|a, b| {
-        order_key(a, &series_sort)
-            .cmp(&order_key(b, &series_sort))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let total = i64::try_from(ordered.len()).unwrap_or(i64::MAX);
-    let position = ordered
-        .iter()
-        .position(|candidate| candidate.id == work.id)
-        .unwrap_or(0);
-    let previous = position.checked_sub(1).and_then(|index| ordered.get(index));
-    let next = ordered.get(position + 1);
+    let total: i64 = count_row.try_get("total")?;
+    let position: i64 = count_row.try_get("position")?;
+
+    let previous = fetch_neighbor(db, library_id, key, false).await?;
+    let next = fetch_neighbor(db, library_id, key, true).await?;
 
     let mut rows: Vec<ReadWorkRow> = Vec::new();
-    if let Some(prev) = previous {
-        rows.push((*prev).clone());
+    if let Some(prev) = &previous {
+        rows.push(prev.clone());
     }
-    if let Some(next) = next {
-        rows.push((*next).clone());
+    if let Some(next_row) = &next {
+        rows.push(next_row.clone());
     }
     let cards = build_cards(db, account_id, &rows).await?;
     let mut cards_iter = cards.into_iter();
-    let prev_work = previous.and_then(|_| cards_iter.next());
-    let next_work = next.and_then(|_| cards_iter.next());
     Ok(NeighborsDto {
-        prev_work,
-        next_work,
-        index: i64::try_from(position).unwrap_or(i64::MAX),
+        prev_work: previous.and_then(|_| cards_iter.next()),
+        next_work: next.and_then(|_| cards_iter.next()),
+        index: position,
         total,
     })
 }

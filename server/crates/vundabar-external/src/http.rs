@@ -32,7 +32,7 @@ impl IpRateLimiter {
 
     #[must_use]
     pub fn allow(&self, key: &str) -> bool {
-        self.0.allow(key.to_owned())
+        self.0.allow_ref(key)
     }
 }
 

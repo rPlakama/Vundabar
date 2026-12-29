@@ -31,9 +31,9 @@ use crate::error::{AppError, AppResult};
 use crate::read::access;
 use crate::read::formats::media;
 use crate::read::formats::response::{
-    ARTWORK_CACHE, ARTWORK_VERSIONED_CACHE, binary_response, etag_for, etag_from_hash,
+    ARTWORK_CACHE, ARTWORK_VERSIONED_CACHE, binary_response, etag_for, etag_from_hash, etag_matches,
 };
-use crate::read::formats::sanitize::sniff_raster_mime;
+use crate::read::formats::sanitize::{is_raster_mime, sniff_raster_mime};
 use crate::state::AppState;
 
 /// Routes for Read artwork (`GET /api/v1/read/artwork/{id}/{kind}`).
@@ -96,6 +96,18 @@ async fn try_serve_artwork(
     let Some(row) = media::load_artwork(&state.db, entry_kind, entry_id, kind).await? else {
         return Ok(None);
     };
+    if row.content_hash.len() == 64 && is_raster_mime(&row.mime_type) {
+        let etag = etag_from_hash(&row.content_hash);
+        if etag_matches(headers, &etag) {
+            return Ok(Some(binary_response(
+                headers,
+                Vec::new(),
+                &row.mime_type,
+                cache_control,
+                Some(&etag),
+            )));
+        }
+    }
     let Some(bytes) = read_confined_artwork_bytes(
         &state.config.cache_dir,
         &row.cache_path,

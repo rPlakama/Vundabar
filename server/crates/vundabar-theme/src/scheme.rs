@@ -128,10 +128,31 @@ macro_rules! palette_roles {
         /// Convert raw ARGB roles into the wire `PaletteRoles` hex map.
         fn roles_from_raw(raw: &[u32; ROLE_COUNT]) -> PaletteRoles {
             PaletteRoles {
-                $($field: hex_for_argb(raw_at(raw, $key)),)+
+                $($field: hex_for_argb(raw[role_idx::$field]),)+
             }
         }
+
+        /// O(1) index lookup for a kebab-case role key.
+        fn role_position(key: &str) -> Option<usize> {
+            match key {
+                $($key => Some(role_idx::$field),)+
+                _ => None,
+            }
+        }
+
+        #[expect(
+            non_upper_case_globals,
+            reason = "index constants mirror PaletteRoles field names 1:1"
+        )]
+        mod role_idx {
+            palette_roles!(@indices 0usize; $($field),+);
+        }
     };
+    (@indices $idx:expr; $head:ident $(, $tail:ident)*) => {
+        pub(super) const $head: usize = $idx;
+        palette_roles!(@indices $idx + 1usize; $($tail),*);
+    };
+    (@indices $idx:expr;) => {};
 }
 
 // The fields are listed in `PaletteRoles` / `iter_pairs` order; the kebab-case
@@ -232,122 +253,44 @@ fn roles_for(source_hct: Hct, is_dark: bool) -> PaletteRoles {
 fn raw_roles(scheme: &DynamicScheme) -> [u32; ROLE_COUNT] {
     let resolver = scheme.resolver();
     let mut raw = [0u32; ROLE_COUNT];
-    assign(&mut raw, "primary", resolver.rgb(Role::Primary));
-    assign(&mut raw, "on-primary", resolver.rgb(Role::OnPrimary));
-    assign(
-        &mut raw,
-        "primary-container",
-        resolver.rgb(Role::PrimaryContainer),
-    );
-    assign(
-        &mut raw,
-        "on-primary-container",
-        resolver.rgb(Role::OnPrimaryContainer),
-    );
-    assign(&mut raw, "secondary", resolver.rgb(Role::Secondary));
-    assign(&mut raw, "on-secondary", resolver.rgb(Role::OnSecondary));
-    assign(
-        &mut raw,
-        "secondary-container",
-        resolver.rgb(Role::SecondaryContainer),
-    );
-    assign(
-        &mut raw,
-        "on-secondary-container",
-        resolver.rgb(Role::OnSecondaryContainer),
-    );
-    assign(&mut raw, "tertiary", resolver.rgb(Role::Tertiary));
-    assign(&mut raw, "on-tertiary", resolver.rgb(Role::OnTertiary));
-    assign(
-        &mut raw,
-        "tertiary-container",
-        resolver.rgb(Role::TertiaryContainer),
-    );
-    assign(
-        &mut raw,
-        "on-tertiary-container",
-        resolver.rgb(Role::OnTertiaryContainer),
-    );
-    assign(&mut raw, "error", resolver.rgb(Role::Error));
-    assign(&mut raw, "on-error", resolver.rgb(Role::OnError));
-    assign(
-        &mut raw,
-        "error-container",
-        resolver.rgb(Role::ErrorContainer),
-    );
-    assign(
-        &mut raw,
-        "on-error-container",
-        resolver.rgb(Role::OnErrorContainer),
-    );
-    assign(&mut raw, "background", resolver.rgb(Role::Background));
-    assign(&mut raw, "on-background", resolver.rgb(Role::OnBackground));
-    assign(&mut raw, "surface", resolver.rgb(Role::Surface));
-    assign(&mut raw, "on-surface", resolver.rgb(Role::OnSurface));
-    assign(
-        &mut raw,
-        "surface-variant",
-        resolver.rgb(Role::SurfaceVariant),
-    );
-    assign(
-        &mut raw,
-        "on-surface-variant",
-        resolver.rgb(Role::OnSurfaceVariant),
-    );
-    assign(
-        &mut raw,
-        "surface-container-lowest",
-        resolver.rgb(Role::SurfaceContainerLowest),
-    );
-    assign(
-        &mut raw,
-        "surface-container-low",
-        resolver.rgb(Role::SurfaceContainerLow),
-    );
-    assign(
-        &mut raw,
-        "surface-container",
-        resolver.rgb(Role::SurfaceContainer),
-    );
-    assign(
-        &mut raw,
-        "surface-container-high",
-        resolver.rgb(Role::SurfaceContainerHigh),
-    );
-    assign(
-        &mut raw,
-        "surface-container-highest",
-        resolver.rgb(Role::SurfaceContainerHighest),
-    );
-    assign(&mut raw, "surface-dim", resolver.rgb(Role::SurfaceDim));
-    assign(
-        &mut raw,
-        "surface-bright",
-        resolver.rgb(Role::SurfaceBright),
-    );
-    assign(&mut raw, "outline", resolver.rgb(Role::Outline));
-    assign(
-        &mut raw,
-        "outline-variant",
-        resolver.rgb(Role::OutlineVariant),
-    );
-    assign(
-        &mut raw,
-        "inverse-surface",
-        resolver.rgb(Role::InverseSurface),
-    );
-    assign(
-        &mut raw,
-        "inverse-on-surface",
-        resolver.rgb(Role::InverseOnSurface),
-    );
-    assign(
-        &mut raw,
-        "inverse-primary",
-        resolver.rgb(Role::InversePrimary),
-    );
-    assign(&mut raw, "scrim", resolver.rgb(Role::Scrim));
-    assign(&mut raw, "shadow", resolver.rgb(Role::Shadow));
+    raw[role_idx::primary] = resolver.rgb(Role::Primary).as_argb_u32();
+    raw[role_idx::on_primary] = resolver.rgb(Role::OnPrimary).as_argb_u32();
+    raw[role_idx::primary_container] = resolver.rgb(Role::PrimaryContainer).as_argb_u32();
+    raw[role_idx::on_primary_container] = resolver.rgb(Role::OnPrimaryContainer).as_argb_u32();
+    raw[role_idx::secondary] = resolver.rgb(Role::Secondary).as_argb_u32();
+    raw[role_idx::on_secondary] = resolver.rgb(Role::OnSecondary).as_argb_u32();
+    raw[role_idx::secondary_container] = resolver.rgb(Role::SecondaryContainer).as_argb_u32();
+    raw[role_idx::on_secondary_container] = resolver.rgb(Role::OnSecondaryContainer).as_argb_u32();
+    raw[role_idx::tertiary] = resolver.rgb(Role::Tertiary).as_argb_u32();
+    raw[role_idx::on_tertiary] = resolver.rgb(Role::OnTertiary).as_argb_u32();
+    raw[role_idx::tertiary_container] = resolver.rgb(Role::TertiaryContainer).as_argb_u32();
+    raw[role_idx::on_tertiary_container] = resolver.rgb(Role::OnTertiaryContainer).as_argb_u32();
+    raw[role_idx::error] = resolver.rgb(Role::Error).as_argb_u32();
+    raw[role_idx::on_error] = resolver.rgb(Role::OnError).as_argb_u32();
+    raw[role_idx::error_container] = resolver.rgb(Role::ErrorContainer).as_argb_u32();
+    raw[role_idx::on_error_container] = resolver.rgb(Role::OnErrorContainer).as_argb_u32();
+    raw[role_idx::background] = resolver.rgb(Role::Background).as_argb_u32();
+    raw[role_idx::on_background] = resolver.rgb(Role::OnBackground).as_argb_u32();
+    raw[role_idx::surface] = resolver.rgb(Role::Surface).as_argb_u32();
+    raw[role_idx::on_surface] = resolver.rgb(Role::OnSurface).as_argb_u32();
+    raw[role_idx::surface_variant] = resolver.rgb(Role::SurfaceVariant).as_argb_u32();
+    raw[role_idx::on_surface_variant] = resolver.rgb(Role::OnSurfaceVariant).as_argb_u32();
+    raw[role_idx::surface_container_lowest] =
+        resolver.rgb(Role::SurfaceContainerLowest).as_argb_u32();
+    raw[role_idx::surface_container_low] = resolver.rgb(Role::SurfaceContainerLow).as_argb_u32();
+    raw[role_idx::surface_container] = resolver.rgb(Role::SurfaceContainer).as_argb_u32();
+    raw[role_idx::surface_container_high] = resolver.rgb(Role::SurfaceContainerHigh).as_argb_u32();
+    raw[role_idx::surface_container_highest] =
+        resolver.rgb(Role::SurfaceContainerHighest).as_argb_u32();
+    raw[role_idx::surface_dim] = resolver.rgb(Role::SurfaceDim).as_argb_u32();
+    raw[role_idx::surface_bright] = resolver.rgb(Role::SurfaceBright).as_argb_u32();
+    raw[role_idx::outline] = resolver.rgb(Role::Outline).as_argb_u32();
+    raw[role_idx::outline_variant] = resolver.rgb(Role::OutlineVariant).as_argb_u32();
+    raw[role_idx::inverse_surface] = resolver.rgb(Role::InverseSurface).as_argb_u32();
+    raw[role_idx::inverse_on_surface] = resolver.rgb(Role::InverseOnSurface).as_argb_u32();
+    raw[role_idx::inverse_primary] = resolver.rgb(Role::InversePrimary).as_argb_u32();
+    raw[role_idx::scrim] = resolver.rgb(Role::Scrim).as_argb_u32();
+    raw[role_idx::shadow] = resolver.rgb(Role::Shadow).as_argb_u32();
     raw
 }
 
@@ -411,25 +354,6 @@ fn adjust_pair(
     let adjusted = enforce_contrast(foreground_argb, background_argb, minimum_ratio);
     if let Some(slot) = raw.get_mut(foreground_index) {
         *slot = adjusted;
-    }
-}
-
-/// Index of a kebab-case role key in [`ROLE_KEYS`].
-fn role_position(key: &str) -> Option<usize> {
-    ROLE_KEYS.iter().position(|candidate| *candidate == key)
-}
-
-/// Raw ARGB value for `key`, or opaque black if the key is unknown.
-fn raw_at(raw: &[u32], key: &str) -> u32 {
-    role_position(key)
-        .and_then(|index| raw.get(index).copied())
-        .unwrap_or(0xFF00_0000)
-}
-
-/// Store `color` under `key` in `raw`.
-fn assign(raw: &mut [u32], key: &str, color: Rgb) {
-    if let Some(slot) = role_position(key).and_then(|index| raw.get_mut(index)) {
-        *slot = color.as_argb_u32();
     }
 }
 

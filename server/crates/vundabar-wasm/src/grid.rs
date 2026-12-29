@@ -40,8 +40,6 @@
 //! | `item_height + gap <= 0` | empty window, `total_height` still computed |
 //! | `overscan` | clamped to [`MAX_OVERSCAN`] rows, then to the row range |
 
-use serde_json::json;
-
 /// Minimum responsive column count (compact phones).
 pub const MIN_COLUMNS: u32 = 2;
 
@@ -290,13 +288,22 @@ pub fn window_json(
         overscan,
     };
     let result = window(scroll_top, item_count, &config);
-    json!({
-        "startIndex": result.start_index,
-        "endIndex": result.end_index,
-        "topOffset": result.top_offset,
-        "totalHeight": result.total_height,
-    })
-    .to_string()
+    format!(
+        "{{\"startIndex\":{},\"endIndex\":{},\"topOffset\":{},\"totalHeight\":{}}}",
+        result.start_index,
+        result.end_index,
+        json_finite(result.top_offset),
+        json_finite(result.total_height),
+    )
+}
+
+/// Normalize non-finite floats and `-0.0` to `0.0` so JSON output stays valid.
+fn json_finite(value: f64) -> f64 {
+    if value.is_finite() && value != 0.0 {
+        value
+    } else {
+        0.0
+    }
 }
 
 /// Clamp a geometry input into `0.0..=MAX_EXTENT`; non-finite/negative -> `0.0`.

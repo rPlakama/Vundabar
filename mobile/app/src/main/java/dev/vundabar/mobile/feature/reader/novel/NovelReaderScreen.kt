@@ -25,14 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -86,9 +85,11 @@ import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
 import dev.vundabar.mobile.ui.tv.TvKeyMapper
 import dev.vundabar.mobile.ui.tv.toRemoteKey
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Reflowable novel/book/AO3 reader: CSS-like pagination via [NovelPaginator]
@@ -197,8 +198,17 @@ fun NovelReaderScreen(
             val geometry = remember(widthDp, heightDp, readerPrefs) {
                 NovelLayout.pageGeometry(widthDp, heightDp, readerPrefs)
             }
-            val pages = remember(blocks, geometry) { NovelPaginator.paginate(blocks, geometry).pages }
-            val pagerState = rememberPagerState(pageCount = { pages.size })
+            var pages by remember { mutableStateOf<List<NovelPage>>(emptyList()) }
+            var paginatedBlocks by remember { mutableStateOf<List<NovelBlock>>(emptyList()) }
+            LaunchedEffect(blocks, geometry) {
+                val computed = withContext(Dispatchers.Default) {
+                    NovelPaginator.paginate(blocks, geometry).pages
+                }
+                pages = computed
+                paginatedBlocks = blocks
+            }
+            val activePages = if (paginatedBlocks === blocks) pages else emptyList()
+            val pagerState = rememberPagerState(pageCount = { activePages.size })
 
             val tv = LocalIsTelevision.current
             val rootFocus = remember { FocusRequester() }
@@ -223,6 +233,7 @@ fun NovelReaderScreen(
                     }
                     return
                 }
+                if (activePages.isEmpty()) return
                 val target = NovelHudLogic.pagedPrevTarget(pagerState.currentPage)
                 if (target != null) {
                     scope.launch {
@@ -248,7 +259,8 @@ fun NovelReaderScreen(
                     }
                     return
                 }
-                val target = NovelHudLogic.pagedNextTarget(pagerState.currentPage, pages.size)
+                if (activePages.isEmpty()) return
+                val target = NovelHudLogic.pagedNextTarget(pagerState.currentPage, activePages.size)
                 if (target != null) {
                     scope.launch {
                         if (reduced) pagerState.scrollToPage(target) else pagerState.animateScrollToPage(target)
@@ -276,7 +288,7 @@ fun NovelReaderScreen(
                 }
             }
 
-            LaunchedEffect(tv, showToc, showBookmarks, pages.size) {
+            LaunchedEffect(tv, showToc, showBookmarks, activePages.size) {
                 if (!tv) return@LaunchedEffect
                 delay(200)
                 if (showToc || showBookmarks) {
@@ -287,41 +299,46 @@ fun NovelReaderScreen(
             }
 
             // Chapter / resume / bookmark navigation.
-            LaunchedEffect(state.navigationTick, pages.size, blocks) {
-                if (pages.isEmpty()) return@LaunchedEffect
+            LaunchedEffect(state.navigationTick, blocks, scrollMode) {
+                if (!scrollMode) return@LaunchedEffect
                 val anchor = state.pendingAnchor
-                if (scrollMode) {
-                    val targetBlock = when {
-                        state.jumpToEnd -> blocks.lastIndex
-                        anchor != null -> anchor.blockIdx.coerceIn(0, blocks.lastIndex)
-                        else -> 0
-                    }
-                    listState.scrollToItem(targetBlock)
-                } else {
-                    val target = when {
-                        state.jumpToEnd -> pages.lastIndex
-                        anchor != null -> NovelPaginator.pageForAnchor(pages, anchor.blockIdx, anchor.charOffset)
-                        else -> 0
-                    }
-                    pagerState.scrollToPage(target.coerceIn(0, pages.lastIndex))
+                val targetBlock = when {
+                    state.jumpToEnd -> blocks.lastIndex
+                    anchor != null -> anchor.blockIdx.coerceIn(0, blocks.lastIndex)
+                    else -> 0
                 }
+                listState.scrollToItem(targetBlock)
+            }
+            LaunchedEffect(state.navigationTick, activePages, scrollMode) {
+                if (scrollMode || activePages.isEmpty()) return@LaunchedEffect
+                val anchor = state.pendingAnchor
+                val target = when {
+                    state.jumpToEnd -> activePages.lastIndex
+                    anchor != null -> NovelPaginator.pageForAnchor(activePages, anchor.blockIdx, anchor.charOffset)
+                    else -> 0
+                }
+                pagerState.scrollToPage(target.coerceIn(0, activePages.lastIndex))
             }
             // Keep position when toggling pager <-> scroll mode.
             LaunchedEffect(scrollMode) {
                 if (blocks.isEmpty()) return@LaunchedEffect
                 if (scrollMode) {
-                    val anchor = NovelPaginator.anchorForPage(pages, pagerState.currentPage)
+                    val anchor = if (activePages.isNotEmpty()) {
+                        NovelPaginator.anchorForPage(activePages, pagerState.currentPage)
+                    } else {
+                        NovelAnchor(blockIdx = 0, charOffset = 0, pageIdx = 0)
+                    }
                     listState.scrollToItem(anchor.blockIdx.coerceIn(0, blocks.lastIndex))
-                } else {
+                } else if (activePages.isNotEmpty()) {
                     val block = listState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex)
-                    pagerState.scrollToPage(NovelPaginator.pageForAnchor(pages, block, 0))
+                    pagerState.scrollToPage(NovelPaginator.pageForAnchor(activePages, block, 0).coerceIn(0, activePages.lastIndex))
                 }
             }
             // Progress reporting.
-            LaunchedEffect(pages, scrollMode, pagerState) {
-                if (scrollMode || pages.isEmpty()) return@LaunchedEffect
+            LaunchedEffect(activePages, scrollMode, pagerState) {
+                if (scrollMode || activePages.isEmpty()) return@LaunchedEffect
                 snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { page ->
-                    onPageChanged(page.coerceIn(0, pages.lastIndex), pages)
+                    onPageChanged(page.coerceIn(0, activePages.lastIndex), activePages)
                 }
             }
             LaunchedEffect(blocks, scrollMode, listState) {
@@ -341,7 +358,7 @@ fun NovelReaderScreen(
             val hudNextEnabled = NovelHudLogic.nextEnabled(
                 scrollMode = scrollMode,
                 currentPage = pagerState.currentPage,
-                pageCount = pages.size,
+                pageCount = activePages.size,
                 canScrollForward = listState.canScrollForward,
                 canNext = state.canNext,
             )
@@ -387,12 +404,15 @@ fun NovelReaderScreen(
                         NovelBlockView(block = block, prefs = readerPrefs)
                     }
                 }
+            } else if (activePages.isEmpty()) {
+                LoadingState("Paginating chapter…")
             } else {
                 HorizontalPager(
                     state = pagerState,
                     modifier = scrollableModifier,
                 ) { pageIndex ->
-                    NovelPageBody(page = pages[pageIndex], blocks = blocks, prefs = readerPrefs)
+                    if (pageIndex !in activePages.indices) return@HorizontalPager
+                    NovelPageBody(page = activePages[pageIndex], blocks = blocks, prefs = readerPrefs)
                 }
             }
 
@@ -467,8 +487,10 @@ fun NovelReaderScreen(
                         Text(
                             text = if (scrollMode) {
                                 "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size}"
+                            } else if (activePages.isEmpty()) {
+                                "— / —"
                             } else {
-                                "${pagerState.currentPage + 1} / ${pages.size}"
+                                "${(pagerState.currentPage + 1).coerceAtMost(activePages.size)} / ${activePages.size}"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -521,21 +543,26 @@ fun NovelReaderScreen(
             if (showToc) {
                 val sheetState = rememberModalBottomSheetState()
                 ModalBottomSheet(onDismissRequest = { showToc = false }, sheetState = sheetState) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("Table of contents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "${chapters.size} chapter${if (chapters.size == 1) "" else "s"} · ${state.work?.title.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        if (chapters.isEmpty()) {
-                            Text("This work has no chapter list.", style = MaterialTheme.typography.bodyMedium)
+                        item(key = "toc-header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Table of contents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${chapters.size} chapter${if (chapters.size == 1) "" else "s"} · ${state.work?.title.orEmpty()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                if (chapters.isEmpty()) {
+                                    Text("This work has no chapter list.", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
                         }
-                        chapters.forEachIndexed { index, chapter ->
+                        itemsIndexed(chapters, key = { index, chapter -> "${chapter.index}-$index" }) { index, chapter ->
                             TocRow(
                                 chapter = chapter,
                                 current = chapter.index == state.chapterIdx,
@@ -556,51 +583,56 @@ fun NovelReaderScreen(
                 val currentPageIdx: Int
                 if (scrollMode) {
                     currentAnchor = NovelAnchor(blockIdx = listState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex), charOffset = 0, pageIdx = 0)
-                    currentPageIdx = NovelPaginator.pageForAnchor(pages, currentAnchor.blockIdx, 0)
+                    currentPageIdx = NovelPaginator.pageForAnchor(activePages, currentAnchor.blockIdx, 0)
                 } else {
-                    currentPageIdx = pagerState.currentPage.coerceIn(0, pages.lastIndex)
-                    currentAnchor = NovelPaginator.anchorForPage(pages, currentPageIdx)
+                    currentPageIdx = if (activePages.isEmpty()) 0 else pagerState.currentPage.coerceIn(0, activePages.lastIndex)
+                    currentAnchor = NovelPaginator.anchorForPage(activePages, currentPageIdx)
                 }
                 ModalBottomSheet(onDismissRequest = { showBookmarks = false }, sheetState = sheetState) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("Bookmarks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Bookmarks are anchored to chapter content so they survive font/viewport changes.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        onAddBookmark(currentAnchor, currentPageIdx, pages)
-                                    },
-                                    modifier = Modifier.focusRequester(sheetFocus).size(48.dp),
+                        item(key = "bookmarks-header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Bookmarks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Bookmarks are anchored to chapter content so they survive font/viewport changes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                onAddBookmark(currentAnchor, currentPageIdx, activePages)
+                                            },
+                                            modifier = Modifier.focusRequester(sheetFocus).size(48.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null)
+                                        }
+                                        Text("Add bookmark at ${if (scrollMode) "this block" else "page ${currentPageIdx + 1}"}", style = MaterialTheme.typography.bodyMedium)
+                                    }
                                 }
-                                Text("Add bookmark at ${if (scrollMode) "this block" else "page ${currentPageIdx + 1}"}", style = MaterialTheme.typography.bodyMedium)
+                                if (bookmarks.isEmpty()) {
+                                    Text(
+                                        "No bookmarks yet for this work.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
-                        if (bookmarks.isEmpty()) {
-                            Text(
-                                "No bookmarks yet for this work.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        bookmarks.forEach { bookmark ->
+                        items(bookmarks, key = { it.id }) { bookmark ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,

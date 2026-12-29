@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -76,6 +76,12 @@ fn media_lock(media_file_id: i64) -> Arc<tokio::sync::Mutex<()>> {
         .entry(media_file_id)
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone()
+}
+
+/// Global concurrency cap shared by lazy GET, force POST and background jobs.
+fn generation_semaphore() -> Arc<tokio::sync::Semaphore> {
+    static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    Arc::clone(SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_JOBS))))
 }
 
 /// Whether a library enabled trickplay (`options.trickplay_enabled == true`).
@@ -139,10 +145,7 @@ async fn load_primary_media(state: &AppState, item_id: i64) -> AppResult<Option<
     .bind(item_id)
     .fetch_optional(state.db.library())
     .await?;
-    match row {
-        Some(row) => Ok(Some(media_from_row(&row)?)),
-        None => Ok(None),
-    }
+    row.as_ref().map(media_from_row).transpose()
 }
 
 async fn load_media_by_id(state: &AppState, media_file_id: i64) -> AppResult<Option<MediaFileRow>> {
@@ -152,10 +155,7 @@ async fn load_media_by_id(state: &AppState, media_file_id: i64) -> AppResult<Opt
     .bind(media_file_id)
     .fetch_optional(state.db.library())
     .await?;
-    match row {
-        Some(row) => Ok(Some(media_from_row(&row)?)),
-        None => Ok(None),
-    }
+    row.as_ref().map(media_from_row).transpose()
 }
 
 fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<MediaFileRow> {
@@ -176,10 +176,7 @@ async fn load_cache(state: &AppState, media_file_id: i64) -> AppResult<Option<Tr
     .bind(media_file_id)
     .fetch_optional(state.db.media())
     .await?;
-    match row {
-        Some(row) => Ok(Some(cache_from_row(&row)?)),
-        None => Ok(None),
-    }
+    row.as_ref().map(cache_from_row).transpose()
 }
 
 fn cache_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<TrickplayCacheRow> {
@@ -221,6 +218,17 @@ async fn cache_is_fresh(cache: &TrickplayCacheRow, media: &MediaFileRow) -> bool
         && count_tile_files(Path::new(&cache.sprite_dir)).await > 0
 }
 
+/// Load a cache row only when it is fresh for `media`.
+async fn load_fresh_cache(
+    state: &AppState,
+    media: &MediaFileRow,
+) -> AppResult<Option<TrickplayCacheRow>> {
+    match load_cache(state, media.id).await? {
+        Some(row) if cache_is_fresh(&row, media).await => Ok(Some(row)),
+        _ => Ok(None),
+    }
+}
+
 /// Generate (or regenerate) the sprite sheet for one media file. Acquires the
 /// per-media lock, runs ffmpeg in `spawn_blocking`, writes
 /// `media.db:trickplay_cache`, and never writes inside the library root.
@@ -234,10 +242,14 @@ async fn generate_for_media(
     let media = load_media_by_id(state, media_file_id)
         .await?
         .ok_or_else(|| AppError::not_found("media file not found"))?;
-    if !force
-        && let Some(existing) = load_cache(state, media_file_id).await?
-        && cache_is_fresh(&existing, &media).await
-    {
+    if !force && let Some(existing) = load_fresh_cache(state, &media).await? {
+        return Ok(existing);
+    }
+    let _permit = generation_semaphore()
+        .acquire_owned()
+        .await
+        .map_err(|_| AppError::internal("trickplay generation semaphore closed"))?;
+    if !force && let Some(existing) = load_fresh_cache(state, &media).await? {
         return Ok(existing);
     }
     let interval_secs = DEFAULT_INTERVAL_SECS;
@@ -355,8 +367,11 @@ fn render_tiles(
         }
     };
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message: String = stderr.trim().chars().take(200).collect();
+        let message: String = String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
         return Err(AppError::internal(format!(
             "trickplay generation failed: {message}"
         )));
@@ -415,16 +430,13 @@ fn manifest_from_cache(
         .unwrap_or(0)
         .min(wanted_tiles);
     let available = usable > 0;
-    let mut tiles = Vec::new();
-    if available {
-        for index in 0..usable {
-            tiles.push(TrickplayTileDto {
-                index,
-                start_ms: tile_start_ms(index, cache.interval_secs, cols, rows),
-                url: format!("/api/v1/watch/trickplay/{media_file_id}/{index}"),
-            });
-        }
-    }
+    let tiles = (0..usable)
+        .map(|index| TrickplayTileDto {
+            index,
+            start_ms: tile_start_ms(index, cache.interval_secs, cols, rows),
+            url: format!("/api/v1/watch/trickplay/{media_file_id}/{index}"),
+        })
+        .collect();
     TrickplayManifestDto {
         item_id,
         media_file_id,
@@ -458,7 +470,7 @@ async fn build_manifest(
     };
     let enabled = trickplay_enabled(&library.options);
     if force || (!fresh && allow_lazy && enabled) {
-        match generate_for_media(state, media.id, true).await {
+        match generate_for_media(state, media.id, force).await {
             Ok(row) => {
                 cache = Some(row);
                 generated = true;
@@ -513,6 +525,7 @@ pub async fn post_trickplay(
 pub async fn get_tile(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
+    headers: HeaderMap,
     AxumPath((media_file_id, tile)): AxumPath<(i64, i64)>,
 ) -> AppResult<Response> {
     let item_id: Option<i64> =
@@ -547,6 +560,16 @@ pub async fn get_tile(
     let Some(resolved) = resolved else {
         return Err(AppError::not_found("trickplay tile not found"));
     };
+    let etag = format!("\"tp-{media_file_id}-{tile}-{}\"", cache.updated_at);
+    if crate::http::response::etag_matches(&headers, &etag) {
+        return Ok(crate::http::response::binary_response(
+            &headers,
+            Vec::new(),
+            "image/jpeg",
+            "private, max-age=3600",
+            Some(&etag),
+        ));
+    }
     let bytes = match tokio::fs::read(&resolved).await {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -561,19 +584,13 @@ pub async fn get_tile(
     let mime = vundabar_metadata::http_safe::sniff_image_mime(&bytes)
         .filter(|mime| vundabar_metadata::http_safe::is_raster_image_mime(mime))
         .ok_or_else(|| AppError::internal("cached trickplay tile is not a raster image"))?;
-    let etag = format!("\"{}\"", vundabar_metadata::artwork::sha256_hex(&bytes));
-    let mut response = Response::new(axum::body::Body::from(bytes));
-    *response.status_mut() = StatusCode::OK;
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    if let Ok(value) = HeaderValue::from_str(&etag) {
-        headers.insert(header::ETAG, value);
-    }
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
-    );
-    Ok(response)
+    Ok(crate::http::response::binary_response(
+        &headers,
+        bytes,
+        mime,
+        "private, max-age=3600",
+        Some(&etag),
+    ))
 }
 
 /// Candidate for a background trickplay generation.
@@ -583,72 +600,83 @@ struct JobCandidate {
 }
 
 /// Queue background trickplay generation for a library (scheduled task hook).
-///
 /// Only libraries with `options.trickplay_enabled == true` are processed; items
-/// whose primary media file already has a fresh cache row are skipped. At most
-/// 2 jobs run concurrently and at most [`MAX_JOBS_PER_CALL`] are queued per
-/// call. Returns the number of jobs queued; the work runs detached and
-/// publishes `JobProgressDto` events (`job_id = "trickplay-<uuid>"`).
+/// whose primary media file already has a fresh cache row are skipped.
 pub async fn spawn_library_jobs(state: &Arc<AppState>, library: &LibraryRow) -> AppResult<u32> {
     if library.space != MediaSpace::Watch || !trickplay_enabled(&library.options) {
         return Ok(0);
     }
-    let rows = sqlx::query(
-        "SELECT i.id AS item_id, i.title AS title, mf.id AS media_file_id,
-                mf.duration_ms AS duration_ms, mf.probed_at AS probed_at
-         FROM watch_items i
-         JOIN watch_media_files mf ON mf.item_id = i.id
-         WHERE i.library_id = ?1
-         ORDER BY i.id, mf.id",
-    )
-    .bind(library.id)
-    .fetch_all(state.db.library())
-    .await?;
-
-    let cached_rows = sqlx::query(
-        "SELECT media_file_id, duration_ms, updated_at, sprite_dir FROM trickplay_cache",
-    )
-    .fetch_all(state.db.media())
-    .await?;
-    let mut cached: HashMap<i64, (i64, i64, String)> = HashMap::with_capacity(cached_rows.len());
-    for row in &cached_rows {
-        let media_file_id: i64 = row.try_get("media_file_id")?;
-        let duration_ms: i64 = row.try_get("duration_ms")?;
-        let updated_at: i64 = row.try_get("updated_at")?;
-        let sprite_dir: String = row.try_get("sprite_dir")?;
-        cached.insert(media_file_id, (duration_ms, updated_at, sprite_dir));
-    }
-
+    const SCAN_BATCH_SIZE: i64 = 256;
     let mut candidates: Vec<JobCandidate> = Vec::new();
-    let mut seen_items: std::collections::HashSet<i64> = std::collections::HashSet::new();
-    for row in &rows {
-        let item_id: i64 = row.try_get("item_id")?;
-        if !seen_items.insert(item_id) {
-            // One trickplay job per item (primary media file only).
-            continue;
+    let mut last_item_id: i64 = 0;
+    while candidates.len() < MAX_JOBS_PER_CALL {
+        let rows = sqlx::query(
+            "SELECT i.id AS item_id, i.title AS title, mf.id AS media_file_id,
+                    mf.duration_ms AS duration_ms, mf.probed_at AS probed_at
+             FROM watch_items i
+             JOIN watch_media_files mf
+               ON mf.id = (SELECT MIN(m2.id) FROM watch_media_files m2 WHERE m2.item_id = i.id)
+             WHERE i.library_id = ?1 AND i.id > ?2 ORDER BY i.id LIMIT ?3",
+        )
+        .bind(library.id)
+        .bind(last_item_id)
+        .bind(SCAN_BATCH_SIZE)
+        .fetch_all(state.db.library())
+        .await?;
+        if rows.is_empty() {
+            break;
         }
-        let media_file_id: i64 = row.try_get("media_file_id")?;
-        let duration_ms: i64 = row.try_get("duration_ms")?;
-        let probed_at: i64 = row.try_get("probed_at")?;
-        let title: String = row.try_get("title")?;
-        let fresh = match cached.get(&media_file_id) {
-            Some((cached_duration, updated_at, sprite_dir)) => {
-                *cached_duration == duration_ms
-                    && *updated_at >= probed_at
-                    && tokio::fs::try_exists(Path::new(sprite_dir).join("tile_001.jpg"))
-                        .await
-                        .unwrap_or(false)
+        let mut media_ids: Vec<i64> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            last_item_id = row.try_get("item_id")?;
+            media_ids.push(row.try_get("media_file_id")?);
+        }
+        let sql = format!(
+            "SELECT media_file_id, duration_ms, updated_at, sprite_dir \
+             FROM trickplay_cache WHERE media_file_id IN ({})",
+            crate::db::qmarks(media_ids.len())
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for &id in &media_ids {
+            query = query.bind(id);
+        }
+        let cached_rows = query.fetch_all(state.db.media()).await?;
+        let mut cached = HashMap::with_capacity(cached_rows.len());
+        for row in &cached_rows {
+            cached.insert(
+                row.try_get::<i64, _>("media_file_id")?,
+                (
+                    row.try_get::<i64, _>("duration_ms")?,
+                    row.try_get::<i64, _>("updated_at")?,
+                    row.try_get::<String, _>("sprite_dir")?,
+                ),
+            );
+        }
+        for row in &rows {
+            let media_file_id: i64 = row.try_get("media_file_id")?;
+            let duration_ms: i64 = row.try_get("duration_ms")?;
+            let probed_at: i64 = row.try_get("probed_at")?;
+            let fresh = match cached.get(&media_file_id) {
+                Some((d, u, dir)) => {
+                    *d == duration_ms
+                        && *u >= probed_at
+                        && tokio::fs::try_exists(Path::new(dir).join("tile_001.jpg"))
+                            .await
+                            .unwrap_or(false)
+                }
+                None => false,
+            };
+            if !fresh {
+                candidates.push(JobCandidate {
+                    title: row.try_get("title")?,
+                    media_file_id,
+                });
+                if candidates.len() >= MAX_JOBS_PER_CALL {
+                    break;
+                }
             }
-            None => false,
-        };
-        if fresh {
-            continue;
         }
-        candidates.push(JobCandidate {
-            title,
-            media_file_id,
-        });
-        if candidates.len() >= MAX_JOBS_PER_CALL {
+        if i64::try_from(rows.len()).unwrap_or(0) < SCAN_BATCH_SIZE {
             break;
         }
     }
@@ -720,21 +748,34 @@ pub async fn cleanup_stale(state: &AppState, valid_media_ids: &HashSet<i64>) -> 
             .await
             .ok()
             .flatten();
+    let mut stale: Vec<(i64, String)> = Vec::new();
     for row in rows {
         let media_file_id: i64 = row.try_get("media_file_id")?;
-        if valid_media_ids.contains(&media_file_id) {
-            continue;
+        if !valid_media_ids.contains(&media_file_id) {
+            stale.push((media_file_id, row.try_get("sprite_dir")?));
         }
-        let sprite_dir: String = row.try_get("sprite_dir")?;
-        sqlx::query("DELETE FROM trickplay_cache WHERE media_file_id = ?1")
-            .bind(media_file_id)
-            .execute(state.db.media())
-            .await?;
-        if let Some(root) = &canonical_root
-            && let Ok(resolved) = tokio::fs::canonicalize(&sprite_dir).await
-            && resolved.starts_with(root)
-        {
-            let _ = tokio::fs::remove_dir_all(&resolved).await;
+    }
+    if stale.is_empty() {
+        return Ok(());
+    }
+    for chunk in stale.chunks(256) {
+        let sql = format!(
+            "DELETE FROM trickplay_cache WHERE media_file_id IN ({})",
+            crate::db::qmarks(chunk.len())
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for (media_file_id, _) in chunk {
+            query = query.bind(*media_file_id);
+        }
+        query.execute(state.db.media()).await?;
+    }
+    if let Some(root) = &canonical_root {
+        for (_, sprite_dir) in stale {
+            if let Ok(resolved) = tokio::fs::canonicalize(&sprite_dir).await
+                && resolved.starts_with(root)
+            {
+                let _ = tokio::fs::remove_dir_all(&resolved).await;
+            }
         }
     }
     Ok(())

@@ -109,11 +109,17 @@ where
     Ok(())
 }
 
-/// Read the next raw stream chunk; returns `Ok(None)` on the zero-length EOF frame.
-pub async fn read_stream_chunk<R>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameError>
+/// Read the next raw stream chunk into `buf`, reusing its allocation.
+/// Returns `Ok(true)` when a chunk was read, or `Ok(false)` on the zero-length
+/// EOF sentinel. `buf` is cleared before reading.
+pub async fn read_stream_chunk_into<R>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> Result<bool, FrameError>
 where
     R: AsyncRead + Unpin,
 {
+    buf.clear();
     let mut len_buf = [0u8; 4];
     let _ = reader.read_exact(&mut len_buf).await?;
     let len =
@@ -122,7 +128,7 @@ where
             max: MAX_STREAM_CHUNK_BYTES,
         })?;
     if len == 0 {
-        return Ok(None);
+        return Ok(false);
     }
     if len > MAX_STREAM_CHUNK_BYTES {
         return Err(FrameError::ChunkTooLarge {
@@ -130,9 +136,22 @@ where
             max: MAX_STREAM_CHUNK_BYTES,
         });
     }
-    let mut buf = vec![0u8; len];
-    let _ = reader.read_exact(&mut buf).await?;
-    Ok(Some(buf))
+    buf.resize(len, 0);
+    let _ = reader.read_exact(buf.as_mut_slice()).await?;
+    Ok(true)
+}
+
+/// Read the next raw stream chunk; returns `Ok(None)` on the zero-length EOF frame.
+pub async fn read_stream_chunk<R>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameError>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut buf = Vec::new();
+    if read_stream_chunk_into(reader, &mut buf).await? {
+        Ok(Some(buf))
+    } else {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

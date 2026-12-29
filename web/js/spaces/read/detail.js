@@ -467,9 +467,10 @@ export async function mount(root, ctx) {
       downloadBusy = true;
       paintDownload();
       let marked = false;
-      let failedChapters = 0;
+      let failedCount = 0;
       try {
         const manifest = await read.getPages(workId);
+        const pages = Array.isArray(manifest?.pages) ? manifest.pages : [];
         const meta = {
           space: 'read',
           workId: work.id,
@@ -479,57 +480,56 @@ export async function mount(root, ctx) {
           kind: work.kind || 'manga',
           reader_kind: work.reader_kind || manifest?.reader_kind || (fixed ? 'fixed_page' : 'reflowable'),
           chapter_count: chapters.length || Number(work.chapter_count) || 0,
-          page_count: Number(work.page_count) || 0,
+          page_count: pages.length || Number(work.page_count) || 0,
           cover_url: work.cover_url || null,
           palette_seed: work.palette_seed ?? null,
           series_title: work.series_title || null,
         };
-        const markedOk = await ledger.markDownloaded(workId, meta);
-        if (markedOk === false) throw new Error('Offline storage is unavailable in this browser.');
-        marked = true;
         await ledger.cacheManifest(workId, manifest).catch(() => {});
+        const downloadChunks = async (list, worker) => {
+          const failures = [];
+          for (let start = 0; start < list.length; start += 4) {
+            const chunk = list.slice(start, start + 4);
+            const results = await Promise.allSettled(chunk.map(worker));
+            results.forEach((result, i) => {
+              if (result.status === 'rejected') failures.push(chunk[i]);
+            });
+          }
+          return failures;
+        };
         if (fixed) {
-          const pages = Array.isArray(manifest?.pages) ? manifest.pages : [];
-          if (pages.length) {
-            const around = new Set([0]);
-            const resumeIdx = progress && Number.isFinite(Number(progress.page_idx)) ? Number(progress.page_idx) : 0;
-            for (const offset of [0, 1, -1]) {
-              around.add(Math.max(0, Math.min(pages.length - 1, resumeIdx + offset)));
-            }
-            const results = await Promise.allSettled(
-              [...around].map(async (idx) => {
-                const blob = await read.fetchPageBlob(workId, idx);
-                await ledger.putPage(workId, idx, blob);
-              }),
-            );
-            if (results.every((result) => result.status === 'rejected')) {
-              throw new Error('The first pages could not be downloaded.');
-            }
+          const indices = pages.map((_, idx) => idx);
+          const failures = await downloadChunks(indices, async (idx) => {
+            const blob = await read.fetchPageBlob(workId, idx);
+            await ledger.putPage(workId, idx, blob);
+          });
+          failedCount = failures.length;
+          if (indices.length && failedCount >= indices.length) {
+            throw new Error('The pages could not be downloaded.');
+          }
+          if (failedCount > 0) {
+            downloaded = await ledger.isDownloaded(workId).catch(() => false);
+            showSnackbar(`Cached ${indices.length - failedCount}/${indices.length} pages; not marked as downloaded.`, { variant: 'info' });
+            return;
           }
         } else {
           const list = chapters.length ? chapters.map((chapter) => Number(chapter.index)) : [0];
           const targetLang = await read.resolveTargetLanguage();
-          const failures = [];
-          for (let start = 0; start < list.length; start += 4) {
-            const chunk = list.slice(start, start + 4);
-            const results = await Promise.allSettled(
-              chunk.map(async (idx) => {
-                const chapter = await read.getChapter(workId, idx, { lang: targetLang, original: true });
-                await ledger.cacheChapter(workId, idx, chapter);
-              }),
-            );
-            results.forEach((result) => {
-              if (result.status === 'rejected') failures.push(chunk[0]);
-            });
-          }
-          failedChapters = failures.length;
-          if (list.length && failedChapters >= list.length) {
+          const failures = await downloadChunks(list, async (idx) => {
+            const chapter = await read.getChapter(workId, idx, { lang: targetLang, original: true });
+            await ledger.cacheChapter(workId, idx, chapter);
+          });
+          failedCount = failures.length;
+          if (list.length && failedCount >= list.length) {
             throw new Error('The chapters could not be downloaded.');
           }
         }
+        const markedOk = await ledger.markDownloaded(workId, meta);
+        if (markedOk === false) throw new Error('Offline storage is unavailable in this browser.');
+        marked = true;
         downloaded = await ledger.isDownloaded(workId).catch(() => true);
-        if (failedChapters > 0) {
-          showSnackbar(`Downloaded for offline (${failedChapters} ${failedChapters === 1 ? 'chapter was' : 'chapters were'} unavailable).`, {
+        if (failedCount > 0) {
+          showSnackbar(`Downloaded for offline (${failedCount} ${failedCount === 1 ? 'chapter was' : 'chapters were'} unavailable).`, {
             variant: 'info',
           });
         } else {

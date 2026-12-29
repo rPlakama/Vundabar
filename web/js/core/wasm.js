@@ -84,12 +84,15 @@ function toPositiveInt(value, fallback = 1) {
   return Math.min(Math.trunc(n), U32_MAX);
 }
 
-function toList(pageHeights) {
-  if (!pageHeights) return [];
+const EMPTY_F64 = new Float64Array(0);
+
+function toFloat64Array(pageHeights) {
+  if (!pageHeights) return EMPTY_F64;
+  if (pageHeights instanceof Float64Array) return pageHeights;
   try {
-    return Array.from(pageHeights, (item) => finiteNumber(item, 0));
+    return Float64Array.from(pageHeights, (item) => finiteNumber(item, 0));
   } catch {
-    return [];
+    return EMPTY_F64;
   }
 }
 
@@ -427,32 +430,32 @@ export function readerPagesFromTrackWidth({ trackWidth = 0, contentWidth = 0, co
 
 /** Total height of a continuous webtoon strip. */
 export function readerWebtoonTotalHeight(pageHeights = [], gap = 0) {
-  const heights = toList(pageHeights);
+  const heights = toFloat64Array(pageHeights);
   const gapPx = extent(gap);
   if (mod) {
     try {
-      const n = mod.reader_webtoon_total_height(new Float64Array(heights), finiteNumber(gap, 0));
+      const n = mod.reader_webtoon_total_height(heights, finiteNumber(gap, 0));
       if (Number.isFinite(n)) return n;
     } catch {
       /* fall through */
     }
   }
   let total = 0;
-  heights.forEach((height, index) => {
+  for (let index = 0; index < heights.length; index += 1) {
     if (index > 0) total += gapPx;
-    total += extent(height);
-  });
+    total += extent(heights[index]);
+  }
   return Number.isFinite(total) ? total : 0;
 }
 
 /** Index of the webtoon page at the viewport's vertical centre. */
 export function readerWebtoonPageAtScroll({ scrollTop = 0, viewportHeight = 0, pageHeights = [], gap = 0 } = {}) {
-  const heights = toList(pageHeights);
+  const heights = toFloat64Array(pageHeights);
   const scrollArg = typeof scrollTop === 'number' ? scrollTop : Number(scrollTop);
   const viewportArg = typeof viewportHeight === 'number' ? viewportHeight : Number(viewportHeight);
   if (mod) {
     try {
-      const n = mod.reader_webtoon_page_at_scroll(scrollArg, viewportArg, new Float64Array(heights), finiteNumber(gap, 0));
+      const n = mod.reader_webtoon_page_at_scroll(scrollArg, viewportArg, heights, finiteNumber(gap, 0));
       if (Number.isFinite(n)) return n;
     } catch {
       /* fall through */
@@ -474,11 +477,11 @@ export function readerWebtoonPageAtScroll({ scrollTop = 0, viewportHeight = 0, p
 
 /** Scroll offset of a webtoon page's top edge (not clamped to max scroll). */
 export function readerWebtoonScrollForPage({ page = 0, pageHeights = [], gap = 0 } = {}) {
-  const heights = toList(pageHeights);
+  const heights = toFloat64Array(pageHeights);
   const p = toU32(page);
   if (mod) {
     try {
-      const n = mod.reader_webtoon_scroll_for_page(p, new Float64Array(heights), finiteNumber(gap, 0));
+      const n = mod.reader_webtoon_scroll_for_page(p, heights, finiteNumber(gap, 0));
       if (Number.isFinite(n)) return n;
     } catch {
       /* fall through */

@@ -65,8 +65,6 @@
 //! (no clocks, no randomness), and no helper panics for any input, including
 //! empty page lists and zero sizes.
 
-use serde_json::json;
-
 /// Fallback body font size (CSS px) when the caller supplies a degenerate value.
 pub const DEFAULT_FONT_SIZE: f64 = 16.0;
 
@@ -598,11 +596,20 @@ pub fn spread_json(page_index: u32, page_count: u32, rtl: bool, cover_single: bo
         ReadingDirection::from_rtl(rtl),
         cover_single,
     );
-    json!({
-        "left": spread.left,
-        "right": spread.right,
-    })
-    .to_string()
+    struct OptU32Json(Option<u32>);
+    impl std::fmt::Display for OptU32Json {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.0 {
+                Some(n) => write!(f, "{n}"),
+                None => f.write_str("null"),
+            }
+        }
+    }
+    format!(
+        "{{\"left\":{},\"right\":{}}}",
+        OptU32Json(spread.left),
+        OptU32Json(spread.right),
+    )
 }
 
 /// Clamp a geometry input into `0.0..=MAX_EXTENT`; non-finite/negative -> `0.0`.

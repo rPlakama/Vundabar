@@ -269,28 +269,58 @@ export function createMangaReader({ shell }) {
   }
 
   // --- bitmap loading ---------------------------------------------------------
+  function raceWithSignal(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
   async function loadPageBitmap(idx, signal) {
     const offline = isOfflineNow();
-    let blob = null;
-    if (offline) {
-      blob = await ledger.getPage(workId, idx).catch(() => null);
-      if (!blob) {
-        const error = new Error('offline-missing');
-        error.offlineMissing = true;
-        throw error;
-      }
+    // Always check the offline ledger first so prefetched pages are reused
+    // without issuing a duplicate HTTP request when turning pages online.
+    let blob = await ledger.getPage(workId, idx).catch(() => null);
+    if (blob) {
+      prefetch.markPrefetched(idx);
+    } else if (offline) {
+      const error = new Error('offline-missing');
+      error.offlineMissing = true;
+      throw error;
     } else {
-      try {
+      const pending = prefetch.getInFlight(idx);
+      if (pending) {
+        try {
+          blob = await raceWithSignal(pending, signal);
+        } catch (err) {
+          if (err && err.name === 'AbortError') throw err;
+          blob = null;
+        }
+      }
+      if (!blob) {
         blob = await apiRead.fetchPageBlob(workId, idx, { signal });
         ledger.putPage(workId, idx, blob).catch(() => {});
-      } catch (err) {
-        if (err && err.name === 'AbortError') throw err;
-        const cached = await ledger.getPage(workId, idx).catch(() => null);
-        if (cached) {
-          blob = cached;
-        } else {
-          throw err;
-        }
+        prefetch.markPrefetched(idx);
       }
     }
     try {
@@ -508,6 +538,7 @@ export function createMangaReader({ shell }) {
       gap: 8,
       isOffline: isOfflineNow,
       getCachedPage: (idx) => ledger.getPage(workId, idx),
+      fetchPage: (idx) => prefetch.fetchPageBlob(idx),
       onPageChange: onWebtoonChange,
       onNeedCache: (idx) => prefetch.prefetchBlob(idx),
       reducedMotion: Boolean(shell.reducedMotion),

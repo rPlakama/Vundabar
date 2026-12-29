@@ -71,20 +71,25 @@ fn main() -> ExitCode {
                 .on_navigation(move |url| {
                     let scheme = url.scheme();
                     if scheme == "tauri"
+                        || scheme == "asset"
                         || scheme == "about"
-                        || url.host_str() == Some("tauri.localhost")
+                        || (url.host_str() == Some("tauri.localhost")
+                            && (scheme == "http" || scheme == "https"))
                     {
                         return true;
                     }
-                    let origin = url.origin().ascii_serialization();
+                    if scheme != "http" && scheme != "https" {
+                        return false;
+                    }
                     if let Ok(cfg) = win_state.config.try_read()
                         && !cfg.server_url.is_empty()
-                        && cfg.server_url == origin
                     {
-                        return true;
+                        return vundabar_desktop::client::is_same_origin(
+                            &cfg.server_url,
+                            url.as_str(),
+                        );
                     }
-                    // Allow initial probe navigation before state lock is released.
-                    scheme == "http" || scheme == "https"
+                    false
                 })
                 .build()?;
             #[cfg(target_os = "linux")]

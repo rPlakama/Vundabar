@@ -15,15 +15,144 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use vundabar_types::{WatchProgressUpdate, WatchSegmentDto};
 
-use crate::client::VundabarClient;
+use crate::client::{ApiClientError, VundabarClient};
 use crate::prefs::MpvPrefs;
 use crate::protocol::{MpvChapter, MpvTrack, NowPlayingState};
 
 const STDERR_RING_CAP: usize = 32;
+const PROGRESS_RETRY_CAP: usize = 64;
+const IPC_EVENT_SKIP_LIMIT: usize = 64;
+
+struct MpvIpcConn {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+    next_req_id: u32,
+}
+
+impl MpvIpcConn {
+    async fn connect(ipc_path: &Path) -> Result<Self, String> {
+        let stream = UnixStream::connect(ipc_path)
+            .await
+            .map_err(|e| format!("connect mpv ipc: {e}"))?;
+        let (read_half, write_half) = stream.into_split();
+        Ok(Self {
+            reader: BufReader::new(read_half),
+            writer: write_half,
+            next_req_id: 1,
+        })
+    }
+
+    fn alloc_req_id(&mut self) -> u32 {
+        let id = self.next_req_id;
+        self.next_req_id = self.next_req_id.wrapping_add(1);
+        if self.next_req_id == 0 {
+            self.next_req_id = 1;
+        }
+        id
+    }
+
+    async fn write_line(&mut self, line: &str) -> Result<(), String> {
+        self.writer
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| format!("write mpv ipc: {e}"))?;
+        self.writer
+            .write_all(b"\n")
+            .await
+            .map_err(|e| format!("write mpv newline: {e}"))?;
+        self.writer
+            .flush()
+            .await
+            .map_err(|e| format!("flush mpv ipc: {e}"))?;
+        Ok(())
+    }
+
+    /// Generic typed `get_property` IPC helper (`/inherit` deduplication).
+    /// Returns `Err` only on transport/EOF/timeout failure so callers know to reconnect.
+    async fn get_property<T: DeserializeOwned>(&mut self, prop: &str) -> Result<Option<T>, String> {
+        let req_id = self.alloc_req_id();
+        let msg = format!(r#"{{"command":["get_property","{prop}"],"request_id":{req_id}}}"#);
+        self.write_line(&msg).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut line = String::new();
+        for _ in 0..IPC_EVENT_SKIP_LIMIT {
+            line.clear();
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("mpv ipc timeout reading {prop}"));
+            }
+            let n = tokio::time::timeout(remaining, self.reader.read_line(&mut line))
+                .await
+                .map_err(|_| format!("mpv ipc timeout reading {prop}"))?
+                .map_err(|e| format!("read mpv ipc: {e}"))?;
+            if n == 0 {
+                return Err("mpv ipc disconnected (EOF)".to_owned());
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
+                && val.get("request_id").and_then(|v| v.as_u64()) == Some(u64::from(req_id))
+            {
+                let Some(data) = val.get("data") else {
+                    return Ok(None);
+                };
+                return Ok(serde_json::from_value(data.clone()).ok());
+            }
+        }
+        Err(format!("mpv ipc exceeded event skip limit for {prop}"))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingProgress {
+    item_id: i64,
+    update: WatchProgressUpdate,
+}
+
+#[derive(Default)]
+struct ProgressRetryQueue {
+    items: VecDeque<PendingProgress>,
+}
+
+impl ProgressRetryQueue {
+    /// Enqueue or coalesce the latest progress update for `item_id`, keeping memory bounded.
+    fn push(&mut self, item_id: i64, update: WatchProgressUpdate) {
+        if let Some(existing) = self.items.iter_mut().find(|p| p.item_id == item_id) {
+            let watched = update.watched.or(existing.update.watched);
+            existing.update = update;
+            existing.update.watched = watched;
+            return;
+        }
+        if self.items.len() >= PROGRESS_RETRY_CAP {
+            let _ = self.items.pop_front();
+        }
+        self.items.push_back(PendingProgress { item_id, update });
+    }
+
+    fn drain_all(&mut self) -> Vec<PendingProgress> {
+        self.items.drain(..).collect()
+    }
+
+    fn requeue_front(&mut self, entries: Vec<PendingProgress>) {
+        for entry in entries.into_iter().rev() {
+            if self.items.iter().any(|p| p.item_id == entry.item_id) {
+                continue;
+            }
+            if self.items.len() >= PROGRESS_RETRY_CAP {
+                // Keep newer entries already queued and drop older failed ones.
+                continue;
+            }
+            self.items.push_front(entry);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
 
 struct ActiveSession {
     item_id: i64,
@@ -58,6 +187,8 @@ pub struct PlayLaunch {
 pub struct DesktopPlayer {
     ipc_path: PathBuf,
     session: Arc<Mutex<Option<ActiveSession>>>,
+    ipc: Arc<Mutex<Option<MpvIpcConn>>>,
+    progress_retries: Arc<Mutex<ProgressRetryQueue>>,
 }
 
 impl DesktopPlayer {
@@ -67,6 +198,8 @@ impl DesktopPlayer {
         Self {
             ipc_path: config_dir.join("mpv.sock"),
             session: Arc::new(Mutex::new(None)),
+            ipc: Arc::new(Mutex::new(None)),
+            progress_retries: Arc::new(Mutex::new(ProgressRetryQueue::default())),
         }
     }
 
@@ -264,6 +397,7 @@ impl DesktopPlayer {
         let _ = self
             .send_cmd(serde_json::json!({"command": ["quit"]}))
             .await;
+        *self.ipc.lock().await = None;
         let mut guard = self.session.lock().await;
         if let Some(mut sess) = guard.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), sess.child.wait()).await;
@@ -274,22 +408,104 @@ impl DesktopPlayer {
 
     async fn send_cmd(&self, value: serde_json::Value) -> Result<(), String> {
         let line = serde_json::to_string(&value).map_err(|e| format!("encode mpv cmd: {e}"))?;
-        let mut stream = UnixStream::connect(&self.ipc_path)
-            .await
-            .map_err(|e| format!("connect mpv ipc: {e}"))?;
-        stream
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("write mpv ipc: {e}"))?;
-        stream
-            .write_all(b"\n")
-            .await
-            .map_err(|e| format!("write mpv newline: {e}"))?;
-        stream
-            .flush()
-            .await
-            .map_err(|e| format!("flush mpv ipc: {e}"))?;
+        let mut guard = self.ipc.lock().await;
+        if guard.is_none() {
+            *guard = Some(MpvIpcConn::connect(&self.ipc_path).await?);
+        }
+        if let Some(conn) = guard.as_mut()
+            && conn.write_line(&line).await.is_ok()
+        {
+            return Ok(());
+        }
+        // Connection dropped — reconnect once and retry.
+        *guard = None;
+        let mut conn = MpvIpcConn::connect(&self.ipc_path).await?;
+        conn.write_line(&line).await?;
+        *guard = Some(conn);
         Ok(())
+    }
+
+    async fn query_state(&self) -> Result<PolledMpv, String> {
+        let mut guard = self.ipc.lock().await;
+        if guard.is_none() {
+            *guard = Some(MpvIpcConn::connect(&self.ipc_path).await?);
+        }
+        let res = match guard.as_mut() {
+            Some(conn) => query_mpv_state(conn).await,
+            None => return Err("mpv ipc unavailable".to_owned()),
+        };
+        if res.is_err() {
+            *guard = None;
+        }
+        res
+    }
+
+    async fn flush_progress_retries(&self, client: &VundabarClient) -> bool {
+        let pending = {
+            let mut queue = self.progress_retries.lock().await;
+            if queue.is_empty() {
+                return true;
+            }
+            queue.drain_all()
+        };
+        let mut iter = pending.into_iter();
+        let mut remaining = Vec::new();
+        let mut reachable = true;
+        for entry in &mut iter {
+            match client
+                .watch_update_progress(entry.item_id, &entry.update)
+                .await
+            {
+                Ok(_) => {}
+                Err(err) => {
+                    eprintln!(
+                        "vundabar-desktop: failed to retry watch progress for item {}: {err}",
+                        entry.item_id
+                    );
+                    let is_transport = matches!(err, ApiClientError::Transport(_));
+                    remaining.push(entry);
+                    if is_transport {
+                        reachable = false;
+                        remaining.extend(iter);
+                        break;
+                    }
+                }
+            }
+        }
+        if !remaining.is_empty() {
+            self.progress_retries.lock().await.requeue_front(remaining);
+        }
+        reachable
+    }
+
+    async fn sync_watch_progress(
+        &self,
+        client: &VundabarClient,
+        item_id: i64,
+        pos_ms: i64,
+        dur_ms: i64,
+        watched: Option<bool>,
+    ) {
+        let update = WatchProgressUpdate {
+            position_ms: pos_ms,
+            duration_ms: (dur_ms > 0).then_some(dur_ms),
+            watched,
+            client_updated_at: None,
+            force_reset: None,
+        };
+        if !self.flush_progress_retries(client).await {
+            eprintln!(
+                "vundabar-desktop: server unreachable; queuing watch progress for item {item_id} at {pos_ms}ms"
+            );
+            self.progress_retries.lock().await.push(item_id, update);
+            return;
+        }
+        if let Err(err) = client.watch_update_progress(item_id, &update).await {
+            eprintln!(
+                "vundabar-desktop: failed to sync watch progress for item {item_id} at {pos_ms}ms: {err}"
+            );
+            self.progress_retries.lock().await.push(item_id, update);
+        }
     }
 
     async fn poll_loop(
@@ -331,7 +547,7 @@ impl DesktopPlayer {
                 break;
             }
 
-            if let Ok(polled) = query_mpv_state(&self.ipc_path).await {
+            if let Ok(polled) = self.query_state().await {
                 last_pos_ms = polled.pos_ms;
                 last_dur_ms = polled.dur_ms;
                 if polled.eof_reached {
@@ -380,7 +596,8 @@ impl DesktopPlayer {
                 }
                 if last_sync.elapsed() >= Duration::from_secs(10) && last_pos_ms > 0 {
                     last_sync = Instant::now();
-                    sync_watch_progress(&client, item_id, last_pos_ms, last_dur_ms, None).await;
+                    self.sync_watch_progress(&client, item_id, last_pos_ms, last_dur_ms, None)
+                        .await;
                 }
             }
         }
@@ -396,16 +613,24 @@ impl DesktopPlayer {
             } else {
                 None
             };
-            sync_watch_progress(&client, item_id, last_pos_ms, last_dur_ms, watched).await;
+            self.sync_watch_progress(&client, item_id, last_pos_ms, last_dur_ms, watched)
+                .await;
         }
 
-        let mut guard = self.session.lock().await;
-        if guard.as_ref().is_some_and(|s| s.item_id == item_id) {
-            *guard = None;
+        let is_current = {
+            let mut guard = self.session.lock().await;
+            if guard.as_ref().is_some_and(|s| s.item_id == item_id) {
+                *guard = None;
+                true
+            } else {
+                false
+            }
+        };
+        if is_current {
+            *self.ipc.lock().await = None;
+            let _ = tokio::fs::remove_file(&self.ipc_path).await;
+            on_update(None);
         }
-        drop(guard);
-        let _ = tokio::fs::remove_file(&self.ipc_path).await;
-        on_update(None);
 
         if let Some(next_id) = next_candidate {
             on_auto_next(next_id);
@@ -425,23 +650,6 @@ impl DesktopPlayer {
     }
 }
 
-async fn sync_watch_progress(
-    client: &VundabarClient,
-    item_id: i64,
-    pos_ms: i64,
-    dur_ms: i64,
-    watched: Option<bool>,
-) {
-    let update = WatchProgressUpdate {
-        position_ms: pos_ms,
-        duration_ms: (dur_ms > 0).then_some(dur_ms),
-        watched,
-        client_updated_at: None,
-        force_reset: None,
-    };
-    let _ = client.watch_update_progress(item_id, &update).await;
-}
-
 struct PolledMpv {
     pos_ms: i64,
     dur_ms: i64,
@@ -458,44 +666,20 @@ struct PolledMpv {
     chapters: Vec<MpvChapter>,
 }
 
-async fn query_mpv_state(ipc_path: &Path) -> Result<PolledMpv, String> {
-    let stream = UnixStream::connect(ipc_path)
-        .await
-        .map_err(|e| format!("connect mpv: {e}"))?;
-    let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
-
-    let pos: f64 = mpv_get_property(&mut write_half, &mut reader, "time-pos", 1)
-        .await
-        .unwrap_or(0.0);
-    let dur: f64 = mpv_get_property(&mut write_half, &mut reader, "duration", 2)
-        .await
-        .unwrap_or(0.0);
-    let paused: bool = mpv_get_property(&mut write_half, &mut reader, "pause", 3)
-        .await
-        .unwrap_or(false);
-    let volume: f64 = mpv_get_property(&mut write_half, &mut reader, "volume", 4)
-        .await
-        .unwrap_or(100.0);
-    let muted: bool = mpv_get_property(&mut write_half, &mut reader, "mute", 5)
-        .await
-        .unwrap_or(false);
-    let speed: f64 = mpv_get_property(&mut write_half, &mut reader, "speed", 6)
-        .await
-        .unwrap_or(1.0);
-    let sub_delay: f64 = mpv_get_property(&mut write_half, &mut reader, "sub-delay", 7)
-        .await
-        .unwrap_or(0.0);
-    let aid: Option<i64> = mpv_get_property(&mut write_half, &mut reader, "aid", 8).await;
-    let sid: Option<i64> = mpv_get_property(&mut write_half, &mut reader, "sid", 9).await;
-    let chapter: Option<i64> = mpv_get_property(&mut write_half, &mut reader, "chapter", 10).await;
-    let eof_reached: bool = mpv_get_property(&mut write_half, &mut reader, "eof-reached", 11)
-        .await
-        .unwrap_or(false);
-    let raw_tracks: Option<Vec<serde_json::Value>> =
-        mpv_get_property(&mut write_half, &mut reader, "track-list", 12).await;
-    let raw_chapters: Option<Vec<serde_json::Value>> =
-        mpv_get_property(&mut write_half, &mut reader, "chapter-list", 13).await;
+async fn query_mpv_state(conn: &mut MpvIpcConn) -> Result<PolledMpv, String> {
+    let pos: f64 = conn.get_property("time-pos").await?.unwrap_or(0.0);
+    let dur: f64 = conn.get_property("duration").await?.unwrap_or(0.0);
+    let paused: bool = conn.get_property("pause").await?.unwrap_or(false);
+    let volume: f64 = conn.get_property("volume").await?.unwrap_or(100.0);
+    let muted: bool = conn.get_property("mute").await?.unwrap_or(false);
+    let speed: f64 = conn.get_property("speed").await?.unwrap_or(1.0);
+    let sub_delay: f64 = conn.get_property("sub-delay").await?.unwrap_or(0.0);
+    let aid: Option<i64> = conn.get_property("aid").await?;
+    let sid: Option<i64> = conn.get_property("sid").await?;
+    let chapter: Option<i64> = conn.get_property("chapter").await?;
+    let eof_reached: bool = conn.get_property("eof-reached").await?.unwrap_or(false);
+    let raw_tracks: Option<Vec<serde_json::Value>> = conn.get_property("track-list").await?;
+    let raw_chapters: Option<Vec<serde_json::Value>> = conn.get_property("chapter-list").await?;
 
     Ok(PolledMpv {
         pos_ms: (pos * 1000.0).max(0.0) as i64,
@@ -514,36 +698,6 @@ async fn query_mpv_state(ipc_path: &Path) -> Result<PolledMpv, String> {
             .map(|v| parse_mpv_chapters(&v))
             .unwrap_or_default(),
     })
-}
-
-/// Generic typed `get_property` IPC helper (`/inherit` deduplication).
-async fn mpv_get_property<T, W, R>(w: &mut W, r: &mut R, prop: &str, req_id: u32) -> Option<T>
-where
-    T: DeserializeOwned,
-    W: AsyncWriteExt + Unpin,
-    R: AsyncBufReadExt + Unpin,
-{
-    let msg = format!(r#"{{"command":["get_property","{prop}"],"request_id":{req_id}}}"#);
-    w.write_all(msg.as_bytes()).await.ok()?;
-    w.write_all(b"\n").await.ok()?;
-    w.flush().await.ok()?;
-    for _ in 0..8 {
-        let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_millis(300), r.read_line(&mut line))
-            .await
-            .ok()?
-            .ok()?;
-        if n == 0 {
-            return None;
-        }
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
-            && val.get("request_id").and_then(|v| v.as_u64()) == Some(u64::from(req_id))
-        {
-            let data = val.get("data")?.clone();
-            return serde_json::from_value(data).ok();
-        }
-    }
-    None
 }
 
 fn parse_mpv_tracks(items: &[serde_json::Value]) -> Vec<MpvTrack> {
@@ -600,5 +754,30 @@ mod tests {
         let pch = parse_mpv_chapters(&chapters);
         assert_eq!(pch[0].start_ms, 90_500);
         assert_eq!(pch[0].title, "Opening");
+    }
+
+    #[test]
+    fn progress_retry_queue_coalesces_and_bounds() {
+        let mut q = ProgressRetryQueue::default();
+        let mk = |pos_ms, watched| WatchProgressUpdate {
+            position_ms: pos_ms,
+            duration_ms: Some(100_000),
+            watched,
+            client_updated_at: None,
+            force_reset: None,
+        };
+        q.push(1, mk(10_000, Some(true)));
+        q.push(1, mk(20_000, None));
+        let drained = q.drain_all();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].update.position_ms, 20_000);
+        assert_eq!(drained[0].update.watched, Some(true));
+
+        for id in 0..(PROGRESS_RETRY_CAP + 10) as i64 {
+            q.push(id, mk(id, None));
+        }
+        let all = q.drain_all();
+        assert_eq!(all.len(), PROGRESS_RETRY_CAP);
+        assert_eq!(all[0].item_id, 10);
     }
 }

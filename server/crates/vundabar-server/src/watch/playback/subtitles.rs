@@ -22,6 +22,7 @@ use axum::routing::get;
 use serde::Deserialize;
 use sqlx::Row;
 use tokio::sync::Semaphore;
+use tokio_util::io::ReaderStream;
 use vundabar_types::ApiKeyScope;
 
 use crate::auth::acl::LibraryRow;
@@ -122,14 +123,16 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(fonts::router())
 }
 
-fn vtt_response(text: String) -> Response {
-    let mut response = Response::new(Body::from(text));
+fn subtitle_response(body: Body, content_type: &'static str, len: Option<u64>) -> Response {
+    let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/vtt; charset=utf-8"),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Some(len) = len
+        && let Ok(value) = HeaderValue::from_str(&len.to_string())
+    {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -139,6 +142,10 @@ fn vtt_response(text: String) -> Response {
         HeaderValue::from_static("private, max-age=300"),
     );
     response
+}
+
+fn vtt_response(text: String) -> Response {
+    subtitle_response(Body::from(text), "text/vtt; charset=utf-8", None)
 }
 
 pub(crate) fn subtitle_cache_path(
@@ -172,20 +179,59 @@ pub(crate) struct SubtitleQuery {
     pub(crate) format: Option<String>,
 }
 
+/// Read a regular file into memory strictly capped at `max_bytes`.
+async fn read_bounded_bytes(path: &FsPath, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let err_limit = || std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds limit");
+    let file = tokio::fs::File::open(path).await?;
+    let meta = file.metadata().await?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(err_limit());
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .await?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(err_limit());
+    }
+    Ok(buf)
+}
+
+async fn read_bounded_string(path: &FsPath, max_bytes: u64) -> std::io::Result<String> {
+    String::from_utf8(read_bounded_bytes(path, max_bytes).await?)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+/// Open a regular non-empty file for streaming via `ReaderStream`.
+pub(super) async fn open_streamable_file(
+    path: &FsPath,
+) -> std::io::Result<Option<(tokio::fs::File, u64)>> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let meta = file.metadata().await?;
+    Ok((meta.is_file() && meta.len() > 0).then_some((file, meta.len())))
+}
+
 fn raw_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = StatusCode::OK;
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
-    response
+    subtitle_response(Body::from(bytes), content_type, None)
+}
+
+fn raw_stream_response(file: tokio::fs::File, len: u64, content_type: &'static str) -> Response {
+    subtitle_response(
+        Body::from_stream(ReaderStream::new(file)),
+        content_type,
+        Some(len),
+    )
 }
 
 /// GET `/api/v1/watch/subtitles/{media_file_id}/{stream_index}` — WebVTT by
@@ -217,8 +263,7 @@ pub(crate) async fn get_subtitle(
         .as_deref()
         .is_some_and(|fmt| fmt.eq_ignore_ascii_case("raw"))
     {
-        let (bytes, mime) = resolve_subtitle_raw(&state, &media, &library, &track, &tracks).await?;
-        return Ok(raw_response(bytes, mime));
+        return resolve_subtitle_raw(&state, &media, &library, &track, &tracks).await;
     }
     let vtt = resolve_subtitle_vtt(&state, &media, &library, &track, &tracks).await?;
     Ok(vtt_response(vtt))
@@ -230,23 +275,27 @@ async fn resolve_subtitle_raw(
     library: &LibraryRow,
     track: &SubtitleTrack,
     all_tracks: &[SubtitleTrack],
-) -> AppResult<(Vec<u8>, &'static str)> {
+) -> AppResult<Response> {
     let (ext, format, mime) = raw_subtitle_spec(&track.codec);
     if track.is_external {
         let Some(raw_path) = track.path.as_deref() else {
             return Err(AppError::not_found("subtitle file is not available"));
         };
         let path = resolve_external_subtitle(raw_path, library).await?;
-        let bytes = tokio::fs::read(&path)
+        let Some((file, len)) = open_streamable_file(&path)
             .await
-            .map_err(|_| AppError::internal("failed to read subtitle file"))?;
-        return Ok((bytes, mime));
+            .map_err(|_| AppError::internal("failed to read subtitle file"))?
+        else {
+            return Err(AppError::not_found("subtitle file is not available"));
+        };
+        if len > MAX_SUBTITLE_BYTES {
+            return Err(AppError::validation("subtitle file is too large"));
+        }
+        return Ok(raw_stream_response(file, len, mime));
     }
     let cache_path = raw_subtitle_cache_path(state, media.id, track.index, ext);
-    if let Ok(bytes) = tokio::fs::read(&cache_path).await
-        && !bytes.is_empty()
-    {
-        return Ok((bytes, mime));
+    if let Ok(Some((file, len))) = open_streamable_file(&cache_path).await {
+        return Ok(raw_stream_response(file, len, mime));
     }
     if !track.requires_burn_in() {
         if let Err(err) = ensure_embedded_raw_extracted(state, media, all_tracks).await {
@@ -257,10 +306,8 @@ async fn resolve_subtitle_raw(
                 "batch raw subtitle extraction fell back to single stream"
             );
         }
-        if let Ok(bytes) = tokio::fs::read(&cache_path).await
-            && !bytes.is_empty()
-        {
-            return Ok((bytes, mime));
+        if let Ok(Some((file, len))) = open_streamable_file(&cache_path).await {
+            return Ok(raw_stream_response(file, len, mime));
         }
     }
     let bytes = raw_flight()
@@ -268,7 +315,7 @@ async fn resolve_subtitle_raw(
             extract_raw_subtitle(media, track, &cache_path, format).await
         })
         .await?;
-    Ok((bytes, mime))
+    Ok(raw_response(bytes, mime))
 }
 
 /// Extract every uncached embedded text subtitle track for `media` in a single
@@ -397,7 +444,7 @@ async fn extract_raw_subtitle(
 ) -> AppResult<Vec<u8>> {
     // Another flight may have completed between the caller's cache probe and
     // this leader's execution; re-check before spawning FFmpeg.
-    if let Ok(bytes) = tokio::fs::read(cache_path).await
+    if let Ok(bytes) = read_bounded_bytes(cache_path, MAX_SUBTITLE_BYTES).await
         && !bytes.is_empty()
     {
         return Ok(bytes);
@@ -426,7 +473,7 @@ async fn extract_raw_subtitle(
         tracing::error!(media_file_id = media.id, stream_index = track.index, log = %outcome.stderr, "raw subtitle extraction failed");
         return Err(AppError::internal("failed to extract raw subtitle track"));
     }
-    let bytes = match tokio::fs::read(&tmp_path).await {
+    let bytes = match read_bounded_bytes(&tmp_path, MAX_SUBTITLE_BYTES).await {
         Ok(bytes) if !bytes.is_empty() => bytes,
         Ok(_) => {
             remove_tmp(&tmp_path).await;
@@ -436,6 +483,10 @@ async fn extract_raw_subtitle(
                 "raw subtitle extraction produced no data"
             );
             return Err(AppError::internal("failed to extract raw subtitle track"));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            remove_tmp(&tmp_path).await;
+            return Err(AppError::validation("subtitle file is too large"));
         }
         Err(err) => {
             remove_tmp(&tmp_path).await;
@@ -473,10 +524,16 @@ async fn resolve_subtitle_vtt(
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("vtt"));
         if is_webvtt {
-            let raw = tokio::fs::read_to_string(&path).await.map_err(|err| {
-                tracing::error!(error = %err, media_file_id = media.id, "read external WebVTT");
-                AppError::internal("failed to read subtitle file")
-            })?;
+            let raw = read_bounded_string(&path, MAX_SUBTITLE_BYTES)
+                .await
+                .map_err(|err| {
+                    if err.kind() == std::io::ErrorKind::InvalidData {
+                        AppError::validation("subtitle file is too large")
+                    } else {
+                        tracing::error!(error = %err, media_file_id = media.id, "read external WebVTT");
+                        AppError::internal("failed to read subtitle file")
+                    }
+                })?;
             return sanitize_webvtt(&raw)
                 .ok_or_else(|| AppError::validation("subtitle file is not valid WebVTT"));
         }
@@ -583,7 +640,7 @@ async fn read_cached_subtitle(
     } else {
         PathBuf::from(stored)
     };
-    let Ok(raw) = tokio::fs::read_to_string(&path).await else {
+    let Ok(raw) = read_bounded_string(&path, MAX_SUBTITLE_BYTES).await else {
         return Ok(None);
     };
     Ok(sanitize_webvtt(&raw))
@@ -686,8 +743,12 @@ async fn convert_vtt_to_cache(
         tracing::error!(media_file_id, stream_index = track.index, log = %outcome.stderr, "subtitle extraction failed");
         return Err(AppError::internal("failed to extract subtitle track"));
     }
-    let raw = match tokio::fs::read_to_string(&tmp_path).await {
+    let raw = match read_bounded_string(&tmp_path, MAX_SUBTITLE_BYTES).await {
         Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            remove_tmp(&tmp_path).await;
+            return Err(AppError::validation("subtitle file is too large"));
+        }
         Err(err) => {
             remove_tmp(&tmp_path).await;
             tracing::error!(error = %err, media_file_id, stream_index = track.index, "read extracted subtitle");

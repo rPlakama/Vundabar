@@ -15,18 +15,94 @@ const DB_NAME = 'vundabar-ledger';
 const DB_VERSION = 1;
 const STORES = ['permanent', 'cache', 'progress_queue', 'meta'];
 const TOMBSTONE = Symbol('offline-ledger-tombstone');
+const OVERLAY_MAX_ENTRIES = {
+  permanent: 64,
+  cache: 64,
+  progress_queue: 256,
+  meta: 128,
+};
+const OVERLAY_MAX_BYTES = {
+  permanent: 32 * 1024 * 1024,
+  cache: 32 * 1024 * 1024,
+  progress_queue: 2 * 1024 * 1024,
+  meta: 1024 * 1024,
+};
 
 let dbPromise = null;
 let warned = false;
 
-// Write-through fallback: holds intended values (or tombstones for failed
-// deletes) for when IndexedDB is absent or an operation fails.
+// Write-through fallback: bounded LRU overlay holding intended values (or
+// tombstones for failed deletes) for when IndexedDB is absent or fails.
 const overlay = {
   permanent: new Map(),
   cache: new Map(),
   progress_queue: new Map(),
   meta: new Map(),
 };
+const overlayBytes = {
+  permanent: 0,
+  cache: 0,
+  progress_queue: 0,
+  meta: 0,
+};
+
+function estimateEntryBytes(entry) {
+  if (entry === TOMBSTONE || entry === null || entry === undefined) return 0;
+  if (typeof entry === 'string') return entry.length * 2;
+  if (typeof Blob !== 'undefined' && entry instanceof Blob) return entry.size || 0;
+  if (entry instanceof ArrayBuffer || ArrayBuffer.isView(entry)) return entry.byteLength || 0;
+  if (typeof entry === 'object' && entry.value !== undefined) {
+    return 256 + estimateEntryBytes(entry.value);
+  }
+  return 256;
+}
+
+function overlayDelete(storeName, key) {
+  const ov = overlay[storeName];
+  if (!ov || !ov.has(key)) return;
+  const prev = ov.get(key);
+  ov.delete(key);
+  overlayBytes[storeName] = Math.max(0, overlayBytes[storeName] - estimateEntryBytes(prev));
+}
+
+function overlayTouch(storeName, key) {
+  const ov = overlay[storeName];
+  if (!ov || !ov.has(key)) return;
+  const held = ov.get(key);
+  ov.delete(key);
+  ov.set(key, held);
+}
+
+function overlayClear(storeName) {
+  const ov = overlay[storeName];
+  if (ov) ov.clear();
+  overlayBytes[storeName] = 0;
+}
+
+function overlaySet(storeName, key, value) {
+  const ov = overlay[storeName];
+  if (!ov) return;
+  overlayDelete(storeName, key);
+  ov.set(key, value);
+  overlayBytes[storeName] += estimateEntryBytes(value);
+  const maxEntries = OVERLAY_MAX_ENTRIES[storeName] || 64;
+  const maxBytes = OVERLAY_MAX_BYTES[storeName] || 32 * 1024 * 1024;
+  while (ov.size > maxEntries || (ov.size > 1 && overlayBytes[storeName] > maxBytes)) {
+    // Prefer evicting the oldest non-tombstone entry first so failed deletes
+    // do not resurrect stale IDB records under memory pressure.
+    let victim;
+    let found = false;
+    for (const [k, v] of ov) {
+      if (v !== TOMBSTONE) {
+        victim = k;
+        found = true;
+        break;
+      }
+    }
+    if (!found) victim = ov.keys().next().value;
+    overlayDelete(storeName, victim);
+  }
+}
 
 function warnOnce(message, err) {
   if (warned) return;
@@ -132,6 +208,34 @@ function idbGet(db, storeName, key) {
   });
 }
 
+function idbGetMany(db, storeName, keys) {
+  return new Promise((resolve, reject) => {
+    if (!keys.length) {
+      resolve([]);
+      return;
+    }
+    let tx;
+    try {
+      tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      const out = new Array(keys.length);
+      let remaining = keys.length;
+      for (let i = 0; i < keys.length; i += 1) {
+        const req = store.get(keys[i]);
+        req.onsuccess = () => {
+          out[i] = { key: keys[i], value: req.result };
+          remaining -= 1;
+          if (remaining === 0) resolve(out);
+        };
+        req.onerror = () => reject(req.error || new Error('batch get failed'));
+      }
+      tx.onabort = () => reject(tx.error || new Error('batch read aborted'));
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 function idbGetAll(db, storeName) {
   return new Promise((resolve, reject) => {
     let tx;
@@ -212,43 +316,68 @@ async function getRecord(storeName, key) {
   const ov = overlay[storeName];
   if (ov && ov.has(key)) {
     const held = ov.get(key);
+    overlayTouch(storeName, key);
     return held === TOMBSTONE ? null : held;
   }
   return fromIdb === undefined ? null : fromIdb;
 }
 
-async function putRecord(storeName, key, value) {
+async function getRecords(storeName, keys) {
+  const out = new Map();
+  if (!Array.isArray(keys) || !keys.length) return out;
+  const db = await openDb();
+  if (db) {
+    try {
+      for (const entry of await idbGetMany(db, storeName, keys)) {
+        if (entry.value !== undefined) out.set(entry.key, entry.value);
+      }
+    } catch (err) {
+      warnOnce('IndexedDB batch read failed; using the in-memory fallback.', err);
+    }
+  }
   const ov = overlay[storeName];
+  if (ov) {
+    for (const key of keys) {
+      if (!ov.has(key)) continue;
+      const held = ov.get(key);
+      overlayTouch(storeName, key);
+      if (held === TOMBSTONE) out.delete(key);
+      else out.set(key, held);
+    }
+  }
+  return out;
+}
+
+async function putRecord(storeName, key, value) {
   const db = await openDb();
   if (db) {
     try {
       await idbWrite(db, storeName, (store) => store.put(value, key));
-      if (ov) ov.delete(key);
+      overlayDelete(storeName, key);
       return true;
     } catch (err) {
       warnOnce('IndexedDB write failed; keeping the change in memory instead.', err);
     }
   }
-  if (ov) ov.set(key, value);
+  overlaySet(storeName, key, value);
   return true;
 }
 
 async function deleteRecords(storeName, keys) {
   if (!keys || !keys.length) return true;
-  const ov = overlay[storeName];
   const db = await openDb();
   if (db) {
     try {
       await idbWrite(db, storeName, (store) => {
         for (const key of keys) store.delete(key);
       });
-      if (ov) for (const key of keys) ov.delete(key);
+      for (const key of keys) overlayDelete(storeName, key);
       return true;
     } catch (err) {
       warnOnce('IndexedDB delete failed; keeping the change in memory instead.', err);
     }
   }
-  if (ov) for (const key of keys) ov.set(key, TOMBSTONE);
+  for (const key of keys) overlaySet(storeName, key, TOMBSTONE);
   return true;
 }
 
@@ -298,23 +427,23 @@ async function getAllRecords(storeName) {
 }
 
 async function clearStore(storeName) {
-  const ov = overlay[storeName];
   const db = await openDb();
   if (db) {
     try {
       await idbWrite(db, storeName, (store) => store.clear());
-      if (ov) ov.clear();
+      overlayClear(storeName);
       return true;
     } catch (err) {
       warnOnce('IndexedDB clear failed; clearing the in-memory tier instead.', err);
     }
   }
-  if (ov) ov.clear();
+  overlayClear(storeName);
   return true;
 }
 
 export {
   getRecord,
+  getRecords,
   putRecord,
   deleteRecord,
   deleteRecords,

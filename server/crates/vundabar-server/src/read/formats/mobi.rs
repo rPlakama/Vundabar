@@ -10,6 +10,8 @@
 
 use std::path::Path;
 
+const MAX_MOBI_BYTES: u64 = 64 * 1024 * 1024;
+
 use super::reflowable::{
     ExtractError, ExtractedBook, ExtractedChapter, chapter_from_html, clean_overview, parse_year,
     sanitize_chapter, title_from_stem,
@@ -109,6 +111,13 @@ fn plain_to_html(raw: &str) -> String {
 
 /// Extract a `.mobi` file. Best-effort; returns a clean error on invalid input.
 pub fn extract(path: &Path) -> Result<ExtractedBook, ExtractError> {
+    let meta = std::fs::metadata(path).map_err(|err| ExtractError(format!("read MOBI: {err}")))?;
+    if meta.len() > MAX_MOBI_BYTES {
+        return Err(ExtractError(format!(
+            "MOBI file exceeds {} MiB limit",
+            MAX_MOBI_BYTES / (1024 * 1024)
+        )));
+    }
     let book = mobi::Mobi::from_path(path)
         .map_err(|err| ExtractError(format!("invalid MOBI file: {err}")))?;
     let raw = book

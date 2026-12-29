@@ -383,7 +383,7 @@ impl WatchProviderClient {
         if !response.is_success() {
             return Err(ProviderError::Status(response.status));
         }
-        let root: Value = serde_json::from_str(&response.text())
+        let root: Value = serde_json::from_slice(&response.body)
             .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
         Ok(parse_tmdb_item(&root).into_iter().collect())
     }
@@ -410,7 +410,7 @@ impl WatchProviderClient {
         if !response.is_success() {
             return Err(ProviderError::Status(response.status));
         }
-        let root: Value = serde_json::from_str(&response.text())
+        let root: Value = serde_json::from_slice(&response.body)
             .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
         let key = if is_series {
             "tv_results"
@@ -444,7 +444,7 @@ impl WatchProviderClient {
         if !response.is_success() {
             return Err(ProviderError::Status(response.status));
         }
-        parse_anilist_search(&response.text())
+        parse_anilist_search_bytes(&response.body)
     }
 
     async fn search_tmdb(
@@ -487,14 +487,20 @@ impl WatchProviderClient {
         if !response.is_success() {
             return Err(ProviderError::Status(response.status));
         }
-        parse_tmdb_search(&response.text())
+        parse_tmdb_search_bytes(&response.body)
     }
 }
 
 /// Parse an AniList GraphQL search response into candidates (pure; unit-tested
 /// offline).
 pub fn parse_anilist_search(json: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
-    let root: Value = serde_json::from_str(json)
+    parse_anilist_search_bytes(json.as_bytes())
+}
+
+pub(crate) fn parse_anilist_search_bytes(
+    json: &[u8],
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let root: Value = serde_json::from_slice(json)
         .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
     if let Some(errors) = root.get("errors").and_then(Value::as_array)
         && !errors.is_empty()
@@ -569,7 +575,13 @@ pub fn parse_anilist_search(json: &str) -> Result<Vec<ProviderCandidate>, Provid
 
 /// Parse a TMDB-style `/search/movie` response into candidates (pure).
 pub fn parse_tmdb_search(json: &str) -> Result<Vec<ProviderCandidate>, ProviderError> {
-    let root: Value = serde_json::from_str(json)
+    parse_tmdb_search_bytes(json.as_bytes())
+}
+
+pub(crate) fn parse_tmdb_search_bytes(
+    json: &[u8],
+) -> Result<Vec<ProviderCandidate>, ProviderError> {
+    let root: Value = serde_json::from_slice(json)
         .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
     let Some(results) = root.get("results").and_then(Value::as_array) else {
         return Ok(Vec::new());

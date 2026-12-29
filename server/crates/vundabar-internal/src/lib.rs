@@ -19,9 +19,10 @@ use std::time::Instant;
 
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ExternalEnvelope, ExternalError, InternalRpcRequest, InternalRpcResponse, RpcResponse,
-    is_valid_bearer_token_format, read_control_frame, read_stream_chunk, serve_unix_listener,
-    write_control_frame, write_stream_chunk, write_stream_eof,
+    ExternalEnvelope, ExternalError, InternalRpcRequest, InternalRpcResponse,
+    MAX_STREAM_CHUNK_BYTES, RpcResponse, is_valid_bearer_token_format, read_control_frame,
+    read_stream_chunk_into, serve_unix_listener, write_control_frame, write_stream_chunk,
+    write_stream_eof,
 };
 
 use crate::auth_cache::AuthCache;
@@ -159,7 +160,7 @@ async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) 
             } else {
                 None
             };
-            (Some(auth.caller), permit)
+            (Some(auth.caller.clone()), permit)
         };
 
     let account_id = caller.as_ref().map(|c| c.account_id);
@@ -222,8 +223,9 @@ async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) 
     }
 
     if is_stream {
-        while let Ok(Some(chunk)) = read_stream_chunk(&mut core).await {
-            if write_stream_chunk(&mut edge, &chunk).await.is_err() {
+        let mut chunk_buf = Vec::with_capacity(MAX_STREAM_CHUNK_BYTES);
+        while let Ok(true) = read_stream_chunk_into(&mut core, &mut chunk_buf).await {
+            if write_stream_chunk(&mut edge, &chunk_buf).await.is_err() {
                 return;
             }
         }

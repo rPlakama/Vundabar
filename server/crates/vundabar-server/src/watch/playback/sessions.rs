@@ -41,6 +41,9 @@ pub const SESSION_IDLE_TIMEOUT_MS: i64 = 30 * 60 * 1000;
 pub const COPY_CONCURRENCY: usize = 4;
 /// Concurrent hardware/software video-encode ffmpeg processes.
 pub const ENCODE_CONCURRENCY: usize = 2;
+/// Maximum live session metadata entries retained in memory at once.
+pub const MAX_SESSIONS: usize = 32;
+const MAX_LOG_TAIL_BYTES: u64 = 4096;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How a session handles the video stream.
@@ -186,6 +189,7 @@ struct ManagerInner {
     #[allow(dead_code, reason = "reserved for transcode job progress reporting")]
     jobs: Arc<JobRegistry>,
     sessions: DashMap<String, Arc<Session>>,
+    create_guard: parking_lot::Mutex<()>,
     copy_sem: Arc<Semaphore>,
     encode_sem: Arc<Semaphore>,
     sweeper_started: AtomicBool,
@@ -208,6 +212,7 @@ impl TranscodeManager {
                 events,
                 jobs,
                 sessions: DashMap::new(),
+                create_guard: parking_lot::Mutex::new(()),
                 copy_sem: Arc::new(Semaphore::new(COPY_CONCURRENCY)),
                 encode_sem: Arc::new(Semaphore::new(ENCODE_CONCURRENCY)),
                 sweeper_started: AtomicBool::new(false),
@@ -302,6 +307,9 @@ impl TranscodeManager {
 impl ManagerInner {
     async fn create_session(self: &Arc<Self>, new: NewSession) -> AppResult<Arc<Session>> {
         self.sweep_idle().await;
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err(at_capacity_error("", MAX_SESSIONS));
+        }
         let transcode_root = &self.config.transcode_dir;
         tokio::fs::create_dir_all(transcode_root).await?;
 
@@ -350,8 +358,20 @@ impl ManagerInner {
             last_seen_ms: AtomicI64::new(now),
             runner,
         });
-        self.sessions
-            .insert(session.id.clone(), Arc::clone(&session));
+        let at_capacity = {
+            let _guard = self.create_guard.lock();
+            if self.sessions.len() >= MAX_SESSIONS {
+                true
+            } else {
+                self.sessions
+                    .insert(session.id.clone(), Arc::clone(&session));
+                false
+            }
+        };
+        if at_capacity {
+            let _ = tokio::fs::remove_dir_all(&session.dir).await;
+            return Err(at_capacity_error(&session.id, MAX_SESSIONS));
+        }
         self.ensure_sweeper();
         Ok(session)
     }
@@ -523,9 +543,18 @@ pub fn at_capacity_error(session_id: &str, limit: usize) -> AppError {
 
 /// Log the tail of a session's ffmpeg log server-side (never sent to clients).
 pub async fn log_transcode_failure(session_id: &str, dir: &Path) {
-    let log = tokio::fs::read_to_string(dir.join("ffmpeg.log"))
-        .await
-        .unwrap_or_default();
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+
+    let mut buf = Vec::new();
+    if let Ok(mut file) = tokio::fs::File::open(dir.join("ffmpeg.log")).await
+        && let Ok(meta) = file.metadata().await
+    {
+        let start = meta.len().saturating_sub(MAX_LOG_TAIL_BYTES);
+        if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
+            let _ = file.take(MAX_LOG_TAIL_BYTES).read_to_end(&mut buf).await;
+        }
+    }
+    let log = String::from_utf8_lossy(&buf);
     let trimmed = log.trim();
     let count = trimmed.chars().count();
     let tail: String = if count > 400 {

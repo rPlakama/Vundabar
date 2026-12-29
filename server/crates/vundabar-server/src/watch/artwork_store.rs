@@ -570,6 +570,7 @@ pub async fn cleanup_stale_watch_artwork(
     valid_item_ids: &HashSet<i64>,
     valid_series_ids: &HashSet<i64>,
 ) -> AppResult<()> {
+    const DELETE_CHUNK: usize = 500;
     let cache_root = state.config.cache_dir.join("artwork");
     let canonical_cache_root = tokio::task::spawn_blocking({
         let cache_root = cache_root.clone();
@@ -580,14 +581,16 @@ pub async fn cleanup_stale_watch_artwork(
     .flatten();
 
     let rows = sqlx::query(
-        "SELECT entry_kind, entry_id, kind, cache_path FROM artwork_cache WHERE space = 'watch'",
+        "SELECT id, entry_kind, entry_id, cache_path FROM artwork_cache WHERE space = 'watch'",
     )
     .fetch_all(state.db.media())
     .await?;
+    let mut stale_artwork_ids: Vec<i64> = Vec::new();
+    let mut stale_paths: Vec<String> = Vec::new();
     for row in &rows {
+        let id: i64 = row.try_get("id")?;
         let entry_kind: String = row.try_get("entry_kind")?;
         let entry_id: i64 = row.try_get("entry_id")?;
-        let kind: String = row.try_get("kind")?;
         let cache_path: String = row.try_get("cache_path")?;
         let valid = match entry_kind.as_str() {
             ITEM_KIND => valid_item_ids.contains(&entry_id),
@@ -597,17 +600,22 @@ pub async fn cleanup_stale_watch_artwork(
         if valid {
             continue;
         }
-        sqlx::query(
-            "DELETE FROM artwork_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2 AND kind = ?3",
-        )
-        .bind(&entry_kind)
-        .bind(entry_id)
-        .bind(&kind)
-        .execute(state.db.media())
-        .await?;
-        if !cache_path.is_empty()
-            && let Some(root) = &canonical_cache_root
-        {
+        stale_artwork_ids.push(id);
+        if !cache_path.is_empty() {
+            stale_paths.push(cache_path);
+        }
+    }
+    for chunk in stale_artwork_ids.chunks(DELETE_CHUNK) {
+        let in_sql = crate::db::placeholders(1, chunk.len());
+        let sql = format!("DELETE FROM artwork_cache WHERE id IN ({in_sql})");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for &id in chunk {
+            query = query.bind(id);
+        }
+        query.execute(state.db.media()).await?;
+    }
+    if let Some(root) = &canonical_cache_root {
+        for cache_path in stale_paths {
             let resolved = tokio::fs::canonicalize(&cache_path).await.ok();
             if let Some(resolved) = resolved
                 && resolved.starts_with(root)
@@ -621,6 +629,7 @@ pub async fn cleanup_stale_watch_artwork(
         sqlx::query("SELECT entry_kind, entry_id FROM palette_cache WHERE space = 'watch'")
             .fetch_all(state.db.media())
             .await?;
+    let mut stale_palettes: HashMap<String, Vec<i64>> = HashMap::new();
     for row in &palette_rows {
         let entry_kind: String = row.try_get("entry_kind")?;
         let entry_id: i64 = row.try_get("entry_id")?;
@@ -629,16 +638,22 @@ pub async fn cleanup_stale_watch_artwork(
             SERIES_KIND => valid_series_ids.contains(&entry_id),
             _ => false,
         };
-        if valid {
-            continue;
+        if !valid {
+            stale_palettes.entry(entry_kind).or_default().push(entry_id);
         }
-        sqlx::query(
-            "DELETE FROM palette_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id = ?2",
-        )
-        .bind(&entry_kind)
-        .bind(entry_id)
-        .execute(state.db.media())
-        .await?;
+    }
+    for (entry_kind, ids) in stale_palettes {
+        for chunk in ids.chunks(DELETE_CHUNK) {
+            let in_sql = crate::db::placeholders(2, chunk.len());
+            let sql = format!(
+                "DELETE FROM palette_cache WHERE space = 'watch' AND entry_kind = ?1 AND entry_id IN ({in_sql})"
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&entry_kind);
+            for &id in chunk {
+                query = query.bind(id);
+            }
+            query.execute(state.db.media()).await?;
+        }
     }
     Ok(())
 }

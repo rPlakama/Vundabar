@@ -9,7 +9,34 @@
 //!   the single chapter title. Paragraphs become `<p>` blocks with `<br/>` for
 //!   soft line breaks.
 
+use std::io::Read;
 use std::path::Path;
+
+const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_bounded(path: &Path, label: &str) -> Result<Vec<u8>, ExtractError> {
+    let meta =
+        std::fs::metadata(path).map_err(|err| ExtractError(format!("read {label}: {err}")))?;
+    if meta.len() > MAX_SOURCE_BYTES {
+        return Err(ExtractError(format!(
+            "{label} file exceeds {} MiB limit",
+            MAX_SOURCE_BYTES / (1024 * 1024)
+        )));
+    }
+    let file =
+        std::fs::File::open(path).map_err(|err| ExtractError(format!("read {label}: {err}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SOURCE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| ExtractError(format!("read {label}: {err}")))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SOURCE_BYTES {
+        return Err(ExtractError(format!(
+            "{label} file exceeds {} MiB limit",
+            MAX_SOURCE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
+}
 
 use super::reflowable::{
     ExtractError, ExtractedBook, ExtractedChapter, chapter_from_html, clean_overview,
@@ -84,7 +111,7 @@ fn html_language(markup: &str) -> Option<String> {
 
 /// Extract a raw `.html` file.
 pub fn extract_html(path: &Path) -> Result<ExtractedBook, ExtractError> {
-    let bytes = std::fs::read(path).map_err(|err| ExtractError(format!("read HTML: {err}")))?;
+    let bytes = read_bounded(path, "HTML")?;
     let markup = decode_markup(&bytes);
     let body = extract_html_body(&markup);
     let html = sanitize_chapter(body, None);
@@ -207,7 +234,7 @@ fn blocks_to_html(blocks: &[String]) -> String {
 
 /// Extract a plain-text file.
 pub fn extract_txt(path: &Path) -> Result<ExtractedBook, ExtractError> {
-    let bytes = std::fs::read(path).map_err(|err| ExtractError(format!("read TXT: {err}")))?;
+    let bytes = read_bounded(path, "TXT")?;
     let decoded = decode_text(&bytes);
     let stem = title_from_stem(path);
     let normalized = decoded

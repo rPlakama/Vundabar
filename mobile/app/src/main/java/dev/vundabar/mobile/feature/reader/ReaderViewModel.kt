@@ -28,9 +28,12 @@ import dev.vundabar.mobile.feature.reader.novel.NovelBlock
 import dev.vundabar.mobile.feature.reader.novel.NovelPage
 import dev.vundabar.mobile.feature.reader.novel.NovelPaginator
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** A deferred navigation to an adjacent work (seamless multi-volume chaining). */
@@ -101,12 +104,14 @@ class ReaderViewModel @Inject constructor(
     private var lastReportedChapter: Long = -1L
     private var lastReportedBlock: Int = -1
     private var lastReportedCharOffset: Int = -1
+    private var loadChapterJob: Job? = null
 
     init {
         load()
     }
 
     fun load() {
+        loadChapterJob?.cancel()
         _state.value = ReaderUiState(loading = true)
         viewModelScope.launch {
             var offline = false
@@ -219,23 +224,36 @@ class ReaderViewModel @Inject constructor(
         jumpToEnd: Boolean = false,
         anchor: NovelAnchor? = null,
     ) {
+        loadChapterJob?.cancel()
         _state.value = _state.value.copy(chapterIdx = chapterIdx, chapterLoading = true, chapterError = null, message = null)
-        viewModelScope.launch {
+        loadChapterJob = viewModelScope.launch {
             val current = _state.value
             val lang = if (translated) current.targetLanguage.takeIf { it.isNotBlank() } else null
             var content: ReadChapterContent? = null
             var fromOffline = current.offline
             try {
                 content = api.chapterContent(workId, chapterIdx, lang = lang, original = null)
-                if (!translated) runCatching { offlineStore.saveChapter(workId, chapterIdx, content, translated = false) }
+                if (!translated) {
+                    try {
+                        offlineStore.saveChapter(workId, chapterIdx, content, translated = false)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Best-effort offline cache write.
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: ApiException) {
                 if (e.isNotFound) {
+                    if (!isActive) return@launch
                     _state.value = _state.value.copy(chapterLoading = false, chapterError = "Chapter not found.")
                     return@launch
                 }
                 fromOffline = true
                 content = offlineStore.cachedChapter(workId, chapterIdx, lang = lang)
             }
+            if (!isActive) return@launch
             if (content == null) {
                 _state.value = _state.value.copy(
                     chapterLoading = false,
@@ -244,12 +262,14 @@ class ReaderViewModel @Inject constructor(
                 return@launch
             }
             val blocks = ChapterHtmlParser.parse(content.html, content.resourcesBase)
-            val chapters = _state.value.chapters
+            if (!isActive) return@launch
+            val latest = _state.value
+            val chapters = latest.chapters
             val maxIdx = chapters.lastOrNull()?.index ?: chapterIdx
-            val neighbors = _state.value.neighbors
+            val neighbors = latest.neighbors
             val translationAvailable = content.translated ||
                 chapters.firstOrNull { it.index == chapterIdx }?.hasTranslation == true
-            _state.value = _state.value.copy(
+            _state.value = latest.copy(
                 chapterIdx = chapterIdx,
                 chapterContent = content,
                 blocks = blocks,
@@ -257,8 +277,8 @@ class ReaderViewModel @Inject constructor(
                 chapterError = null,
                 offline = fromOffline,
                 showTranslated = translated && content.translated,
-                translationAvailable = translationAvailable && _state.value.targetLanguage.isNotBlank(),
-                navigationTick = _state.value.navigationTick + 1,
+                translationAvailable = translationAvailable && latest.targetLanguage.isNotBlank(),
+                navigationTick = latest.navigationTick + 1,
                 jumpToEnd = jumpToEnd,
                 pendingAnchor = if (jumpToEnd) null else anchor,
                 jumpPage = null,

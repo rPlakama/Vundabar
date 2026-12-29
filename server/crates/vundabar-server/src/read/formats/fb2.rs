@@ -8,7 +8,10 @@
 //! against `<binary id="...">` base64 payloads, which are stored as resources
 //! and rewritten to same-origin `/api/v1/read/works/{id}/resources/{id}` URLs.
 
+use std::io::Read;
 use std::path::Path;
+
+const MAX_FB2_BYTES: u64 = 64 * 1024 * 1024;
 
 use base64::Engine as _;
 use quick_xml::Reader;
@@ -431,9 +434,31 @@ fn finish_binary(state: &mut Fb2State) {
     reset_binary(state);
 }
 
+fn read_bounded(path: &Path) -> Result<Vec<u8>, ExtractError> {
+    let meta = std::fs::metadata(path).map_err(|err| ExtractError(format!("read FB2: {err}")))?;
+    if meta.len() > MAX_FB2_BYTES {
+        return Err(ExtractError(format!(
+            "FB2 file exceeds {} MiB limit",
+            MAX_FB2_BYTES / (1024 * 1024)
+        )));
+    }
+    let file = std::fs::File::open(path).map_err(|err| ExtractError(format!("read FB2: {err}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FB2_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| ExtractError(format!("read FB2: {err}")))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FB2_BYTES {
+        return Err(ExtractError(format!(
+            "FB2 file exceeds {} MiB limit",
+            MAX_FB2_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Extract an FB2 file.
 pub fn extract(path: &Path, work_id: i64) -> Result<ExtractedBook, ExtractError> {
-    let bytes = std::fs::read(path).map_err(|err| ExtractError(format!("read FB2: {err}")))?;
+    let bytes = read_bounded(path)?;
     let markup = super::xml::decode_markup(&bytes);
     let mut state = Fb2State::default();
     let mut reader = Reader::from_str(&markup);

@@ -1,13 +1,9 @@
 package dev.vundabar.mobile.feature.watch.player
 
-import android.content.Context
-import android.media.AudioManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -21,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +30,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -297,6 +291,18 @@ fun PlayerScreen(
         currentVm.stopSession()
         currentOnOpenNext(nextId)
     }
+    fun seekAndReport(targetMs: Long) {
+        val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(targetMs).coerceAtLeast(0L))
+        seekToAbsolute(clamped)
+        if (durationMs > 0L) currentVm.reportProgress(clamped, durationMs, force = true)
+    }
+
+    fun stepSeek(deltaMs: Long) {
+        val target = (positionMs + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
+        seekAndReport(target)
+        showOsd(if (deltaMs < 0L) "−${-deltaMs / 1000L}s" else "+${deltaMs / 1000L}s")
+    }
+
     PlayerMediaSessionEffect(
         context = context,
         activity = activity,
@@ -305,13 +311,14 @@ fun PlayerScreen(
         positionMs = positionMs,
         onResume = ::resumePlayback,
         onPause = ::pausePlayback,
-        onSeekTo = ::seekToAbsolute,
-        onStepSeek = { delta -> seekToAbsolute(currentAbsolutePos() + delta) },
+        onSeekTo = ::seekAndReport,
+        onStepSeek = { delta -> stepSeek(delta) },
         onSkipPrevious = { currentState.detail?.previousEpisode?.let { openEpisodeMidway(it.id) } },
         onSkipNext = { currentState.detail?.nextEpisode?.let { openEpisodeMidway(it.id) } },
     )
 
     // Pause cleanly on screen-lock / app background when NOT in PiP (NO background audio).
+    // On final dispose (including dismissing a PiP window), flush latest progress once.
     DisposableEffect(lifecycleOwner, inPipMode) {
         val observer = LifecycleEventObserver { _, event ->
             if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) && !PipStateHolder.inPipMode.value) {
@@ -319,7 +326,12 @@ fun PlayerScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (durationMs > 0L && !endedReported) {
+                currentVm.reportProgress(currentAbsolutePos(), durationMs, force = true)
+            }
+        }
     }
 
     // Load/reload media source whenever loadGeneration changes.
@@ -470,13 +482,6 @@ fun PlayerScreen(
         }
     }
 
-    fun stepSeek(deltaMs: Long) {
-        val target = (positionMs + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
-        seekToAbsolute(target)
-        if (durationMs > 0L) currentVm.reportProgress(target, durationMs, force = true)
-        showOsd(if (deltaMs < 0L) "−${-deltaMs / 1000L}s" else "+${deltaMs / 1000L}s")
-    }
-
     LaunchedEffect(tv, state.playback != null, exoPlayer, rustHandle) {
         if (tv && state.playback != null && !showSettingsSheet) {
             delay(160)
@@ -579,10 +584,6 @@ fun PlayerScreen(
             val fraction = scrubFraction ?: if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
             val previewPosMs = scrubFraction?.let { (it * durationMs).toLong() }
 
-            var brightnessFraction by remember { mutableFloatStateOf(0.5f) }
-            val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
-            var dragStartX by remember { mutableFloatStateOf(0f) }
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -592,61 +593,21 @@ fun PlayerScreen(
                     .onFocusChanged { rootFocused = it.isFocused }
                     .focusRequester(rootFocus)
                     .focusable()
-                    .pointerInput(controlsLocked, tv, viewportSize) {
-                        if (tv) return@pointerInput
-                        detectTapGestures(
-                            onTap = {
-                                controlsVisible = !controlsVisible
-                                if (controlsVisible) noteHudInteraction()
-                            },
-                            onDoubleTap = { offset ->
-                                if (controlsLocked) return@detectTapGestures
-                                val w = viewportSize.width.coerceAtLeast(1)
-                                when {
-                                    offset.x < w * 0.35f -> {
-                                        seekToAbsolute(positionMs - 10_000L)
-                                        showOsd("−10s")
-                                    }
-                                    offset.x > w * 0.65f -> {
-                                        seekToAbsolute(positionMs + 10_000L)
-                                        showOsd("+10s")
-                                    }
-                                    else -> {
-                                        togglePlayback()
-                                        showOsd(if (isPlaying) "Paused" else "Playing")
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    .pointerInput(controlsLocked, tv, viewportSize) {
-                        if (tv || controlsLocked) return@pointerInput
-                        detectVerticalDragGestures(
-                            onDragStart = { start -> dragStartX = start.x },
-                            onVerticalDrag = { _, dragAmount ->
-                                val h = viewportSize.height.coerceAtLeast(1).toFloat()
-                                val delta = -dragAmount / (h * 0.7f)
-                                val w = viewportSize.width.coerceAtLeast(1)
-                                if (dragStartX < w * 0.5f) {
-                                    brightnessFraction = (brightnessFraction + delta).coerceIn(0.05f, 1f)
-                                    activity?.window?.let { win ->
-                                        val lp = win.attributes
-                                        lp.screenBrightness = brightnessFraction
-                                        win.attributes = lp
-                                    }
-                                    showOsd("Brightness ${(brightnessFraction * 100).toInt()}%", brightnessFraction)
-                                } else {
-                                    val am = audioManager ?: return@detectVerticalDragGestures
-                                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                    val nextVol = (curVol + (delta * maxVol * 1.4f)).toInt().coerceIn(0, maxVol)
-                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                                    val volFrac = nextVol.toFloat() / maxVol.toFloat()
-                                    showOsd("Volume ${(volFrac * 100).toInt()}%", volFrac)
-                                }
-                            },
-                        )
-                    },
+                    .playerTouchGestures(
+                        controlsLocked = controlsLocked,
+                        tv = tv,
+                        viewportSize = viewportSize,
+                        context = context,
+                        activity = activity,
+                        isPlaying = isPlaying,
+                        onToggleControls = {
+                            controlsVisible = !controlsVisible
+                            if (controlsVisible) noteHudInteraction()
+                        },
+                        onStepSeek = ::stepSeek,
+                        onTogglePlayback = ::togglePlayback,
+                        onShowOsd = ::showOsd,
+                    ),
             ) {
                 PlayerVideoSurface(
                     useRustNative = useRustNative,
@@ -720,7 +681,7 @@ fun PlayerScreen(
                             seekToAbsolute(0L)
                             resumePlayback()
                         },
-                        onSeekTo = { target -> noteHudInteraction(); seekToAbsolute(target) },
+                        onSeekTo = { target -> noteHudInteraction(); seekAndReport(target) },
                         onStepSeek = { delta -> noteHudInteraction(); stepSeek(delta) },
                         onScrubChange = { noteHudInteraction(); scrubFraction = it },
                         onScrubFinish = {

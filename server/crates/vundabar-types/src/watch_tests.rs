@@ -182,3 +182,33 @@ fn item_card_round_trips() {
         assert_eq!(back.ok(), Some(card));
     }
 }
+
+#[test]
+fn watch_progress_update_sync_fields_default_and_round_trip() {
+    let minimal: Result<WatchProgressUpdate, _> = serde_json::from_str(r#"{"position_ms":1200}"#);
+    assert_eq!(
+        minimal.ok(),
+        Some(WatchProgressUpdate {
+            position_ms: 1200,
+            duration_ms: None,
+            watched: None,
+            client_updated_at: None,
+            force_reset: None,
+        })
+    );
+    let full = WatchProgressUpdate {
+        position_ms: 42_000,
+        duration_ms: Some(120_000),
+        watched: Some(false),
+        client_updated_at: Some(1_700_000_000_000),
+        force_reset: Some(true),
+    };
+    let text = serde_json::to_string(&full);
+    assert!(text.is_ok());
+    if let Ok(text) = text {
+        assert_eq!(
+            serde_json::from_str::<WatchProgressUpdate>(&text).ok(),
+            Some(full)
+        );
+    }
+}

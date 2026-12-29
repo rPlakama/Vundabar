@@ -91,7 +91,7 @@ fun ReaderHostScreen(
             state = state,
             onBack = handleBack,
             onPageChanged = { page, pages -> viewModel.reportNovelPage(page, pages) },
-            onScrollBlock = { blockIdx -> viewModel.reportNovelScroll(blockIdx, state.blocks.size) },
+            onScrollBlock = viewModel::reportNovelScroll,
             onPrevEdge = viewModel::onPrevEdge,
             onNextEdge = viewModel::onNextEdge,
             onAddBookmark = { anchor, pageIdx, pages -> viewModel.addBookmark(anchor, pageIdx, pages) },

@@ -16,13 +16,10 @@ import dev.vundabar.mobile.core.network.dto.PlaybackTier
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
 import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
-import dev.vundabar.mobile.core.sync.OfflineStore
 import dev.vundabar.mobile.core.sync.ProgressBatchPolicy
-import dev.vundabar.mobile.core.sync.ProgressReconciler
 import dev.vundabar.mobile.core.sync.ProgressResolution
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.QueuedProgressCodec
-import dev.vundabar.mobile.core.sync.SyncDecision
 import dev.vundabar.mobile.core.sync.SyncSpace
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.ui.theme.AppearanceStore
@@ -93,7 +90,6 @@ class PlayerViewModel @Inject constructor(
     private val api: VundabarApi,
     private val credentialsStore: ServerCredentialsStore,
     private val sync: ProgressSyncManager,
-    private val offlineStore: OfflineStore,
     private val watchDownloads: WatchDownloadManager,
     private val appearance: AppearanceStore,
     private val subtitlePrefsStore: SubtitlePrefsStore,
@@ -172,19 +168,16 @@ class PlayerViewModel @Inject constructor(
             val detail = runCatching { api.watchItem(itemId) }.getOrNull()
             if (!isActive) return@launch
             val serverProgress = detail?.item?.progress
-            val pendingEntry = runCatching { offlineStore.latestQueuedWatchEntry(itemId) }.getOrNull()
-            val pending = pendingEntry?.let { QueuedProgressCodec.decodeWatch(it.payloadJson) }
-            val pendingIsNewer = pendingEntry != null && pending != null &&
-                ProgressReconciler.decide(
-                    queuedAtMs = pendingEntry.queuedAt,
+            val pending = runCatching {
+                sync.resolvePendingOnOpen(
+                    space = SyncSpace.Watch,
+                    entryId = itemId,
                     serverUpdatedAtMs = serverProgress?.updatedAt ?: 0L,
-                ) == SyncDecision.PostQueued
-            if (pendingEntry != null && pending != null && !pendingIsNewer) {
-                runCatching {
-                    offlineStore.removePendingIfNotNewer(SyncSpace.Watch, itemId, pendingEntry.queuedAt)
-                    sync.refreshPendingCount()
-                }
-            }
+                    decode = QueuedProgressCodec::decodeWatch,
+                    clientTimestamp = { it.clientUpdatedAt },
+                )
+            }.getOrNull()
+            val pendingIsNewer = pending != null
             val effectiveDuration = (if (pendingIsNewer) pending.durationMs else null)
                 ?.takeIf { it > 0L }
                 ?: serverProgress?.durationMs?.takeIf { it > 0L }

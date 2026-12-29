@@ -631,4 +631,63 @@ async fn progress_conflict_resolution_and_force_reset() {
         .json();
     assert_eq!(p.pct, 0.3);
     assert!(p.updated_at >= before_zero);
+
+    // force_reset with a future client_updated_at is still clamped to server now.
+    let before_reset_future = vundabar_server::db::now_ms();
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "pct": 0.9,
+                "client_updated_at": before_reset_future + 86_400_000,
+                "force_reset": true,
+            })),
+        )
+        .await
+        .json();
+    let after_reset_future = vundabar_server::db::now_ms();
+    assert_eq!(p.pct, 0.9);
+    assert!(p.updated_at >= before_reset_future && p.updated_at <= after_reset_future);
+
+    // Concurrent old + new POST never regresses below the newer timestamp.
+    let race_base = after_reset_future - 30_000;
+    let _: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "pct": 0.1,
+                "client_updated_at": race_base,
+                "force_reset": true,
+            })),
+        )
+        .await
+        .json();
+    let race_old_ts = race_base + 5_000;
+    let race_new_ts = race_base + 10_000;
+    let (r_old, r_new) = tokio::join!(
+        bob.post(
+            &path,
+            Some(json!({
+                "pct": 0.12,
+                "client_updated_at": race_old_ts,
+            })),
+        ),
+        bob.post(
+            &path,
+            Some(json!({
+                "pct": 0.77,
+                "client_updated_at": race_new_ts,
+            })),
+        ),
+    );
+    let _old_p: ReadProgressDto = r_old.json();
+    let _new_p: ReadProgressDto = r_new.json();
+    let final_detail: ReadWorkDetail = bob
+        .get(&format!("/api/v1/read/works/{}", s.w1))
+        .await
+        .json();
+    assert_eq!(
+        final_detail.work.progress.map(|p| (p.pct, p.updated_at)),
+        Some((0.77, race_new_ts))
+    );
 }

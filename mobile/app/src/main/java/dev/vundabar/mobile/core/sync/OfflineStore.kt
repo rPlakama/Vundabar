@@ -109,7 +109,7 @@ class OfflineStore @Inject constructor(
 
     suspend fun updateCachedReadProgress(workId: Long, progress: ReadProgressDto) = withContext(Dispatchers.IO) {
         val detail = decode<ReadWorkDetail>(db.getPayload(keyDetail(workId))) ?: return@withContext
-        val updatedWork = detail.work.copy(progress = progress, progressPct = progress.pct * 100.0)
+        val updatedWork = applyReadProgressToCard(detail.work, progress)
         db.putPayload(
             keyDetail(workId),
             VundabarJson.encodeToString(ReadWorkDetail.serializer(), detail.copy(work = updatedWork)),
@@ -247,4 +247,10 @@ class OfflineStore @Inject constructor(
     private fun keyManifest(workId: Long) = "manifest:$workId"
     private fun keyChapter(workId: Long, idx: Long, lang: String?, translated: Boolean): String =
         if (translated && !lang.isNullOrBlank()) "$workId:chapter:$idx:t:$lang" else "$workId:chapter:$idx:src"
+
+    companion object {
+        /** Apply server `ReadProgressDto` (0..1 `pct`) to a `ReadWorkCard` (0..100 `progressPct`). */
+        fun applyReadProgressToCard(card: ReadWorkCard, progress: ReadProgressDto): ReadWorkCard =
+            card.copy(progress = progress, progressPct = (progress.pct * 100.0).coerceIn(0.0, 100.0))
+    }
 }

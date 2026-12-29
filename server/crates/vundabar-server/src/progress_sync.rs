@@ -21,6 +21,10 @@ pub enum ProgressSyncDecision {
 /// `updated_at` value to persist on accept.
 ///
 /// Uses strict `client_ts < stored_ts` comparison with no clock-skew tolerance.
+/// When `force_reset` is `true` with a positive `client_updated_at`, that
+/// timestamp (clamped to `server_now_ms`) is preserved so replayed offline
+/// resets keep their original intent time; pass `None` (or current time) when
+/// a reset must dominate concurrent intermediate offline updates.
 #[must_use]
 pub fn resolve_progress_timestamp(
     client_updated_at: Option<i64>,

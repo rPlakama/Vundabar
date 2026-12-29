@@ -19,11 +19,9 @@ import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
 import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.sync.OfflineStore
 import dev.vundabar.mobile.core.sync.ProgressBatchPolicy
-import dev.vundabar.mobile.core.sync.ProgressReconciler
 import dev.vundabar.mobile.core.sync.ProgressResolution
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.QueuedProgressCodec
-import dev.vundabar.mobile.core.sync.SyncDecision
 import dev.vundabar.mobile.core.sync.SyncSpace
 import dev.vundabar.mobile.feature.reader.novel.ChapterHtmlParser
 import dev.vundabar.mobile.feature.reader.novel.NovelAnchor
@@ -154,22 +152,17 @@ class ReaderViewModel @Inject constructor(
             val fixed = detail.work.readerKind == ReaderKind.FixedPage
             val chapters = manifest?.chapters?.takeIf { it.isNotEmpty() } ?: detail.chapters
             val neighbors = detail.neighbors
-            val pendingEntry = runCatching {
-                offlineStore.latestQueuedReadEntry(workId)
-            }.getOrNull()
-            val pending = pendingEntry?.let { QueuedProgressCodec.decodeRead(it.payloadJson) }
             val serverProgress = detail.work.progress
-            val pendingIsNewer = pendingEntry != null && pending != null &&
-                ProgressReconciler.decide(
-                    queuedAtMs = pendingEntry.queuedAt,
+            val pending = runCatching {
+                sync.resolvePendingOnOpen(
+                    space = SyncSpace.Read,
+                    entryId = workId,
                     serverUpdatedAtMs = serverProgress?.updatedAt ?: 0L,
-                ) == SyncDecision.PostQueued
-            if (pendingEntry != null && pending != null && !pendingIsNewer) {
-                runCatching {
-                    offlineStore.removePendingIfNotNewer(SyncSpace.Read, workId, pendingEntry.queuedAt)
-                    sync.refreshPendingCount()
-                }
-            }
+                    decode = QueuedProgressCodec::decodeRead,
+                    clientTimestamp = { it.clientUpdatedAt },
+                )
+            }.getOrNull()
+            val pendingIsNewer = pending != null
             val downloaded = runCatching { offlineStore.isDownloaded(workId) }.getOrDefault(false)
             val pageFiles = if (fixed) runCatching { offlineStore.pageFileMap(workId) }.getOrDefault(emptyMap()) else emptyMap()
             val prefs = runCatching { api.translationPrefs() }.getOrNull()
@@ -415,7 +408,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     /** Continuous-scroll novel readers report the current block index. */
-    fun reportNovelScroll(blockIdx: Int, pageCount: Int) {
+    fun reportNovelScroll(blockIdx: Int) {
         val s = _state.value
         val totalChapters = s.chapters.size.coerceAtLeast(1)
         val blockFraction = if (s.blocks.isEmpty()) 0.0 else (blockIdx.toDouble() / s.blocks.size.toDouble()).coerceIn(0.0, 1.0)
@@ -495,7 +488,7 @@ class ReaderViewModel @Inject constructor(
             lastReportedCharOffset = 0
             lastReportedPage = targetPage
             _state.value = s.copy(
-                work = s.work.copy(progress = progress, progressPct = progress.pct * 100.0),
+                work = OfflineStore.applyReadProgressToCard(s.work, progress),
                 jumpPage = targetPage,
                 jumpToEnd = false,
                 navigationTick = s.navigationTick + 1,
@@ -513,14 +506,14 @@ class ReaderViewModel @Inject constructor(
             lastReportedPage = anchor.pageIdx
             if (targetChapter == s.chapterIdx) {
                 _state.value = s.copy(
-                    work = s.work.copy(progress = progress, progressPct = progress.pct * 100.0),
+                    work = OfflineStore.applyReadProgressToCard(s.work, progress),
                     pendingAnchor = anchor,
                     jumpToEnd = false,
                     navigationTick = s.navigationTick + 1,
                 )
             } else {
                 _state.value = s.copy(
-                    work = s.work.copy(progress = progress, progressPct = progress.pct * 100.0),
+                    work = OfflineStore.applyReadProgressToCard(s.work, progress),
                 )
                 loadChapter(targetChapter, translated = s.showTranslated, jumpToEnd = false, anchor = anchor)
             }

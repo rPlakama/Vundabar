@@ -83,6 +83,32 @@ class ProgressSyncManager @Inject constructor(
     }
 
     /**
+     * Resolve any queued offline progress for `(space, entryId)` when opening
+     * a reader/player. Prefers `clientUpdatedAt` over `queuedAt` (matching
+     * [flush]), drops stale entries strictly older than [serverUpdatedAtMs],
+     * and returns the winning pending payload (or `null`).
+     */
+    suspend fun <T : Any> resolvePendingOnOpen(
+        space: SyncSpace,
+        entryId: Long,
+        serverUpdatedAtMs: Long,
+        decode: (String) -> T?,
+        clientTimestamp: (T) -> Long?,
+    ): T? {
+        val entry = when (space) {
+            SyncSpace.Watch -> store.latestQueuedWatchEntry(entryId)
+            SyncSpace.Read -> store.latestQueuedReadEntry(entryId)
+        } ?: return null
+        val payload = decode(entry.payloadJson) ?: return null
+        val localTs = ProgressReconciler.effectiveClientTimestamp(clientTimestamp(payload), entry.queuedAt)
+        val decision = ProgressReconciler.decide(queuedAtMs = localTs, serverUpdatedAtMs = serverUpdatedAtMs)
+        if (decision == SyncDecision.PostQueued) return payload
+        store.removePendingIfNotNewer(space, entryId, entry.queuedAt)
+        refreshPendingCount()
+        return null
+    }
+
+    /**
      * Local-first write-ahead watch progress report. Writes to the fsync
      * `TRACK_POOL` unconditionally, then attempts an atomic POST if online.
      * Returns `true` when accepted by the server, `false` when queued offline
@@ -105,20 +131,13 @@ class ProgressSyncManager @Inject constructor(
             clientUpdatedAt = recordedAt,
             forceReset = forceReset,
         )
-        store.enqueueWatchProgress(itemId, update, recordedAt)
-        refreshPendingCount()
-        if (!connectivity.online.value) {
-            scheduleBackgroundSync()
-            return false
-        }
-        return try {
-            sendWatchAtomic(itemId, update, sentAt = recordedAt, poolQueuedAt = recordedAt)
-            refreshPendingCount()
-            store.checkpointIfDirty()
-            true
-        } catch (e: ApiException) {
-            handleReportError(SyncSpace.Watch, itemId, recordedAt, e)
-        }
+        return writeAheadAndSend(
+            space = SyncSpace.Watch,
+            entryId = itemId,
+            recordedAt = recordedAt,
+            enqueue = { store.enqueueWatchProgress(itemId, update, recordedAt) },
+            send = { sendWatchAtomic(itemId, update, sentAt = recordedAt, poolQueuedAt = recordedAt) },
+        )
     }
 
     /**
@@ -128,19 +147,35 @@ class ProgressSyncManager @Inject constructor(
     suspend fun reportReadProgress(workId: Long, update: ReadProgressUpdate): Boolean {
         val recordedAt = nextRecordedAt(update.clientUpdatedAt)
         val stamped = if (update.clientUpdatedAt == recordedAt) update else update.copy(clientUpdatedAt = recordedAt)
-        store.enqueueReadProgress(workId, stamped, recordedAt)
+        return writeAheadAndSend(
+            space = SyncSpace.Read,
+            entryId = workId,
+            recordedAt = recordedAt,
+            enqueue = { store.enqueueReadProgress(workId, stamped, recordedAt) },
+            send = { sendReadAtomic(workId, stamped, sentAt = recordedAt, poolQueuedAt = recordedAt) },
+        )
+    }
+
+    private suspend fun writeAheadAndSend(
+        space: SyncSpace,
+        entryId: Long,
+        recordedAt: Long,
+        enqueue: suspend () -> Unit,
+        send: suspend () -> Unit,
+    ): Boolean {
+        enqueue()
         refreshPendingCount()
         if (!connectivity.online.value) {
             scheduleBackgroundSync()
             return false
         }
         return try {
-            sendReadAtomic(workId, stamped, sentAt = recordedAt, poolQueuedAt = recordedAt)
+            send()
             refreshPendingCount()
             store.checkpointIfDirty()
             true
         } catch (e: ApiException) {
-            handleReportError(SyncSpace.Read, workId, recordedAt, e)
+            handleReportError(space, entryId, recordedAt, e)
         }
     }
 
@@ -219,17 +254,19 @@ class ProgressSyncManager @Inject constructor(
     }
 
     suspend fun queueWatch(itemId: Long, update: WatchProgressUpdate) {
-        val recordedAt = update.clientUpdatedAt?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val recordedAt = nextRecordedAt(update.clientUpdatedAt)
         val stamped = if (update.clientUpdatedAt == recordedAt) update else update.copy(clientUpdatedAt = recordedAt)
-        store.enqueueWatchProgress(itemId, stamped, recordedAt)
-        refreshPendingCount()
-        scheduleBackgroundSync()
+        enqueueAndSchedule { store.enqueueWatchProgress(itemId, stamped, recordedAt) }
     }
 
     suspend fun queueRead(workId: Long, update: ReadProgressUpdate) {
-        val recordedAt = update.clientUpdatedAt?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val recordedAt = nextRecordedAt(update.clientUpdatedAt)
         val stamped = if (update.clientUpdatedAt == recordedAt) update else update.copy(clientUpdatedAt = recordedAt)
-        store.enqueueReadProgress(workId, stamped, recordedAt)
+        enqueueAndSchedule { store.enqueueReadProgress(workId, stamped, recordedAt) }
+    }
+
+    private suspend fun enqueueAndSchedule(enqueue: suspend () -> Unit) {
+        enqueue()
         refreshPendingCount()
         scheduleBackgroundSync()
     }

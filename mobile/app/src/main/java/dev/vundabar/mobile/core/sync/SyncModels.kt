@@ -59,6 +59,12 @@ data class SyncPlanEntry(
  * mutation is dropped. Equal or newer local timestamps are posted atomically.
  */
 object ProgressReconciler {
+    fun effectiveClientTimestamp(clientUpdatedAt: Long?, queuedAt: Long): Long =
+        clientUpdatedAt?.takeIf { it > 0L } ?: queuedAt
+
+    fun shouldRemovePending(existingQueuedAt: Long, maxQueuedAt: Long): Boolean =
+        existingQueuedAt <= maxQueuedAt
+
     fun decide(queuedAtMs: Long, serverUpdatedAtMs: Long): SyncDecision {
         if (queuedAtMs <= 0L) return SyncDecision.DropStale
         if (serverUpdatedAtMs <= 0L) return SyncDecision.PostQueued

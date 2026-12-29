@@ -471,4 +471,70 @@ async fn progress_conflict_resolution_and_force_reset() {
         .json();
     assert_eq!(dto.position_ms, 400);
     assert!(dto.updated_at >= before_zero);
+
+    // force_reset with a future client_updated_at is still clamped to server now.
+    let before_reset_future = vundabar_server::db::now_ms();
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 1100,
+                "duration_ms": 1500,
+                "client_updated_at": before_reset_future + 86_400_000,
+                "force_reset": true,
+            })),
+        )
+        .await
+        .json();
+    let after_reset_future = vundabar_server::db::now_ms();
+    assert_eq!(dto.position_ms, 1100);
+    assert!(dto.updated_at >= before_reset_future && dto.updated_at <= after_reset_future);
+
+    // Concurrent old + new POST never regresses below the newer timestamp.
+    let race_base = after_reset_future - 30_000;
+    let _: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 100,
+                "duration_ms": 1500,
+                "client_updated_at": race_base,
+                "force_reset": true,
+            })),
+        )
+        .await
+        .json();
+    let race_old_ts = race_base + 5_000;
+    let race_new_ts = race_base + 10_000;
+    let (r_old, r_new) = tokio::join!(
+        bob.post(
+            &path,
+            Some(json!({
+                "position_ms": 200,
+                "duration_ms": 1500,
+                "client_updated_at": race_old_ts,
+            })),
+        ),
+        bob.post(
+            &path,
+            Some(json!({
+                "position_ms": 1250,
+                "duration_ms": 1500,
+                "client_updated_at": race_new_ts,
+            })),
+        ),
+    );
+    let _old_dto: WatchProgressDto = r_old.json();
+    let _new_dto: WatchProgressDto = r_new.json();
+    let final_detail: WatchItemDetail = bob
+        .get(&format!("/api/v1/watch/items/{}", e01.id))
+        .await
+        .json();
+    assert_eq!(
+        final_detail
+            .item
+            .progress
+            .map(|prog| (prog.position_ms, prog.updated_at)),
+        Some((1250, race_new_ts))
+    );
 }

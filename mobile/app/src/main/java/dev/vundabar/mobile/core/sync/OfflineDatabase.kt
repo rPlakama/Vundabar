@@ -43,10 +43,6 @@ class OfflineDatabase @Inject constructor(
         writeEpoch.incrementAndGet()
     }
 
-    fun checkpointPassive() {
-        runPassiveCheckpoint()
-    }
-
     fun checkpointIfDirty() {
         synchronized(checkpointLock) {
             val epoch = writeEpoch.get()

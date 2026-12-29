@@ -1,6 +1,8 @@
 package dev.vundabar.mobile.core.sync
 
+import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
+import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.WatchProgressUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,6 +218,50 @@ class ProgressReconcilerTest {
         assertFalse(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 5_000L, returnedUpdatedAtMs = 4_999L))
         assertFalse(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 5_000L, returnedUpdatedAtMs = 5_000L))
         assertTrue(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 5_000L, returnedUpdatedAtMs = 5_001L))
+    }
+
+    @Test
+    fun applyReadProgressToCardScalesFractionToPercentageAndClamps() {
+        val card = ReadWorkCard(id = 10L, title = "Book", progressPct = 0.0)
+        val mid = OfflineStore.applyReadProgressToCard(
+            card,
+            ReadProgressDto(workId = 10L, chapterIdx = 2L, pct = 0.42, pageIdx = 5L, updatedAt = 10_000L),
+        )
+        assertEquals(42.0, mid.progressPct, 0.0001)
+        assertEquals(2L, mid.progress?.chapterIdx)
+        val over = OfflineStore.applyReadProgressToCard(
+            card,
+            ReadProgressDto(workId = 10L, pct = 1.5, updatedAt = 10_000L),
+        )
+        assertEquals(100.0, over.progressPct, 0.0001)
+        val under = OfflineStore.applyReadProgressToCard(
+            card,
+            ReadProgressDto(workId = 10L, pct = -0.2, updatedAt = 10_000L),
+        )
+        assertEquals(0.0, under.progressPct, 0.0001)
+    }
+
+    @Test
+    fun effectiveClientTimestampPrefersPositiveClientUpdatedAt() {
+        assertEquals(12_000L, ProgressReconciler.effectiveClientTimestamp(clientUpdatedAt = 12_000L, queuedAt = 20_000L))
+        assertEquals(20_000L, ProgressReconciler.effectiveClientTimestamp(clientUpdatedAt = null, queuedAt = 20_000L))
+        assertEquals(20_000L, ProgressReconciler.effectiveClientTimestamp(clientUpdatedAt = 0L, queuedAt = 20_000L))
+        assertEquals(20_000L, ProgressReconciler.effectiveClientTimestamp(clientUpdatedAt = -5L, queuedAt = 20_000L))
+    }
+
+    @Test
+    fun removePendingPredicateProtectsNewerInFlightWrites() {
+        assertTrue(ProgressReconciler.shouldRemovePending(existingQueuedAt = 9_999L, maxQueuedAt = 10_000L))
+        assertTrue(ProgressReconciler.shouldRemovePending(existingQueuedAt = 10_000L, maxQueuedAt = 10_000L))
+        assertFalse(ProgressReconciler.shouldRemovePending(existingQueuedAt = 10_001L, maxQueuedAt = 10_000L))
+    }
+
+    @Test
+    fun watchFiveSecondTickDoesNotFlushEvenWithLargeSeek() {
+        // Regression test for the old `moved < 3_000L && elapsed < 15_000L` bug.
+        assertFalse(ProgressBatchPolicy.shouldFlushWatch(nowMs = 6_000L, lastFlushAtMs = 1_000L, force = false))
+        assertFalse(ProgressBatchPolicy.shouldFlushWatch(nowMs = 11_000L, lastFlushAtMs = 1_000L, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushWatch(nowMs = 16_000L, lastFlushAtMs = 1_000L, force = false))
     }
 
     @Test

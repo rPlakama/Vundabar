@@ -117,6 +117,7 @@ pub struct SessionPlan {
 /// Session creation input from the planner.
 #[derive(Debug, Clone)]
 pub struct NewSession {
+    pub owner_account_id: i64,
     pub item_id: i64,
     pub library_id: i64,
     pub media_file_id: i64,
@@ -127,6 +128,7 @@ pub struct NewSession {
 /// One live HLS session (metadata + on-demand FFmpeg runner).
 pub struct Session {
     pub id: String,
+    pub owner_account_id: i64,
     pub item_id: i64,
     pub library_id: i64,
     pub media_file_id: i64,
@@ -337,6 +339,7 @@ impl ManagerInner {
         );
         let session = Arc::new(Session {
             id,
+            owner_account_id: new.owner_account_id,
             item_id: new.item_id,
             library_id: new.library_id,
             media_file_id: new.media_file_id,

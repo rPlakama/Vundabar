@@ -189,6 +189,9 @@ pub(crate) async fn handle_call(
         } => {
             stream::handle_watch_font(&state, auth, media_file_id, attachment_index, out).await;
         }
+        ExternalRequest::WatchHlsFile { session_id, file } => {
+            stream::handle_watch_hls_file(&state, auth, &session_id, &file, out).await;
+        }
         ExternalRequest::ReadArtwork {
             id,
             kind,
@@ -366,6 +369,38 @@ async fn dispatch_json(
                 ));
             }
             super::json_ok(info)
+        }
+        ExternalRequest::WatchSessionHeartbeat { session_id } => {
+            if !state.config.internal_rpc_allow_subprocesses {
+                return Err(AppError::new(
+                    ErrorCode::ServiceUnavailable,
+                    "transcoding is disabled on the external bridge",
+                ));
+            }
+            let resp = crate::watch::playback::hls::heartbeat_session_owned(
+                state,
+                &auth,
+                &session_id,
+                auth.account.id,
+            )
+            .await?;
+            super::json_ok(resp)
+        }
+        ExternalRequest::WatchSessionDelete { session_id } => {
+            if !state.config.internal_rpc_allow_subprocesses {
+                return Err(AppError::new(
+                    ErrorCode::ServiceUnavailable,
+                    "transcoding is disabled on the external bridge",
+                ));
+            }
+            let resp = crate::watch::playback::hls::delete_session_owned(
+                state,
+                &auth,
+                &session_id,
+                auth.account.id,
+            )
+            .await?;
+            super::json_ok(resp)
         }
         ExternalRequest::ReadHome => {
             let Json(resp) = crate::read::home::get_home(State(Arc::clone(state)), auth).await?;

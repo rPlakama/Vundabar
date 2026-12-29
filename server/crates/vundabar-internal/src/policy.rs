@@ -24,6 +24,7 @@ pub struct StreamPermit {
 /// Stateful policy engine held by `vundabar-internal`.
 pub struct PolicyEngine {
     allow_writes: bool,
+    allow_subprocesses: bool,
     allow_admin: bool,
     max_streams_per_account: usize,
     global_streams: Arc<Semaphore>,
@@ -37,6 +38,7 @@ impl PolicyEngine {
     pub fn new(config: &InternalConfig) -> Self {
         Self {
             allow_writes: config.allow_writes,
+            allow_subprocesses: config.allow_subprocesses,
             allow_admin: config.allow_admin,
             max_streams_per_account: config.max_streams_per_account,
             global_streams: Arc::new(Semaphore::new(config.max_streams_global)),
@@ -87,6 +89,18 @@ impl PolicyEngine {
             }
         }
 
+        if matches!(
+            req,
+            ExternalRequest::WatchHlsFile { .. }
+                | ExternalRequest::WatchSessionHeartbeat { .. }
+                | ExternalRequest::WatchSessionDelete { .. }
+        ) && !self.allow_subprocesses
+        {
+            return Err(ExternalError::service_unavailable(
+                "transcoding is disabled on this external bridge",
+            ));
+        }
+
         if let Some(required) = req.required_scope()
             && !caller.scopes.contains(&required)
         {
@@ -112,7 +126,9 @@ impl PolicyEngine {
                 let clamped = limit.unwrap_or(20).clamp(1, 50);
                 *limit = Some(clamped);
             }
-            ExternalRequest::WatchPlaybackInfo { req: playback, .. } => {
+            ExternalRequest::WatchPlaybackInfo { req: playback, .. }
+                if !self.allow_subprocesses =>
+            {
                 playback.force_transcode = Some(false);
                 playback.force_software_transcode = Some(false);
             }

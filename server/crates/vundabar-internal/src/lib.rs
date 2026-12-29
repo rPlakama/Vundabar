@@ -48,6 +48,7 @@ pub async fn serve(
         ext_socket = %ext_socket.display(),
         peer_uid,
         allow_writes = config.allow_writes,
+        allow_subprocesses = config.allow_subprocesses,
         allow_admin = config.allow_admin,
         "vundabar-internal airlock ready"
     );

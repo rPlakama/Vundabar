@@ -112,6 +112,7 @@ let
     VUNDABAR_EXT_SOCKET = eb.extSocket;
     VUNDABAR_INTERNAL_RPC_SOCKET = eb.internalRpcSocket;
     VUNDABAR_ALLOW_WRITES = if eb.allowWrites then "true" else "false";
+    VUNDABAR_ALLOW_SUBPROCESSES = if eb.allowSubprocesses then "true" else "false";
     VUNDABAR_ALLOW_ADMIN = if eb.allowAdmin then "true" else "false";
     VUNDABAR_JSON_RPM = toString eb.rateLimitRpm;
     VUNDABAR_MEDIA_RPM = toString eb.mediaRateLimitRpm;
@@ -122,6 +123,7 @@ let
     ext_socket = eb.extSocket;
     internal_rpc_socket = eb.internalRpcSocket;
     allow_writes = eb.allowWrites;
+    allow_subprocesses = eb.allowSubprocesses;
     allow_admin = eb.allowAdmin;
     json_rpm = eb.rateLimitRpm;
     media_rpm = eb.mediaRateLimitRpm;
@@ -484,7 +486,7 @@ in
       allowSubprocesses = lib.mkOption {
         type = lib.types.bool;
         default = false;
-        description = "Allow internal RPC cache misses to spawn ffmpeg/unrar/mutool/ddjvu (false = cache/direct-play only).";
+        description = "Allow internal RPC transcoding (HLS remux/encode + session control) and cache misses to spawn ffmpeg/unrar/mutool/ddjvu (false = cache/direct-play only).";
       };
 
       allowAdmin = lib.mkOption {

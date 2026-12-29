@@ -196,6 +196,34 @@ pub fn parse_single_byte_range(header: &str) -> Result<ByteRange, ExternalError>
     Ok(ByteRange { start, end })
 }
 
+/// Validate an HLS session identifier shape (`[A-Za-z0-9_-]`, 1..=64 bytes).
+pub fn validate_session_id(id: &str) -> Result<(), ExternalError> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(ExternalError::bad_request("invalid session_id"));
+    }
+    Ok(())
+}
+
+/// Strictly allow only VOD HLS playlist, init, and 5-digit segment filenames.
+pub fn validate_hls_file(file: &str) -> Result<(), ExternalError> {
+    if matches!(file, "master.m3u8" | "stream.m3u8" | "init.mp4") {
+        return Ok(());
+    }
+    if let Some(rest) = file.strip_prefix("seg_")
+        && let Some(digits) = rest.strip_suffix(".m4s")
+        && digits.len() == 5
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Ok(());
+    }
+    Err(ExternalError::not_found("HLS resource not found"))
+}
+
 /// Validate structural invariants on any `ExternalRequest`.
 pub fn validate_request(req: &ExternalRequest) -> Result<(), ExternalError> {
     match req {
@@ -286,6 +314,12 @@ pub fn validate_request(req: &ExternalRequest) -> Result<(), ExternalError> {
             }
             Ok(())
         }
+        ExternalRequest::WatchHlsFile { session_id, file } => {
+            validate_session_id(session_id)?;
+            validate_hls_file(file)
+        }
+        ExternalRequest::WatchSessionHeartbeat { session_id }
+        | ExternalRequest::WatchSessionDelete { session_id } => validate_session_id(session_id),
         ExternalRequest::ReadLibraryWorks { library_id, query } => {
             let _ = validate_positive_id(*library_id, "library_id")?;
             validate_cursor(query.cursor.as_deref())
@@ -437,5 +471,27 @@ mod tests {
         assert!(parse_single_byte_range("bytes=100-50").is_err());
         assert!(parse_single_byte_range("items=0-10").is_err());
         assert!(parse_single_byte_range("bytes=-500").is_err());
+    }
+
+    #[test]
+    fn hls_validation_rejects_non_segment_files() {
+        assert!(validate_session_id("abcDEF_012-xyz").is_ok());
+        assert!(validate_session_id("").is_err());
+        assert!(validate_session_id("../x").is_err());
+        assert!(validate_session_id(&"a".repeat(65)).is_err());
+
+        for ok in ["master.m3u8", "stream.m3u8", "init.mp4", "seg_00000.m4s"] {
+            assert!(validate_hls_file(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "ffmpeg.log",
+            "ffmpeg.m3u8",
+            "seg_0000.m4s",
+            "seg_00000.m4s.tmp",
+            "../init.mp4",
+            "dir/seg_00000.m4s",
+        ] {
+            assert!(validate_hls_file(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -11,6 +11,7 @@ pub struct InternalConfig {
     pub external_peer_uid: u32,
     pub internal_rpc_socket: PathBuf,
     pub allow_writes: bool,
+    pub allow_subprocesses: bool,
     pub allow_admin: bool,
     pub json_rpm: u32,
     pub media_rpm: u32,
@@ -28,6 +29,7 @@ struct RawConfig {
     external_peer_uid: Option<u32>,
     internal_rpc_socket: Option<String>,
     allow_writes: Option<bool>,
+    allow_subprocesses: Option<bool>,
     allow_admin: Option<bool>,
     json_rpm: Option<u32>,
     media_rpm: Option<u32>,
@@ -95,6 +97,11 @@ impl InternalConfig {
                 .map_err(ConfigError::Invalid)?,
             None => raw.allow_writes.unwrap_or(false),
         };
+        let allow_subprocesses = match get("VUNDABAR_ALLOW_SUBPROCESSES") {
+            Some(v) => vundabar_bridge_proto::parse_env_bool(&v, "VUNDABAR_ALLOW_SUBPROCESSES")
+                .map_err(ConfigError::Invalid)?,
+            None => raw.allow_subprocesses.unwrap_or(false),
+        };
         let allow_admin = match get("VUNDABAR_ALLOW_ADMIN") {
             Some(v) => vundabar_bridge_proto::parse_env_bool(&v, "VUNDABAR_ALLOW_ADMIN")
                 .map_err(ConfigError::Invalid)?,
@@ -131,6 +138,7 @@ impl InternalConfig {
             external_peer_uid,
             internal_rpc_socket,
             allow_writes,
+            allow_subprocesses,
             allow_admin,
             json_rpm: json_rpm.clamp(1, 10_000),
             media_rpm: media_rpm.clamp(1, 20_000),

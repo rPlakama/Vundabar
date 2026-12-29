@@ -276,6 +276,45 @@ async fn watch_font(
     .await
 }
 
+async fn watch_hls_file(
+    State(state): State<Arc<EdgeState>>,
+    headers: HeaderMap,
+    Path((session_id, file)): Path<(String, String)>,
+) -> Response {
+    forward_stream(
+        state,
+        headers,
+        ExternalRequest::WatchHlsFile { session_id, file },
+    )
+    .await
+}
+
+async fn watch_session_heartbeat(
+    State(state): State<Arc<EdgeState>>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+) -> Response {
+    watch_simple(
+        state,
+        headers,
+        ExternalRequest::WatchSessionHeartbeat { session_id },
+    )
+    .await
+}
+
+async fn watch_session_delete(
+    State(state): State<Arc<EdgeState>>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+) -> Response {
+    watch_simple(
+        state,
+        headers,
+        ExternalRequest::WatchSessionDelete { session_id },
+    )
+    .await
+}
+
 async fn watch_update_progress(
     State(state): State<Arc<EdgeState>>,
     headers: HeaderMap,
@@ -579,6 +618,18 @@ pub fn router(state: Arc<EdgeState>, allow_admin: bool) -> Router {
         .route(
             "/api/v1/watch/stream/direct/{media_file_id}",
             get(watch_direct_stream),
+        )
+        .route(
+            "/api/v1/watch/stream/hls/{session_id}/{file}",
+            get(watch_hls_file),
+        )
+        .route(
+            "/api/v1/watch/playback/sessions/{session_id}/heartbeat",
+            post(watch_session_heartbeat),
+        )
+        .route(
+            "/api/v1/watch/playback/sessions/{session_id}",
+            delete(watch_session_delete),
         )
         .route(
             "/api/v1/watch/subtitles/{media_file_id}/{stream_index}",

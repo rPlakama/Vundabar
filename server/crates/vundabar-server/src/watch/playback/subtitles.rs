@@ -42,9 +42,10 @@ mod singleflight;
 #[path = "subtitles_vtt.rs"]
 mod vtt;
 
+pub(crate) use extract::raw_subtitle_spec;
 use extract::{
-    MAX_SUBTITLE_BYTES, batch_raw_extract_args, raw_extract_args, raw_subtitle_spec, remove_tmp,
-    run_ffmpeg, vtt_extract_args,
+    MAX_SUBTITLE_BYTES, batch_raw_extract_args, raw_extract_args, remove_tmp, run_ffmpeg,
+    vtt_extract_args,
 };
 use singleflight::SingleFlight;
 use vtt::sanitize_webvtt;

@@ -374,6 +374,7 @@ pub async fn plan_playback(
         let session = state
             .transcode
             .create_session(NewSession {
+                owner_account_id: auth.account.id,
                 item_id: media.item_id,
                 library_id: item.library_id,
                 media_file_id: media.id,

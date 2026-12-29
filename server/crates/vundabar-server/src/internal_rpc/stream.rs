@@ -261,7 +261,7 @@ pub(crate) async fn handle_watch_subtitle(
             return;
         }
     } else {
-        for ext in ["ass", "ssa", "srt", "vtt"] {
+        for ext in ["ass", "ssa", "srt", "vtt", "sup"] {
             let path = crate::watch::playback::subtitles::raw_subtitle_cache_path(
                 state,
                 media_file_id,
@@ -271,10 +271,7 @@ pub(crate) async fn handle_watch_subtitle(
             if let Ok(bytes) = tokio::fs::read(&path).await
                 && !bytes.is_empty()
             {
-                let mime = match ext {
-                    "vtt" => "text/vtt; charset=utf-8",
-                    _ => "text/plain; charset=utf-8",
-                };
+                let (_, _, mime) = crate::watch::playback::subtitles::raw_subtitle_spec(ext);
                 let hdr = StreamHeader {
                     status: 200,
                     content_type: mime.to_owned(),
@@ -295,6 +292,34 @@ pub(crate) async fn handle_watch_subtitle(
         ExternalError::service_unavailable("subtitle not cached and subprocesses are disabled"),
     )
     .await;
+}
+
+/// Serve an HLS playlist, `init.mp4`, or `seg_NNNNN.m4s` for a session owned by
+/// the authenticated caller. Returns `503` when subprocesses are disabled.
+pub(crate) async fn handle_watch_hls_file(
+    state: &Arc<AppState>,
+    auth: AuthUser,
+    session_id: &str,
+    file: &str,
+    out: &mut UnixStream,
+) {
+    if !state.config.internal_rpc_allow_subprocesses {
+        send_error(
+            out,
+            ExternalError::service_unavailable("transcoding is disabled on the external bridge"),
+        )
+        .await;
+        return;
+    }
+    let res = crate::watch::playback::hls::serve_hls_file_owned(
+        state,
+        &auth,
+        session_id,
+        file,
+        auth.account.id,
+    )
+    .await;
+    send_app_response_or_error(res, out).await;
 }
 
 /// Serve cached MKV font attachment; return `503` on miss when subprocesses are disabled.
@@ -406,8 +431,10 @@ pub(crate) async fn handle_read_page(
         if matches!(format, ReadFormat::Pdf | ReadFormat::Djvu) {
             if let Ok(Some((cache_path, _mime))) =
                 read_media::load_page_cache(&state.db, work.id, i64::from(page_idx)).await
-                && let Ok(bytes) =
+                && let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || {
                     pdf_djvu::read_cached_page_bytes(std::path::Path::new(&cache_path))
+                })
+                .await
                 && let Some(sniffed) = sniff_raster_mime(&bytes)
             {
                 let hdr = StreamHeader {

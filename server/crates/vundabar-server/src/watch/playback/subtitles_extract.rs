@@ -81,7 +81,7 @@ pub(super) async fn run_ffmpeg(args: &[String]) -> AppResult<FfmpegOutcome> {
 /// `(cache extension, ffmpeg muxer format, response MIME type)` for raw
 /// subtitle extraction. ASS/SSA are handed to the `jassub` renderer untouched;
 /// image codecs are exposed as raw `sup` bytes for completeness.
-pub(super) fn raw_subtitle_spec(codec: &str) -> (&'static str, &'static str, &'static str) {
+pub(crate) fn raw_subtitle_spec(codec: &str) -> (&'static str, &'static str, &'static str) {
     match codec.trim().to_ascii_lowercase().as_str() {
         "ass" | "ssa" => ("ass", "ass", "text/x-ssa; charset=utf-8"),
         "subrip" | "srt" => ("srt", "srt", "application/x-subrip; charset=utf-8"),

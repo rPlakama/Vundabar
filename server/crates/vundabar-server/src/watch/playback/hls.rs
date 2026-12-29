@@ -74,6 +74,18 @@ async fn find_session(state: &AppState, session_id: &str) -> AppResult<Arc<Sessi
     }
 }
 
+async fn find_session_owned(
+    state: &AppState,
+    session_id: &str,
+    owner_account_id: i64,
+) -> AppResult<Arc<Session>> {
+    let session = find_session(state, session_id).await?;
+    if session.owner_account_id != owner_account_id {
+        return Err(session_expired_error());
+    }
+    Ok(session)
+}
+
 /// Unknown/invalid/expired sessions keep the existing `404 not_found` envelope
 /// and add `details.state = "expired"` so clients can distinguish a lost idle
 /// lease from an authentication/ACL failure.
@@ -258,19 +270,20 @@ async fn stream_file(path: &FsPath, content_type: &'static str) -> AppResult<Res
     Ok(response)
 }
 
-/// GET `/api/v1/watch/stream/hls/{session_id}/{file}` — only `init.mp4` and
-/// `seg_NNNNN.m4s` are servable; everything else is a typed 404.
-///
-/// `init.mp4` is read under the runner lock; segments stream from disk once the
-/// runner confirms they are complete (or spawns/restarts FFmpeg on demand).
-async fn hls_file(
-    State(state): State<Arc<AppState>>,
-    auth: AuthUser,
-    Path((session_id, file)): Path<(String, String)>,
+async fn serve_hls_file(
+    state: &AppState,
+    auth: &AuthContext,
+    session: &Session,
+    file: &str,
 ) -> AppResult<Response> {
-    let session = find_session(&state, &session_id).await?;
-    authorize(&state, &auth, &session).await?;
-    match classify_hls_file(&file)? {
+    authorize(state, auth, session).await?;
+    if file == "master.m3u8" {
+        return Ok(playlist_response(master_text(session)));
+    }
+    if file == "stream.m3u8" {
+        return Ok(playlist_response(stream_playlist_text(&session.plan)));
+    }
+    match classify_hls_file(file)? {
         HlsFileKind::Init => {
             let bytes = session.runner.prepare_init().await?;
             bytes_response(bytes, INIT_CONTENT_TYPE)
@@ -285,6 +298,65 @@ async fn hls_file(
             stream_file(&path, SEGMENT_CONTENT_TYPE).await
         }
     }
+}
+
+/// Serve a playlist, `init.mp4`, or `seg_NNNNN.m4s` strictly for the session owner.
+pub(crate) async fn serve_hls_file_owned(
+    state: &AppState,
+    auth: &AuthContext,
+    session_id: &str,
+    file: &str,
+    owner_account_id: i64,
+) -> AppResult<Response> {
+    let session = find_session_owned(state, session_id, owner_account_id).await?;
+    serve_hls_file(state, auth, &session, file).await
+}
+
+/// Stop and remove a session strictly owned by `owner_account_id` (used by internal RPC).
+pub(crate) async fn delete_session_owned(
+    state: &AppState,
+    auth: &AuthContext,
+    session_id: &str,
+    owner_account_id: i64,
+) -> AppResult<OkResponse> {
+    auth.require_scope(ApiKeyScope::ReadWatch)?;
+    let session = find_session_owned(state, session_id, owner_account_id).await?;
+    authorize(state, auth, &session).await?;
+    state.transcode.stop(&session).await;
+    Ok(OkResponse { ok: true })
+}
+
+/// Refresh metadata lease for a session strictly owned by `owner_account_id` (used by internal RPC).
+pub(crate) async fn heartbeat_session_owned(
+    state: &AppState,
+    auth: &AuthContext,
+    session_id: &str,
+    owner_account_id: i64,
+) -> AppResult<PlaybackSessionHeartbeatDto> {
+    auth.require_scope(ApiKeyScope::ReadWatch)?;
+    let session = find_session_owned(state, session_id, owner_account_id).await?;
+    authorize(state, auth, &session).await?;
+    Ok(PlaybackSessionHeartbeatDto {
+        session_id: session.id.clone(),
+        expires_at: session.expires_at(),
+    })
+}
+
+/// GET `/api/v1/watch/stream/hls/{session_id}/{file}` — only `init.mp4` and
+/// `seg_NNNNN.m4s` are servable; everything else is a typed 404.
+///
+/// `init.mp4` is read under the runner lock; segments stream from disk once the
+/// runner confirms they are complete (or spawns/restarts FFmpeg on demand).
+async fn hls_file(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path((session_id, file)): Path<(String, String)>,
+) -> AppResult<Response> {
+    let session = find_session(&state, &session_id).await?;
+    if matches!(file.as_str(), "master.m3u8" | "stream.m3u8") {
+        return Err(AppError::not_found("HLS resource not found"));
+    }
+    serve_hls_file(&state, &auth, &session, &file).await
 }
 
 /// GET `/api/v1/watch/playback/sessions` — live sessions visible to the

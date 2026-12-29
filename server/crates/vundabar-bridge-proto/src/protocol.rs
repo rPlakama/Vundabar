@@ -110,6 +110,16 @@ pub enum ExternalRequest {
         media_file_id: i64,
         attachment_index: i32,
     },
+    WatchHlsFile {
+        session_id: String,
+        file: String,
+    },
+    WatchSessionHeartbeat {
+        session_id: String,
+    },
+    WatchSessionDelete {
+        session_id: String,
+    },
 
     // Read Browse & Content
     ReadHome,
@@ -303,6 +313,9 @@ impl ExternalRequest {
             Self::WatchDirectStream { .. } => "watch.direct_stream",
             Self::WatchSubtitle { .. } => "watch.subtitle",
             Self::WatchFont { .. } => "watch.font",
+            Self::WatchHlsFile { .. } => "watch.hls_file",
+            Self::WatchSessionHeartbeat { .. } => "watch.session_heartbeat",
+            Self::WatchSessionDelete { .. } => "watch.session_delete",
             Self::ReadHome => "read.home",
             Self::ReadLibraries => "read.libraries",
             Self::ReadLibraryWorks { .. } => "read.library_works",
@@ -430,6 +443,7 @@ impl ExternalRequest {
                 | Self::WatchDirectStream { .. }
                 | Self::WatchSubtitle { .. }
                 | Self::WatchFont { .. }
+                | Self::WatchHlsFile { .. }
                 | Self::ReadArtwork { .. }
                 | Self::ReadPage { .. }
                 | Self::ReadResource { .. }
@@ -464,7 +478,10 @@ impl ExternalRequest {
             | Self::WatchPlaybackInfo { .. }
             | Self::WatchDirectStream { .. }
             | Self::WatchSubtitle { .. }
-            | Self::WatchFont { .. } => Some(ApiKeyScope::ReadWatch),
+            | Self::WatchFont { .. }
+            | Self::WatchHlsFile { .. }
+            | Self::WatchSessionHeartbeat { .. }
+            | Self::WatchSessionDelete { .. } => Some(ApiKeyScope::ReadWatch),
             Self::ReadHome
             | Self::ReadLibraries
             | Self::ReadLibraryWorks { .. }

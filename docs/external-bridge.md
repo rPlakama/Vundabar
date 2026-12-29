@@ -49,7 +49,7 @@ services.vundabar = {
     proxyGroup = "caddy";     # group of your reverse proxy (e.g. caddy, nginx, cloudflared)
 
     allowWrites = false;      # true enables progress/favorite/bookmark/collection sync
-    allowSubprocesses = false; # true enables ffmpeg/unrar/mutool/ddjvu on cache misses
+    allowSubprocesses = false; # true enables HLS transcoding/remuxing and ffmpeg/unrar/mutool/ddjvu on cache misses
     allowAdmin = false;       # true mounts /api/v1/admin/* for opted-in admin keys
 
     rateLimitRpm = 120;       # per-account/IP JSON limit
@@ -71,7 +71,7 @@ See [`server/nix/module.nix`](../server/nix/module.nix) for full option definiti
 | `listenMode` | `"unix"` | `"unix"` listens on `httpSocket` with `PrivateNetwork = true`; `"tcp"` listens on `bindAddr`. |
 | `proxyGroup` | `null` | Supplementary group granted access to `/run/vundabar-external/http.sock`. |
 | `allowWrites` | `false` | Gates progress, played, favorite/like, bookmark, and collection mutations. |
-| `allowSubprocesses` | `false` | When `false`, only cached pages/artwork and direct-play video are served (no transcoding or archive listing subprocesses). |
+| `allowSubprocesses` | `false` | When `false`, only cached pages/artwork and direct-play video are served (no HLS transcoding, session control, or archive listing subprocesses). |
 | `allowAdmin` | `false` | When `true`, mounts `/api/v1/admin/*` in `vundabar-external` and permits admin keys with `allow_external = true` + `admin` scope. |
 | `rateLimitRpm` | `120` | JSON request rate limit per minute (`1–20000`). |
 | `mediaRateLimitRpm` | `300` | Media/page request rate limit per minute (`1–20000`). |
@@ -87,7 +87,7 @@ See [`server/nix/module.nix`](../server/nix/module.nix) for full option definiti
 
 1. **Opt-in only:** API keys created before enabling the bridge default to `allow_external = 0` (LAN-only) and are rejected on the external bridge.
 2. **Minting an external key:** Create a key from a **browser session** (LAN/Tailscale Web UI or `POST /api/v1/auth/api-keys` with CSRF) and set `"allow_external": true`.
-   - When `allowAdmin = false` (default), only **member** keys without the `admin` scope can set `allow_external = true`.
+   - When `allowAdmin = false` (default), only keys without the `admin` scope can set `allow_external = true`.
    - When `allowAdmin = true`, **admin** accounts may also mint `allow_external = true` keys carrying the `admin` scope to call `/api/v1/admin/*`. Member keys can never hold `admin`.
 3. **Using the key:** Pass `Authorization: Bearer vnd_...` on every authenticated request to the external bridge hostname.
 4. **Emergency kill-switch:** Revoke **all** external keys immediately without affecting LAN keys:
@@ -103,7 +103,7 @@ See [`server/nix/module.nix`](../server/nix/module.nix) for full option definiti
 **Mounted by default (`vundabar-external/src/routes.rs`):**
 - Health & identity: `GET /api/v1/health` (minimal `{ "status": "ok" }`, no version/rev), `GET /api/v1/auth/me`
 - Shared: `GET /api/v1/search`, `GET /api/v1/collections`, `GET /api/v1/collections/{id}` (plus add/remove when `allowWrites = true`)
-- Watch: home, libraries, items, facets, detail, series, likes, history, continue, playback-info (direct-play unless `allowSubprocesses = true`), direct stream (range requests supported), subtitles, fonts, artwork (and progress/played/favorite when `allowWrites = true`)
+- Watch: home, libraries, items, facets, detail, series, likes, history, continue, playback-info (direct-play unless `allowSubprocesses = true`), direct stream (range requests supported), HLS stream playlists/init/segments and session heartbeat/delete (owner-only; requires `allowSubprocesses = true`), subtitles, fonts, artwork (and progress/played/favorite when `allowWrites = true`)
 - Read: home, libraries, works, detail, series, page manifest, pages, chapters, resources, likes, history, continue, artwork (and progress/like/bookmarks when `allowWrites = true`)
 - Admin (`allowAdmin = true` **only**): `/api/v1/admin/*` (`vundabar-external/src/admin_routes.rs`); returns `404` when disabled.
 

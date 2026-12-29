@@ -1,5 +1,55 @@
 # Release artifacts
 
+## 0.1.3
+
+Release `0.1.3` replaces the Linux GPUI desktop shell with a standalone Tauri 2
+WebKitGTK wrapper loading the live server Web UI plus native `mpv` JSON IPC
+bridge, enables WebKitGTK hardware-accelerated smooth scrolling, fixes the
+virtual grid double `topOffset` bug, optimizes DOM/CSS animations across
+`desktop/` and `web/`, and adds AO3 special-character tag query routing.
+
+### Android
+
+- `vundabar-0.1.3-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `13`, versionName `0.1.3`, 5,697,676 bytes).
+- `vundabar-0.1.3-mobile-release.apk.sha256` — SHA-256
+  `61a5f0cb64d9cccc0b72d456aa2465a093e907462f6cd73486b28f2c6b028a05`.
+
+Built with `nix build .#mobile-release`
+(`/nix/store/rgc71h4h6k6iprm5ksqdhgzh6icn7977-vundabar-mobile-release-0.1.3`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so future
+releases can upgrade `0.1.3` in place.
+
+**Verification (2026-12-28):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='13'`, `versionName='0.1.3'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. No `adb` binary/device was installed on this host.
+
+Previous `0.1.2` release artifacts remain in Git history at tag `v0.1.2`.
+
+### Server & Desktop
+
+The server and desktop binaries are Nix-first (no standalone binaries committed):
+
+- `.#server`: `/nix/store/vv5dbiyp7igk4gw8q3dhwb8hgwy6dhfy-vundabar-server-0.1.3`
+- `.#desktop`: `/nix/store/pfjyl8jrkvan5maf5i309i8vvvsvwbxg-vundabar-desktop-0.1.3`
+
+**Smoke test (2026-12-28):** launched `vundabar-server 0.1.3` (`git_rev`
+`7e039e4`, WASM gzip `88,418` bytes) with an isolated temp `VUNDABAR_CONFIG`:
+`/api/v1/health` returned HTTP 200 with `"version":"0.1.3","git_rev":"7e039e4"`,
+`/css/components.css` and `/js/core/virtual_grid.js` returned HTTP 200, and
+`SIGTERM` exited cleanly with status `0`. `vundabar-desktop --version` printed
+`vundabar-desktop 0.1.3`.
+
 ## 0.1.2
 
 Release `0.1.2` adds the 3-tier isolated external bridge (`vundabar-external` ↔

@@ -1,7 +1,9 @@
 package dev.vundabar.mobile.core.sync
 
+import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
 import dev.vundabar.mobile.core.network.dto.VundabarJson
+import dev.vundabar.mobile.core.network.dto.WatchProgressDto
 import dev.vundabar.mobile.core.network.dto.WatchProgressUpdate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -51,21 +53,16 @@ data class SyncPlanEntry(
 /**
  * Pure reconciliation rules for offline progress (W6-M5).
  *
- * Timestamps are Unix milliseconds. Client and server clocks may drift a
- * little, so a server timestamp only wins when it is ahead of the local queue
- * timestamp by more than [CLOCK_SKEW_TOLERANCE_MS]. Otherwise the user's
- * offline action is considered the latest intent and is posted. This prevents
- * offline reading/watching from overwriting genuinely newer progress recorded
- * on another device, while a slightly fast server clock never discards the
- * user's offline progress.
+ * Timestamps are Unix milliseconds compared strictly: when the server's
+ * `updated_at` is strictly greater than the local queue timestamp
+ * (`local_ts < server_updated_at`), the server state wins and the queued
+ * mutation is dropped. Equal or newer local timestamps are posted atomically.
  */
 object ProgressReconciler {
-    const val CLOCK_SKEW_TOLERANCE_MS: Long = 2_000L
-
     fun decide(queuedAtMs: Long, serverUpdatedAtMs: Long): SyncDecision {
         if (queuedAtMs <= 0L) return SyncDecision.DropStale
         if (serverUpdatedAtMs <= 0L) return SyncDecision.PostQueued
-        return if (serverUpdatedAtMs > queuedAtMs + CLOCK_SKEW_TOLERANCE_MS) {
+        return if (serverUpdatedAtMs > queuedAtMs) {
             SyncDecision.DropStale
         } else {
             SyncDecision.PostQueued
@@ -99,6 +96,52 @@ object ProgressReconciler {
         }
         return latest.values.sortedWith(compareBy({ it.queuedAt }, { it.space.ordinal }, { it.entryId }))
     }
+}
+
+/** Event emitted when an atomic progress POST finds a strictly newer server state. */
+sealed interface ProgressResolution {
+    val entryId: Long
+
+    data class WatchServerOverwrote(
+        override val entryId: Long,
+        val progress: WatchProgressDto,
+    ) : ProgressResolution
+
+    data class ReadServerOverwrote(
+        override val entryId: Long,
+        val progress: ReadProgressDto,
+    ) : ProgressResolution
+}
+
+/** Pure batching and conflict-detection policy shared by readers, player, and sync. */
+object ProgressBatchPolicy {
+    const val READ_PAGE_BATCH_SIZE = 3
+    const val MEDIA_INTERVAL_MS = 15_000L
+    const val SCROLL_BLOCK_BATCH_SIZE = 3
+
+    fun shouldFlushRead(
+        turnsSinceFlush: Int,
+        nowMs: Long,
+        lastFlushAtMs: Long,
+        scrollMode: Boolean,
+        force: Boolean,
+    ): Boolean {
+        if (force) return true
+        val threshold = if (scrollMode) SCROLL_BLOCK_BATCH_SIZE else READ_PAGE_BATCH_SIZE
+        if (turnsSinceFlush >= threshold) return true
+        return scrollMode && nowMs - lastFlushAtMs >= MEDIA_INTERVAL_MS
+    }
+
+    fun shouldFlushWatch(
+        nowMs: Long,
+        lastFlushAtMs: Long,
+        force: Boolean,
+    ): Boolean = force || lastFlushAtMs <= 0L || nowMs - lastFlushAtMs >= MEDIA_INTERVAL_MS
+
+    fun isServerOverwrite(
+        sentClientUpdatedAtMs: Long,
+        returnedUpdatedAtMs: Long,
+    ): Boolean = sentClientUpdatedAtMs > 0L && returnedUpdatedAtMs > sentClientUpdatedAtMs
 }
 
 /** JSON codec for queued progress payloads (spaces differ in wire shape). */

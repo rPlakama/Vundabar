@@ -10,6 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,25 +29,69 @@ class OfflineDatabase @Inject constructor(
 ) {
     private val helper: Helper by lazy { Helper(context.applicationContext) }
     private val db: SQLiteDatabase get() = helper.writableDatabase
+    private val writeEpoch = AtomicLong(0L)
+    private val lastCheckpointEpoch = AtomicLong(0L)
+    private val checkpointLock = Any()
 
     init {
         // Touching the helper on first use is enough; WAL keeps readers unblocked.
     }
 
-    // ---- Pending progress queue -------------------------------------------
+    // ---- WAL checkpointing -------------------------------------------------
+
+    fun bumpWriteEpoch() {
+        writeEpoch.incrementAndGet()
+    }
+
+    fun checkpointPassive() {
+        runPassiveCheckpoint()
+    }
+
+    fun checkpointIfDirty() {
+        synchronized(checkpointLock) {
+            val epoch = writeEpoch.get()
+            if (epoch == lastCheckpointEpoch.get()) return
+            if (runPassiveCheckpoint()) {
+                lastCheckpointEpoch.set(epoch)
+            }
+        }
+    }
+
+    private fun runPassiveCheckpoint(): Boolean {
+        val database = db
+        if (database.isReadOnly) return false
+        return runCatching {
+            database.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).use { cursor ->
+                cursor.moveToFirst()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    // ---- Pending progress queue (fsync-backed TRACK_POOL) ------------------
 
     /**
      * Enqueue (or replace) the latest offline progress for (space, entryId).
-     * Deduped by primary key so the queue never grows unbounded while offline.
+     * Never allows an older `queued_at` to overwrite a newer pooled entry, so
+     * concurrent async submissions cannot regress local durability.
      */
     fun enqueueProgress(space: SyncSpace, entryId: Long, payloadJson: String, queuedAt: Long) {
-        val values = ContentValues().apply {
-            put("space", space.wire)
-            put("entry_id", entryId)
-            put("payload_json", payloadJson)
-            put("queued_at", queuedAt)
+        val sql = """
+            INSERT INTO $TABLE_PROGRESS (space, entry_id, payload_json, queued_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(space, entry_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                queued_at = excluded.queued_at
+            WHERE excluded.queued_at >= $TABLE_PROGRESS.queued_at
+        """.trimIndent()
+        val changed = db.compileStatement(sql).use { stmt ->
+            stmt.bindString(1, space.wire)
+            stmt.bindLong(2, entryId)
+            stmt.bindString(3, payloadJson)
+            stmt.bindLong(4, queuedAt)
+            stmt.executeUpdateDelete()
         }
-        db.insertWithOnConflict(TABLE_PROGRESS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        if (changed > 0) bumpWriteEpoch()
     }
 
     fun pendingProgress(): List<QueuedProgress> {
@@ -96,11 +141,29 @@ class OfflineDatabase @Inject constructor(
         }
     }
 
-    fun removePending(space: SyncSpace, entryId: Long): Int =
-        db.delete(TABLE_PROGRESS, "space = ? AND entry_id = ?", arrayOf(space.wire, entryId.toString()))
+    fun removePending(space: SyncSpace, entryId: Long): Int {
+        val deleted = db.delete(TABLE_PROGRESS, "space = ? AND entry_id = ?", arrayOf(space.wire, entryId.toString()))
+        if (deleted > 0) bumpWriteEpoch()
+        return deleted
+    }
+
+    /**
+     * Remove the pooled entry only if no newer write replaced it while a POST
+     * was in flight (`queued_at <= maxQueuedAt`).
+     */
+    fun removePendingIfNotNewer(space: SyncSpace, entryId: Long, maxQueuedAt: Long): Int {
+        val deleted = db.delete(
+            TABLE_PROGRESS,
+            "space = ? AND entry_id = ? AND queued_at <= ?",
+            arrayOf(space.wire, entryId.toString(), maxQueuedAt.toString()),
+        )
+        if (deleted > 0) bumpWriteEpoch()
+        return deleted
+    }
 
     fun clearPending() {
-        db.delete(TABLE_PROGRESS, null, null)
+        val deleted = db.delete(TABLE_PROGRESS, null, null)
+        if (deleted > 0) bumpWriteEpoch()
     }
 
     // ---- Generic JSON payload cache (manifests, chapters, work cards) ----
@@ -274,7 +337,7 @@ class OfflineDatabase @Inject constructor(
             super.onOpen(db)
             if (!db.isReadOnly) {
                 db.rawQuery("PRAGMA cache_size = -8192", null).use { it.moveToFirst() }
-                db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() }
+                db.rawQuery("PRAGMA synchronous = FULL", null).use { it.moveToFirst() }
                 db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
             }
         }

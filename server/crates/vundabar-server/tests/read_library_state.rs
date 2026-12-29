@@ -498,3 +498,137 @@ async fn bookmarks_and_annotations_crud_ownership_validation_and_csrf() {
     let r = bob.delete("/api/v1/read/annotations/999999").await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn progress_conflict_resolution_and_force_reset() {
+    let app = TestApp::new().await;
+    let _admin = app.setup_admin("admin", "password123").await;
+    let s = seed(&app).await;
+    let bob = login_bob(&app).await;
+    let path = format!("/api/v1/read/works/{}/progress", s.w1);
+
+    let base_now = vundabar_server::db::now_ms();
+    let t_older = base_now - 60_000;
+    let t_newer = base_now - 30_000;
+    let t_stale = base_now - 45_000;
+
+    // Initial offline write preserves client_updated_at.
+    let r = bob
+        .post(
+            &path,
+            Some(json!({
+                "chapter_idx": 1,
+                "block_idx": 2,
+                "char_offset": 3,
+                "pct": 0.2,
+                "page_idx": 4,
+                "client_updated_at": t_older,
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let p: ReadProgressDto = r.json();
+    assert_eq!(p.chapter_idx, 1);
+    assert_eq!(p.pct, 0.2);
+    assert_eq!(p.updated_at, t_older);
+
+    // Newer partial update merges previous fields and records t_newer.
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "pct": 0.6,
+                "client_updated_at": t_newer,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(p.chapter_idx, 1);
+    assert_eq!(p.block_idx, 2);
+    assert_eq!(p.char_offset, 3);
+    assert_eq!(p.page_idx, 4);
+    assert_eq!(p.pct, 0.6);
+    assert_eq!(p.updated_at, t_newer);
+
+    // Strictly older update is rejected and returns existing server DTO intact.
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "chapter_idx": 9,
+                "pct": 0.1,
+                "client_updated_at": t_stale,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(p.chapter_idx, 1);
+    assert_eq!(p.pct, 0.6);
+    assert_eq!(p.updated_at, t_newer);
+
+    // Equal timestamp is accepted (strict `<`, no skew tolerance).
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "pct": 0.65,
+                "client_updated_at": t_newer,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(p.pct, 0.65);
+    assert_eq!(p.updated_at, t_newer);
+
+    // force_reset bypasses the stale-timestamp rejection.
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "chapter_idx": 0,
+                "pct": 0.05,
+                "client_updated_at": t_stale,
+                "force_reset": true,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(p.chapter_idx, 0);
+    assert_eq!(p.pct, 0.05);
+    assert_eq!(p.updated_at, t_stale);
+
+    // Future client timestamp is clamped to server now.
+    let before_future = vundabar_server::db::now_ms();
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "pct": 0.8,
+                "client_updated_at": before_future + 86_400_000,
+            })),
+        )
+        .await
+        .json();
+    let after_future = vundabar_server::db::now_ms();
+    assert_eq!(p.pct, 0.8);
+    assert!(
+        p.updated_at >= before_future && p.updated_at <= after_future,
+        "expected clamped updated_at in [{before_future}, {after_future}], got {}",
+        p.updated_at
+    );
+
+    // Non-positive client_updated_at uses server time instead of rejecting.
+    let before_zero = vundabar_server::db::now_ms();
+    let p: ReadProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "pct": 0.3,
+                "client_updated_at": 0,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(p.pct, 0.3);
+    assert!(p.updated_at >= before_zero);
+}

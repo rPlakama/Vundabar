@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -569,9 +568,9 @@ private fun CenterTransportCluster(
                 Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.player_seek_back_10), modifier = Modifier.size(30.dp))
             }
         }
-        FilledTonalIconButton(
+        IconButton(
             onClick = onTogglePlayback,
-            shape = playShape,
+            colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
             modifier = Modifier
                 .size(68.dp)
                 .focusRequester(focusRefs.centerPlay)
@@ -586,7 +585,7 @@ private fun CenterTransportCluster(
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = stringResource(if (isPlaying) R.string.common_pause else R.string.common_play),
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(48.dp),
             )
         }
         Surface(

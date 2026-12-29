@@ -16,7 +16,14 @@ import dev.vundabar.mobile.core.network.dto.PlaybackTier
 import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
 import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
+import dev.vundabar.mobile.core.sync.OfflineStore
+import dev.vundabar.mobile.core.sync.ProgressBatchPolicy
+import dev.vundabar.mobile.core.sync.ProgressReconciler
+import dev.vundabar.mobile.core.sync.ProgressResolution
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
+import dev.vundabar.mobile.core.sync.QueuedProgressCodec
+import dev.vundabar.mobile.core.sync.SyncDecision
+import dev.vundabar.mobile.core.sync.SyncSpace
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.ui.theme.AppearanceStore
 import dev.vundabar.mobile.ui.theme.AudioDecodePreference
@@ -25,8 +32,11 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,6 +93,7 @@ class PlayerViewModel @Inject constructor(
     private val api: VundabarApi,
     private val credentialsStore: ServerCredentialsStore,
     private val sync: ProgressSyncManager,
+    private val offlineStore: OfflineStore,
     private val watchDownloads: WatchDownloadManager,
     private val appearance: AppearanceStore,
     private val subtitlePrefsStore: SubtitlePrefsStore,
@@ -91,6 +102,9 @@ class PlayerViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private val _serverSeekEvents = MutableSharedFlow<Long>(extraBufferCapacity = 4)
+    val serverSeekEvents: SharedFlow<Long> = _serverSeekEvents.asSharedFlow()
 
     private var lastReportedPositionMs: Long = -1L
     private var lastReportedAtMs: Long = 0L
@@ -117,6 +131,31 @@ class PlayerViewModel @Inject constructor(
                 )
             }
         }
+        viewModelScope.launch {
+            sync.resolutions.collect { resolution ->
+                if (resolution is ProgressResolution.WatchServerOverwrote && resolution.entryId == itemId) {
+                    val duration = resolution.progress.durationMs.takeIf { it > 0L }
+                        ?: _state.value.playback?.durationMs
+                        ?: _state.value.detail?.item?.durationMs
+                        ?: 0L
+                    val targetMs = if (duration > 0L) {
+                        resolution.progress.positionMs.coerceIn(0L, duration)
+                    } else {
+                        resolution.progress.positionMs.coerceAtLeast(0L)
+                    }
+                    lastReportedPositionMs = targetMs
+                    lastReportedAtMs = System.currentTimeMillis()
+                    lastKnownGoodPositionMs = targetMs
+                    hadPlaybackError = false
+                    val isEnded = resolution.progress.watched || (duration > 0L && targetMs >= duration)
+                    _state.value = _state.value.copy(
+                        startPositionMs = targetMs,
+                        ended = isEnded,
+                    )
+                    _serverSeekEvents.tryEmit(targetMs)
+                }
+            }
+        }
         load()
     }
 
@@ -132,13 +171,40 @@ class PlayerViewModel @Inject constructor(
             if (!isActive) return@launch
             val detail = runCatching { api.watchItem(itemId) }.getOrNull()
             if (!isActive) return@launch
-            val progress = detail?.item?.progress
-            val resumeAt = if (progress != null && !progress.watched && progress.positionMs > 5_000L && (detail.item.progressPct < 95.0)) {
-                progress.positionMs
+            val serverProgress = detail?.item?.progress
+            val pendingEntry = runCatching { offlineStore.latestQueuedWatchEntry(itemId) }.getOrNull()
+            val pending = pendingEntry?.let { QueuedProgressCodec.decodeWatch(it.payloadJson) }
+            val pendingIsNewer = pendingEntry != null && pending != null &&
+                ProgressReconciler.decide(
+                    queuedAtMs = pendingEntry.queuedAt,
+                    serverUpdatedAtMs = serverProgress?.updatedAt ?: 0L,
+                ) == SyncDecision.PostQueued
+            if (pendingEntry != null && pending != null && !pendingIsNewer) {
+                runCatching {
+                    offlineStore.removePendingIfNotNewer(SyncSpace.Watch, itemId, pendingEntry.queuedAt)
+                    sync.refreshPendingCount()
+                }
+            }
+            val effectiveDuration = (if (pendingIsNewer) pending.durationMs else null)
+                ?.takeIf { it > 0L }
+                ?: serverProgress?.durationMs?.takeIf { it > 0L }
+                ?: detail?.item?.durationMs
+                ?: 0L
+            val effectiveWatched = if (pendingIsNewer) pending.watched == true else serverProgress?.watched == true
+            val effectivePosition = (if (pendingIsNewer) pending.positionMs else serverProgress?.positionMs) ?: 0L
+            val effectivePct = if (effectiveDuration > 0L) {
+                (effectivePosition.toDouble() / effectiveDuration.toDouble()) * 100.0
+            } else {
+                detail?.item?.progressPct ?: 0.0
+            }
+            val resumeAt = if (!effectiveWatched && effectivePosition > 5_000L && effectivePct < 95.0) {
+                effectivePosition
             } else {
                 0L
             }
             lastKnownGoodPositionMs = resumeAt
+            lastReportedPositionMs = resumeAt
+            lastReportedAtMs = System.currentTimeMillis()
 
             if (localFile != null) {
                 stopActiveSession()
@@ -415,19 +481,19 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** Throttled progress report (called every ~5s while playing and on pause/exit). */
+    /** Throttled progress report (strictly every 15s while playing, and forced on pause/seek/exit). */
     fun reportProgress(positionMs: Long, durationMs: Long, force: Boolean = false) {
         if (!PlayerMediaFactory.shouldReportProgress(positionMs, durationMs, hadPlaybackError, lastKnownGoodPositionMs)) {
             return
         }
         val now = System.currentTimeMillis()
-        val moved = kotlin.math.abs(positionMs - lastReportedPositionMs)
-        if (!force && moved < 3_000L && now - lastReportedAtMs < 15_000L) return
+        if (!ProgressBatchPolicy.shouldFlushWatch(nowMs = now, lastFlushAtMs = lastReportedAtMs, force = force)) {
+            return
+        }
+        if (!force && positionMs == lastReportedPositionMs) return
         lastReportedPositionMs = positionMs
         lastReportedAtMs = now
-        viewModelScope.launch {
-            runCatching { sync.reportWatchProgress(itemId, positionMs, durationMs, watched = null) }
-        }
+        sync.submitWatchProgressAsync(itemId, positionMs, durationMs, watched = null)
     }
 
     /** Playback reached the end: mark watched and offer the next episode. */
@@ -436,9 +502,7 @@ class PlayerViewModel @Inject constructor(
         _state.value = _state.value.copy(ended = true)
         lastReportedPositionMs = durationMs
         lastReportedAtMs = System.currentTimeMillis()
-        viewModelScope.launch {
-            runCatching { sync.reportWatchProgress(itemId, durationMs, durationMs, watched = true) }
-        }
+        sync.submitWatchProgressAsync(itemId, durationMs, durationMs, watched = true)
     }
 
     fun clearMessage() {

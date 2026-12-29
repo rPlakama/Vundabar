@@ -23,6 +23,7 @@ use crate::auth::extractors::AuthUser;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
+use crate::progress_sync::{ProgressSyncDecision, resolve_progress_timestamp};
 use crate::state::AppState;
 use crate::watch::access::{require_item_access, require_series_access};
 use crate::watch::cards::{self, CARD_COLUMNS, CardSource, card_source_from_row};
@@ -62,35 +63,47 @@ async fn upsert_progress(
     state: &AppState,
     account_id: i64,
     item_id: i64,
-    position_ms: i64,
-    duration_ms: i64,
-    watched: bool,
+    dto: WatchProgressDto,
+    force_reset: bool,
 ) -> AppResult<WatchProgressDto> {
-    let now = now_ms();
-    sqlx::query(
+    let res = sqlx::query(
         "INSERT INTO watch_progress (account_id, item_id, position_ms, duration_ms, watched, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(account_id, item_id) DO UPDATE SET
             position_ms = excluded.position_ms,
             duration_ms = excluded.duration_ms,
             watched = excluded.watched,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at
+         WHERE ?7 = 1 OR excluded.updated_at >= watch_progress.updated_at",
     )
     .bind(account_id)
     .bind(item_id)
-    .bind(position_ms)
-    .bind(duration_ms)
-    .bind(i64::from(watched))
-    .bind(now)
+    .bind(dto.position_ms)
+    .bind(dto.duration_ms)
+    .bind(i64::from(dto.watched))
+    .bind(dto.updated_at)
+    .bind(i64::from(force_reset))
     .execute(state.db.library())
     .await?;
+    if res.rows_affected() == 0
+        && let Some(row) = sqlx::query(
+            "SELECT position_ms, duration_ms, watched, updated_at
+             FROM watch_progress WHERE account_id = ?1 AND item_id = ?2",
+        )
+        .bind(account_id)
+        .bind(item_id)
+        .fetch_optional(state.db.library())
+        .await?
+    {
+        return Ok(WatchProgressDto {
+            position_ms: row.try_get("position_ms")?,
+            duration_ms: row.try_get("duration_ms")?,
+            watched: row.try_get::<i64, _>("watched")? != 0,
+            updated_at: row.try_get("updated_at")?,
+        });
+    }
     state.db.bump_write_epoch();
-    Ok(WatchProgressDto {
-        position_ms,
-        duration_ms,
-        watched,
-        updated_at: now,
-    })
+    Ok(dto)
 }
 
 /// `POST /api/v1/watch/items/{id}/progress`
@@ -110,9 +123,8 @@ pub async fn update_progress(
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     let (item, _library) = require_item_access(&state.db, &auth, item_id).await?;
     let force_reset = update.force_reset.unwrap_or(false);
-    if !force_reset
-        && let Some(client_ts) = update.client_updated_at.filter(|ts| *ts > 0)
-        && let Some(existing) = sqlx::query(
+    let existing = if !force_reset && update.client_updated_at.is_some_and(|ts| ts > 0) {
+        sqlx::query(
             "SELECT position_ms, duration_ms, watched, updated_at
              FROM watch_progress WHERE account_id = ?1 AND item_id = ?2",
         )
@@ -120,17 +132,33 @@ pub async fn update_progress(
         .bind(item.id)
         .fetch_optional(state.db.library())
         .await?
-    {
-        let stored_updated: i64 = existing.try_get("updated_at")?;
-        if client_ts < stored_updated {
-            return Ok(Json(WatchProgressDto {
-                position_ms: existing.try_get("position_ms")?,
-                duration_ms: existing.try_get("duration_ms")?,
-                watched: existing.try_get::<i64, _>("watched")? != 0,
-                updated_at: stored_updated,
-            }));
+        .map(|row| -> AppResult<WatchProgressDto> {
+            Ok(WatchProgressDto {
+                position_ms: row.try_get("position_ms")?,
+                duration_ms: row.try_get("duration_ms")?,
+                watched: row.try_get::<i64, _>("watched")? != 0,
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .transpose()?
+    } else {
+        None
+    };
+    let server_now = now_ms();
+    let updated_at = match resolve_progress_timestamp(
+        update.client_updated_at,
+        force_reset,
+        existing.as_ref().map(|p| p.updated_at),
+        server_now,
+    ) {
+        ProgressSyncDecision::KeepServer => {
+            if let Some(dto) = existing {
+                return Ok(Json(dto));
+            }
+            server_now
         }
-    }
+        ProgressSyncDecision::Accept { updated_at } => updated_at,
+    };
     let duration = update
         .duration_ms
         .filter(|d| *d > 0)
@@ -149,9 +177,13 @@ pub async fn update_progress(
         &state,
         auth.account.id,
         item.id,
-        position,
-        duration,
-        watched,
+        WatchProgressDto {
+            position_ms: position,
+            duration_ms: duration,
+            watched,
+            updated_at,
+        },
+        force_reset,
     )
     .await?;
     Ok(Json(dto))
@@ -179,9 +211,13 @@ pub async fn mark_played(
         &state,
         auth.account.id,
         item.id,
-        position,
-        duration,
-        watched,
+        WatchProgressDto {
+            position_ms: position,
+            duration_ms: duration,
+            watched,
+            updated_at: now_ms(),
+        },
+        true,
     )
     .await?;
     Ok(Json(dto))

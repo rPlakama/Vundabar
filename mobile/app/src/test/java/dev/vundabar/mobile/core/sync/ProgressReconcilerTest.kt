@@ -39,41 +39,35 @@ class ProgressReconcilerTest {
     }
 
     @Test
-    fun newerServerTimestampWinsBeyondClockSkewTolerance() {
-        // Server is 31s newer than the offline action: must NOT overwrite.
+    fun newerServerTimestampWinsStrictly() {
+        // Any server timestamp strictly greater than local wins (no skew tolerance).
+        assertEquals(
+            SyncDecision.DropStale,
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 5_001L),
+        )
+        assertEquals(
+            SyncDecision.DropStale,
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 6_500L),
+        )
         assertEquals(
             SyncDecision.DropStale,
             ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 36_000L),
         )
-        // Server is 3s newer (> 2s tolerance): drop.
-        assertEquals(
-            SyncDecision.DropStale,
-            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 8_000L),
-        )
     }
 
     @Test
-    fun smallClockSkewDoesNotDiscardOfflineProgress() {
-        // Server clock runs 1.5s fast (within 2s tolerance): keep queued intent.
+    fun strictBoundaryPostsEqualOrOlderServerTimestamp() {
         assertEquals(
             SyncDecision.PostQueued,
-            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 6_500L),
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 4_999L),
         )
-        // Exactly at tolerance boundary is not "greater than", so queued posts.
         assertEquals(
             SyncDecision.PostQueued,
-            ProgressReconciler.decide(
-                queuedAtMs = 5_000L,
-                serverUpdatedAtMs = 5_000L + ProgressReconciler.CLOCK_SKEW_TOLERANCE_MS,
-            ),
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 5_000L),
         )
-        // One millisecond beyond tolerance → server wins.
         assertEquals(
             SyncDecision.DropStale,
-            ProgressReconciler.decide(
-                queuedAtMs = 5_000L,
-                serverUpdatedAtMs = 5_000L + ProgressReconciler.CLOCK_SKEW_TOLERANCE_MS + 1L,
-            ),
+            ProgressReconciler.decide(queuedAtMs = 5_000L, serverUpdatedAtMs = 5_001L),
         )
     }
 
@@ -169,12 +163,59 @@ class ProgressReconcilerTest {
 
     @Test
     fun readPayloadCodecRoundTrips() {
-        val update = ReadProgressUpdate(chapterIdx = 3L, blockIdx = 12L, charOffset = 240L, pct = 0.42, pageIdx = 7L)
+        val update = ReadProgressUpdate(
+            chapterIdx = 3L,
+            blockIdx = 12L,
+            charOffset = 240L,
+            pct = 0.42,
+            pageIdx = 7L,
+            clientUpdatedAt = 99_000L,
+            forceReset = true,
+        )
         val json = QueuedProgressCodec.encodeRead(update)
+        assertTrue(json.contains("client_updated_at"))
+        assertTrue(json.contains("force_reset"))
         val decoded = QueuedProgressCodec.decodeRead(json)
         assertNotNull(decoded)
         assertEquals(update, decoded)
+        val minimal = QueuedProgressCodec.decodeRead("{\"chapter_idx\":1,\"page_idx\":2}")
+        assertNotNull(minimal)
+        assertNull(minimal?.clientUpdatedAt)
+        assertNull(minimal?.forceReset)
         assertNull(QueuedProgressCodec.decodeRead("{\"chapter_idx\":\"oops\"}"))
+    }
+
+    @Test
+    fun readBatchPolicyFlushesEveryThreePagesOrForce() {
+        assertFalse(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 0, nowMs = 60_000L, lastFlushAtMs = 0L, scrollMode = false, force = false))
+        assertFalse(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 2, nowMs = 60_000L, lastFlushAtMs = 1_000L, scrollMode = false, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = ProgressBatchPolicy.READ_PAGE_BATCH_SIZE, nowMs = 2_000L, lastFlushAtMs = 1_000L, scrollMode = false, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 0, nowMs = 1_000L, lastFlushAtMs = 1_000L, scrollMode = false, force = true))
+    }
+
+    @Test
+    fun readScrollBatchPolicyFlushesEveryThreeBlocksOrInterval() {
+        assertFalse(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 1, nowMs = 14_999L, lastFlushAtMs = 0L, scrollMode = true, force = false))
+        assertFalse(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 2, nowMs = 20_000L, lastFlushAtMs = 5_001L, scrollMode = true, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = ProgressBatchPolicy.SCROLL_BLOCK_BATCH_SIZE, nowMs = 2_000L, lastFlushAtMs = 1_000L, scrollMode = true, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 1, nowMs = 20_000L, lastFlushAtMs = 5_000L, scrollMode = true, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushRead(turnsSinceFlush = 0, nowMs = 1_000L, lastFlushAtMs = 1_000L, scrollMode = true, force = true))
+    }
+
+    @Test
+    fun watchBatchPolicyThrottlesToIntervalOrForce() {
+        assertTrue(ProgressBatchPolicy.shouldFlushWatch(nowMs = 1_000L, lastFlushAtMs = 0L, force = false))
+        assertFalse(ProgressBatchPolicy.shouldFlushWatch(nowMs = 15_999L, lastFlushAtMs = 1_000L, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushWatch(nowMs = 16_000L, lastFlushAtMs = 1_000L, force = false))
+        assertTrue(ProgressBatchPolicy.shouldFlushWatch(nowMs = 2_000L, lastFlushAtMs = 1_000L, force = true))
+    }
+
+    @Test
+    fun serverOverwriteDetectionIsStrict() {
+        assertFalse(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 0L, returnedUpdatedAtMs = 5_000L))
+        assertFalse(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 5_000L, returnedUpdatedAtMs = 4_999L))
+        assertFalse(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 5_000L, returnedUpdatedAtMs = 5_000L))
+        assertTrue(ProgressBatchPolicy.isServerOverwrite(sentClientUpdatedAtMs = 5_000L, returnedUpdatedAtMs = 5_001L))
     }
 
     @Test

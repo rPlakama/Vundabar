@@ -338,3 +338,137 @@ async fn home_shelves_progress_played_favorites_and_lists() {
         .json();
     assert!(!series.favorite);
 }
+
+#[tokio::test]
+async fn progress_conflict_resolution_and_force_reset() {
+    let app = TestApp::new().await;
+    let _admin = app.setup_admin("admin", "password123").await;
+    let (library_id, _) = scan_fixture(&app, json!({})).await;
+    let bob = member(&app, "bob", &[library_id]).await;
+
+    let page: WatchItemsPage = bob
+        .get(&format!(
+            "/api/v1/watch/libraries/{library_id}/items?limit=50"
+        ))
+        .await
+        .json();
+    let e01 = episode_of(&page.items, 1, 1);
+    let path = format!("/api/v1/watch/items/{}/progress", e01.id);
+    let base_now = vundabar_server::db::now_ms();
+    let t_older = base_now - 60_000;
+    let t_newer = base_now - 30_000;
+    let t_stale = base_now - 45_000;
+
+    // Initial offline write preserves its real client timestamp.
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 300,
+                "duration_ms": 1500,
+                "client_updated_at": t_older,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(dto.position_ms, 300);
+    assert_eq!(dto.updated_at, t_older);
+
+    // Newer write advances position and updated_at.
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 700,
+                "duration_ms": 1500,
+                "client_updated_at": t_newer,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(dto.position_ms, 700);
+    assert_eq!(dto.updated_at, t_newer);
+
+    // Strictly older write is ignored and returns the existing server DTO.
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 100,
+                "duration_ms": 1500,
+                "client_updated_at": t_stale,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(dto.position_ms, 700);
+    assert_eq!(dto.updated_at, t_newer);
+
+    // Equal timestamp is accepted (no clock-skew tolerance).
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 750,
+                "duration_ms": 1500,
+                "client_updated_at": t_newer,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(dto.position_ms, 750);
+    assert_eq!(dto.updated_at, t_newer);
+
+    // force_reset bypasses the stale-timestamp rejection.
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 50,
+                "duration_ms": 1500,
+                "client_updated_at": t_stale,
+                "force_reset": true,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(dto.position_ms, 50);
+    assert_eq!(dto.updated_at, t_stale);
+
+    // Future client timestamp is clamped to server now.
+    let before_future = vundabar_server::db::now_ms();
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 900,
+                "duration_ms": 1500,
+                "client_updated_at": before_future + 86_400_000,
+            })),
+        )
+        .await
+        .json();
+    let after_future = vundabar_server::db::now_ms();
+    assert_eq!(dto.position_ms, 900);
+    assert!(
+        dto.updated_at >= before_future && dto.updated_at <= after_future,
+        "expected clamped updated_at in [{before_future}, {after_future}], got {}",
+        dto.updated_at
+    );
+
+    // Non-positive client_updated_at writes using server time instead of rejecting.
+    let before_zero = vundabar_server::db::now_ms();
+    let dto: WatchProgressDto = bob
+        .post(
+            &path,
+            Some(json!({
+                "position_ms": 400,
+                "duration_ms": 1500,
+                "client_updated_at": 0,
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(dto.position_ms, 400);
+    assert!(dto.updated_at >= before_zero);
+}

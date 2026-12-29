@@ -453,18 +453,27 @@ fun PlayerScreen(
         }
     }
 
-    // Throttled progress sync while playing.
+    // Throttled progress sync while playing (strictly 15s cap enforced by ProgressBatchPolicy).
     LaunchedEffect(exoPlayer, rustHandle) {
         while (isActive) {
-            delay(5_000)
+            delay(1_000)
             if (isPlaying && durationMs > 0L) {
                 currentVm.reportProgress(positionMs, durationMs)
             }
         }
     }
 
+    // Server won conflict resolution: force-jump immediately without echoing progress back.
+    LaunchedEffect(viewModel, exoPlayer, rustHandle) {
+        viewModel.serverSeekEvents.collect { targetMs ->
+            seekToAbsolute(targetMs)
+        }
+    }
+
     fun stepSeek(deltaMs: Long) {
-        seekToAbsolute(positionMs + deltaMs)
+        val target = (positionMs + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
+        seekToAbsolute(target)
+        if (durationMs > 0L) currentVm.reportProgress(target, durationMs, force = true)
         showOsd(if (deltaMs < 0L) "−${-deltaMs / 1000L}s" else "+${deltaMs / 1000L}s")
     }
 
@@ -717,7 +726,11 @@ fun PlayerScreen(
                         onScrubFinish = {
                             noteHudInteraction()
                             val target = scrubFraction
-                            if (target != null && durationMs > 0L) seekToAbsolute((target * durationMs).toLong())
+                            if (target != null && durationMs > 0L) {
+                                val targetMs = (target * durationMs).toLong()
+                                seekToAbsolute(targetMs)
+                                currentVm.reportProgress(targetMs, durationMs, force = true)
+                            }
                             scrubFraction = null
                         },
                         onTogglePlayback = { noteHudInteraction(); togglePlayback() },

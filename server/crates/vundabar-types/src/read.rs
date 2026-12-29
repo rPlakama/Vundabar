@@ -166,6 +166,14 @@ pub struct ReadProgressUpdate {
     pub pct: Option<f64>,
     #[serde(default)]
     pub page_idx: Option<i64>,
+    /// Optional client timestamp (Unix ms) for offline sync conflict checks;
+    /// updates older than the server's stored `updated_at` are ignored unless
+    /// `force_reset` is `true`.
+    #[serde(default)]
+    pub client_updated_at: Option<i64>,
+    /// Explicitly allow resetting/overwriting newer server progress.
+    #[serde(default)]
+    pub force_reset: Option<bool>,
 }
 
 /// Compact work card used by shelves, grids and search.

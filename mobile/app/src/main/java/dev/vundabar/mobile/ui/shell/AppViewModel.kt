@@ -43,8 +43,7 @@ class AppViewModel @Inject constructor(
     private val _branding = MutableStateFlow(BrandingDto())
     val branding: StateFlow<BrandingDto> = _branding.asStateFlow()
 
-    private val _pendingCount = MutableStateFlow(0)
-    val pendingCount: StateFlow<Int> = _pendingCount.asStateFlow()
+    val pendingCount: StateFlow<Int> = sync.pendingCount
 
     init {
         viewModelScope.launch {
@@ -65,10 +64,9 @@ class AppViewModel @Inject constructor(
             connectivity.online.collect { isOnline ->
                 if (isOnline) {
                     // Reconnect edge: replay queued offline progress silently.
-                    val result = runCatching { sync.flush() }.getOrNull()
-                    _pendingCount.value = result?.remaining ?: runCatching { sync.refreshPendingCount() }.getOrDefault(0)
+                    runCatching { sync.flush() }
                 } else {
-                    _pendingCount.value = runCatching { sync.refreshPendingCount() }.getOrDefault(_pendingCount.value)
+                    runCatching { sync.refreshPendingCount() }
                 }
             }
         }
@@ -103,17 +101,16 @@ class AppViewModel @Inject constructor(
             }
             // Network/offline: keep credentials; the shell stays usable offline.
         }
-        _pendingCount.value = runCatching { sync.refreshPendingCount() }.getOrDefault(_pendingCount.value)
+        runCatching { sync.refreshPendingCount() }
         if (current.hasCredential && connectivity.online.value) {
             runCatching { sync.flush() }
-            _pendingCount.value = runCatching { sync.refreshPendingCount() }.getOrDefault(_pendingCount.value)
         }
     }
 
     /** Refresh pending count from SQLite (called after a screen queues progress). */
     fun refreshPending() {
         viewModelScope.launch {
-            _pendingCount.value = runCatching { sync.refreshPendingCount() }.getOrDefault(_pendingCount.value)
+            runCatching { sync.refreshPendingCount() }
         }
     }
 
@@ -121,7 +118,6 @@ class AppViewModel @Inject constructor(
     fun syncNow(onDone: (String) -> Unit = {}) {
         viewModelScope.launch {
             val result = runCatching { sync.flush() }.getOrNull()
-            _pendingCount.value = runCatching { sync.refreshPendingCount() }.getOrDefault(0)
             onDone(
                 when {
                     result == null -> "Sync failed — try again when online."
@@ -141,7 +137,6 @@ class AppViewModel @Inject constructor(
             credentials.clearTokens()
             connectivity.stop()
             sync.cancelBackgroundSync()
-            _pendingCount.value = 0
         }
     }
 
@@ -151,7 +146,6 @@ class AppViewModel @Inject constructor(
             credentials.clear()
             connectivity.stop()
             sync.cancelBackgroundSync()
-            _pendingCount.value = 0
         }
     }
 }

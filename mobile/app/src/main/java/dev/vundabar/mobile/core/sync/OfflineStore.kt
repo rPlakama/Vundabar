@@ -8,6 +8,7 @@ import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.PageManifestDto
 import dev.vundabar.mobile.core.network.dto.ReadChapterContent
+import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
@@ -61,6 +62,15 @@ class OfflineStore @Inject constructor(
         Unit
     }
 
+    suspend fun removePendingIfNotNewer(space: SyncSpace, entryId: Long, maxQueuedAt: Long): Int =
+        withContext(Dispatchers.IO) {
+            db.removePendingIfNotNewer(space, entryId, maxQueuedAt)
+        }
+
+    suspend fun checkpointIfDirty() = withContext(Dispatchers.IO) {
+        db.checkpointIfDirty()
+    }
+
     suspend fun latestQueuedWatch(itemId: Long): WatchProgressUpdate? = withContext(Dispatchers.IO) {
         db.latestPending(SyncSpace.Watch, itemId)
             ?.let { QueuedProgressCodec.decodeWatch(it.payloadJson) }
@@ -69,6 +79,14 @@ class OfflineStore @Inject constructor(
     suspend fun latestQueuedRead(workId: Long): ReadProgressUpdate? = withContext(Dispatchers.IO) {
         db.latestPending(SyncSpace.Read, workId)
             ?.let { QueuedProgressCodec.decodeRead(it.payloadJson) }
+    }
+
+    suspend fun latestQueuedWatchEntry(itemId: Long): QueuedProgress? = withContext(Dispatchers.IO) {
+        db.latestPending(SyncSpace.Watch, itemId)
+    }
+
+    suspend fun latestQueuedReadEntry(workId: Long): QueuedProgress? = withContext(Dispatchers.IO) {
+        db.latestPending(SyncSpace.Read, workId)
     }
 
     // ---- Reader payload cache ---------------------------------------------
@@ -87,6 +105,15 @@ class OfflineStore @Inject constructor(
 
     suspend fun cachedWorkDetail(workId: Long): ReadWorkDetail? = withContext(Dispatchers.IO) {
         decode<ReadWorkDetail>(db.getPayload(keyDetail(workId)))
+    }
+
+    suspend fun updateCachedReadProgress(workId: Long, progress: ReadProgressDto) = withContext(Dispatchers.IO) {
+        val detail = decode<ReadWorkDetail>(db.getPayload(keyDetail(workId))) ?: return@withContext
+        val updatedWork = detail.work.copy(progress = progress, progressPct = progress.pct * 100.0)
+        db.putPayload(
+            keyDetail(workId),
+            VundabarJson.encodeToString(ReadWorkDetail.serializer(), detail.copy(work = updatedWork)),
+        )
     }
 
     suspend fun saveManifest(manifest: PageManifestDto) = withContext(Dispatchers.IO) {

@@ -20,6 +20,7 @@ use crate::auth::extractors::AuthUser;
 use crate::db::{Db, now_ms};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
+use crate::progress_sync::{ProgressSyncDecision, resolve_progress_timestamp};
 use crate::read::access::require_work_access;
 use crate::read::catalog_queries::{
     CONTINUE_MAX_PCT, build_cards, clamp_limit, decode_cursor, encode_cursor, placeholders,
@@ -70,19 +71,48 @@ pub(crate) async fn post_progress(
     let account_id = auth.account.id;
 
     let existing = sqlx::query(
-        "SELECT chapter_idx, block_idx, char_offset, pct, page_idx FROM read_progress WHERE account_id = ?1 AND work_id = ?2",
+        "SELECT chapter_idx, block_idx, char_offset, pct, page_idx, updated_at
+         FROM read_progress WHERE account_id = ?1 AND work_id = ?2",
     )
     .bind(account_id)
     .bind(work.id)
     .fetch_optional(state.db.library())
-    .await?;
+    .await?
+    .map(|row| -> AppResult<ReadProgressDto> {
+        Ok(ReadProgressDto {
+            work_id: work.id,
+            chapter_idx: row.try_get("chapter_idx")?,
+            block_idx: row.try_get("block_idx")?,
+            char_offset: row.try_get("char_offset")?,
+            pct: row.try_get("pct")?,
+            page_idx: row.try_get("page_idx")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    })
+    .transpose()?;
+    let force_reset = body.force_reset.unwrap_or(false);
+    let server_now = now_ms();
+    let updated_at = match resolve_progress_timestamp(
+        body.client_updated_at,
+        force_reset,
+        existing.as_ref().map(|p| p.updated_at),
+        server_now,
+    ) {
+        ProgressSyncDecision::KeepServer => {
+            if let Some(dto) = existing {
+                return Ok(Json(dto));
+            }
+            server_now
+        }
+        ProgressSyncDecision::Accept { updated_at } => updated_at,
+    };
     let (mut chapter_idx, mut block_idx, mut char_offset, mut pct, mut page_idx) = match existing {
-        Some(row) => (
-            row.try_get::<i64, _>("chapter_idx")?,
-            row.try_get::<i64, _>("block_idx")?,
-            row.try_get::<i64, _>("char_offset")?,
-            row.try_get::<f64, _>("pct")?,
-            row.try_get::<i64, _>("page_idx")?,
+        Some(prev) => (
+            prev.chapter_idx,
+            prev.block_idx,
+            prev.char_offset,
+            prev.pct,
+            prev.page_idx,
         ),
         None => (0, 0, 0, 0.0, 0),
     };
@@ -102,8 +132,7 @@ pub(crate) async fn post_progress(
         pct = validate_pct(value)?;
     }
     let pct = pct.clamp(0.0, 1.0);
-    let updated_at = now_ms();
-    sqlx::query(
+    let res = sqlx::query(
         "INSERT INTO read_progress (account_id, work_id, chapter_idx, block_idx, char_offset, pct, page_idx, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(account_id, work_id) DO UPDATE SET
@@ -112,7 +141,8 @@ pub(crate) async fn post_progress(
             char_offset = excluded.char_offset,
             pct = excluded.pct,
             page_idx = excluded.page_idx,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at
+         WHERE ?9 = 1 OR excluded.updated_at >= read_progress.updated_at",
     )
     .bind(account_id)
     .bind(work.id)
@@ -122,8 +152,29 @@ pub(crate) async fn post_progress(
     .bind(pct)
     .bind(page_idx)
     .bind(updated_at)
+    .bind(i64::from(force_reset))
     .execute(state.db.library())
     .await?;
+    if res.rows_affected() == 0
+        && let Some(row) = sqlx::query(
+            "SELECT chapter_idx, block_idx, char_offset, pct, page_idx, updated_at
+             FROM read_progress WHERE account_id = ?1 AND work_id = ?2",
+        )
+        .bind(account_id)
+        .bind(work.id)
+        .fetch_optional(state.db.library())
+        .await?
+    {
+        return Ok(Json(ReadProgressDto {
+            work_id: work.id,
+            chapter_idx: row.try_get("chapter_idx")?,
+            block_idx: row.try_get("block_idx")?,
+            char_offset: row.try_get("char_offset")?,
+            pct: row.try_get("pct")?,
+            page_idx: row.try_get("page_idx")?,
+            updated_at: row.try_get("updated_at")?,
+        }));
+    }
     state.db.bump_write_epoch();
     Ok(Json(ReadProgressDto {
         work_id: work.id,

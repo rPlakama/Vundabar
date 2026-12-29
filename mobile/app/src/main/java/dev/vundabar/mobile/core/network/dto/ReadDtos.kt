@@ -118,6 +118,10 @@ data class ReadProgressUpdate(
     val pct: Double? = null,
     @SerialName("page_idx")
     val pageIdx: Long? = null,
+    @SerialName("client_updated_at")
+    val clientUpdatedAt: Long? = null,
+    @SerialName("force_reset")
+    val forceReset: Boolean? = null,
 )
 
 /** Compact work card used by shelves, grids and search. */

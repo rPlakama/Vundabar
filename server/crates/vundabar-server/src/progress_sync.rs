@@ -1,0 +1,114 @@
+//! Shared timestamp conflict resolution for Watch and Read progress sync.
+//!
+//! Offline clients attach their local modification timestamp (`client_updated_at`,
+//! Unix ms). Updates strictly older than the stored server `updated_at` are
+//! rejected unless `force_reset` is `true`; accepted client timestamps are
+//! clamped to `server_now_ms` so a skewed-ahead device clock can never lock out
+//! future updates while still preserving authentic offline reading/watching time.
+
+/// Outcome of comparing an incoming progress update against stored state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressSyncDecision {
+    /// Stored server progress is strictly newer than `client_updated_at`;
+    /// leave the database row unchanged and return the stored DTO.
+    KeepServer,
+    /// Allow writing the incoming update with this resolved `updated_at`
+    /// timestamp (Unix ms).
+    Accept { updated_at: i64 },
+}
+
+/// Resolve whether a progress write should be kept as-is or applied, and what
+/// `updated_at` value to persist on accept.
+///
+/// Uses strict `client_ts < stored_ts` comparison with no clock-skew tolerance.
+#[must_use]
+pub fn resolve_progress_timestamp(
+    client_updated_at: Option<i64>,
+    force_reset: bool,
+    stored_updated_at: Option<i64>,
+    server_now_ms: i64,
+) -> ProgressSyncDecision {
+    let valid_client_ts = client_updated_at.filter(|ts| *ts > 0);
+    if !force_reset
+        && let (Some(client_ts), Some(stored_ts)) = (valid_client_ts, stored_updated_at)
+        && client_ts < stored_ts
+    {
+        return ProgressSyncDecision::KeepServer;
+    }
+    let updated_at = match valid_client_ts {
+        Some(client_ts) => client_ts.min(server_now_ms),
+        None => server_now_ms,
+    };
+    ProgressSyncDecision::Accept { updated_at }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProgressSyncDecision, resolve_progress_timestamp};
+
+    #[test]
+    fn rejects_strictly_older_client_timestamp() {
+        assert_eq!(
+            resolve_progress_timestamp(Some(1_999), false, Some(2_000), 3_000),
+            ProgressSyncDecision::KeepServer
+        );
+    }
+
+    #[test]
+    fn accepts_equal_client_timestamp() {
+        assert_eq!(
+            resolve_progress_timestamp(Some(2_000), false, Some(2_000), 3_000),
+            ProgressSyncDecision::Accept { updated_at: 2_000 }
+        );
+    }
+
+    #[test]
+    fn accepts_newer_offline_timestamp_without_replacing_with_server_now() {
+        assert_eq!(
+            resolve_progress_timestamp(Some(2_500), false, Some(2_000), 3_000),
+            ProgressSyncDecision::Accept { updated_at: 2_500 }
+        );
+    }
+
+    #[test]
+    fn clamps_future_client_timestamp_to_server_now() {
+        assert_eq!(
+            resolve_progress_timestamp(Some(9_999), false, Some(2_000), 3_000),
+            ProgressSyncDecision::Accept { updated_at: 3_000 }
+        );
+    }
+
+    #[test]
+    fn force_reset_allows_older_client_timestamp() {
+        assert_eq!(
+            resolve_progress_timestamp(Some(1_000), true, Some(2_000), 3_000),
+            ProgressSyncDecision::Accept { updated_at: 1_000 }
+        );
+    }
+
+    #[test]
+    fn missing_or_non_positive_client_timestamp_uses_server_now() {
+        for raw in [None, Some(0), Some(-50)] {
+            assert_eq!(
+                resolve_progress_timestamp(raw, false, Some(2_000), 3_000),
+                ProgressSyncDecision::Accept { updated_at: 3_000 }
+            );
+        }
+    }
+
+    #[test]
+    fn first_write_with_no_stored_row_preserves_or_clamps_client_timestamp() {
+        assert_eq!(
+            resolve_progress_timestamp(Some(2_200), false, None, 3_000),
+            ProgressSyncDecision::Accept { updated_at: 2_200 }
+        );
+        assert_eq!(
+            resolve_progress_timestamp(Some(4_500), false, None, 3_000),
+            ProgressSyncDecision::Accept { updated_at: 3_000 }
+        );
+        assert_eq!(
+            resolve_progress_timestamp(None, false, None, 3_000),
+            ProgressSyncDecision::Accept { updated_at: 3_000 }
+        );
+    }
+}

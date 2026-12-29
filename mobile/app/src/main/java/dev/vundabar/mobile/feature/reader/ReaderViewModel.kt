@@ -12,12 +12,15 @@ import dev.vundabar.mobile.core.network.dto.NeighborsDto
 import dev.vundabar.mobile.core.network.dto.PageManifestDto
 import dev.vundabar.mobile.core.network.dto.ReadChapterContent
 import dev.vundabar.mobile.core.network.dto.ReadChapterSummary
+import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
 import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.sync.OfflineStore
+import dev.vundabar.mobile.core.sync.ProgressBatchPolicy
 import dev.vundabar.mobile.core.sync.ProgressReconciler
+import dev.vundabar.mobile.core.sync.ProgressResolution
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.core.sync.QueuedProgressCodec
 import dev.vundabar.mobile.core.sync.SyncDecision
@@ -104,9 +107,20 @@ class ReaderViewModel @Inject constructor(
     private var lastReportedChapter: Long = -1L
     private var lastReportedBlock: Int = -1
     private var lastReportedCharOffset: Int = -1
+    private var pendingReadUpdate: ReadProgressUpdate? = null
+    private var readTurnsSinceFlush: Int = 0
+    private var lastReadFlushAtMs: Long = 0L
+    private var suppressNextAnchorReport: Boolean = false
     private var loadChapterJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            sync.resolutions.collect { resolution ->
+                if (resolution is ProgressResolution.ReadServerOverwrote && resolution.entryId == workId) {
+                    applyServerOverwrite(resolution.progress)
+                }
+            }
+        }
         load()
     }
 
@@ -141,8 +155,7 @@ class ReaderViewModel @Inject constructor(
             val chapters = manifest?.chapters?.takeIf { it.isNotEmpty() } ?: detail.chapters
             val neighbors = detail.neighbors
             val pendingEntry = runCatching {
-                offlineStore.pendingProgress()
-                    .lastOrNull { it.space == SyncSpace.Read && it.entryId == workId }
+                offlineStore.latestQueuedReadEntry(workId)
             }.getOrNull()
             val pending = pendingEntry?.let { QueuedProgressCodec.decodeRead(it.payloadJson) }
             val serverProgress = detail.work.progress
@@ -151,19 +164,33 @@ class ReaderViewModel @Inject constructor(
                     queuedAtMs = pendingEntry.queuedAt,
                     serverUpdatedAtMs = serverProgress?.updatedAt ?: 0L,
                 ) == SyncDecision.PostQueued
+            if (pendingEntry != null && pending != null && !pendingIsNewer) {
+                runCatching {
+                    offlineStore.removePendingIfNotNewer(SyncSpace.Read, workId, pendingEntry.queuedAt)
+                    sync.refreshPendingCount()
+                }
+            }
             val downloaded = runCatching { offlineStore.isDownloaded(workId) }.getOrDefault(false)
             val pageFiles = if (fixed) runCatching { offlineStore.pageFileMap(workId) }.getOrDefault(emptyMap()) else emptyMap()
             val prefs = runCatching { api.translationPrefs() }.getOrNull()
             val targetLanguage = prefs?.targetLanguage.orEmpty()
+            pendingReadUpdate = null
+            readTurnsSinceFlush = 0
+            lastReadFlushAtMs = System.currentTimeMillis()
+            suppressNextAnchorReport = false
 
             if (fixed) {
                 val pageCount = manifest?.pageCount ?: 0L
-                val resumePage = (if (pendingIsNewer) pending?.pageIdx else serverProgress?.pageIdx)?.toInt() ?: 0
+                val resumePage = (if (pendingIsNewer) pending.pageIdx else serverProgress?.pageIdx)?.toInt() ?: 0
                 val jump = when {
                     requestedAtEnd -> (pageCount - 1).coerceAtLeast(0).toInt()
                     resumePage > 0 -> resumePage.coerceIn(0, (pageCount - 1).coerceAtLeast(0).toInt())
                     else -> 0
                 }
+                lastReportedChapter = 0L
+                lastReportedBlock = 0
+                lastReportedCharOffset = 0
+                lastReportedPage = jump
                 _state.value = ReaderUiState(
                     loading = false,
                     work = detail.work,
@@ -185,17 +212,21 @@ class ReaderViewModel @Inject constructor(
                 val firstChapter = when {
                     requestedAtEnd -> chapters.lastOrNull()?.index ?: 0L
                     requestedChapter >= 0 -> requestedChapter.toLong()
-                    pendingIsNewer && pending?.chapterIdx != null -> pending.chapterIdx
+                    pendingIsNewer && pending.chapterIdx != null -> pending.chapterIdx
                     serverProgress != null -> serverProgress.chapterIdx
                     else -> chapters.firstOrNull()?.index ?: 0L
                 }.coerceAtLeast(0L)
-                val anchorBlock = if (pendingIsNewer) pending?.blockIdx else serverProgress?.blockIdx
-                val anchorChar = if (pendingIsNewer) pending?.charOffset else serverProgress?.charOffset
+                val anchorBlock = if (pendingIsNewer) pending.blockIdx else serverProgress?.blockIdx
+                val anchorChar = if (pendingIsNewer) pending.charOffset else serverProgress?.charOffset
                 val anchor = NovelAnchor(
                     blockIdx = (anchorBlock ?: 0L).toInt().coerceAtLeast(0),
                     charOffset = (anchorChar ?: 0L).toInt().coerceAtLeast(0),
-                    pageIdx = (if (pendingIsNewer) pending?.pageIdx else serverProgress?.pageIdx)?.toInt()?.coerceAtLeast(0) ?: 0,
+                    pageIdx = (if (pendingIsNewer) pending.pageIdx else serverProgress?.pageIdx)?.toInt()?.coerceAtLeast(0) ?: 0,
                 )
+                lastReportedChapter = firstChapter
+                lastReportedBlock = if (requestedAtEnd) -1 else anchor.blockIdx
+                lastReportedCharOffset = if (requestedAtEnd) -1 else anchor.charOffset
+                lastReportedPage = if (requestedAtEnd) -1 else anchor.pageIdx
                 _state.value = ReaderUiState(
                     loading = false,
                     work = detail.work,
@@ -292,6 +323,7 @@ class ReaderViewModel @Inject constructor(
     fun onPrevEdge() {
         val s = _state.value
         if (s.chapterLoading) return
+        flushProgress()
         if (!s.isFixedPage && s.chapterIdx > 0L) {
             val prevIdx = s.chapters.filter { it.index < s.chapterIdx }.maxOfOrNull { it.index } ?: (s.chapterIdx - 1)
             loadChapter(prevIdx, translated = false, jumpToEnd = true)
@@ -307,6 +339,7 @@ class ReaderViewModel @Inject constructor(
     fun onNextEdge() {
         val s = _state.value
         if (s.chapterLoading) return
+        flushProgress()
         val nextIdx = s.chapters.filter { it.index > s.chapterIdx }.minOfOrNull { it.index }
         if (!s.isFixedPage && nextIdx != null) {
             loadChapter(nextIdx, translated = false, jumpToEnd = false)
@@ -323,6 +356,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun openChapter(chapterIdx: Long, jumpToEnd: Boolean = false, anchor: NovelAnchor? = null) {
+        flushProgress()
         loadChapter(chapterIdx, translated = false, jumpToEnd = jumpToEnd, anchor = anchor)
     }
 
@@ -340,24 +374,33 @@ class ReaderViewModel @Inject constructor(
         loadChapter(_state.value.chapterIdx, translated = _state.value.showTranslated)
     }
 
-    // ---- Progress reporting -------------------------------------------------
+    // ---- Progress reporting (3-page TRACK_POOL batching + force-jump) -------
 
     /** Fixed-page readers call this on every settled page. */
     fun reportFixedPage(pageIndex: Int) {
         val s = _state.value
         val pageCount = s.manifest?.pageCount?.takeIf { it > 0 } ?: return
+        if (suppressNextAnchorReport) {
+            suppressNextAnchorReport = false
+            return
+        }
         if (pageIndex == lastReportedPage && lastReportedChapter == 0L) return
         lastReportedPage = pageIndex
         lastReportedChapter = 0L
+        lastReportedBlock = 0
+        lastReportedCharOffset = 0
         val pct = ((pageIndex + 1).toDouble() / pageCount.toDouble()).coerceIn(0.0, 1.0)
-        viewModelScope.launch {
-            runCatching {
-                sync.reportReadProgress(
-                    workId,
-                    ReadProgressUpdate(chapterIdx = 0L, blockIdx = 0L, charOffset = 0L, pct = pct, pageIdx = pageIndex.toLong()),
-                )
-            }
-        }
+        recordReadUpdate(
+            ReadProgressUpdate(
+                chapterIdx = 0L,
+                blockIdx = 0L,
+                charOffset = 0L,
+                pct = pct,
+                pageIdx = pageIndex.toLong(),
+                clientUpdatedAt = System.currentTimeMillis(),
+            ),
+            scrollMode = false,
+        )
     }
 
     /** Paged novel readers call this on page settle; anchors come from the paginator. */
@@ -368,7 +411,7 @@ class ReaderViewModel @Inject constructor(
         val totalChapters = s.chapters.size.coerceAtLeast(1)
         val chapterFraction = NovelPaginator.progressForPage(pages, pageIndex).toDouble()
         val pct = ((s.chapterIdx.toDouble() + chapterFraction) / totalChapters.toDouble()).coerceIn(0.0, 1.0)
-        reportAnchor(anchor, pageIndex, pct)
+        reportAnchor(anchor, pageIndex, pct, scrollMode = false)
     }
 
     /** Continuous-scroll novel readers report the current block index. */
@@ -377,11 +420,15 @@ class ReaderViewModel @Inject constructor(
         val totalChapters = s.chapters.size.coerceAtLeast(1)
         val blockFraction = if (s.blocks.isEmpty()) 0.0 else (blockIdx.toDouble() / s.blocks.size.toDouble()).coerceIn(0.0, 1.0)
         val pct = ((s.chapterIdx.toDouble() + blockFraction) / totalChapters.toDouble()).coerceIn(0.0, 1.0)
-        reportAnchor(NovelAnchor(blockIdx = blockIdx, charOffset = 0, pageIdx = 0), 0, pct)
+        reportAnchor(NovelAnchor(blockIdx = blockIdx, charOffset = 0, pageIdx = 0), 0, pct, scrollMode = true)
     }
 
-    private fun reportAnchor(anchor: NovelAnchor, pageIdx: Int, pct: Double) {
+    private fun reportAnchor(anchor: NovelAnchor, pageIdx: Int, pct: Double, scrollMode: Boolean) {
         val s = _state.value
+        if (suppressNextAnchorReport) {
+            suppressNextAnchorReport = false
+            return
+        }
         if (
             s.chapterIdx == lastReportedChapter &&
             anchor.blockIdx == lastReportedBlock &&
@@ -394,20 +441,95 @@ class ReaderViewModel @Inject constructor(
         lastReportedBlock = anchor.blockIdx
         lastReportedCharOffset = anchor.charOffset
         lastReportedPage = pageIdx
-        viewModelScope.launch {
-            runCatching {
-                sync.reportReadProgress(
-                    workId,
-                    ReadProgressUpdate(
-                        chapterIdx = s.chapterIdx,
-                        blockIdx = anchor.blockIdx.toLong(),
-                        charOffset = anchor.charOffset.toLong(),
-                        pct = pct,
-                        pageIdx = pageIdx.toLong(),
-                    ),
+        recordReadUpdate(
+            ReadProgressUpdate(
+                chapterIdx = s.chapterIdx,
+                blockIdx = anchor.blockIdx.toLong(),
+                charOffset = anchor.charOffset.toLong(),
+                pct = pct,
+                pageIdx = pageIdx.toLong(),
+                clientUpdatedAt = System.currentTimeMillis(),
+            ),
+            scrollMode = scrollMode,
+        )
+    }
+
+    private fun recordReadUpdate(update: ReadProgressUpdate, scrollMode: Boolean) {
+        val now = update.clientUpdatedAt ?: System.currentTimeMillis()
+        pendingReadUpdate = update
+        readTurnsSinceFlush += 1
+        if (ProgressBatchPolicy.shouldFlushRead(
+                turnsSinceFlush = readTurnsSinceFlush,
+                nowMs = now,
+                lastFlushAtMs = lastReadFlushAtMs,
+                scrollMode = scrollMode,
+                force = false,
+            )
+        ) {
+            flushProgress()
+        }
+    }
+
+    /** Flush any buffered Read progress on a non-cancelled app scope. */
+    fun flushProgress() {
+        val update = pendingReadUpdate ?: return
+        pendingReadUpdate = null
+        readTurnsSinceFlush = 0
+        lastReadFlushAtMs = System.currentTimeMillis()
+        sync.submitReadProgressAsync(workId, update)
+    }
+
+    /** Server won conflict resolution: force-jump the active reader without echoing back. */
+    private fun applyServerOverwrite(progress: ReadProgressDto) {
+        val s = _state.value
+        if (s.loading || s.work == null) return
+        pendingReadUpdate = null
+        readTurnsSinceFlush = 0
+        lastReadFlushAtMs = System.currentTimeMillis()
+        suppressNextAnchorReport = true
+        if (s.isFixedPage) {
+            val pageCount = s.manifest?.pageCount?.coerceAtLeast(1L) ?: 1L
+            val targetPage = progress.pageIdx.toInt().coerceIn(0, (pageCount - 1L).toInt())
+            lastReportedChapter = 0L
+            lastReportedBlock = 0
+            lastReportedCharOffset = 0
+            lastReportedPage = targetPage
+            _state.value = s.copy(
+                work = s.work.copy(progress = progress, progressPct = progress.pct * 100.0),
+                jumpPage = targetPage,
+                jumpToEnd = false,
+                navigationTick = s.navigationTick + 1,
+            )
+        } else {
+            val targetChapter = progress.chapterIdx.coerceAtLeast(0L)
+            val anchor = NovelAnchor(
+                blockIdx = progress.blockIdx.toInt().coerceAtLeast(0),
+                charOffset = progress.charOffset.toInt().coerceAtLeast(0),
+                pageIdx = progress.pageIdx.toInt().coerceAtLeast(0),
+            )
+            lastReportedChapter = targetChapter
+            lastReportedBlock = anchor.blockIdx
+            lastReportedCharOffset = anchor.charOffset
+            lastReportedPage = anchor.pageIdx
+            if (targetChapter == s.chapterIdx) {
+                _state.value = s.copy(
+                    work = s.work.copy(progress = progress, progressPct = progress.pct * 100.0),
+                    pendingAnchor = anchor,
+                    jumpToEnd = false,
+                    navigationTick = s.navigationTick + 1,
                 )
+            } else {
+                _state.value = s.copy(
+                    work = s.work.copy(progress = progress, progressPct = progress.pct * 100.0),
+                )
+                loadChapter(targetChapter, translated = s.showTranslated, jumpToEnd = false, anchor = anchor)
             }
         }
+    }
+
+    override fun onCleared() {
+        flushProgress()
+        super.onCleared()
     }
 
     // ---- Bookmarks (novel) --------------------------------------------------

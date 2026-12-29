@@ -8,10 +8,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.feature.reader.manga.MangaReaderScreen
 import dev.vundabar.mobile.feature.reader.novel.NovelReaderScreen
@@ -31,13 +35,29 @@ fun ReaderHostScreen(
     onNavigateNeighbor: (workId: Long, atEnd: Boolean) -> Unit,
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
-    BackHandler(onBack = onBack)
+    val handleBack: () -> Unit = {
+        viewModel.flushProgress()
+        onBack()
+    }
+    BackHandler(onBack = handleBack)
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                viewModel.flushProgress()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.navigateTarget) {
         val target = state.navigateTarget
         if (target != null) {
             viewModel.consumeNavigateTarget()
+            viewModel.flushProgress()
             onNavigateNeighbor(target.workId, target.atEnd)
         }
     }
@@ -45,13 +65,13 @@ fun ReaderHostScreen(
     when {
         state.loading -> Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                PageHeading(title = "Opening…", onBack = onBack)
+                PageHeading(title = "Opening…", onBack = handleBack)
                 LoadingState("Opening reader…")
             }
         }
         state.error != null -> Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                PageHeading(title = "Reader", onBack = onBack)
+                PageHeading(title = "Reader", onBack = handleBack)
                 ErrorState(
                     title = "Couldn't open this work",
                     message = state.error.orEmpty(),
@@ -61,7 +81,7 @@ fun ReaderHostScreen(
         }
         state.isFixedPage -> MangaReaderScreen(
             state = state,
-            onBack = onBack,
+            onBack = handleBack,
             onPageChanged = viewModel::reportFixedPage,
             onPrevEdge = viewModel::onPrevEdge,
             onNextEdge = viewModel::onNextEdge,
@@ -69,7 +89,7 @@ fun ReaderHostScreen(
         )
         else -> NovelReaderScreen(
             state = state,
-            onBack = onBack,
+            onBack = handleBack,
             onPageChanged = { page, pages -> viewModel.reportNovelPage(page, pages) },
             onScrollBlock = { blockIdx -> viewModel.reportNovelScroll(blockIdx, state.blocks.size) },
             onPrevEdge = viewModel::onPrevEdge,

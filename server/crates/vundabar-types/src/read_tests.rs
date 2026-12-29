@@ -46,3 +46,37 @@ fn page_manifest_round_trips() {
         assert_eq!(back.ok(), Some(manifest));
     }
 }
+
+#[test]
+fn read_progress_update_sync_fields_default_and_round_trip() {
+    let legacy: Result<ReadProgressUpdate, _> =
+        serde_json::from_str(r#"{"chapter_idx":1,"pct":0.5}"#);
+    assert_eq!(
+        legacy.ok(),
+        Some(ReadProgressUpdate {
+            chapter_idx: Some(1),
+            block_idx: None,
+            char_offset: None,
+            pct: Some(0.5),
+            page_idx: None,
+            client_updated_at: None,
+            force_reset: None,
+        })
+    );
+
+    let full = ReadProgressUpdate {
+        chapter_idx: Some(3),
+        block_idx: Some(4),
+        char_offset: Some(12),
+        pct: Some(0.75),
+        page_idx: Some(9),
+        client_updated_at: Some(1_700_000_000_000),
+        force_reset: Some(true),
+    };
+    let text = serde_json::to_string(&full);
+    assert!(text.is_ok());
+    if let Ok(text) = text {
+        let back: Result<ReadProgressUpdate, _> = serde_json::from_str(&text);
+        assert_eq!(back.ok(), Some(full));
+    }
+}

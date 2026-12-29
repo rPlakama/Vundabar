@@ -24,6 +24,7 @@ pub mod internal_rpc;
 pub mod jobs;
 pub mod linux;
 pub mod paths;
+pub mod progress_sync;
 pub mod public;
 pub mod read;
 pub mod router;

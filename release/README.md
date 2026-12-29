@@ -1,5 +1,82 @@
 # Release artifacts
 
+## 0.1.6
+
+Release `0.1.6` delivers the P1 throughput/memory/security batch, cross-crate
+deduplication, the `GET /api/v1/watch/libraries/{id}/series` endpoint (removing
+client-side multi-page merging in Web), and Desktop `mpv-state` push events:
+
+- **Server & shared crates:** `CompressionLayer` (skipping SSE, media, images,
+  ranges, and pre-compressed formats), cached static ETags, early `304` on
+  artwork & trickplay tiles, global trickplay `Semaphore` + cursor pagination +
+  batched stale deletes, `MAX_SESSIONS = 32` + tail-seek `ffmpeg.log`, bounded
+  streaming subtitles/fonts, targeted `IN (...)` search artwork lookups, drop
+  stale search index before rebuild, SQL prev/next Read neighbors, 64 MiB parser
+  caps + byte-scanning `rtf.rs`, `KeyedRateLimiter::allow_ref` + idle sweep,
+  reusable IPC chunk buffer, `Arc<CachedAuth>` + 4 MiB budget, O(1) theme role
+  indexing, `serde_json`-free non-test `vundabar-wasm` (**78,834 B gzipped**,
+  down from 89,184 B), `read_exact_at` in `vundabar-probe`, direct byte-slice
+  JSON parsing & precomputed sort keys in `vundabar-metadata`, shared
+  `client_for_provider`, single-pass `strip_html_to_text`, `ExternalError`
+  aligned with `vundabar-types::ErrorCode`, and shared `ffmpeg_bin()`.
+- **Web:** manga fetch dedup + `manga_worker.js` `ImageBitmap` leak fix +
+  incremental `virtual_grid.js` + batched `offline_ledger.js` + bounded
+  `offline_db.js` overlay + `warnOnce` import fix + `read/detail.js` download
+  fixes + favorite rollback + zero-copy `Float64Array` in `wasm.js` +
+  `ao3_hub.js` `AbortSignal` + `watch/library.js` `/series` endpoint +
+  LRU `cssCache` in `theme.js`.
+- **Android:** streamed atomic `OfflineStore` downloads, `COUNT(*)`/`latestPending`,
+  WAL/cache PRAGMAs, ViewModel `Job` cancellation, async `NovelReaderScreen`
+  pagination + `LazyColumn`, `MangaReaderScreen` `webtoon` toggle race fix,
+  Coil cache caps (20% RAM / 128 MiB disk), and cached `DeviceMediaCapabilities`.
+- **Desktop:** same-origin `get_bytes` auth guard, `on_navigation` origin
+  restriction, persistent `mpv` IPC socket, bounded progress retry queue,
+  cached SSE client, `mpv-state` Tauri push events (low-freq fallback),
+  deduped `absolutize_url`/`check_response`, and stricter `normalize_origin`.
+
+### Android
+
+- `vundabar-0.1.6-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `16`, versionName `0.1.6`, 5,697,676 bytes).
+- `vundabar-0.1.6-mobile-release.apk.sha256` — SHA-256
+  `5b858ad0449d6782726a44117a605666802a0b4131ce2d09e974c05d82a9921c`.
+
+Built with `nix build .#mobile-release`
+(`/nix/store/747yvc718hb1w35x3p2dals841ypmfih-vundabar-mobile-release-0.1.6`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26). Unit tests passed via `nix build .#mobile-tests`
+(`/nix/store/c20vg4wj49xgs83wv3pm7am0rbs7pa7h-vundabar-mobile-tests-0.1.6`).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.5` / `0.1.4` / `0.1.3` / `0.1.2` for seamless in-place
+upgrades). Back up `.nix-state/release/` (with `release.env`, mode `0600`,
+gitignored) so future releases can upgrade `0.1.6` in place.
+
+**Verification (2026-12-29):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='16'`, `versionName='0.1.6'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. No `adb` device was attached during verification.
+
+Previous `0.1.5` release artifacts remain in Git history at tag `v0.1.5`.
+
+### Server & Desktop
+
+The server and desktop binaries are Nix-first (no standalone binaries committed):
+
+- `.#server`: `/nix/store/rzl4p5rjsicaqqh03gw6vsz7w66nwr0k-vundabar-server-0.1.6`
+- `.#desktop`: `/nix/store/vixhzvy3m3nnx2vqywvh955990f0qv58-vundabar-desktop-0.1.6`
+
+**Smoke test (2026-12-29):** launched `vundabar-server 0.1.6` (`git_rev`
+`19d5e20`, WASM gzip `78,834` bytes / 21.9% of 350 KiB gate) with an isolated temp
+`VUNDABAR_CONFIG`: `/api/v1/health` returned HTTP 200 with `"version":"0.1.6"`,
+`/css/reader_manga.css` returned HTTP 200 with compression + cached ETag, and
+`SIGTERM` exited cleanly with status `0`. `vundabar-desktop --version` printed
+`vundabar-desktop 0.1.6`.
+
 ## 0.1.5
 
 Release `0.1.5` permits owner-isolated Watch HLS transcoding/remuxing and session

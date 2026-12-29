@@ -1,5 +1,86 @@
 # Release artifacts
 
+## 0.1.7
+
+Release `0.1.7` overhauls Watch and Read progress tracking end-to-end with an
+fsync-backed write-ahead `TRACK_POOL`, strict timestamp conflict resolution,
+3-page / 15s batching with lifecycle flushes, immediate server-overwrite
+force-jumps, and removes the Watch player Play/Pause button background:
+
+- **Server & shared crates:** added `client_updated_at` and `force_reset` to
+  `ReadProgressUpdate` (matching `WatchProgressUpdate`), extracted shared strict
+  `resolve_progress_timestamp` (`client_ts < stored_ts` → keep server; accept
+  clamped to `server_now_ms`) in `vundabar-server::progress_sync`, closed the
+  concurrent `POST /progress` TOCTOU window via conditional `ON CONFLICT DO UPDATE`
+  (re-reading the winning row when `rows_affected() == 0`), and added unit +
+  integration tests covering conflict resolution, `force_reset` + future
+  timestamp clamping, and concurrent old/new races.
+- **Android:**
+  - `OfflineDatabase`: upgraded `pending_progress` to `PRAGMA synchronous = FULL`,
+    added epoch-gated `checkpointIfDirty()` (`PRAGMA wal_checkpoint(PASSIVE)`),
+    monotonic `enqueueProgress` (`WHERE excluded.queued_at >= pending_progress.queued_at`),
+    and `removePendingIfNotNewer`.
+  - `OfflineStore` / `SyncModels` / `ProgressSyncManager`: removed the 2s
+    clock-skew tolerance for strict `<` reconciliation; added
+    `ProgressBatchPolicy` (`READ_PAGE_BATCH_SIZE = 3`,
+    `SCROLL_BLOCK_BATCH_SIZE = 3`, `MEDIA_INTERVAL_MS = 15_000L`),
+    `ProgressResolution`, local-first write-ahead sync with monotonic call-site
+    timestamps, non-cancelled app scope, atomic `POST` (no pre-POST `GET`),
+    shared `resolvePendingOnOpen` / `writeAheadAndSend` / `enqueueAndSchedule` /
+    `applyReadProgressToCard` (0..1 → 0..100 clamped) helpers, retry scheduling on
+    401/5xx, and early `flush()` abort on `401`.
+  - Readers & Player: 3-page / 3-block-or-15s Read batching with flushes on
+    chapter change, neighbor navigation, `ON_PAUSE`/`ON_STOP`, back, and
+    `onCleared`; fixed the Watch 5s reporting bug to strictly 15s while playing;
+    routed double-tap ±10s, chapter jump, MediaSession seek, and PiP/dispose
+    flushes through the non-cancelled scope; immediate force-jump on server
+    overwrites with loopback suppression; split `PlayerGestures.kt` (dropping
+    `PlayerScreen.kt` to 755 LOC); and removed the background from the Watch
+    player Play/Pause button.
+
+### Android
+
+- `vundabar-0.1.7-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `17`, versionName `0.1.7`, 5,714,060 bytes).
+- `vundabar-0.1.7-mobile-release.apk.sha256` — SHA-256
+  `88900df94474dd91ac3b192115762690e65b4fcc023789957dbe93e070149611`.
+
+Built with `nix build .#mobile-release`
+(`/nix/store/951pjbwpg69fw0wdlg1hvq69bg1mavd6-vundabar-mobile-release-0.1.7`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26). JVM unit tests passed via
+`gradle :app:testDebugUnitTest`.
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.6` / `0.1.5` / `0.1.4` / `0.1.3` / `0.1.2` for seamless
+in-place upgrades). Back up `.nix-state/release/` (with `release.env`, mode `0600`,
+gitignored) so future releases can upgrade `0.1.7` in place.
+
+**Verification (2026-12-29):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='17'`, `versionName='0.1.7'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. No `adb` device was attached during verification.
+
+Previous `0.1.6` release artifacts remain in Git history at tag `v0.1.6`.
+
+### Server
+
+The server binary is Nix-first (no standalone binary committed):
+
+- `.#server`: `/nix/store/lxgxbyvsm0qdxfsnkq459j41iwzbv0hi-vundabar-server-0.1.7`
+- `.#wasm-assets`: `/nix/store/kdb6x4wm4c5xsgw6nblywskbzpafqglp-vundabar-wasm-assets-0.1.7`
+  (raw `183,516` bytes, gzip `78,831` bytes / 21.9% of 350 KiB gate).
+
+**Smoke test (2026-12-29):** launched `vundabar-server 0.1.7` (`git_rev`
+`9a64a4e`): `/api/v1/health` returned HTTP 200 with `"version":"0.1.7"`,
+`/css/reader_manga.css` returned HTTP 200 with cached ETag + strict CSP, and
+`SIGTERM` exited cleanly with status `0`. (Tracked `vundabar-data/*.db` restored
+afterwards with `git checkout -- vundabar-data/`.)
+
 ## 0.1.6
 
 Release `0.1.6` delivers the P1 throughput/memory/security batch, cross-crate

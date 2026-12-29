@@ -1,5 +1,55 @@
 # Release artifacts
 
+## 0.1.4
+
+Release `0.1.4` normalizes Retrofit transport, HTTP, and non-JSON errors into
+`ApiException` at the single network boundary (fixing crashes on unreachable,
+TLS, timeout, `502`/`520..530`, or HTML proxy responses), adds **Use External
+Vundabar Login** (`GET /api/v1/health` + Bearer `GET /api/v1/auth/me`) with
+automatic 404 fallback on mobile, and adds the matching external-login button
+and API-only `has_web_ui()` guard on desktop.
+
+### Android
+
+- `vundabar-0.1.4-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `14`, versionName `0.1.4`, 5,697,676 bytes).
+- `vundabar-0.1.4-mobile-release.apk.sha256` — SHA-256
+  `9c366918f1a63b324712694b4d2b5103e7e58baca170136905f30a2489aeebc4`.
+
+Built with `nix build .#mobile-release`
+(`/nix/store/965kdrm4rpa1xc4113b8n0hv0p2glr9z-vundabar-mobile-release-0.1.4`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.3` / `0.1.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so future
+releases can upgrade `0.1.4` in place.
+
+**Verification (2026-12-28):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='14'`, `versionName='0.1.4'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. `adb devices -l` reported no attached devices.
+
+Previous `0.1.3` release artifacts remain in Git history at tag `v0.1.3`.
+
+### Server & Desktop
+
+The server and desktop binaries are Nix-first (no standalone binaries committed):
+
+- `.#server`: `/nix/store/3jliq2bamkpkmnglpbfhcnf3wabsz681-vundabar-server-0.1.4`
+- `.#desktop`: `/nix/store/kr8rlhi41vimmj2crghr327fgg2f7idn-vundabar-desktop-0.1.4`
+
+**Smoke test (2026-12-28):** launched `vundabar-server 0.1.4` (`git_rev`
+`e53b55e-dirty`, WASM gzip `88,416` bytes) with an isolated temp
+`VUNDABAR_CONFIG`: `/api/v1/health` returned HTTP 200 with `"version":"0.1.4"`,
+`/css/reader_manga.css` returned HTTP 200, and `SIGTERM` exited cleanly with
+status `0`. `vundabar-desktop --version` printed `vundabar-desktop 0.1.4`.
+
 ## 0.1.3
 
 Release `0.1.3` replaces the Linux GPUI desktop shell with a standalone Tauri 2

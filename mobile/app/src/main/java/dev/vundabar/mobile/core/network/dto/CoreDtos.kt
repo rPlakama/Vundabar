@@ -109,6 +109,8 @@ data class ApiKeyDto(
     val name: String,
     val prefix: String = "",
     val scopes: List<ApiKeyScope> = emptyList(),
+    @SerialName("allow_external")
+    val allowExternal: Boolean = false,
     @SerialName("created_at")
     val createdAt: Long = 0,
     @SerialName("last_used")
@@ -119,6 +121,8 @@ data class ApiKeyDto(
 data class CreateApiKeyRequest(
     val name: String,
     val scopes: List<ApiKeyScope>,
+    @SerialName("allow_external")
+    val allowExternal: Boolean = false,
 )
 
 @Serializable

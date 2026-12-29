@@ -653,8 +653,10 @@ export async function mount(container, ctx = {}) {
         el('td', { class: 'admin-cell-user' }, el('span', { class: 'admin-strong' }, key.username || `Account ${key.account_id}`)),
         el('td', { class: 'admin-cell-name' }, el('span', {}, key.name || '—')),
         el('td', { class: 'admin-cell-prefix' }, el('code', { class: 'admin-code' }, key.prefix || '—')),
-        el('td', { class: 'admin-cell-scopes' }, scopes.length
-          ? el('div', { class: 'admin-scope-chips' }, ...scopes.map((scope) => el('span', { class: 'admin-scope-chip' }, String(scope))))
+        el('td', { class: 'admin-cell-scopes' }, (scopes.length || key.allow_external)
+          ? el('div', { class: 'admin-scope-chips' },
+            key.allow_external ? el('span', { class: 'admin-scope-chip' }, 'external') : null,
+            ...scopes.map((scope) => el('span', { class: 'admin-scope-chip' }, String(scope))))
           : el('span', { class: 'muted' }, '—')),
         el('td', { class: 'admin-cell-when' }, fmtDateTime(key.created_at)),
         el('td', { class: 'admin-cell-when' }, key.last_used ? fmtDateTime(key.last_used) : 'Never'),

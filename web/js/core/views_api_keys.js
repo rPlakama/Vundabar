@@ -110,6 +110,9 @@ export async function mountApiKeys(root, ctx = {}) {
           'div',
           { class: 'api-key-item-head' },
           el('span', { class: 'api-key-name' }, keyName),
+          k.allow_external
+            ? el('span', { class: 'badge api-key-external' }, 'External')
+            : null,
           el(
             'span',
             { class: 'api-key-prefix-wrap muted' },
@@ -259,6 +262,7 @@ export async function mountApiKeys(root, ctx = {}) {
         const created = await api.post('/api/v1/auth/api-keys', {
           name: values.name,
           scopes: values.scopes,
+          allow_external: Boolean(values.allowExternal),
         });
         if (state.disposed) return;
         activeCreateDialog = null;

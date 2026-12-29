@@ -49,6 +49,7 @@ data class SettingsUiState(
     val createdKeyName: String = "",
     val newKeyName: String = "",
     val newKeyScopes: Set<ApiKeyScope> = setOf(ApiKeyScope.ReadWatch, ApiKeyScope.ReadRead, ApiKeyScope.WriteProgress),
+    val newKeyAllowExternal: Boolean = false,
     val currentPassword: String = "",
     val newPassword: String = "",
 )
@@ -143,6 +144,7 @@ class SettingsViewModel @Inject constructor(
         val next = if (scope in it.newKeyScopes) it.newKeyScopes - scope else it.newKeyScopes + scope
         it.copy(newKeyScopes = next, error = null)
     }
+    fun setNewKeyAllowExternal(enabled: Boolean) = update { it.copy(newKeyAllowExternal = enabled, error = null) }
     fun onCurrentPasswordChange(value: String) = update { it.copy(currentPassword = value, error = null) }
     fun onNewPasswordChange(value: String) = update { it.copy(newPassword = value, error = null) }
     fun dismissCreatedKey() = update { it.copy(createdKeyToken = null, createdKeyName = "") }
@@ -204,12 +206,19 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             update { it.copy(busy = true, error = null, message = null) }
             try {
-                val created = api.createApiKey(CreateApiKeyRequest(name = name, scopes = s.newKeyScopes.toList()))
+                val created = api.createApiKey(
+                    CreateApiKeyRequest(
+                        name = name,
+                        scopes = s.newKeyScopes.toList(),
+                        allowExternal = s.newKeyAllowExternal,
+                    ),
+                )
                 update {
                     it.copy(
                         busy = false,
                         apiKeys = (it.apiKeys.filterNot { k -> k.id == created.key.id } + created.key).sortedBy { k -> k.id },
                         newKeyName = "",
+                        newKeyAllowExternal = false,
                         createdKeyToken = created.token,
                         createdKeyName = created.key.name,
                         message = "API key created. Copy the token now — it won't be shown again.",

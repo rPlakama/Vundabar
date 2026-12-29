@@ -429,11 +429,42 @@ function buildCreateKeyForm() {
     ),
     scopeError,
   );
+  const externalInput = el('input', {
+    type: 'checkbox',
+    id: 'api-key-allow-external',
+    name: 'allow_external',
+    value: 'true',
+  });
+  externalInput.type = 'checkbox';
+  externalInput.id = 'api-key-allow-external';
+  externalInput.name = 'allow_external';
+  externalInput.checked = false;
+  const externalField = el(
+    'div',
+    { class: 'field' },
+    el('p', { class: 'field-label', id: 'api-key-external-label' }, 'External access'),
+    el(
+      'label',
+      { class: 'settings-scope-option', htmlFor: 'api-key-allow-external' },
+      externalInput,
+      el(
+        'span',
+        { class: 'settings-scope-option-text' },
+        el('span', { class: 'settings-scope-option-label' }, 'Allow external bridge access'),
+        el(
+          'span',
+          { class: 'settings-scope-option-desc muted' },
+          'Permit this key on the isolated external API bridge (e.g. Cloudflare Tunnel). Member accounts only unless admin bridge access is enabled on the server.',
+        ),
+      ),
+    ),
+  );
   const form = el(
     'form',
     { class: 'form settings-form', id: 'api-key-create-form' },
     name.wrapper,
     scopeField,
+    externalField,
     alert.node,
   );
   form.noValidate = true;
@@ -449,6 +480,7 @@ function buildCreateKeyForm() {
     form,
     name,
     checkboxes,
+    externalInput,
     alert,
     setScopeError,
     clearScopeError,
@@ -473,7 +505,12 @@ function buildCreateKeyForm() {
         if (!focusTarget) focusTarget = checkboxes[0];
       }
       if (focusTarget) focusElement(focusTarget);
-      return { ok: !focusTarget, name: keyName, scopes: chosen };
+      return {
+        ok: !focusTarget,
+        name: keyName,
+        scopes: chosen,
+        allowExternal: Boolean(externalInput.checked),
+      };
     },
   };
   name.input.addEventListener('keydown', (event) => {
@@ -561,6 +598,7 @@ function showCreatedKeyDialog(created) {
       el('strong', {}, keyName),
       prefix ? ' · prefix ' : '',
       prefix ? el('code', {}, prefix) : null,
+      key.allow_external ? ' · external bridge enabled' : '',
       '. Send it as ',
       el('code', {}, 'Authorization: Bearer <key>'),
       '.',

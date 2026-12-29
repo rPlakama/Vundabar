@@ -597,7 +597,10 @@ private fun ApiKeyRow(key: ApiKeyDto, onRevoke: () -> Unit) {
         deleteContentDescription = "Revoke ${key.name}",
         onDelete = onRevoke,
     ) {
-        Text(key.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(key.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (key.allowExternal) StatusChip(text = "External")
+        }
         Text(
             "vnd_…${key.prefix} · ${key.scopes.joinToString(", ") { it.wire }}",
             style = MaterialTheme.typography.bodySmall,
@@ -631,6 +634,12 @@ private fun CreateApiKeyCard(state: SettingsUiState, viewModel: SettingsViewMode
             )
             Text("Scopes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             ApiKeyScopesRow(state, viewModel)
+            SwitchRow(
+                title = "Allow external bridge access",
+                subtitle = "Permit this key on the isolated external API bridge (member accounts only unless admin bridge access is enabled).",
+                checked = state.newKeyAllowExternal,
+                onCheckedChange = viewModel::setNewKeyAllowExternal,
+            )
             Button(onClick = viewModel::createApiKey, enabled = !state.busy) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

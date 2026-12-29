@@ -6,8 +6,10 @@ Release `0.1.4` normalizes Retrofit transport, HTTP, and non-JSON errors into
 `ApiException` at the single network boundary (fixing crashes on unreachable,
 TLS, timeout, `502`/`520..530`, or HTML proxy responses), adds **Use External
 Vundabar Login** (`GET /api/v1/health` + Bearer `GET /api/v1/auth/me`) with
-automatic 404 fallback on mobile, and adds the matching external-login button
-and API-only `has_web_ui()` guard on desktop.
+automatic 404 fallback on mobile, adds the matching external-login button and
+API-only `has_web_ui()` guard on desktop, and exposes the **Allow external
+bridge access** (`allow_external`) toggle and **External** badge on Web and
+Mobile API key management.
 
 ### Android
 
@@ -15,10 +17,10 @@ and API-only `has_web_ui()` guard on desktop.
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
   `14`, versionName `0.1.4`, 5,697,676 bytes).
 - `vundabar-0.1.4-mobile-release.apk.sha256` — SHA-256
-  `9c366918f1a63b324712694b4d2b5103e7e58baca170136905f30a2489aeebc4`.
+  `e8dc16d91d1165a998fdc6c90efd780caa1105a83bb72fd831f0ba07d191d8de`.
 
 Built with `nix build .#mobile-release`
-(`/nix/store/965kdrm4rpa1xc4113b8n0hv0p2glr9z-vundabar-mobile-release-0.1.4`),
+(`/nix/store/sxqh2xqa98f6gkigc7ig7gfvf3161sa9-vundabar-mobile-release-0.1.4`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26).
 
@@ -41,7 +43,7 @@ Previous `0.1.3` release artifacts remain in Git history at tag `v0.1.3`.
 
 The server and desktop binaries are Nix-first (no standalone binaries committed):
 
-- `.#server`: `/nix/store/3jliq2bamkpkmnglpbfhcnf3wabsz681-vundabar-server-0.1.4`
+- `.#server`: `/nix/store/w0mrchhp8zqxixxj8m0slm4h4ackbvi5-vundabar-server-0.1.4`
 - `.#desktop`: `/nix/store/kr8rlhi41vimmj2crghr327fgg2f7idn-vundabar-desktop-0.1.4`
 
 **Smoke test (2026-12-28):** launched `vundabar-server 0.1.4` (`git_rev`

@@ -27,6 +27,7 @@ data class ConnectUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val meta: ServerMetaResponse? = null,
+    val externalLogin: Boolean = false,
     val username: String = "",
     val password: String = "",
     val confirmPassword: String = "",
@@ -35,12 +36,13 @@ data class ConnectUiState(
 )
 
 /**
- * Connect/setup/login flow for one self-hosted Vundabar server.
+ * Connect/setup/login flow for one self-hosted Vundabar server or an
+ * API-key-only `vundabar-external` bridge.
  *
  * The configured origin is saved before probing so `BaseUrlInterceptor` can
- * reach `/api/v1/meta` + `/api/v1/auth/status` without a credential. Cookie
- * sessions are captured from `Set-Cookie` by `AuthInterceptor`; the CSRF token
- * comes from the login/setup response and/or `/auth/me`.
+ * reach `/api/v1/meta` + `/api/v1/auth/status` (full server) or `/api/v1/health`
+ * (external bridge) without a credential. Cookie sessions are captured from
+ * `Set-Cookie` by `AuthInterceptor`; API-key mode sends `Authorization: Bearer`.
  */
 @HiltViewModel
 class ConnectViewModel @Inject constructor(
@@ -60,28 +62,37 @@ class ConnectViewModel @Inject constructor(
     fun onApiKeyChange(value: String) = update { it.copy(apiKey = value, error = null) }
     fun toggleShowPassword() = update { it.copy(showPassword = !it.showPassword) }
     fun backToServer() = update {
-        it.copy(step = ConnectStep.SERVER, error = null, password = "", confirmPassword = "", apiKey = "")
+        it.copy(
+            step = ConnectStep.SERVER,
+            externalLogin = false,
+            error = null,
+            password = "",
+            confirmPassword = "",
+            apiKey = "",
+        )
     }
     fun clearError() = update { it.copy(error = null) }
 
-    /** Probe `/meta` + `/auth/status` for the entered origin and pick the next step. */
+    /**
+     * Probe `/meta` + `/auth/status` for the entered origin and pick the next step.
+     * If `/meta` returns 404 but `/health` responds `ok`, falls back directly to
+     * external API-key login (matching `vundabar-external`).
+     */
     fun checkServer() {
-        val normalized = ServerOrigin.normalize(_state.value.serverUrl)
-        if (normalized == null) {
-            update { it.copy(error = "Enter a valid server address, for example http://192.168.1.10:8097") }
-            return
-        }
-        update { it.copy(busy = true, error = null, serverUrl = normalized) }
+        val normalized = normalizeServerUrl() ?: return
+        update { it.copy(busy = true, error = null, serverUrl = normalized, externalLogin = false) }
         viewModelScope.launch {
             try {
-                val existing = credentials.current()
-                if (existing == null || existing.baseUrl != normalized) {
-                    // New origin: discard any tokens that belonged to the old server.
-                    credentials.save(ServerCredentials(baseUrl = normalized))
-                } else if (existing.baseUrl != normalized) {
-                    credentials.save(existing.copy(baseUrl = normalized))
+                saveOriginIfChanged(normalized)
+                val meta = try {
+                    api.meta()
+                } catch (e: ApiException) {
+                    if (e.isNotFound && probeExternalBridgeHealth()) {
+                        enterExternalApiKeyStep()
+                        return@launch
+                    }
+                    throw e
                 }
-                val meta = api.meta()
                 val status = api.authStatus()
                 if (status.needsSetup) {
                     update { it.copy(busy = false, meta = meta, step = ConnectStep.SETUP, error = null) }
@@ -111,6 +122,34 @@ class ConnectViewModel @Inject constructor(
                 }
             } catch (e: ApiException) {
                 update { it.copy(busy = false, error = friendly(e, checkingServer = true)) }
+            }
+        }
+    }
+
+    /**
+     * External bridge connect flow: probe only `GET /api/v1/health` and jump
+     * straight to Bearer API-key login (skips `/meta` and `/auth/status`).
+     */
+    fun useExternalLogin() {
+        val normalized = normalizeServerUrl() ?: return
+        update { it.copy(busy = true, error = null, serverUrl = normalized, meta = null, externalLogin = true) }
+        viewModelScope.launch {
+            try {
+                saveOriginIfChanged(normalized)
+                val health = api.health()
+                if (!health.status.equals("ok", ignoreCase = true)) {
+                    update {
+                        it.copy(
+                            busy = false,
+                            externalLogin = false,
+                            error = "Server health check returned '${health.status.ifBlank { "unknown" }}'.",
+                        )
+                    }
+                    return@launch
+                }
+                enterExternalApiKeyStep()
+            } catch (e: ApiException) {
+                update { it.copy(busy = false, externalLogin = false, error = friendly(e, checkingServer = true)) }
             }
         }
     }
@@ -163,9 +202,9 @@ class ConnectViewModel @Inject constructor(
         }
     }
 
-    fun switchToApiKey() = update { it.copy(step = ConnectStep.API_KEY, error = null, password = "") }
+    fun switchToApiKey() = update { it.copy(step = ConnectStep.API_KEY, externalLogin = false, error = null, password = "") }
 
-    fun switchToLogin() = update { it.copy(step = ConnectStep.LOGIN, error = null, apiKey = "") }
+    fun switchToLogin() = update { it.copy(step = ConnectStep.LOGIN, externalLogin = false, error = null, apiKey = "") }
 
     fun submitApiKey() {
         val s = _state.value
@@ -204,7 +243,7 @@ class ConnectViewModel @Inject constructor(
                 if (!ready) credentials.clearTokens()
             } catch (e: ApiException) {
                 credentials.clearTokens()
-                update { it.copy(busy = false, error = friendly(e)) }
+                update { it.copy(busy = false, error = friendly(e, apiKeyMode = true)) }
             }
         }
     }
@@ -237,14 +276,49 @@ class ConnectViewModel @Inject constructor(
         }
     }
 
-    private fun friendly(e: ApiException, checkingServer: Boolean = false): String = when {
+    private fun normalizeServerUrl(): String? {
+        val normalized = ServerOrigin.normalize(_state.value.serverUrl)
+        if (normalized == null) {
+            update { it.copy(error = "Enter a valid server address, for example http://192.168.1.10:8097") }
+        }
+        return normalized
+    }
+
+    private fun saveOriginIfChanged(normalized: String) {
+        val existing = credentials.current()
+        if (existing == null || existing.baseUrl != normalized) {
+            // New origin: discard any tokens that belonged to the old server.
+            credentials.save(ServerCredentials(baseUrl = normalized))
+        }
+    }
+
+    private suspend fun probeExternalBridgeHealth(): Boolean =
+        runCatching { api.health().status.equals("ok", ignoreCase = true) }.getOrDefault(false)
+
+    private fun enterExternalApiKeyStep() {
+        update {
+            it.copy(
+                busy = false,
+                meta = null,
+                externalLogin = true,
+                step = ConnectStep.API_KEY,
+                error = null,
+                password = "",
+                confirmPassword = "",
+            )
+        }
+    }
+
+    private fun friendly(
+        e: ApiException,
+        checkingServer: Boolean = false,
+        apiKeyMode: Boolean = false,
+    ): String = when {
         e.isNetwork -> e.userMessage()
-        e.isUnauthorized || e.code == "invalid_credentials" -> {
-            if (checkingServer) {
-                "The server required authentication before responding (401). Check for a proxy login page."
-            } else {
-                "Wrong username or password."
-            }
+        e.isUnauthorized || e.code == "invalid_credentials" -> when {
+            checkingServer -> "The server required authentication before responding (401). Check for a proxy login page."
+            apiKeyMode -> "That API key was rejected (401). Verify the key and that external access is enabled for it."
+            else -> "Wrong username or password."
         }
         e.isSetupRequired -> "This server still needs first-run setup."
         e.isConflict -> e.message.ifBlank { "That is already set up." }

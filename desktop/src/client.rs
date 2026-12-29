@@ -100,6 +100,22 @@ impl VundabarClient {
         self.get_json("/api/v1/health", false).await
     }
 
+    /// Check whether this origin serves the HTML Web Shell at `/` (returns
+    /// `false` for API-only `vundabar-external` bridges, which return JSON 404).
+    pub async fn has_web_ui(&self) -> bool {
+        let url = format!("{}/", self.origin);
+        let Ok(resp) = self.http.get(&url).header(ACCEPT, "text/html").send().await else {
+            return false;
+        };
+        if !resp.status().is_success() {
+            return false;
+        }
+        resp.headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"))
+    }
+
     /// `GET /api/v1/auth/me` (verify credentials and fetch active username).
     pub async fn me(&self) -> Result<AuthMeResponse, ApiClientError> {
         self.get_json("/api/v1/auth/me", true).await

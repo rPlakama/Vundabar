@@ -5,12 +5,18 @@
   const urlInput = document.getElementById('server-url');
   const keyInput = document.getElementById('api-key');
   const btn = document.getElementById('connect-btn');
+  const externalBtn = document.getElementById('external-btn');
   const status = document.getElementById('status');
 
   function show(msg, info = false) {
     status.textContent = msg;
     status.hidden = !msg;
     status.classList.toggle('is-info', info);
+  }
+
+  function setBusy(busy) {
+    btn.disabled = busy;
+    if (externalBtn) externalBtn.disabled = busy;
   }
 
   async function loadInitial() {
@@ -30,27 +36,45 @@
     }
   }
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  async function connect(externalLogin) {
     if (typeof invoke !== 'function') {
       show('Tauri IPC bridge unavailable.');
       return;
     }
     const serverUrl = urlInput.value.trim();
     const apiKey = keyInput.value.trim() || null;
-    btn.disabled = true;
-    show('Connecting…', true);
+    if (!serverUrl) {
+      show('Enter a server URL first.');
+      urlInput.focus();
+      return;
+    }
+    if (externalLogin && !apiKey) {
+      show('Enter a Bearer API key (vnd_…) with external access enabled.');
+      keyInput.focus();
+      return;
+    }
+    setBusy(true);
+    show(externalLogin ? 'Verifying external bridge…' : 'Connecting…', true);
     try {
-      const res = await invoke('probe_and_connect', { serverUrl, apiKey });
+      const res = await invoke('probe_and_connect', { serverUrl, apiKey, externalLogin });
       if (!res.ok) {
         show(res.message || 'Could not reach server.');
-        btn.disabled = false;
+        setBusy(false);
       }
     } catch (err) {
       show(String(err || 'Connection failed.'));
-      btn.disabled = false;
+      setBusy(false);
     }
+  }
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    connect(false);
   });
+
+  if (externalBtn) {
+    externalBtn.addEventListener('click', () => connect(true));
+  }
 
   loadInitial();
 })();

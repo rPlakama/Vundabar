@@ -134,15 +134,40 @@ private fun ConnectServerStep(state: ConnectUiState, viewModel: ConnectViewModel
             enabled = !state.busy && state.serverUrl.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            if (state.busy) {
+            if (state.busy && !state.externalLogin) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.onPrimary,
                 )
                 Spacer(Modifier.width(10.dp))
+                Text("Checking server…")
+            } else {
+                Text("Check server")
             }
-            Text(if (state.busy) "Checking server…" else "Check server")
+        }
+        if (state.step == ConnectStep.SERVER) {
+            OutlinedButton(
+                onClick = viewModel::useExternalLogin,
+                enabled = !state.busy && state.serverUrl.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusHighlight(FocusHighlightDefaults.ButtonShape),
+            ) {
+                if (state.busy && state.externalLogin) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("Checking external bridge…")
+                } else {
+                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use External Vundabar Login")
+                }
+            }
         }
         if (state.meta != null) {
             ServerMetaCard(state)
@@ -269,9 +294,17 @@ private fun LoginStep(state: ConnectUiState, viewModel: ConnectViewModel) {
 @Composable
 private fun ApiKeyStep(state: ConnectUiState, viewModel: ConnectViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Connect with an API key", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Text(
-            "Paste a scoped API key created in Settings → API keys. API keys skip CSRF and act with only their granted scopes.",
+            if (state.externalLogin) "External Vundabar login" else "Connect with an API key",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            if (state.externalLogin) {
+                "Connected to ${state.serverUrl}. Paste a Bearer API key created with external access enabled (Settings → API keys)."
+            } else {
+                "Paste a scoped API key created in Settings → API keys. API keys skip CSRF and act with only their granted scopes."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -294,7 +327,9 @@ private fun ApiKeyStep(state: ConnectUiState, viewModel: ConnectViewModel) {
             onClick = viewModel::submitApiKey,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = viewModel::switchToLogin, enabled = !state.busy) { Text("Sign in with password") }
+            if (!state.externalLogin) {
+                TextButton(onClick = viewModel::switchToLogin, enabled = !state.busy) { Text("Sign in with password") }
+            }
             TextButton(onClick = viewModel::backToServer, enabled = !state.busy) { Text("Change server") }
         }
     }

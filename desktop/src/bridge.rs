@@ -329,7 +329,9 @@ pub async fn probe_and_connect(
     state: State<'_, Arc<AppState>>,
     server_url: String,
     api_key: Option<String>,
+    external_login: Option<bool>,
 ) -> Result<ConnectResult, String> {
+    let external = external_login.unwrap_or(false);
     let origin = match normalize_origin(&server_url) {
         Ok(o) => o,
         Err(e) => {
@@ -344,6 +346,17 @@ pub async fn probe_and_connect(
     let clean_key = api_key
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty());
+    if external && clean_key.is_none() {
+        return Ok(ConnectResult {
+            ok: false,
+            origin,
+            server_version: None,
+            message: Some(
+                "Enter a Bearer API key (vnd_…) with external access enabled to use External Vundabar Login."
+                    .to_owned(),
+            ),
+        });
+    }
     let temp_cfg = DesktopConfig {
         server_url: origin.clone(),
         api_key: clean_key.clone(),
@@ -371,6 +384,51 @@ pub async fn probe_and_connect(
             });
         }
     };
+
+    if external {
+        let me = match client.me().await {
+            Ok(me) => me,
+            Err(crate::client::ApiClientError::Unauthorized(status)) => {
+                return Ok(ConnectResult {
+                    ok: false,
+                    origin,
+                    server_version: Some(health.version),
+                    message: Some(format!(
+                        "API key rejected (HTTP {status}). Verify the key and that external access is enabled."
+                    )),
+                });
+            }
+            Err(e) => {
+                return Ok(ConnectResult {
+                    ok: false,
+                    origin,
+                    server_version: Some(health.version),
+                    message: Some(format!("Could not verify API key: {e}")),
+                });
+            }
+        };
+        if !client.has_web_ui().await {
+            return Ok(ConnectResult {
+                ok: false,
+                origin,
+                server_version: Some(health.version),
+                message: Some(format!(
+                    "External bridge verified for {} (API key accepted), but vundabar-external is API-only and does not serve the Web UI at /. Use the main server URL (e.g. over Tailscale) for Vundabar Desktop, or use Vundabar Mobile with this key.",
+                    me.account.username
+                )),
+            });
+        }
+    } else if !client.has_web_ui().await {
+        return Ok(ConnectResult {
+            ok: false,
+            origin,
+            server_version: Some(health.version),
+            message: Some(
+                "Health check succeeded, but no Web UI was served at /. If this is a vundabar-external bridge, it is API-only — use the main server URL (e.g. over Tailscale) for Vundabar Desktop, or Vundabar Mobile with an API key."
+                    .to_owned(),
+            ),
+        });
+    }
 
     {
         let mut cfg = state.config.write().await;
@@ -523,6 +581,7 @@ pub async fn resolve_startup_url(app: &AppHandle, state: &Arc<AppState>) -> Webv
         return WebviewUrl::App("index.html".into());
     };
     if client.health().await.is_ok()
+        && client.has_web_ui().await
         && grant_remote_origin(app, state, &origin).await.is_ok()
         && let Ok(parsed) = Url::parse(&origin)
     {

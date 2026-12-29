@@ -6,9 +6,8 @@
 // Items/Unwatched share a toolbar (sort menu `#watch-sort`, facet chips
 // `#watch-filters`, result count, `#watch-load-more` on keyset pagination) and
 // a WASM-virtualized grid (`virtualGrid` + `mediaCard`). Genres & Filters shows
-// the full facet panel; filters apply to Items/Unwatched. Series aggregates
-// unique series from the library's episode items (`series_id`/`subtitle`;
-// there is no dedicated series-list endpoint in the API contract).
+// the full facet panel; filters apply to Items/Unwatched. Series loads directly
+// from `GET /api/v1/watch/libraries/:id/series` with keyset pagination.
 //
 // Tab state persists per library in sessionStorage (seedable via `?tab=`).
 // Requests are sequence-guarded so rapid filter/tab/sort changes never render
@@ -31,7 +30,7 @@ import {
   tabs,
   virtualGrid,
 } from '../../core/components.js';
-import { getFacets, getLibraryItems } from './api_watch.js';
+import { getFacets, getLibraryItems, listLibrarySeries } from './api_watch.js';
 import {
   EMPTY_FILTERS,
   FILTER_GROUPS,
@@ -39,10 +38,8 @@ import {
   buildFiltersBar,
   isAdminContext,
   libraryErrorMessage,
-  mergeSeriesCards,
   openAdminLibraries,
   seriesCard,
-  seriesSummaries,
   toggleFavorite,
   watchCard,
 } from './home.js';
@@ -86,8 +83,37 @@ const SORTS = [
 ];
 
 const PAGE_LIMIT = 24;
-const SERIES_PAGE_LIMIT = 100;
-const SERIES_MAX_PAGES = 8;
+
+function normalizeSeriesEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const id = Number(entry.id);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  return {
+    id,
+    title: entry.title || 'Series',
+    year: entry.year ?? null,
+    posterUrl: entry.poster_url ?? entry.posterUrl ?? null,
+    paletteSeed: entry.palette_seed ?? entry.paletteSeed ?? null,
+    seasons: Number(entry.season_count ?? entry.seasons ?? 0) || 0,
+    episodes: Number(entry.episode_count ?? entry.episodes ?? 0) || 0,
+  };
+}
+
+function buildLoadMoreRow({ id, busy, onClick }) {
+  const btn = button({ id, label: 'Load more', variant: 'tonal', icon: 'chevron-down', onClick });
+  if (busy) setButtonBusy(btn, true, 'Loading…');
+  return { btn, row: el('div', { class: 'watch-load-more-row' }, btn) };
+}
+
+function syncLoadMoreBtn(btn, hasMore) {
+  if (!btn) return null;
+  setButtonBusy(btn, false);
+  if (!hasMore) {
+    btn.parentNode?.parentNode?.removeChild(btn.parentNode);
+    return null;
+  }
+  return btn;
+}
 
 function tabStorageKey(libraryId) {
   return `vundabar.watch.library.${libraryId}.tab`;
@@ -138,13 +164,15 @@ export async function mount(root, ctx = {}) {
     facets: null,
     facetsLoading: false,
     facetsFailed: false,
-    series: { loaded: false, loading: false, error: null, items: [], truncated: false },
+    series: { loaded: false, loading: false, loadingMore: false, error: null, items: [], nextCursor: null },
   };
 
   let disposed = false;
   let requestSeq = 0;
+  let seriesRequestSeq = 0;
   let grid = null;
   let loadMoreBtn = null;
+  let seriesLoadMoreBtn = null;
   let sortBtnRef = null;
   let pendingFilterFocus = null;
 
@@ -170,6 +198,8 @@ export async function mount(root, ctx = {}) {
     if (disposed) return;
     disposed = true;
     requestSeq += 1;
+    seriesRequestSeq += 1;
+    seriesLoadMoreBtn = null;
     destroyGrid();
   }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(dispose);
@@ -268,7 +298,9 @@ export async function mount(root, ctx = {}) {
   function applyFilterChange(nextFilters, focusTarget) {
     state.filters = nextFilters;
     pendingFilterFocus = focusTarget || null;
+    state.series.loaded = false;
     if (state.tab === 'filters') renderContent();
+    else if (state.tab === 'series') void loadSeries();
     else void loadItems();
   }
 
@@ -337,6 +369,7 @@ export async function mount(root, ctx = {}) {
           if (entry.key === state.sort && entry.order === state.order) return;
           state.sort = entry.key;
           state.order = entry.order;
+          state.series.loaded = false;
           void loadItems();
         },
       })),
@@ -411,84 +444,92 @@ export async function mount(root, ctx = {}) {
   // --- Series tab ---------------------------------------------------------------------
 
   function buildSeriesRegion() {
-    const region = el('div', { class: 'watch-series-region' });
-    region.append(
-      el(
-        'div',
-        { class: 'watch-section-intro' },
+    const region = el('div', { class: 'watch-series-region' },
+      el('div', { class: 'watch-section-intro' },
         el('h2', { class: 'section-title' }, 'Series'),
-        el('p', { class: 'muted' }, 'Series with episodes in this library, ordered by title.'),
+        el('p', { class: 'muted' }, 'Series with episodes in this library.'),
       ),
     );
+    seriesLoadMoreBtn = null;
     if (state.series.loading) {
       region.append(renderSkeleton({ kind: 'grid', count: 6 }));
       return region;
     }
     if (state.series.error) {
-      region.append(
-        errorState({
-          title: 'Could not load series',
-          message: libraryErrorMessage(state.series.error),
-          retry: () => {
-            void loadSeries();
-          },
-        }),
-      );
+      region.append(errorState({
+        title: 'Could not load series',
+        message: libraryErrorMessage(state.series.error),
+        retry: () => { void loadSeries(); },
+      }));
       return region;
     }
     if (!state.series.items.length) {
-      region.append(
-        emptyState({
-          icon: 'tv',
-          title: 'No series in this library',
-          message: 'Series appear here when episode files are grouped under a show folder. Films are listed under Items.',
-          actionLabel: 'Show all titles',
-          onAction: () => switchTab('items'),
-        }),
-      );
+      region.append(emptyState({
+        icon: 'tv',
+        title: 'No series in this library',
+        message: 'Series appear here when episode files are grouped under a show folder. Films are listed under Items.',
+        actionLabel: 'Show all titles',
+        onAction: () => switchTab('items'),
+      }));
       return region;
     }
     region.append(el('div', { class: 'watch-series-grid', id: 'watch-series-grid' }, ...state.series.items.map((series) => seriesCard(series))));
-    if (state.series.truncated) {
-      region.append(el('p', { class: 'watch-series-note muted' }, 'Showing the first 800 titles; narrow your library to see every series.'));
+    if (state.series.nextCursor) {
+      const more = buildLoadMoreRow({ id: 'watch-series-load-more', busy: state.series.loadingMore, onClick: () => { void loadSeries({ append: true }); } });
+      seriesLoadMoreBtn = more.btn;
+      region.append(more.row);
     }
     return region;
   }
 
-  async function loadSeries() {
-    if (!validId || state.series.loading) return;
-    state.series = { ...state.series, loading: true, error: null };
-    renderContent();
+  async function loadSeries({ append = false } = {}) {
+    if (!validId || (append && (state.series.loadingMore || !state.series.nextCursor))) return;
+    const seq = ++seriesRequestSeq;
+    const query = buildQuery(append ? state.series.nextCursor : null);
+    if (append) {
+      state.series = { ...state.series, loadingMore: true };
+      if (seriesLoadMoreBtn) setButtonBusy(seriesLoadMoreBtn, true, 'Loading…');
+    } else {
+      state.series = { loaded: false, loading: true, loadingMore: false, error: null, items: [], nextCursor: null };
+      if (state.tab === 'series') renderContent();
+    }
     try {
-      const map = new Map();
-      let cursor = null;
-      let pages = 0;
-      let truncated = false;
-      while (pages < SERIES_MAX_PAGES) {
-        const query = { sort: 'title', order: 'asc', limit: SERIES_PAGE_LIMIT };
-        if (cursor) query.cursor = cursor;
-        const page = await getLibraryItems(libraryId, query);
-        if (disposed) return;
-        if (pages === 0) {
-          if (page && page.library) state.library = page.library;
-          if (page && page.page && page.page.total !== null && page.page.total !== undefined) state.total = Number(page.page.total);
-          renderHeader();
-          renderTabs();
-          if (!state.facets && !state.facetsLoading && !state.facetsFailed) void loadFacets();
-        }
-        pages += 1;
-        mergeSeriesCards(map, page && page.items);
-        cursor = (page && page.next_cursor) || (page && page.page && page.page.next_cursor) || null;
-        if (!cursor) break;
-        if (pages >= SERIES_MAX_PAGES) truncated = true;
+      const page = await listLibrarySeries(libraryId, query);
+      if (disposed || seq !== seriesRequestSeq) return;
+      if (!append) {
+        if (page && page.library) state.library = page.library;
+        renderHeader();
+        renderTabs();
+        if (!state.facets && !state.facetsLoading && !state.facetsFailed) void loadFacets();
       }
-      if (disposed) return;
-      state.series = { loaded: true, loading: false, error: null, items: seriesSummaries(map), truncated };
-      if (state.tab === 'series') renderContent();
+      const incoming = (Array.isArray(page && page.items) ? page.items : []).map(normalizeSeriesEntry).filter(Boolean);
+      const nextCursor = (page && page.next_cursor) || (page && page.page && page.page.next_cursor) || null;
+      state.series = {
+        loaded: true,
+        loading: false,
+        loadingMore: false,
+        error: null,
+        items: append ? [...state.series.items, ...incoming] : incoming,
+        nextCursor,
+      };
+      const gridHost = append ? content.querySelector('#watch-series-grid') : null;
+      if (gridHost && incoming.length) {
+        for (const series of incoming) gridHost.append(seriesCard(series));
+        seriesLoadMoreBtn = syncLoadMoreBtn(seriesLoadMoreBtn, nextCursor);
+      } else if (state.tab === 'series') {
+        renderContent();
+      }
     } catch (error) {
-      if (disposed) return;
-      state.series = { ...state.series, loading: false, error };
-      if (state.tab === 'series') renderContent();
+      if (disposed || seq !== seriesRequestSeq) return;
+      state.series = append
+        ? { ...state.series, loadingMore: false }
+        : { ...state.series, loading: false, loadingMore: false, error };
+      if (append) {
+        if (seriesLoadMoreBtn) setButtonBusy(seriesLoadMoreBtn, false);
+        showSnackbar('Could not load more series. Please try again.', { variant: 'error' });
+      } else if (state.tab === 'series') {
+        renderContent();
+      }
     }
   }
 
@@ -551,17 +592,9 @@ export async function mount(root, ctx = {}) {
     }
     region.append(el('div', { class: 'watch-grid-host', id: 'watch-grid-host' }));
     if (state.nextCursor) {
-      loadMoreBtn = button({
-        id: 'watch-load-more',
-        label: 'Load more',
-        variant: 'tonal',
-        icon: 'chevron-down',
-        onClick: () => {
-          void loadItems({ append: true });
-        },
-      });
-      if (state.loadingMore) setButtonBusy(loadMoreBtn, true, 'Loading…');
-      region.append(el('div', { class: 'watch-load-more-row' }, loadMoreBtn));
+      const more = buildLoadMoreRow({ id: 'watch-load-more', busy: state.loadingMore, onClick: () => { void loadItems({ append: true }); } });
+      loadMoreBtn = more.btn;
+      region.append(more.row);
     }
     return region;
   }
@@ -626,13 +659,7 @@ export async function mount(root, ctx = {}) {
   function updateListUi() {
     const count = content.querySelector('#watch-result-count');
     if (count) count.textContent = countText();
-    if (!loadMoreBtn) return;
-    setButtonBusy(loadMoreBtn, false);
-    if (!state.nextCursor) {
-      const row = loadMoreBtn.parentNode;
-      if (row && row.parentNode) row.parentNode.removeChild(row);
-      loadMoreBtn = null;
-    }
+    loadMoreBtn = syncLoadMoreBtn(loadMoreBtn, state.nextCursor);
   }
 
   // --- Data loading ---------------------------------------------------------------------------

@@ -145,7 +145,7 @@ fn other_provider_shapes_parse() {
 #[test]
 fn strip_html_and_truncate() {
     assert_eq!(
-        strip_html("<p>Hello <b>world</b> &amp; friends</p>"),
+        crate::strip_html_to_text("<p>Hello <b>world</b> &amp; friends</p>"),
         "Hello world & friends"
     );
     assert_eq!(truncate_chars("abcdef".to_owned(), 3), "abc…");

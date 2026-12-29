@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use vundabar_types::{AccountDto, AccountRole, ApiKeyScope, LibraryDto, LibraryKind, MediaSpace};
+use vundabar_types::{
+    AccountDto, AccountRole, ApiKeyScope, ErrorCode, LibraryDto, LibraryKind, MediaSpace,
+};
 
 use crate::protocol::ExternalRequest;
 
@@ -80,43 +82,48 @@ impl ExternalError {
     }
 
     #[must_use]
+    pub fn from_code(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::new(code.status(), code.as_str(), message)
+    }
+
+    #[must_use]
     pub fn bad_request(message: impl Into<String>) -> Self {
-        Self::new(400, "bad_request", message)
+        Self::from_code(ErrorCode::BadRequest, message)
     }
 
     #[must_use]
     pub fn unauthorized(message: impl Into<String>) -> Self {
-        Self::new(401, "unauthorized", message)
+        Self::from_code(ErrorCode::Unauthorized, message)
     }
 
     #[must_use]
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::new(403, "forbidden", message)
+        Self::from_code(ErrorCode::Forbidden, message)
     }
 
     #[must_use]
     pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new(404, "not_found", message)
+        Self::from_code(ErrorCode::NotFound, message)
     }
 
     #[must_use]
     pub fn rate_limited(message: impl Into<String>) -> Self {
-        Self::new(429, "rate_limited", message)
+        Self::from_code(ErrorCode::RateLimited, message)
     }
 
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(500, "internal", message)
+        Self::from_code(ErrorCode::Internal, message)
     }
 
     #[must_use]
     pub fn service_unavailable(message: impl Into<String>) -> Self {
-        Self::new(503, "service_unavailable", message)
+        Self::from_code(ErrorCode::ServiceUnavailable, message)
     }
 
     #[must_use]
     pub fn payload_too_large(message: impl Into<String>) -> Self {
-        Self::new(413, "payload_too_large", message)
+        Self::from_code(ErrorCode::PayloadTooLarge, message)
     }
 }
 
@@ -247,5 +254,34 @@ mod tests {
         assert_eq!(hex.len(), 64);
         assert!(hex.starts_with("ab"));
         assert!(hex.ends_with("0f"));
+    }
+
+    #[test]
+    fn external_error_constructors_match_error_codes() {
+        let cases = [
+            (ExternalError::bad_request("m"), ErrorCode::BadRequest),
+            (ExternalError::unauthorized("m"), ErrorCode::Unauthorized),
+            (ExternalError::forbidden("m"), ErrorCode::Forbidden),
+            (ExternalError::not_found("m"), ErrorCode::NotFound),
+            (ExternalError::rate_limited("m"), ErrorCode::RateLimited),
+            (ExternalError::internal("m"), ErrorCode::Internal),
+            (
+                ExternalError::service_unavailable("m"),
+                ErrorCode::ServiceUnavailable,
+            ),
+            (
+                ExternalError::payload_too_large("m"),
+                ErrorCode::PayloadTooLarge,
+            ),
+        ];
+        for (err, code) in cases {
+            assert_eq!(err.status, code.status());
+            assert_eq!(err.code, code.as_str());
+            assert_eq!(err.content_range, None);
+        }
+        assert_eq!(
+            ExternalError::from_code(ErrorCode::Conflict, "conflict"),
+            ExternalError::new(409, "conflict", "conflict")
+        );
     }
 }

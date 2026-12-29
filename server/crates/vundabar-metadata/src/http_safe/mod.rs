@@ -572,6 +572,47 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Extract the normalized `host:port` authority from a base URL.
+#[must_use]
+pub fn authority_of(base_url: &str) -> Option<String> {
+    let parsed = Url::parse(base_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some(format!("{host}:{port}"))
+}
+
+/// Build the HTTP client for one configured provider endpoint using
+/// [`DEFAULT_TIMEOUT`] and [`MAX_TEXT_BYTES`].
+///
+/// When `allow_private` is true and `base_url` parses to a valid `host:port`
+/// authority, only that exact authority is added to the operator allowlist;
+/// otherwise a strict SSRF-safe client is returned.
+#[must_use]
+pub fn client_for_provider(
+    user_agent: &str,
+    base_url: &str,
+    allow_private: bool,
+) -> SafeHttpClient {
+    client_for_provider_with_timeout(user_agent, base_url, allow_private, DEFAULT_TIMEOUT)
+}
+
+/// Build the HTTP client for one configured provider endpoint with an explicit
+/// request timeout and [`MAX_TEXT_BYTES`].
+#[must_use]
+pub fn client_for_provider_with_timeout(
+    user_agent: &str,
+    base_url: &str,
+    allow_private: bool,
+    timeout: Duration,
+) -> SafeHttpClient {
+    let policy = if allow_private && let Some(authority) = authority_of(base_url) {
+        HttpPolicy::operator(user_agent, vec![authority], MAX_TEXT_BYTES)
+    } else {
+        HttpPolicy::strict(user_agent)
+    };
+    SafeHttpClient::new(policy.with_timeout(timeout))
+}
+
 pub use ip::is_public_ip;
 pub use mime::{base_mime, is_raster_image_mime, sniff_image_mime};
 

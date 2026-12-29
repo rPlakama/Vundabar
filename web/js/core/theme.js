@@ -37,6 +37,7 @@ const changeHandlers = new Set();
 /** @type {Map<Element, {id: string, palette: object, sheet: CSSStyleSheet | null}>} */
 const scopeRegistry = new Map();
 const cssCache = new Map();
+const CSS_CACHE_MAX = 64;
 let scopeCounter = 0;
 
 function safeStorageGet(key = STORAGE_KEY) {
@@ -340,7 +341,12 @@ function declarationsFor(paletteScheme, mode) {
   if (!roles || typeof roles !== 'object') return null;
   const key = `${mode}|${JSON.stringify(roles)}`;
   const cached = cssCache.get(key);
-  if (cached !== undefined) return cached || null;
+  if (cached !== undefined) {
+    // Refresh recency so eviction removes the least recently used entry.
+    cssCache.delete(key);
+    cssCache.set(key, cached);
+    return cached || null;
+  }
   const parts = [];
   for (const [role, rawValue] of Object.entries(roles)) {
     const value = safeRoleValue(rawValue);
@@ -350,9 +356,10 @@ function declarationsFor(paletteScheme, mode) {
     parts.push(`${name}: ${value};`);
   }
   const decls = parts.length > 0 ? parts.join(' ') : null;
-  if (cssCache.size >= 64) {
+  while (cssCache.size >= CSS_CACHE_MAX) {
     const oldest = cssCache.keys().next().value;
-    if (oldest !== undefined) cssCache.delete(oldest);
+    if (oldest === undefined) break;
+    cssCache.delete(oldest);
   }
   cssCache.set(key, decls || '');
   return decls;
@@ -399,8 +406,7 @@ function refreshCoverPalettes() {
       entry.sheet = null;
       continue;
     }
-    if (entry.sheet) mountScopeSheet(entry, decls);
-    else mountScopeSheet(entry, decls);
+    mountScopeSheet(entry, decls);
   }
 }
 

@@ -313,7 +313,7 @@ fn parse_tvmaze_show(show: &Value) -> Option<ProviderCandidate> {
     let overview = show
         .get("summary")
         .and_then(Value::as_str)
-        .map(strip_html_tags)
+        .map(crate::strip_html_to_text)
         .filter(|s| !s.is_empty());
     let poster_url = show
         .get("image")
@@ -559,18 +559,4 @@ pub(crate) fn parse_omdb_search_bytes(
         });
     }
     Ok(out)
-}
-
-fn strip_html_tags(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    for ch in raw.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }

@@ -27,8 +27,7 @@ mod providers;
 #[path = "tests.rs"]
 mod tests;
 
-use vundabar_metadata::http_safe::{HttpError, HttpPolicy, MAX_TEXT_BYTES, SafeHttpClient};
-use vundabar_metadata::read_providers::authority_of;
+use vundabar_metadata::http_safe::{HttpError, SafeHttpClient, client_for_provider};
 use vundabar_types::TranslationProvider;
 
 use crate::governor::{RetryPolicy, backoff_delay, is_retryable_status};
@@ -206,15 +205,7 @@ impl TranslationEngine {
     /// otherwise the strict SSRF policy applies.
     #[must_use]
     pub fn new(user_agent: &str, endpoint: &str, allow_private_endpoint: bool) -> Self {
-        let http = if allow_private_endpoint && let Some(authority) = authority_of(endpoint) {
-            SafeHttpClient::new(HttpPolicy::operator(
-                user_agent,
-                vec![authority],
-                MAX_TEXT_BYTES,
-            ))
-        } else {
-            SafeHttpClient::strict(user_agent)
-        };
+        let http = client_for_provider(user_agent, endpoint, allow_private_endpoint);
         Self {
             http,
             retry: RetryPolicy::new(

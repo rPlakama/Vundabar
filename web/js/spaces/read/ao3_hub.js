@@ -17,6 +17,7 @@ import {
   linkButton,
   renderSkeleton,
 } from '../../core/components.js';
+import { api, encodeSeg } from '../../core/api.js';
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
@@ -32,6 +33,19 @@ import {
 
 function isAdminUser(ctx) {
   return Boolean(ctx.auth && ctx.auth.role === 'admin');
+}
+
+function isAbortError(err) {
+  return Boolean(err && (err.code === 'aborted' || err.name === 'AbortError'));
+}
+
+function abortController(ctrl) {
+  if (!ctrl) return;
+  try {
+    ctrl.abort();
+  } catch {
+    /* ignore */
+  }
 }
 
 function renderAo3Error({ err, isAdmin = false, onRetry, context = 'search', notFound = false }) {
@@ -78,6 +92,7 @@ function renderAo3Error({ err, isAdmin = false, onRetry, context = 'search', not
 export async function mount(root, ctx) {
   let disposed = false;
   let searchSeq = 0;
+  let searchAbort = null;
   const importCard = createAo3Importer(ctx);
 
   const page = el('div', { class: 'page read-page ao3-page', id: 'ao3-page' });
@@ -136,6 +151,8 @@ export async function mount(root, ctx) {
 
   function clearSearch() {
     searchSeq += 1;
+    abortController(searchAbort);
+    searchAbort = null;
     searchForm.setBusy(false);
     try {
       window.history.replaceState(window.history.state, '', '/read/ao3');
@@ -206,15 +223,18 @@ export async function mount(root, ctx) {
       /* ignore */
     }
     const token = ++searchSeq;
+    abortController(searchAbort);
+    const controller = new AbortController();
+    searchAbort = controller;
     resultsHost.setAttribute('aria-busy', 'true');
     resultsHost.replaceChildren(renderSkeleton({ kind: 'grid', count: 6 }));
     searchForm.setBusy(true);
     try {
-      const data = await read.searchAo3(params);
+      const data = await api.get(`${read.READ}/ao3/search${read.toQuery(params)}`, { signal: controller.signal });
       if (disposed || token !== searchSeq) return;
       renderResults(data);
     } catch (err) {
-      if (disposed || token !== searchSeq) return;
+      if (disposed || token !== searchSeq || isAbortError(err)) return;
       resultsHost.setAttribute('aria-busy', 'false');
       resultsHost.replaceChildren(
         renderAo3Error({
@@ -227,6 +247,7 @@ export async function mount(root, ctx) {
         }),
       );
     } finally {
+      if (searchAbort === controller) searchAbort = null;
       if (!disposed && token === searchSeq) searchForm.setBusy(false);
     }
   }
@@ -241,6 +262,8 @@ export async function mount(root, ctx) {
   ctx.onDispose(() => {
     disposed = true;
     searchSeq += 1;
+    abortController(searchAbort);
+    searchAbort = null;
     searchForm.destroy();
     session.destroy();
   });
@@ -252,6 +275,7 @@ export async function mount(root, ctx) {
 export async function mountWork(root, ctx) {
   let disposed = false;
   let loadSeq = 0;
+  let loadAbort = null;
   let importing = false;
   const ao3Id = ctx.params.id;
 
@@ -372,17 +396,22 @@ export async function mountWork(root, ctx) {
 
   async function load() {
     const token = ++loadSeq;
+    abortController(loadAbort);
+    const controller = new AbortController();
+    loadAbort = controller;
     heading.textContent = 'AO3 work';
     ctx.setTitle('AO3 work');
     contentHost.textContent = '';
     contentHost.appendChild(renderSkeleton({ kind: 'detail', count: 5 }));
     try {
-      const detail = await read.getAo3Work(ao3Id);
+      const detail = await api.get(`${read.READ}/ao3/works/${encodeSeg(ao3Id)}`, { signal: controller.signal });
       if (disposed || token !== loadSeq) return;
       renderWork(detail);
     } catch (err) {
-      if (disposed || token !== loadSeq) return;
+      if (disposed || token !== loadSeq || isAbortError(err)) return;
       renderError(err);
+    } finally {
+      if (loadAbort === controller) loadAbort = null;
     }
   }
 
@@ -391,6 +420,8 @@ export async function mountWork(root, ctx) {
   ctx.onDispose(() => {
     disposed = true;
     loadSeq += 1;
+    abortController(loadAbort);
+    loadAbort = null;
   });
 }
 

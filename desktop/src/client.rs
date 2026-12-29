@@ -154,17 +154,7 @@ impl VundabarClient {
             .send()
             .await
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
-        let status = resp.status();
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(ApiClientError::Unauthorized(status.as_u16()));
-        }
-        if !status.is_success() {
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(ApiClientError::Http {
-                status: status.as_u16(),
-                detail,
-            });
-        }
+        let resp = check_response(resp, None).await?;
         let mut cookies = Vec::new();
         for val in resp.headers().get_all(SET_COOKIE) {
             if let Ok(s) = val.to_str()
@@ -197,17 +187,7 @@ impl VundabarClient {
             .send()
             .await
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
-        let status = resp.status();
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(ApiClientError::Unauthorized(status.as_u16()));
-        }
-        if !status.is_success() {
-            return Err(ApiClientError::Http {
-                status: status.as_u16(),
-                detail: format!("sse connect failed ({status})"),
-            });
-        }
-        Ok(resp)
+        check_response(resp, Some("sse connect failed")).await
     }
 
     /// `POST /api/v1/auth/logout`.
@@ -226,37 +206,8 @@ impl VundabarClient {
     /// Fetch raw bytes (covers, posters, manga pages). Credentials are attached
     /// strictly when the resolved URL matches `self.origin` (scheme + host + port).
     pub async fn get_bytes(&self, path: &str) -> Result<(Vec<u8>, Option<String>), ApiClientError> {
-        let (url, same_origin) = match url::Url::parse(path) {
-            Ok(parsed) => {
-                let scheme = parsed.scheme();
-                if scheme != "http" && scheme != "https" {
-                    return Err(ApiClientError::InvalidOrigin(
-                        "asset URL must use http or https".to_owned(),
-                    ));
-                }
-                let same = is_same_origin(&self.origin, parsed.as_str());
-                (parsed.into(), same)
-            }
-            Err(url::ParseError::RelativeUrlWithoutBase) => {
-                if path.starts_with("//") {
-                    return Err(ApiClientError::InvalidOrigin(
-                        "protocol-relative URLs are not allowed".to_owned(),
-                    ));
-                }
-                let full = if path.starts_with('/') {
-                    format!("{}{path}", self.origin)
-                } else {
-                    format!("{}/{path}", self.origin)
-                };
-                let same = is_same_origin(&self.origin, &full);
-                (full, same)
-            }
-            Err(_) => {
-                return Err(ApiClientError::InvalidOrigin(
-                    "invalid asset URL".to_owned(),
-                ));
-            }
-        };
+        let url = absolutize_url(&self.origin, path)?;
+        let same_origin = is_same_origin(&self.origin, &url);
         let mut req = self.http.get(&url).header(ACCEPT, "*/*");
         if same_origin {
             req = self.apply_auth(req, false)?;
@@ -265,16 +216,7 @@ impl VundabarClient {
             .send()
             .await
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
-        let status = resp.status();
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(ApiClientError::Unauthorized(status.as_u16()));
-        }
-        if !status.is_success() {
-            return Err(ApiClientError::Http {
-                status: status.as_u16(),
-                detail: format!("asset fetch failed ({status})"),
-            });
-        }
+        let resp = check_response(resp, Some("asset fetch failed")).await?;
         let ct = resp
             .headers()
             .get(CONTENT_TYPE)
@@ -341,17 +283,7 @@ impl VundabarClient {
             .send()
             .await
             .map_err(|e| ApiClientError::Transport(e.to_string()))?;
-        let status = resp.status();
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(ApiClientError::Unauthorized(status.as_u16()));
-        }
-        if !status.is_success() {
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(ApiClientError::Http {
-                status: status.as_u16(),
-                detail,
-            });
-        }
+        let resp = check_response(resp, None).await?;
         resp.json::<T>()
             .await
             .map_err(|e| ApiClientError::Decode(e.to_string()))
@@ -401,6 +333,61 @@ fn split_session_credential(packed: &str) -> (&str, &str) {
     }
 }
 
+/// Validate an HTTP response status, mapping `401`/`403` to [`ApiClientError::Unauthorized`].
+/// When `fallback_detail` is `None`, reads the response body as the error detail; otherwise
+/// formats `"{fallback_detail} ({status})"` without draining streaming or binary bodies.
+pub(crate) async fn check_response(
+    resp: reqwest::Response,
+    fallback_detail: Option<&str>,
+) -> Result<reqwest::Response, ApiClientError> {
+    let status = resp.status();
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        return Err(ApiClientError::Unauthorized(status.as_u16()));
+    }
+    if !status.is_success() {
+        let detail = match fallback_detail {
+            Some(ctx) => format!("{ctx} ({status})"),
+            None => resp.text().await.unwrap_or_default(),
+        };
+        return Err(ApiClientError::Http {
+            status: status.as_u16(),
+            detail,
+        });
+    }
+    Ok(resp)
+}
+
+/// Resolve a relative path or absolute `http(s)` URL against `origin`, rejecting
+/// non-HTTP(S) schemes and protocol-relative (`//...`) URLs.
+pub fn absolutize_url(origin: &str, raw: &str) -> Result<String, ApiClientError> {
+    let trimmed = raw.trim();
+    match url::Url::parse(trimmed) {
+        Ok(parsed) => {
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(ApiClientError::InvalidOrigin(
+                    "URL must use http or https".to_owned(),
+                ));
+            }
+            Ok(parsed.into())
+        }
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            if trimmed.starts_with("//") {
+                return Err(ApiClientError::InvalidOrigin(
+                    "protocol-relative URLs are not allowed".to_owned(),
+                ));
+            }
+            let base = origin.trim_end_matches('/');
+            let full = if trimmed.starts_with('/') {
+                format!("{base}{trimmed}")
+            } else {
+                format!("{base}/{trimmed}")
+            };
+            Ok(full)
+        }
+        Err(_) => Err(ApiClientError::InvalidOrigin("invalid URL".to_owned())),
+    }
+}
+
 /// Return `true` only when `target_url` matches `origin` on scheme, host, and effective port.
 #[must_use]
 pub fn is_same_origin(origin: &str, target_url: &str) -> bool {
@@ -416,12 +403,29 @@ pub fn normalize_origin(raw: &str) -> Result<String, ApiClientError> {
     if trimmed.is_empty() {
         return Err(ApiClientError::InvalidOrigin("empty server URL".to_owned()));
     }
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| ApiClientError::InvalidOrigin("invalid server URL".to_owned()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err(ApiClientError::InvalidOrigin(
-            "server URL must start with http:// or https://".to_owned(),
+            "server URL must use http:// or https://".to_owned(),
         ));
     }
-    Ok(trimmed.to_owned())
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(ApiClientError::InvalidOrigin(
+            "server URL is missing a host".to_owned(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiClientError::InvalidOrigin(
+            "server URL must not include userinfo".to_owned(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ApiClientError::InvalidOrigin(
+            "server URL must not include query or fragment".to_owned(),
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 /// Minimal percent-encoder for query parameter values (no extra crate needed).
@@ -444,7 +448,7 @@ pub(crate) fn encode_query_component(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_query_component, is_same_origin, normalize_origin};
+    use super::{absolutize_url, encode_query_component, is_same_origin, normalize_origin};
 
     #[test]
     fn normalize_origin_validates_scheme_and_strips_slashes() {
@@ -458,8 +462,53 @@ mod tests {
                 .as_deref(),
             Some("https://media.example.org")
         );
-        assert!(normalize_origin("ftp://example.org").is_err());
-        assert!(normalize_origin("   ").is_err());
+        assert_eq!(
+            normalize_origin("HTTPS://Media.Example.ORG:443/")
+                .ok()
+                .as_deref(),
+            Some("https://media.example.org")
+        );
+        for bad in [
+            "ftp://example.org",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "   ",
+            "http://",
+            "https://",
+            "http://:8097",
+            "http://user@example.org",
+            "http://user:pass@example.org",
+            "http://:pass@example.org",
+            "https://example.org?token=1",
+            "https://example.org/?",
+            "https://example.org#frag",
+            "http://bad host:8097",
+            "http://example.org:99999",
+        ] {
+            assert!(normalize_origin(bad).is_err(), "expected error for {bad}");
+        }
+    }
+
+    #[test]
+    fn absolutize_url_resolves_and_rejects_unsafe() {
+        let origin = "http://127.0.0.1:8097";
+        assert_eq!(
+            absolutize_url(origin, "/api/v1/stream").ok().as_deref(),
+            Some("http://127.0.0.1:8097/api/v1/stream")
+        );
+        assert_eq!(
+            absolutize_url(origin, "api/v1/stream").ok().as_deref(),
+            Some("http://127.0.0.1:8097/api/v1/stream")
+        );
+        assert_eq!(
+            absolutize_url(origin, "https://cdn.example.org/a.m3u8")
+                .ok()
+                .as_deref(),
+            Some("https://cdn.example.org/a.m3u8")
+        );
+        assert!(absolutize_url(origin, "//evil.example/x").is_err());
+        assert!(absolutize_url(origin, "file:///etc/passwd").is_err());
+        assert!(absolutize_url(origin, "javascript:alert(1)").is_err());
     }
 
     #[test]

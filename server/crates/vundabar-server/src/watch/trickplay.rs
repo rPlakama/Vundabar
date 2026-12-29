@@ -57,8 +57,8 @@ pub const TILE_COLS: i32 = 5;
 pub const TILE_ROWS: i32 = 5;
 /// Frames covered by one sprite sheet.
 pub const FRAMES_PER_TILE: i64 = TILE_COLS as i64 * TILE_ROWS as i64;
-/// Environment override for the `ffmpeg` binary.
-pub const FFMPEG_ENV: &str = "VUNDABAR_FFMPEG";
+/// Environment override for the `ffmpeg` binary (shared with playback).
+pub use crate::watch::playback::ffmpeg::FFMPEG_ENV;
 /// Maximum concurrent background generations per `spawn_library_jobs` call.
 const MAX_CONCURRENT_JOBS: usize = 2;
 /// Maximum jobs queued by one `spawn_library_jobs` call.
@@ -332,9 +332,7 @@ fn render_tiles(
     std::fs::create_dir_all(sprite_dir).map_err(|err| {
         AppError::internal(format!("could not create trickplay cache dir: {err}"))
     })?;
-    let program = std::env::var_os(FFMPEG_ENV)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| std::ffi::OsString::from("ffmpeg"));
+    let program = crate::watch::playback::ffmpeg::ffmpeg_bin();
     let filter = format!(
         "fps=1/{interval}:eof_action=pass,scale={TILE_WIDTH}:-2,tile={TILE_COLS}x{TILE_ROWS},format=yuvj420p"
     );

@@ -35,7 +35,8 @@ fn make_candidate(
         title,
         authors,
         year,
-        overview: overview.map(|text| truncate_chars(strip_html(&text), MAX_OVERVIEW_CHARS)),
+        overview: overview
+            .map(|text| truncate_chars(crate::strip_html_to_text(&text), MAX_OVERVIEW_CHARS)),
         cover_url,
         score: 0.0,
         format_hint: format_hint.map(|hint| hint.trim().to_ascii_lowercase()),
@@ -674,32 +675,6 @@ fn truncate_chars(mut text: String, max_chars: usize) -> String {
     text.truncate(end);
     text.push('…');
     text
-}
-
-/// Remove HTML tags, decode common entities and collapse whitespace.
-fn strip_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    let decoded = out
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ");
-    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

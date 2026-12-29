@@ -29,7 +29,7 @@
 
 use vundabar_types::{IdentifyCandidate, MetadataProviderId, ReadWorkKind};
 
-use crate::http_safe::{HttpError, HttpPolicy, MAX_TEXT_BYTES, SafeHttpClient};
+use crate::http_safe::{HttpError, SafeHttpClient};
 use crate::matcher;
 
 mod http;
@@ -186,31 +186,7 @@ pub struct ProviderSearchOutcome {
     pub runs: Vec<ProviderRun>,
 }
 
-/// Extract the normalized `host:port` authority from a base URL.
-#[must_use]
-pub fn authority_of(base_url: &str) -> Option<String> {
-    let parsed = url::Url::parse(base_url.trim()).ok()?;
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    let port = parsed.port_or_known_default()?;
-    Some(format!("{host}:{port}"))
-}
-
-/// Build the HTTP client for one configured provider.
-#[must_use]
-pub fn client_for_provider(
-    user_agent: &str,
-    base_url: &str,
-    allow_private: bool,
-) -> SafeHttpClient {
-    if allow_private && let Some(authority) = authority_of(base_url) {
-        return SafeHttpClient::new(HttpPolicy::operator(
-            user_agent,
-            vec![authority],
-            MAX_TEXT_BYTES,
-        ));
-    }
-    SafeHttpClient::strict(user_agent)
-}
+pub use crate::http_safe::{authority_of, client_for_provider};
 
 /// Search one provider and return scored candidates, best first.
 pub async fn search_provider(

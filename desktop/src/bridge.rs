@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow};
 use tokio::sync::RwLock;
 use url::Url;
 
-use crate::client::{VundabarClient, normalize_origin};
+use crate::client::{VundabarClient, absolutize_url, normalize_origin};
 use crate::config::{AuthMode, DesktopConfig, ServerProfile};
 use crate::player::{DesktopPlayer, PlayLaunch};
 use crate::prefs::MpvPrefs;
@@ -25,6 +25,8 @@ const REMOTE_PERMISSIONS: &[&str] = &[
     "allow-mpv-control",
     "allow-mpv-state",
     "allow-set-fullscreen",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
 ];
 
 /// Shared application state owned by Tauri.
@@ -166,16 +168,6 @@ fn client_from_webview(
     VundabarClient::from_profile(&profile).map_err(|e| e.to_string())
 }
 
-fn absolutize_url(origin: &str, raw: &str) -> String {
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        raw.to_owned()
-    } else if raw.starts_with('/') {
-        format!("{origin}{raw}")
-    } else {
-        format!("{origin}/{raw}")
-    }
-}
-
 /// Launch native `mpv` for `req` using the authenticated client.
 fn launch_mpv_item(
     state: Arc<AppState>,
@@ -216,7 +208,12 @@ fn launch_mpv_item(
                 .clone()
                 .or(info.hls_url.clone())
                 .ok_or_else(|| "server did not return a playable stream URL".to_owned())?;
-            let fb = info.hls_url.as_deref().map(|u| absolutize_url(&origin, u));
+            let fb = info
+                .hls_url
+                .as_deref()
+                .map(|u| absolutize_url(&origin, u))
+                .transpose()
+                .map_err(|e| e.to_string())?;
             (direct, "direct".to_owned(), fb)
         };
 
@@ -250,7 +247,7 @@ fn launch_mpv_item(
         let launch = PlayLaunch {
             item_id: req.item_id,
             title: detail.item.title.clone(),
-            stream_url: absolutize_url(&origin, &stream_rel),
+            stream_url: absolutize_url(&origin, &stream_rel).map_err(|e| e.to_string())?,
             auth_header: client.auth_header_for_mpv(),
             start_secs: resume_secs,
             playback_mode: mode_str,
@@ -481,6 +478,7 @@ pub async fn mpv_play(
     state: State<'_, Arc<AppState>>,
     req: MpvPlayRequest,
 ) -> Result<NowPlayingState, String> {
+    state.player.set_app_handle(webview.app_handle().clone());
     let cfg = state.config.read().await.clone();
     let client = client_from_webview(&cfg, &webview)?;
     launch_mpv_item(state.inner().clone(), client, cfg.mpv_prefs, req).await
@@ -492,6 +490,7 @@ pub async fn mpv_control(
     state: State<'_, Arc<AppState>>,
     req: MpvControlRequest,
 ) -> Result<Option<NowPlayingState>, String> {
+    state.player.set_app_handle(webview.app_handle().clone());
     match req {
         MpvControlRequest::TogglePause => state.player.toggle_pause().await?,
         MpvControlRequest::SeekRelative { delta_secs } => {
@@ -543,6 +542,7 @@ pub async fn mpv_control(
         MpvControlRequest::Stop => {
             state.player.stop().await;
             *state.last_playback.write().await = None;
+            state.player.emit_state(None);
             return Ok(None);
         }
     }
@@ -570,6 +570,7 @@ pub async fn set_fullscreen(webview: WebviewWindow, enabled: Option<bool>) -> Re
 
 /// Choose the initial WebView URL after probing the configured server (if any).
 pub async fn resolve_startup_url(app: &AppHandle, state: &Arc<AppState>) -> WebviewUrl {
+    state.player.set_app_handle(app.clone());
     let cfg = state.config.read().await.clone();
     if cfg.server_url.is_empty() {
         return WebviewUrl::App("index.html".into());

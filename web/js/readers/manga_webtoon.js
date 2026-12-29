@@ -16,107 +16,22 @@ const PLACEHOLDER_ASPECT = 2 / 3; // height / width for an unloaded page
 const BUFFER_PX = 320;
 const KEEP_RADIUS = 5;
 
-/** Pure JS fallback for `readerWebtoonTotalHeight`. */
-export function fallbackTotalHeight(pageHeights, gap = DEFAULT_GAP) {
-  const heights = pageHeights && typeof pageHeights.length === 'number' ? pageHeights : [];
-  const g = Math.max(0, finite(gap, DEFAULT_GAP));
-  let total = 0;
-  for (let i = 0; i < heights.length; i += 1) {
-    if (i > 0) total += g;
-    total += Math.max(0, finite(heights[i], 0));
-  }
-  return total;
-}
-
-/** Pure JS fallback for `readerWebtoonPageAtScroll`. */
-export function fallbackPageAtScroll({ scrollTop, viewportHeight, pageHeights, gap = DEFAULT_GAP }) {
-  const heights = pageHeights && typeof pageHeights.length === 'number' ? pageHeights : [];
-  if (!heights.length) return 0;
-  const g = Math.max(0, finite(gap, DEFAULT_GAP));
-  const focus = Math.max(0, finite(scrollTop, 0)) + Math.max(0, finite(viewportHeight, 0)) * 0.5;
-  let offset = 0;
-  for (let i = 0; i < heights.length; i += 1) {
-    const end = offset + Math.max(0, finite(heights[i], 0));
-    if (focus < end) return i;
-    offset = end + g;
-  }
-  return heights.length - 1;
-}
-
-/** Pure JS fallback for `readerWebtoonScrollForPage`. */
-export function fallbackScrollForPage({ page, pageHeights, gap = DEFAULT_GAP }) {
-  const heights = pageHeights && typeof pageHeights.length === 'number' ? pageHeights : [];
-  if (!heights.length) return 0;
-  const g = Math.max(0, finite(gap, DEFAULT_GAP));
-  const index = Math.max(0, Math.min(heights.length - 1, Math.floor(finite(page, 0))));
-  let offset = 0;
-  for (let i = 0; i < index; i += 1) offset += Math.max(0, finite(heights[i], 0)) + g;
-  return Math.max(0, offset);
-}
-
-/** Pure JS fallback for `readerWebtoonProgress`. */
-export function fallbackProgress({ scrollTop, viewportHeight, totalHeight }) {
-  const total = Math.max(0, finite(totalHeight, 0));
-  const viewport = Math.max(0, finite(viewportHeight, 0));
-  const maxScroll = total - viewport;
-  if (maxScroll <= 0) return 0;
-  return Math.max(0, Math.min(1, Math.max(0, finite(scrollTop, 0)) / maxScroll));
-}
-
-// WASM helpers from `core/wasm.js`: `readerWebtoonTotalHeight(pageHeights, gap)`
-// is positional; the scroll helpers take an options object. Every wrapper
-// falls back to the pure-JS mirror on any error.
+/** Webtoon geometry helpers — delegated to `core/wasm.js` (includes pure-JS fallbacks). */
 
 export function webtoonTotalHeight(pageHeights, gap = DEFAULT_GAP) {
-  try {
-    const fn = wasm.readerWebtoonTotalHeight;
-    if (typeof fn === 'function') {
-      const value = fn(pageHeights, gap);
-      if (Number.isFinite(value)) return value;
-    }
-  } catch {
-    /* fall back */
-  }
-  return fallbackTotalHeight(pageHeights, gap);
+  return wasm.readerWebtoonTotalHeight(pageHeights, gap);
 }
 
 export function webtoonPageAtScroll({ scrollTop, viewportHeight, pageHeights, gap = DEFAULT_GAP }) {
-  try {
-    const fn = wasm.readerWebtoonPageAtScroll;
-    if (typeof fn === 'function') {
-      const value = fn({ scrollTop, viewportHeight, pageHeights, gap });
-      if (Number.isFinite(value)) return Math.max(0, Math.round(value));
-    }
-  } catch {
-    /* fall back */
-  }
-  return fallbackPageAtScroll({ scrollTop, viewportHeight, pageHeights, gap });
+  return wasm.readerWebtoonPageAtScroll({ scrollTop, viewportHeight, pageHeights, gap });
 }
 
 export function webtoonScrollForPage({ page, pageHeights, gap = DEFAULT_GAP }) {
-  try {
-    const fn = wasm.readerWebtoonScrollForPage;
-    if (typeof fn === 'function') {
-      const value = fn({ page, pageHeights, gap });
-      if (Number.isFinite(value)) return Math.max(0, value);
-    }
-  } catch {
-    /* fall back */
-  }
-  return fallbackScrollForPage({ page, pageHeights, gap });
+  return wasm.readerWebtoonScrollForPage({ page, pageHeights, gap });
 }
 
 export function webtoonProgress({ scrollTop, viewportHeight, totalHeight }) {
-  try {
-    const fn = wasm.readerWebtoonProgress;
-    if (typeof fn === 'function') {
-      const value = fn({ scrollTop, viewportHeight, totalHeight });
-      if (Number.isFinite(value)) return Math.max(0, Math.min(1, value));
-    }
-  } catch {
-    /* fall back */
-  }
-  return fallbackProgress({ scrollTop, viewportHeight, totalHeight });
+  return wasm.readerWebtoonProgress({ scrollTop, viewportHeight, totalHeight });
 }
 
 /**

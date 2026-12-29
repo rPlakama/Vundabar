@@ -10,11 +10,14 @@ pub mod http_safe;
 pub mod matcher;
 pub mod nfo;
 pub mod read_providers;
+pub mod text;
 pub mod watch_hygiene;
 pub mod watch_providers;
 pub mod watch_providers_extra;
 
 pub use http_safe::{
     FetchedResponse, HttpError, HttpPolicy, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, SafeHttpClient,
-    base_mime, is_public_ip, is_raster_image_mime, sniff_image_mime,
+    authority_of, base_mime, client_for_provider, client_for_provider_with_timeout, is_public_ip,
+    is_raster_image_mime, sniff_image_mime,
 };
+pub use text::strip_html_to_text;

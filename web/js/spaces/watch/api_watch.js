@@ -8,6 +8,7 @@
 //   GET  /api/v1/watch/home
 //   GET  /api/v1/watch/libraries
 //   GET  /api/v1/watch/libraries/:id/items
+//   GET  /api/v1/watch/libraries/:id/series
 //   GET  /api/v1/watch/libraries/:id/facets
 //   GET  /api/v1/watch/items/:id
 //   GET  /api/v1/watch/series/:id
@@ -69,6 +70,14 @@ export function getLibraries() {
  */
 export function getLibraryItems(libraryId, query = {}) {
   return api.get(`${WATCH}/libraries/${seg(libraryId)}/items${toQuery(query)}`);
+}
+
+/**
+ * `GET /watch/libraries/:id/series` → `{items, next_cursor, library?, page?}`.
+ * `params`: `{sort, order, unwatched, genre, year, studio, person, tag, q, limit, cursor}`.
+ */
+export function listLibrarySeries(libraryId, params = {}) {
+  return api.get(`${WATCH}/libraries/${seg(libraryId)}/series${toQuery(params)}`);
 }
 
 /** `GET /watch/libraries/:id/facets` → WatchFacetsDto `{genres, years, studios, people, tags}`. */

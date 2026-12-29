@@ -105,10 +105,13 @@ pub fn segment_start_ms(index: u32) -> i64 {
     i64::from(index).saturating_mul(HLS_SEGMENT_MS)
 }
 
+/// Environment override for the `ffmpeg` binary.
+pub const FFMPEG_ENV: &str = "VUNDABAR_FFMPEG";
+
 /// Resolve the `ffmpeg` executable path, honoring `VUNDABAR_FFMPEG`.
 #[must_use]
 pub fn ffmpeg_bin() -> String {
-    std::env::var("VUNDABAR_FFMPEG")
+    std::env::var(FFMPEG_ENV)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())

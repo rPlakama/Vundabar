@@ -104,7 +104,7 @@ function overlaySet(storeName, key, value) {
   }
 }
 
-function warnOnce(message, err) {
+export function warnOnce(message, err) {
   if (warned) return;
   warned = true;
   try {

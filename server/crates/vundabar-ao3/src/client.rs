@@ -18,8 +18,7 @@
 //! logged or included in errors.
 
 use serde_json::{Value, json};
-use vundabar_metadata::http_safe::{HttpError, HttpPolicy, MAX_TEXT_BYTES, SafeHttpClient};
-use vundabar_metadata::read_providers::authority_of;
+use vundabar_metadata::http_safe::{HttpError, SafeHttpClient, client_for_provider};
 use vundabar_types::Ao3WorkCard;
 
 use crate::governor::{
@@ -260,7 +259,7 @@ impl Ao3Client {
     #[must_use]
     pub fn new(config: Ao3ClientConfig) -> Self {
         let base_url = config.base_url.trim().trim_end_matches('/').to_owned();
-        let http = build_client(
+        let http = client_for_provider(
             &config.user_agent,
             &base_url,
             config.allow_private_endpoints,
@@ -272,7 +271,7 @@ impl Ao3Client {
             .filter(|url| !url.is_empty())
             .map(|url| FlareSolverr {
                 url: url.trim_end_matches('/').to_owned(),
-                http: build_client(&config.user_agent, url, config.allow_private_endpoints),
+                http: client_for_provider(&config.user_agent, url, config.allow_private_endpoints),
             });
         Self {
             base_url,
@@ -509,17 +508,6 @@ impl Ao3Client {
             .ok_or(Ao3Error::Challenge)?;
         Ok(html.to_owned())
     }
-}
-
-fn build_client(user_agent: &str, base_url: &str, allow_private: bool) -> SafeHttpClient {
-    if allow_private && let Some(authority) = authority_of(base_url) {
-        return SafeHttpClient::new(HttpPolicy::operator(
-            user_agent,
-            vec![authority],
-            MAX_TEXT_BYTES,
-        ));
-    }
-    SafeHttpClient::strict(user_agent)
 }
 
 fn validate_work_id(ao3_id: &str) -> Result<(), Ao3Error> {

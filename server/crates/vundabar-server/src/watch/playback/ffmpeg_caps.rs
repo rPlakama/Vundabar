@@ -9,8 +9,6 @@ use std::process::Command;
 
 use tokio::sync::OnceCell;
 
-const FFMPEG_ENV: &str = "VUNDABAR_FFMPEG";
-
 /// Detected server-side FFmpeg compatibility capabilities.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerMediaCaps {
@@ -52,7 +50,7 @@ pub async fn server_media_caps() -> ServerMediaCaps {
 }
 
 fn probe_ffmpeg_caps_blocking() -> ServerMediaCaps {
-    let bin = std::env::var(FFMPEG_ENV).unwrap_or_else(|_| "ffmpeg".to_owned());
+    let bin = super::ffmpeg::ffmpeg_bin();
     let filters = run_list(&bin, "-filters");
     let encoders = run_list(&bin, "-encoders");
     let bsfs = run_list(&bin, "-bsfs");

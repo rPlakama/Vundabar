@@ -9,10 +9,12 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -27,6 +29,8 @@ use crate::protocol::{MpvChapter, MpvTrack, NowPlayingState};
 const STDERR_RING_CAP: usize = 32;
 const PROGRESS_RETRY_CAP: usize = 64;
 const IPC_EVENT_SKIP_LIMIT: usize = 64;
+/// Tauri event name emitted whenever native `mpv` playback state changes.
+pub const MPV_STATE_EVENT: &str = "mpv-state";
 
 struct MpvIpcConn {
     reader: BufReader<OwnedReadHalf>,
@@ -57,19 +61,15 @@ impl MpvIpcConn {
     }
 
     async fn write_line(&mut self, line: &str) -> Result<(), String> {
+        let buf = format!("{line}\n");
         self.writer
-            .write_all(line.as_bytes())
+            .write_all(buf.as_bytes())
             .await
             .map_err(|e| format!("write mpv ipc: {e}"))?;
         self.writer
-            .write_all(b"\n")
-            .await
-            .map_err(|e| format!("write mpv newline: {e}"))?;
-        self.writer
             .flush()
             .await
-            .map_err(|e| format!("flush mpv ipc: {e}"))?;
-        Ok(())
+            .map_err(|e| format!("flush mpv ipc: {e}"))
     }
 
     /// Generic typed `get_property` IPC helper (`/inherit` deduplication).
@@ -106,46 +106,35 @@ impl MpvIpcConn {
     }
 }
 
-#[derive(Debug, Clone)]
-struct PendingProgress {
-    item_id: i64,
-    update: WatchProgressUpdate,
-}
-
 #[derive(Default)]
 struct ProgressRetryQueue {
-    items: VecDeque<PendingProgress>,
+    items: VecDeque<(i64, WatchProgressUpdate)>,
 }
 
 impl ProgressRetryQueue {
-    /// Enqueue or coalesce the latest progress update for `item_id`, keeping memory bounded.
     fn push(&mut self, item_id: i64, update: WatchProgressUpdate) {
-        if let Some(existing) = self.items.iter_mut().find(|p| p.item_id == item_id) {
-            let watched = update.watched.or(existing.update.watched);
-            existing.update = update;
-            existing.update.watched = watched;
+        if let Some((_, existing)) = self.items.iter_mut().find(|(id, _)| *id == item_id) {
+            let watched = update.watched.or(existing.watched);
+            *existing = WatchProgressUpdate { watched, ..update };
             return;
         }
         if self.items.len() >= PROGRESS_RETRY_CAP {
             let _ = self.items.pop_front();
         }
-        self.items.push_back(PendingProgress { item_id, update });
+        self.items.push_back((item_id, update));
     }
 
-    fn drain_all(&mut self) -> Vec<PendingProgress> {
+    fn drain_all(&mut self) -> Vec<(i64, WatchProgressUpdate)> {
         self.items.drain(..).collect()
     }
 
-    fn requeue_front(&mut self, entries: Vec<PendingProgress>) {
-        for entry in entries.into_iter().rev() {
-            if self.items.iter().any(|p| p.item_id == entry.item_id) {
-                continue;
+    fn requeue_front(&mut self, entries: Vec<(i64, WatchProgressUpdate)>) {
+        for (item_id, update) in entries.into_iter().rev() {
+            if self.items.len() < PROGRESS_RETRY_CAP
+                && !self.items.iter().any(|(id, _)| *id == item_id)
+            {
+                self.items.push_front((item_id, update));
             }
-            if self.items.len() >= PROGRESS_RETRY_CAP {
-                // Keep newer entries already queued and drop older failed ones.
-                continue;
-            }
-            self.items.push_front(entry);
         }
     }
 
@@ -189,6 +178,7 @@ pub struct DesktopPlayer {
     session: Arc<Mutex<Option<ActiveSession>>>,
     ipc: Arc<Mutex<Option<MpvIpcConn>>>,
     progress_retries: Arc<Mutex<ProgressRetryQueue>>,
+    app_handle: Arc<OnceLock<AppHandle>>,
 }
 
 impl DesktopPlayer {
@@ -200,6 +190,19 @@ impl DesktopPlayer {
             session: Arc::new(Mutex::new(None)),
             ipc: Arc::new(Mutex::new(None)),
             progress_retries: Arc::new(Mutex::new(ProgressRetryQueue::default())),
+            app_handle: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Attach the Tauri [`AppHandle`] once so state changes push via [`MPV_STATE_EVENT`].
+    pub fn set_app_handle(&self, app: AppHandle) {
+        let _ = self.app_handle.set(app);
+    }
+
+    /// Push a playback state snapshot to WebView listeners when an `AppHandle` is attached.
+    pub fn emit_state(&self, state: Option<&NowPlayingState>) {
+        if let Some(app) = self.app_handle.get() {
+            let _ = app.emit(MPV_STATE_EVENT, state);
         }
     }
 
@@ -237,15 +240,13 @@ impl DesktopPlayer {
         if launch.start_secs > 3.0 {
             cmd.arg(format!("--start={:.1}", launch.start_secs));
         }
-        if let Some(ref lang) = launch.preferred_audio_lang
-            && !lang.is_empty()
-        {
-            cmd.arg(format!("--alang={lang}"));
-        }
-        if let Some(ref lang) = launch.preferred_sub_lang
-            && !lang.is_empty()
-        {
-            cmd.arg(format!("--slang={lang}"));
+        for (flag, val) in [
+            ("--alang", launch.preferred_audio_lang.as_deref()),
+            ("--slang", launch.preferred_sub_lang.as_deref()),
+        ] {
+            if let Some(v) = val.filter(|s| !s.is_empty()) {
+                cmd.arg(format!("{flag}={v}"));
+            }
         }
         if let Some(aid) = launch.initial_aid {
             cmd.arg(format!("--aid={aid}"));
@@ -315,9 +316,10 @@ impl DesktopPlayer {
             });
         }
         on_update(Some(initial.clone()));
+        self.emit_state(Some(&initial));
 
-        let player = self.clone();
         let item_id = launch.item_id;
+        let player = self.clone();
         tokio::spawn(async move {
             player
                 .poll_loop(client, item_id, on_update, on_auto_next)
@@ -327,76 +329,62 @@ impl DesktopPlayer {
         Ok(initial)
     }
 
+    async fn cmd(&self, args: Value) -> Result<(), String> {
+        self.send_cmd(json!({ "command": args })).await
+    }
+
     pub async fn toggle_pause(&self) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["cycle", "pause"]}))
-            .await
+        self.cmd(json!(["cycle", "pause"])).await
     }
 
     pub async fn seek_relative(&self, delta_secs: f64) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["seek", delta_secs, "relative"]}))
-            .await
+        self.cmd(json!(["seek", delta_secs, "relative"])).await
     }
 
     pub async fn seek_absolute(&self, pos_secs: f64) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["seek", pos_secs.max(0.0), "absolute"]}))
+        self.cmd(json!(["seek", pos_secs.max(0.0), "absolute"]))
             .await
     }
 
     pub async fn set_audio_track(&self, aid: i64) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["set_property", "aid", aid]}))
-            .await
+        self.cmd(json!(["set_property", "aid", aid])).await
     }
 
     pub async fn set_subtitle_track(&self, sid: i64) -> Result<(), String> {
-        if sid <= 0 {
-            self.send_cmd(serde_json::json!({"command": ["set_property", "sid", "no"]}))
-                .await
-        } else {
-            self.send_cmd(serde_json::json!({"command": ["set_property", "sid", sid]}))
-                .await
-        }
+        let val = if sid <= 0 { json!("no") } else { json!(sid) };
+        self.cmd(json!(["set_property", "sid", val])).await
     }
 
     pub async fn set_subtitle_delay(&self, delay_secs: f64) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["set_property", "sub-delay", delay_secs]}))
+        self.cmd(json!(["set_property", "sub-delay", delay_secs]))
             .await
     }
 
     pub async fn set_speed(&self, speed: f64) -> Result<(), String> {
-        self.send_cmd(
-            serde_json::json!({"command": ["set_property", "speed", speed.clamp(0.5, 3.0)]}),
-        )
-        .await
+        self.cmd(json!(["set_property", "speed", speed.clamp(0.5, 3.0)]))
+            .await
     }
 
     pub async fn set_volume(&self, volume: f64) -> Result<(), String> {
-        self.send_cmd(
-            serde_json::json!({"command": ["set_property", "volume", volume.clamp(0.0, 150.0)]}),
-        )
-        .await
+        self.cmd(json!(["set_property", "volume", volume.clamp(0.0, 150.0)]))
+            .await
     }
 
     pub async fn toggle_mute(&self) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["cycle", "mute"]}))
-            .await
+        self.cmd(json!(["cycle", "mute"])).await
     }
 
     pub async fn jump_chapter(&self, chapter_idx: i64) -> Result<(), String> {
-        self.send_cmd(
-            serde_json::json!({"command": ["set_property", "chapter", chapter_idx.max(0)]}),
-        )
-        .await
-    }
-
-    pub async fn load_stream(&self, url: &str) -> Result<(), String> {
-        self.send_cmd(serde_json::json!({"command": ["loadfile", url, "replace"]}))
+        self.cmd(json!(["set_property", "chapter", chapter_idx.max(0)]))
             .await
     }
 
+    pub async fn load_stream(&self, url: &str) -> Result<(), String> {
+        self.cmd(json!(["loadfile", url, "replace"])).await
+    }
+
     pub async fn stop(&self) {
-        let _ = self
-            .send_cmd(serde_json::json!({"command": ["quit"]}))
-            .await;
+        let _ = self.cmd(json!(["quit"])).await;
         *self.ipc.lock().await = None;
         let mut guard = self.session.lock().await;
         if let Some(mut sess) = guard.take() {
@@ -452,16 +440,10 @@ impl DesktopPlayer {
         let mut remaining = Vec::new();
         let mut reachable = true;
         for entry in &mut iter {
-            match client
-                .watch_update_progress(entry.item_id, &entry.update)
-                .await
-            {
+            match client.watch_update_progress(entry.0, &entry.1).await {
                 Ok(_) => {}
                 Err(err) => {
-                    eprintln!(
-                        "vundabar-desktop: failed to retry watch progress for item {}: {err}",
-                        entry.item_id
-                    );
+                    eprintln!("vundabar-desktop: retry progress {} failed: {err}", entry.0);
                     let is_transport = matches!(err, ApiClientError::Transport(_));
                     remaining.push(entry);
                     if is_transport {
@@ -494,16 +476,12 @@ impl DesktopPlayer {
             force_reset: None,
         };
         if !self.flush_progress_retries(client).await {
-            eprintln!(
-                "vundabar-desktop: server unreachable; queuing watch progress for item {item_id} at {pos_ms}ms"
-            );
+            eprintln!("vundabar-desktop: server unreachable; queued progress {item_id}@{pos_ms}");
             self.progress_retries.lock().await.push(item_id, update);
             return;
         }
         if let Err(err) = client.watch_update_progress(item_id, &update).await {
-            eprintln!(
-                "vundabar-desktop: failed to sync watch progress for item {item_id} at {pos_ms}ms: {err}"
-            );
+            eprintln!("vundabar-desktop: progress sync {item_id}@{pos_ms} failed: {err}");
             self.progress_retries.lock().await.push(item_id, update);
         }
     }
@@ -537,11 +515,17 @@ impl DesktopPlayer {
             if let Some(status) = exit_status {
                 if !status.success() && !eof_hit {
                     let msg = self.last_stderr_line(item_id).await;
-                    let mut guard = self.session.lock().await;
-                    if let Some(sess) = guard.as_mut().filter(|s| s.item_id == item_id) {
-                        sess.state.last_error =
-                            Some(msg.unwrap_or_else(|| format!("mpv exited with {status}")));
-                        on_update(Some(sess.state.clone()));
+                    let err_state = {
+                        let mut guard = self.session.lock().await;
+                        guard.as_mut().filter(|s| s.item_id == item_id).map(|sess| {
+                            sess.state.last_error =
+                                Some(msg.unwrap_or_else(|| format!("mpv exited with {status}")));
+                            sess.state.clone()
+                        })
+                    };
+                    if let Some(st) = err_state {
+                        on_update(Some(st.clone()));
+                        self.emit_state(Some(&st));
                     }
                 }
                 break;
@@ -555,44 +539,20 @@ impl DesktopPlayer {
                 }
                 let updated = {
                     let mut guard = self.session.lock().await;
-                    if let Some(sess) = guard.as_mut().filter(|s| s.item_id == item_id) {
-                        sess.state.position_ms = polled.pos_ms;
-                        sess.state.duration_ms = polled.dur_ms;
-                        sess.state.paused = polled.paused;
-                        sess.state.volume = polled.volume;
-                        sess.state.muted = polled.muted;
-                        sess.state.speed = polled.speed;
-                        sess.state.sub_delay_secs = polled.sub_delay;
-                        sess.state.selected_aid = polled.aid;
-                        sess.state.selected_sid = polled.sid;
-                        sess.state.current_chapter = polled.chapter;
-                        if !polled.tracks.is_empty() {
-                            sess.state.audio_tracks = polled
-                                .tracks
-                                .iter()
-                                .filter(|t| t.kind == "audio")
-                                .cloned()
-                                .collect();
-                            sess.state.sub_tracks = polled
-                                .tracks
-                                .iter()
-                                .filter(|t| t.kind == "sub")
-                                .cloned()
-                                .collect();
-                        }
-                        if !polled.chapters.is_empty() && sess.state.chapters.is_empty() {
-                            sess.state.chapters = polled.chapters;
-                        }
-                        if eof_hit && sess.state.auto_play_next {
-                            next_candidate = sess.state.next_item_id;
-                        }
-                        Some(sess.state.clone())
-                    } else {
-                        None
-                    }
+                    guard
+                        .as_mut()
+                        .filter(|s| s.item_id == item_id)
+                        .and_then(|s| {
+                            let changed = apply_polled(&mut s.state, polled);
+                            if eof_hit && s.state.auto_play_next {
+                                next_candidate = s.state.next_item_id;
+                            }
+                            changed.then(|| s.state.clone())
+                        })
                 };
                 if let Some(st) = updated {
-                    on_update(Some(st));
+                    on_update(Some(st.clone()));
+                    self.emit_state(Some(&st));
                 }
                 if last_sync.elapsed() >= Duration::from_secs(10) && last_pos_ms > 0 {
                     last_sync = Instant::now();
@@ -603,33 +563,29 @@ impl DesktopPlayer {
         }
 
         if last_pos_ms > 0 {
-            let watched = if eof_hit || last_dur_ms > 0 {
-                let ratio = if last_dur_ms > 0 {
-                    (last_pos_ms as f64) / (last_dur_ms as f64)
-                } else {
-                    0.0
-                };
-                (eof_hit || ratio >= 0.92).then_some(true)
+            let ratio = if last_dur_ms > 0 {
+                last_pos_ms as f64 / last_dur_ms as f64
             } else {
-                None
+                0.0
             };
+            let watched = (eof_hit || ratio >= 0.92).then_some(true);
             self.sync_watch_progress(&client, item_id, last_pos_ms, last_dur_ms, watched)
                 .await;
         }
 
         let is_current = {
             let mut guard = self.session.lock().await;
-            if guard.as_ref().is_some_and(|s| s.item_id == item_id) {
+            let hit = guard.as_ref().is_some_and(|s| s.item_id == item_id);
+            if hit {
                 *guard = None;
-                true
-            } else {
-                false
             }
+            hit
         };
         if is_current {
             *self.ipc.lock().await = None;
             let _ = tokio::fs::remove_file(&self.ipc_path).await;
             on_update(None);
+            self.emit_state(None);
         }
 
         if let Some(next_id) = next_candidate {
@@ -650,6 +606,7 @@ impl DesktopPlayer {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 struct PolledMpv {
     pos_ms: i64,
     dur_ms: i64,
@@ -666,57 +623,92 @@ struct PolledMpv {
     chapters: Vec<MpvChapter>,
 }
 
-async fn query_mpv_state(conn: &mut MpvIpcConn) -> Result<PolledMpv, String> {
-    let pos: f64 = conn.get_property("time-pos").await?.unwrap_or(0.0);
-    let dur: f64 = conn.get_property("duration").await?.unwrap_or(0.0);
-    let paused: bool = conn.get_property("pause").await?.unwrap_or(false);
-    let volume: f64 = conn.get_property("volume").await?.unwrap_or(100.0);
-    let muted: bool = conn.get_property("mute").await?.unwrap_or(false);
-    let speed: f64 = conn.get_property("speed").await?.unwrap_or(1.0);
-    let sub_delay: f64 = conn.get_property("sub-delay").await?.unwrap_or(0.0);
-    let aid: Option<i64> = conn.get_property("aid").await?;
-    let sid: Option<i64> = conn.get_property("sid").await?;
-    let chapter: Option<i64> = conn.get_property("chapter").await?;
-    let eof_reached: bool = conn.get_property("eof-reached").await?.unwrap_or(false);
-    let raw_tracks: Option<Vec<serde_json::Value>> = conn.get_property("track-list").await?;
-    let raw_chapters: Option<Vec<serde_json::Value>> = conn.get_property("chapter-list").await?;
+fn apply_polled(state: &mut NowPlayingState, polled: PolledMpv) -> bool {
+    let mut changed = state.position_ms != polled.pos_ms
+        || state.duration_ms != polled.dur_ms
+        || state.paused != polled.paused
+        || (state.volume - polled.volume).abs() > 0.01
+        || state.muted != polled.muted
+        || (state.speed - polled.speed).abs() > 0.001
+        || (state.sub_delay_secs - polled.sub_delay).abs() > 0.001
+        || state.selected_aid != polled.aid
+        || state.selected_sid != polled.sid
+        || state.current_chapter != polled.chapter;
+    state.position_ms = polled.pos_ms;
+    state.duration_ms = polled.dur_ms;
+    state.paused = polled.paused;
+    state.volume = polled.volume;
+    state.muted = polled.muted;
+    state.speed = polled.speed;
+    state.sub_delay_secs = polled.sub_delay;
+    state.selected_aid = polled.aid;
+    state.selected_sid = polled.sid;
+    state.current_chapter = polled.chapter;
+    if !polled.tracks.is_empty() {
+        let (audio, rest): (Vec<_>, Vec<_>) =
+            polled.tracks.into_iter().partition(|t| t.kind == "audio");
+        let subs: Vec<_> = rest.into_iter().filter(|t| t.kind == "sub").collect();
+        if state.audio_tracks != audio {
+            state.audio_tracks = audio;
+            changed = true;
+        }
+        if state.sub_tracks != subs {
+            state.sub_tracks = subs;
+            changed = true;
+        }
+    }
+    if !polled.chapters.is_empty() && state.chapters.is_empty() {
+        state.chapters = polled.chapters;
+        changed = true;
+    }
+    changed
+}
 
+async fn query_mpv_state(conn: &mut MpvIpcConn) -> Result<PolledMpv, String> {
+    let ms = |secs: f64| (secs * 1000.0).max(0.0) as i64;
     Ok(PolledMpv {
-        pos_ms: (pos * 1000.0).max(0.0) as i64,
-        dur_ms: (dur * 1000.0).max(0.0) as i64,
-        paused,
-        volume,
-        muted,
-        speed,
-        sub_delay,
-        aid,
-        sid,
-        chapter,
-        eof_reached,
-        tracks: raw_tracks.map(|v| parse_mpv_tracks(&v)).unwrap_or_default(),
-        chapters: raw_chapters
+        pos_ms: ms(conn.get_property("time-pos").await?.unwrap_or(0.0)),
+        dur_ms: ms(conn.get_property("duration").await?.unwrap_or(0.0)),
+        paused: conn.get_property("pause").await?.unwrap_or(false),
+        volume: conn.get_property("volume").await?.unwrap_or(100.0),
+        muted: conn.get_property("mute").await?.unwrap_or(false),
+        speed: conn.get_property("speed").await?.unwrap_or(1.0),
+        sub_delay: conn.get_property("sub-delay").await?.unwrap_or(0.0),
+        aid: conn.get_property("aid").await?,
+        sid: conn.get_property("sid").await?,
+        chapter: conn.get_property("chapter").await?,
+        eof_reached: conn.get_property("eof-reached").await?.unwrap_or(false),
+        tracks: conn
+            .get_property::<Vec<Value>>("track-list")
+            .await?
+            .map(|v| parse_mpv_tracks(&v))
+            .unwrap_or_default(),
+        chapters: conn
+            .get_property::<Vec<Value>>("chapter-list")
+            .await?
             .map(|v| parse_mpv_chapters(&v))
             .unwrap_or_default(),
     })
 }
 
-fn parse_mpv_tracks(items: &[serde_json::Value]) -> Vec<MpvTrack> {
+fn parse_mpv_tracks(items: &[Value]) -> Vec<MpvTrack> {
     items
         .iter()
         .filter_map(|v| {
+            let s = |k| v.get(k).and_then(Value::as_str).map(str::to_owned);
             Some(MpvTrack {
                 id: v.get("id")?.as_i64()?,
                 kind: v.get("type")?.as_str()?.to_owned(),
-                lang: v.get("lang").and_then(|x| x.as_str()).map(str::to_owned),
-                title: v.get("title").and_then(|x| x.as_str()).map(str::to_owned),
-                codec: v.get("codec").and_then(|x| x.as_str()).map(str::to_owned),
-                selected: v.get("selected").and_then(|x| x.as_bool()).unwrap_or(false),
+                lang: s("lang"),
+                title: s("title"),
+                codec: s("codec"),
+                selected: v.get("selected").and_then(Value::as_bool).unwrap_or(false),
             })
         })
         .collect()
 }
 
-fn parse_mpv_chapters(items: &[serde_json::Value]) -> Vec<MpvChapter> {
+fn parse_mpv_chapters(items: &[Value]) -> Vec<MpvChapter> {
     items
         .iter()
         .enumerate()
@@ -770,14 +762,36 @@ mod tests {
         q.push(1, mk(20_000, None));
         let drained = q.drain_all();
         assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0].update.position_ms, 20_000);
-        assert_eq!(drained[0].update.watched, Some(true));
+        assert_eq!(drained[0].1.position_ms, 20_000);
+        assert_eq!(drained[0].1.watched, Some(true));
 
         for id in 0..(PROGRESS_RETRY_CAP + 10) as i64 {
             q.push(id, mk(id, None));
         }
         let all = q.drain_all();
         assert_eq!(all.len(), PROGRESS_RETRY_CAP);
-        assert_eq!(all[0].item_id, 10);
+        assert_eq!(all[0].0, 10);
+    }
+
+    #[test]
+    fn apply_polled_reports_only_real_changes() {
+        let raw = json!({
+            "item_id": 1, "title": "Demo", "paused": false,
+            "position_ms": 1000, "duration_ms": 5000
+        });
+        let res = serde_json::from_value::<NowPlayingState>(raw);
+        assert!(res.is_ok());
+        if let Ok(mut state) = res {
+            let mk = |pos_ms, volume| PolledMpv {
+                pos_ms,
+                dur_ms: 5000,
+                volume,
+                speed: 1.0,
+                ..PolledMpv::default()
+            };
+            assert!(!apply_polled(&mut state, mk(1000, 100.001)));
+            assert!(apply_polled(&mut state, mk(3000, 100.0)));
+            assert_eq!(state.position_ms, 3000);
+        }
     }
 }

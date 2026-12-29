@@ -16,6 +16,9 @@
   let currentNp = null;
   let modalOpen = false;
   let pollTimer = 0;
+  let eventListening = false;
+  let gotEvent = false;
+  let unlistenMpvState = null;
   let toastTimer = 0;
   let navRaf = 0;
   let itemObserver = null;
@@ -193,9 +196,24 @@
     ].join('|');
   }
 
+  function applyState(next) {
+    const normalized = next ?? null;
+    const changed = npKey(normalized) !== npKey(currentNp);
+    currentNp = normalized;
+    if (!normalized) modalOpen = false;
+    if (changed) {
+      renderDock();
+      renderModal();
+    }
+  }
+
   function schedulePoll(delayMs) {
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(syncState, delayMs);
+    if (eventListening) {
+      pollTimer = 0;
+      return;
+    }
+    pollTimer = setTimeout(() => syncState(true, false), delayMs);
   }
 
   async function playInMpv(itemId, startSecs = 0, forceTranscode = false) {
@@ -208,7 +226,7 @@
       modalOpen = true;
       renderDock();
       renderModal();
-      schedulePoll(currentNp ? 1000 : 5000);
+      if (!eventListening) schedulePoll(currentNp ? 5000 : 15000);
     } catch (err) {
       showToast(String(err || 'Failed to launch mpv'));
     }
@@ -220,7 +238,7 @@
       if (!currentNp) modalOpen = false;
       renderDock();
       renderModal();
-      schedulePoll(currentNp ? 1000 : 5000);
+      if (!eventListening) schedulePoll(currentNp ? 5000 : 15000);
     } catch (err) {
       showToast(String(err || 'mpv control failed'));
     }
@@ -505,21 +523,41 @@
     });
   }
 
-  async function syncState() {
+  async function syncState(repeat = true, initial = false) {
+    if (repeat && eventListening) return;
     if (document.hidden && !currentNp) {
-      schedulePoll(5000);
+      if (repeat && !eventListening) schedulePoll(15000);
       return;
     }
     try {
       const next = await invoke('mpv_state');
-      const changed = npKey(next) !== npKey(currentNp);
-      currentNp = next;
-      if (!next) modalOpen = false;
-      if (changed) { renderDock(); if (modalOpen) renderModal(); }
+      if (initial && gotEvent) return;
+      applyState(next);
     } catch {
       /* ignore transient poll error */
     }
-    schedulePoll(currentNp || modalOpen ? 1000 : 5000);
+    if (repeat && !eventListening) schedulePoll(currentNp || modalOpen ? 5000 : 15000);
+  }
+
+  async function subscribeMpvState() {
+    const eventListen = window.__TAURI__?.event?.listen;
+    if (typeof eventListen !== 'function') {
+      schedulePoll(5000);
+      return;
+    }
+    try {
+      const unlisten = await eventListen('mpv-state', (event) => {
+        gotEvent = true;
+        applyState(event?.payload ?? null);
+      });
+      unlistenMpvState = typeof unlisten === 'function' ? unlisten : null;
+      eventListening = true;
+      clearTimeout(pollTimer);
+      pollTimer = 0;
+    } catch {
+      eventListening = false;
+      schedulePoll(5000);
+    }
   }
 
   window.vundabarDesktop = { playInMpv, ctrl, showToast, openConnectScreen: () => invoke('open_connect_screen') };
@@ -573,10 +611,20 @@
     hookHistory();
     injectMpvTrigger();
     window.addEventListener('popstate', scheduleNavCheck);
+    window.addEventListener('beforeunload', () => {
+      if (unlistenMpvState) {
+        unlistenMpvState();
+        unlistenMpvState = null;
+      }
+      clearTimeout(pollTimer);
+    }, { once: true });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) schedulePoll(50);
+      if (document.hidden) return;
+      if (eventListening) syncState(false, false);
+      else schedulePoll(500);
     });
-    schedulePoll(1500);
+    syncState(false, true);
+    subscribeMpvState();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });

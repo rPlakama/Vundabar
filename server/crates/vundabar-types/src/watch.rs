@@ -273,6 +273,27 @@ pub struct WatchItemsPage {
     pub next_cursor: Option<String>,
 }
 
+/// Series card enriched with per-account progress for
+/// `GET /api/v1/watch/libraries/:id/series`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchSeriesListItem {
+    #[serde(flatten)]
+    pub summary: WatchSeriesSummary,
+    pub watched_count: i64,
+    /// 0..100 completion averaged across the series' episodes.
+    pub progress_pct: f64,
+}
+
+/// Watch library series listing (`GET /api/v1/watch/libraries/:id/series`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchSeriesPage {
+    pub library: LibraryDto,
+    pub items: Vec<WatchSeriesListItem>,
+    pub page: PageInfo,
+    /// Cursor for the next page (kept for symmetry with `page.next_cursor`).
+    pub next_cursor: Option<String>,
+}
+
 /// Facet values available for a Watch library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchFacetsDto {

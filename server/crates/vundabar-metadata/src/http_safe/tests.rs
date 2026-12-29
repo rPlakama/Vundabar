@@ -397,3 +397,24 @@ fn client_cache_bounds_entries_with_lru_eviction() {
     };
     assert!(cache.get(&evicted).is_none());
 }
+
+#[test]
+fn provider_client_builder_respects_allowlist_and_timeout() {
+    let strict = client_for_provider("Vundabar/test", "http://127.0.0.1:5000", false);
+    assert!(strict.policy().allow_private_hosts.is_empty());
+    assert_eq!(strict.policy().timeout, DEFAULT_TIMEOUT);
+
+    let custom_timeout = Duration::from_secs(12);
+    let operator = client_for_provider_with_timeout(
+        "Vundabar/test",
+        "http://127.0.0.1:5000/api/",
+        true,
+        custom_timeout,
+    );
+    assert_eq!(
+        operator.policy().allow_private_hosts,
+        vec!["127.0.0.1:5000".to_owned()]
+    );
+    assert_eq!(operator.policy().timeout, custom_timeout);
+    assert_eq!(operator.policy().max_bytes, MAX_TEXT_BYTES);
+}

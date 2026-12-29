@@ -13,6 +13,7 @@
 // All methods are safe to call from views: they never throw and degrade to an
 // in-memory overlay when IndexedDB is unavailable (Node, private mode, quota).
 
+import { readCookie } from './api.js';
 import {
   getRecord,
   getRecords,
@@ -22,6 +23,7 @@ import {
   getAllKeys,
   getAllRecords,
   clearStore,
+  warnOnce,
 } from './offline_db.js';
 
 const SPACES = ['watch', 'read'];
@@ -128,26 +130,6 @@ async function removePending(space, entryId) {
   }
 }
 
-function readCsrfCookie() {
-  try {
-    if (typeof document === 'undefined' || !document || typeof document.cookie !== 'string') return '';
-    for (const part of document.cookie.split(';')) {
-      const eq = part.indexOf('=');
-      if (eq < 0 || part.slice(0, eq).trim() !== 'vundabar_csrf') continue;
-      const raw = part.slice(eq + 1).trim();
-      if (!raw) return '';
-      try {
-        return decodeURIComponent(raw);
-      } catch {
-        return raw;
-      }
-    }
-  } catch {
-    /* sandboxed frames may deny cookie access */
-  }
-  return '';
-}
-
 function resolveBaseUrl(options) {
   if (options && typeof options.baseUrl === 'string' && options.baseUrl) {
     return options.baseUrl.replace(/\/+$/, '');
@@ -203,7 +185,7 @@ async function runReplay(options) {
   if (!pending.length) return { replayed: 0, failed: 0 };
   const base = resolveBaseUrl(options);
   const csrf =
-    (options && typeof options.csrfToken === 'string' && options.csrfToken) || readCsrfCookie();
+    (options && typeof options.csrfToken === 'string' && options.csrfToken) || readCookie('vundabar_csrf') || '';
   let replayed = 0;
   let failed = 0;
   for (const item of pending) {

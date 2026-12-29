@@ -13,31 +13,7 @@ pub fn sanitize_html(html: &str) -> String {
 /// decoded, whitespace collapsed.
 #[must_use]
 pub fn html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    let decoded = out
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&hellip;", "…")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–");
-    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+    vundabar_metadata::strip_html_to_text(html)
 }
 
 /// Count whitespace-separated words in plain text.

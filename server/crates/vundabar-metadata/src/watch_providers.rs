@@ -22,7 +22,9 @@ use std::time::Duration;
 use serde_json::Value;
 use url::Url;
 
-use crate::http_safe::{HttpError, HttpPolicy, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, SafeHttpClient};
+use crate::http_safe::{
+    HttpError, MAX_IMAGE_BYTES, SafeHttpClient, client_for_provider_with_timeout,
+};
 use crate::nfo::NfoData;
 
 /// Default AniList GraphQL endpoint.
@@ -233,18 +235,14 @@ impl WatchProviderClient {
         let mut normalized = config.clone();
         normalized.base_url = config.base_url.trim().trim_end_matches('/').to_owned();
         let user_agent = user_agent.into();
-        let policy = if allow_private_provider_endpoints {
-            let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-            let port = parsed
-                .port_or_known_default()
-                .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
-            HttpPolicy::operator(user_agent, vec![format!("{host}:{port}")], MAX_TEXT_BYTES)
-                .with_timeout(PROVIDER_TIMEOUT)
-        } else {
-            HttpPolicy::strict(user_agent).with_timeout(PROVIDER_TIMEOUT)
-        };
+        let http = client_for_provider_with_timeout(
+            &user_agent,
+            &normalized.base_url,
+            allow_private_provider_endpoints,
+            PROVIDER_TIMEOUT,
+        );
         Ok(Self {
-            http: SafeHttpClient::new(policy),
+            http,
             config: normalized,
         })
     }
@@ -541,7 +539,7 @@ pub(crate) fn parse_anilist_search_bytes(
         let overview = item
             .get("description")
             .and_then(Value::as_str)
-            .map(strip_markup)
+            .map(crate::strip_html_to_text)
             .filter(|t| !t.is_empty());
         let poster_url = node_str(item.get("coverImage"), "large")
             .or_else(|| node_str(item.get("coverImage"), "medium"))
@@ -734,35 +732,6 @@ fn tmdb_image_url(path: Option<&Value>, size: &str) -> Option<String> {
     }
     let trimmed = raw.trim_start_matches('/');
     Some(format!("https://image.tmdb.org/t/p/{size}/{trimmed}"))
-}
-
-/// Strip simple HTML markup (`<br>`, `<i>`, ...) and decode the handful of
-/// entities AniList descriptions use, collapsing whitespace.
-fn strip_markup(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                if !out.ends_with(' ') && !out.is_empty() {
-                    out.push(' ');
-                }
-            }
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    let decoded = out
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ");
-    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

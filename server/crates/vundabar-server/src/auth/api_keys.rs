@@ -54,9 +54,10 @@ pub fn normalize_scopes(scopes: &[ApiKeyScope]) -> AppResult<Vec<ApiKeyScope>> {
 
 /// Create a new API key. The plaintext token is returned exactly once.
 ///
-/// External keys (`allow_external = true`) are member-only unless
-/// `allow_admin_external` is explicitly enabled on the server; member keys may
-/// never carry the `admin` scope.
+/// External keys (`allow_external = true`) may be created by any account for
+/// non-admin scopes (`read:watch`, `read:read`, `write:progress`). Granting the
+/// `admin` scope on an external key requires `allow_admin_external` and an
+/// admin account.
 pub async fn create_api_key(
     db: &Db,
     account_id: i64,
@@ -85,11 +86,6 @@ pub async fn create_api_key(
         {
             return Err(AppError::validation(
                 "external API keys cannot include the 'admin' scope unless admin bridge access is enabled on an admin account",
-            ));
-        }
-        if role != Some(AccountRole::Member) && !allow_admin_external {
-            return Err(AppError::validation(
-                "external API keys may only be created for member accounts",
             ));
         }
     }

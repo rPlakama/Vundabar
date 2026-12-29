@@ -107,6 +107,13 @@ impl AuthContext {
         self.account.role == AccountRole::Admin && self.has_scope(ApiKeyScope::Admin)
     }
 
+    /// Whether the caller's account bypasses per-library ACL grants (admin
+    /// accounts keep library visibility even on non-`admin`-scoped API keys).
+    #[must_use]
+    pub fn bypasses_library_acl(&self) -> bool {
+        self.account.role == AccountRole::Admin
+    }
+
     /// Require a scope for this request.
     pub fn require_scope(&self, scope: ApiKeyScope) -> AppResult<()> {
         if self.has_scope(scope) {
@@ -186,16 +193,16 @@ pub fn session_token_from_headers(headers: &axum::http::HeaderMap) -> Option<Str
 /// Shared access rule: whether `auth` may read `library_id`.
 #[must_use]
 pub fn is_library_allowed(auth: &AuthContext, library_id: i64, granted: &[i64]) -> bool {
-    auth.is_admin() || granted.contains(&library_id)
+    auth.bypasses_library_acl() || granted.contains(&library_id)
 }
 
-/// Fetch all library ids the account can access in a space (admin => all).
+/// Fetch all library ids the account can access in a space (admin account => all).
 pub async fn accessible_library_ids(
     db: &Db,
     auth: &AuthContext,
     space: MediaSpace,
 ) -> AppResult<Vec<i64>> {
-    if auth.is_admin() {
+    if auth.bypasses_library_acl() {
         let rows =
             sqlx::query("SELECT id FROM libraries WHERE space = ?1 ORDER BY name COLLATE NOCASE")
                 .bind(space.as_str())
@@ -379,7 +386,7 @@ pub async fn require_library_access(
     library_id: i64,
 ) -> AppResult<LibraryRow> {
     let library = get_library(db, library_id).await?;
-    if auth.is_admin() {
+    if auth.bypasses_library_acl() {
         return Ok(library);
     }
     let granted: i64 = sqlx::query_scalar(

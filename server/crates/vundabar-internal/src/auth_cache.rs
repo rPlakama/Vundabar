@@ -12,7 +12,7 @@ use vundabar_bridge_proto::{
     ExternalError, InternalAuthCheckRequest, InternalAuthCheckResponse, InternalRpcRequest,
     InternalRpcResponse, VerifiedCaller, read_control_frame, write_control_frame,
 };
-use vundabar_types::{AccountRole, ApiKeyScope};
+use vundabar_types::ApiKeyScope;
 
 /// Cached verified identity (never holds plaintext tokens).
 #[derive(Debug, Clone)]
@@ -70,17 +70,10 @@ impl AuthCache {
                 "API key is not opted in for external access",
             ));
         }
-        if !self.allow_admin {
-            if info.account.role != AccountRole::Member {
-                return Err(ExternalError::forbidden(
-                    "admin accounts are forbidden on the external bridge",
-                ));
-            }
-            if info.scopes.contains(&ApiKeyScope::Admin) {
-                return Err(ExternalError::forbidden(
-                    "admin-scoped API keys are forbidden on the external bridge",
-                ));
-            }
+        if !self.allow_admin && info.scopes.contains(&ApiKeyScope::Admin) {
+            return Err(ExternalError::forbidden(
+                "admin-scoped API keys are forbidden on the external bridge",
+            ));
         }
         if info.account.disabled {
             return Err(ExternalError::forbidden("account is disabled"));

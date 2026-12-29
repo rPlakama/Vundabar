@@ -636,7 +636,7 @@ private fun CreateApiKeyCard(state: SettingsUiState, viewModel: SettingsViewMode
             ApiKeyScopesRow(state, viewModel)
             SwitchRow(
                 title = "Allow external bridge access",
-                subtitle = "Permit this key on the isolated external API bridge (member accounts only unless admin bridge access is enabled).",
+                subtitle = "Permit this key on the isolated external API bridge. Admin scope still requires admin bridge access enabled on the server.",
                 checked = state.newKeyAllowExternal,
                 onCheckedChange = viewModel::setNewKeyAllowExternal,
             )

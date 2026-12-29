@@ -454,7 +454,7 @@ function buildCreateKeyForm() {
         el(
           'span',
           { class: 'settings-scope-option-desc muted' },
-          'Permit this key on the isolated external API bridge (e.g. Cloudflare Tunnel). Member accounts only unless admin bridge access is enabled on the server.',
+          'Permit this key on the isolated external API bridge (e.g. Cloudflare Tunnel). Admin scope still requires admin bridge access enabled on the server.',
         ),
       ),
     ),

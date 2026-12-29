@@ -305,11 +305,47 @@ async fn external_bridge_security_invariants_read_only() {
     assert_eq!(create_user.status, StatusCode::OK);
     let alice = h.app.login("alice", "AlicePassword123!").await;
 
-    // 1. Admin lockout: cannot mint allow_external key for admin or with admin scope.
-    let (st, _) = create_key_via_http(&admin, "adm-ext", &["read:watch"], true).await;
+    // 1. Admin scope lockout: cannot mint allow_external key with admin scope
+    // when allow_admin = false (for either admin or member accounts).
+    let (st, _) = create_key_via_http(&admin, "adm-ext-admin", &["admin"], true).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     let (st, _) = create_key_via_http(&alice, "mem-adm-scope", &["admin"], true).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Non-admin-scoped external key on an admin account IS allowed, sees its
+    // libraries without leaking root_path, and cannot reach admin endpoints.
+    let (st, adm_scoped_ext_json) = create_key_via_http(
+        &admin,
+        "adm-ext-media",
+        &["read:watch", "read:read", "write:progress"],
+        true,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let adm_scoped_ext_token = adm_scoped_ext_json["token"]
+        .as_str()
+        .expect("adm scoped ext token");
+    let (st, adm_ext_libs, _) = h
+        .edge_req(
+            Method::GET,
+            "/api/v1/watch/libraries",
+            Some(adm_scoped_ext_token),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!adm_ext_libs.to_string().contains("root_path"));
+    let (st, _, _) = h
+        .edge_req(
+            Method::GET,
+            "/api/v1/admin/overview",
+            Some(adm_scoped_ext_token),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 
     // Mint normal admin keys (allow_external = false) and confirm rejected on bridge.
     let (st, adm_key_json) =
@@ -481,7 +517,7 @@ async fn external_bridge_security_invariants_read_only() {
     // 8. Admin kill-switch revokes all external keys while preserving LAN keys.
     let kill = admin.delete("/api/v1/admin/api-keys/external").await;
     assert_eq!(kill.status, StatusCode::OK);
-    assert_eq!(kill.json_value()["revoked"].as_u64(), Some(1));
+    assert_eq!(kill.json_value()["revoked"].as_u64(), Some(2));
     let lan_still_ok = h
         .app
         .client()

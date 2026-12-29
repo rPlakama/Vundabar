@@ -1,11 +1,12 @@
 //! Internal RPC API-key hash lookup.
 //!
 //! Plaintext tokens never cross `internal.sock`; `vundabar-internal` sends only
-//! SHA-256 digests. Admin accounts, keys carrying `admin`, and keys without
-//! `allow_external = 1` are hard-denied here (and again in `vundabar-internal`).
+//! SHA-256 digests. Keys without `allow_external = 1` are hard-denied here
+//! (and again in `vundabar-internal`). Keys carrying the `admin` scope are
+//! denied unless `internal_rpc_allow_admin` is enabled on an admin account.
 
 use vundabar_bridge_proto::{InternalAuthCheckRequest, InternalAuthCheckResponse, hex_encode_32};
-use vundabar_types::{AccountRole, ApiKeyScope, MediaSpace};
+use vundabar_types::{ApiKeyScope, MediaSpace};
 
 use crate::auth::acl::{AuthContext, accessible_library_ids};
 use crate::auth::api_keys::resolve_api_key_by_hash;
@@ -29,13 +30,8 @@ pub(crate) async fn handle_auth_check(
     if !resolved.allow_external {
         return None;
     }
-    if !state.config.internal_rpc_allow_admin {
-        if resolved.account.role != AccountRole::Member {
-            return None;
-        }
-        if resolved.scopes.contains(&ApiKeyScope::Admin) {
-            return None;
-        }
+    if !state.config.internal_rpc_allow_admin && resolved.scopes.contains(&ApiKeyScope::Admin) {
+        return None;
     }
 
     let key_id = resolved.key_id;

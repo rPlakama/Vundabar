@@ -26,8 +26,10 @@ use crate::state::AppState;
 use super::{admin_dispatch, stream};
 
 /// Build an `AuthContext` from a verified internal caller.
-/// `AccountRole::Admin` is only honored when `allow_admin` is enabled on the
-/// core server AND the caller carries `ApiKeyScope::Admin`.
+/// The account role is preserved for library ACL visibility, while
+/// `ApiKeyScope::Admin` (required by `is_admin()` / `require_admin()`) is only
+/// honored when `allow_admin` is enabled on the core server AND the caller is
+/// an admin carrying `ApiKeyScope::Admin`.
 fn build_auth_context(caller: VerifiedCaller, allow_admin: bool) -> AuthContext {
     let grant_admin = allow_admin
         && caller.role == AccountRole::Admin
@@ -45,11 +47,7 @@ fn build_auth_context(caller: VerifiedCaller, allow_admin: bool) -> AuthContext 
         account: AccountDto {
             id: caller.account_id,
             username: caller.username,
-            role: if grant_admin {
-                AccountRole::Admin
-            } else {
-                AccountRole::Member
-            },
+            role: caller.role,
             disabled: false,
             created_at: 0,
         },

@@ -1,5 +1,61 @@
 # Release artifacts
 
+## 0.1.5
+
+Release `0.1.5` permits owner-isolated Watch HLS transcoding/remuxing and session
+heartbeat/stop over the 3-tier external bridge (when `allowSubprocesses = true`),
+allows non-`admin`-scoped `allow_external` API keys on admin accounts, and resolves
+the P0 audit batch across server, shared crates, web readers, and Android (7z/EPUB/DOCX
+streaming byte caps, DjVu RSS drop & concurrency cap, tool timeouts with kill-on-drop,
+async `spawn_blocking` offloads, `list_library_series` SQL tag fix, `SafeHttpClient`
+LRU client caching + `Content-Length` pre-check, WASM RGBA cap, AO3 `LazyLock`
+selectors & single HTML parse, `io_uring` zero-copy header slices, `novel_flow.js`
+`finite` import, `worker.js` `ImageBitmap` pinning/clear/budget guards, SSE 404/401/403
+terminal state stopping 5s reconnect loops, offline cache deletion key fix, and
+`ReaderViewModel` progress reconciliation & anchor deduplication).
+
+### Android
+
+- `vundabar-0.1.5-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `15`, versionName `0.1.5`, 5,697,676 bytes).
+- `vundabar-0.1.5-mobile-release.apk.sha256` — SHA-256
+  `3652f7a26dc4e71f52c069dab75b88d14d7700224ef9bb5e32c164cab3cc37e0`.
+
+Built with `nix build .#mobile-release`
+(`/nix/store/zhfkc0sxlddgx2c8q6zdradhyhirl8wh-vundabar-mobile-release-0.1.5`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26). Unit tests passed via `nix build .#mobile-tests`
+(`/nix/store/y18y6a9zipm6fyaysmc8n89q2pqhkdzl-vundabar-mobile-tests-0.1.5`).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.4` / `0.1.3` / `0.1.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so future
+releases can upgrade `0.1.5` in place.
+
+**Verification (2026-12-28):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='15'`, `versionName='0.1.5'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. `adb devices` reported no attached devices.
+
+Previous `0.1.4` release artifacts remain in Git history at tag `v0.1.4`.
+
+### Server & Desktop
+
+The server and desktop binaries are Nix-first (no standalone binaries committed):
+
+- `.#server`: `/nix/store/65qj50m0mg817p6fr61j7c6125by046q-vundabar-server-0.1.5`
+- `.#desktop`: `/nix/store/9n0d9cw7dlb6x4ckg5rz5n3glvzsg64f-vundabar-desktop-0.1.5`
+
+**Smoke test (2026-12-28):** launched `vundabar-server 0.1.5` (`git_rev`
+`01fe4eb`, WASM gzip `89,184` bytes / 24.8% of 350 KiB gate) with an isolated temp
+`VUNDABAR_CONFIG`: `/api/v1/health` returned HTTP 200 with `"version":"0.1.5"`,
+`/css/reader_manga.css` returned HTTP 200, and `SIGTERM` exited cleanly with
+status `0`. `vundabar-desktop --version` printed `vundabar-desktop 0.1.5`.
+
 ## 0.1.4
 
 Release `0.1.4` normalizes Retrofit transport, HTTP, and non-JSON errors into

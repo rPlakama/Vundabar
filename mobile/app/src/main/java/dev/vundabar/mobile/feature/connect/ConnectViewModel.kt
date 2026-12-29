@@ -110,7 +110,7 @@ class ConnectViewModel @Inject constructor(
                     update { it.copy(busy = false, meta = meta, step = ConnectStep.LOGIN, error = null) }
                 }
             } catch (e: ApiException) {
-                update { it.copy(busy = false, error = friendly(e)) }
+                update { it.copy(busy = false, error = friendly(e, checkingServer = true)) }
             }
         }
     }
@@ -237,9 +237,15 @@ class ConnectViewModel @Inject constructor(
         }
     }
 
-    private fun friendly(e: ApiException): String = when {
+    private fun friendly(e: ApiException, checkingServer: Boolean = false): String = when {
         e.isNetwork -> e.userMessage()
-        e.isUnauthorized || e.code == "invalid_credentials" -> "Wrong username or password."
+        e.isUnauthorized || e.code == "invalid_credentials" -> {
+            if (checkingServer) {
+                "The server required authentication before responding (401). Check for a proxy login page."
+            } else {
+                "Wrong username or password."
+            }
+        }
         e.isSetupRequired -> "This server still needs first-run setup."
         e.isConflict -> e.message.ifBlank { "That is already set up." }
         else -> e.userMessage()

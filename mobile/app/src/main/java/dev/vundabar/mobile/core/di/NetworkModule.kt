@@ -6,6 +6,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dev.vundabar.mobile.BuildConfig
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
+import dev.vundabar.mobile.core.network.ApiExceptionCallAdapterFactory
 import dev.vundabar.mobile.core.network.AuthInterceptor
 import dev.vundabar.mobile.core.network.BaseUrlInterceptor
 import dev.vundabar.mobile.core.network.VundabarApi
@@ -56,6 +57,7 @@ object NetworkModule {
     fun provideRetrofit(client: OkHttpClient, json: Json): Retrofit = Retrofit.Builder()
         .baseUrl(PLACEHOLDER_BASE_URL)
         .client(client)
+        .addCallAdapterFactory(ApiExceptionCallAdapterFactory())
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
 

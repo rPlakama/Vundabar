@@ -2,6 +2,7 @@ package dev.vundabar.mobile.core.network
 
 import dev.vundabar.mobile.core.network.dto.SearchQueryParser
 import dev.vundabar.mobile.core.network.dto.SseEvent
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -291,5 +292,103 @@ class SseAndQueryTest {
         val internal = ApiException.from(IllegalStateException("boom"))
         assertEquals("internal", internal.code)
         assertEquals("boom", internal.message)
+
+        val dns = ApiException.from(java.net.UnknownHostException("media.example.com"))
+        assertTrue(dns.isNetwork)
+        assertTrue(dns.userMessage().contains("host not found"))
+
+        val tls = ApiException.from(javax.net.ssl.SSLException("handshake failed"))
+        assertTrue(tls.isNetwork)
+        assertTrue(tls.userMessage().contains("TLS"))
+
+        val timeout = ApiException.from(java.net.SocketTimeoutException("timeout"))
+        assertTrue(timeout.isNetwork)
+        assertTrue(timeout.userMessage().contains("timed out"))
+
+        val nonJson = ApiException.from(kotlinx.serialization.SerializationException("Unexpected token <"))
+        assertEquals("invalid_response", nonJson.code)
+        assertTrue(nonJson.userMessage().contains("not JSON"))
+
+        val html502 = retrofit2.Response.error<String>(
+            502,
+            "<html>Bad Gateway</html>".toResponseBody(null),
+        )
+        val from502 = ApiException.from(retrofit2.HttpException(html502))
+        assertEquals(502, from502.status)
+        assertTrue(from502.userMessage().contains("502"))
+
+        val html530 = retrofit2.Response.error<String>(
+            530,
+            "<html>Tunnel error</html>".toResponseBody(null),
+        )
+        val from530 = ApiException.from(retrofit2.HttpException(html530))
+        assertEquals(530, from530.status)
+        assertTrue(from530.userMessage().contains("530"))
+    }
+
+    @Test
+    fun apiExceptionCallMapsFailuresAndPreservesSuccessAndCancellation() {
+        val fakeFailure = fakeCall<String>(onEnqueue = { it.onFailure(this, java.net.UnknownHostException("bad.host")) })
+        var caught: Throwable? = null
+        ApiExceptionCall(fakeFailure).enqueue(object : retrofit2.Callback<String> {
+            override fun onResponse(call: retrofit2.Call<String>, response: retrofit2.Response<String>) = Unit
+            override fun onFailure(call: retrofit2.Call<String>, t: Throwable) {
+                caught = t
+            }
+        })
+        assertTrue(caught is ApiException)
+        assertTrue((caught as ApiException).isNetwork)
+        assertTrue((caught as ApiException).userMessage().contains("host not found"))
+
+        val fakeErrorHttp = fakeCall<String>(
+            onEnqueue = {
+                it.onResponse(
+                    this,
+                    retrofit2.Response.error(530, "<html>down</html>".toResponseBody(null)),
+                )
+            },
+        )
+        caught = null
+        ApiExceptionCall(fakeErrorHttp).enqueue(object : retrofit2.Callback<String> {
+            override fun onResponse(call: retrofit2.Call<String>, response: retrofit2.Response<String>) = Unit
+            override fun onFailure(call: retrofit2.Call<String>, t: Throwable) {
+                caught = t
+            }
+        })
+        assertTrue(caught is ApiException)
+        assertEquals(530, (caught as ApiException).status)
+
+        val fakeCancel = fakeCall<String>(onEnqueue = { it.onFailure(this, kotlinx.coroutines.CancellationException("cancelled")) })
+        caught = null
+        ApiExceptionCall(fakeCancel).enqueue(object : retrofit2.Callback<String> {
+            override fun onResponse(call: retrofit2.Call<String>, response: retrofit2.Response<String>) = Unit
+            override fun onFailure(call: retrofit2.Call<String>, t: Throwable) {
+                caught = t
+            }
+        })
+        assertTrue(caught is kotlinx.coroutines.CancellationException)
+
+        var okBody: String? = null
+        val fakeOk = fakeCall<String>(onEnqueue = { it.onResponse(this, retrofit2.Response.success("ok")) })
+        ApiExceptionCall(fakeOk).enqueue(object : retrofit2.Callback<String> {
+            override fun onResponse(call: retrofit2.Call<String>, response: retrofit2.Response<String>) {
+                okBody = response.body()
+            }
+            override fun onFailure(call: retrofit2.Call<String>, t: Throwable) = Unit
+        })
+        assertEquals("ok", okBody)
+    }
+
+    private fun <T> fakeCall(
+        onEnqueue: retrofit2.Call<T>.(retrofit2.Callback<T>) -> Unit,
+    ): retrofit2.Call<T> = object : retrofit2.Call<T> {
+        override fun enqueue(callback: retrofit2.Callback<T>) = onEnqueue(callback)
+        override fun isExecuted(): Boolean = false
+        override fun clone(): retrofit2.Call<T> = this
+        override fun isCanceled(): Boolean = false
+        override fun cancel() = Unit
+        override fun execute(): retrofit2.Response<T> = throw UnsupportedOperationException()
+        override fun request(): okhttp3.Request = okhttp3.Request.Builder().url("http://vundabar.invalid/").build()
+        override fun timeout(): okio.Timeout = okio.Timeout.NONE
     }
 }

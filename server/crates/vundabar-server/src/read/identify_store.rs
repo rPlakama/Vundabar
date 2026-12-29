@@ -485,8 +485,7 @@ pub async fn apply_review_item(
     let cover_url = candidate
         .cover_url
         .as_deref()
-        .map(str::trim)
-        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .and_then(|url| crate::read::cover_proxy::validate_http_cover_url(url).ok())
         .map(str::to_owned);
     let (cover_seed, cover_warning) = match &cover_url {
         Some(url) => match cache_cover(state, work.id, url).await {
@@ -634,8 +633,7 @@ pub async fn apply_series_candidate(
     let cover_url = req
         .cover_url
         .as_deref()
-        .map(str::trim)
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .and_then(|url| crate::read::cover_proxy::validate_http_cover_url(url).ok())
         .map(str::to_owned);
     let cover_seed = match &cover_url {
         Some(url) => match cache_cover_for(state, "read_series", series.id, url).await {

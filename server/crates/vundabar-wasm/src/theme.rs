@@ -62,6 +62,11 @@ use vundabar_theme::{PaletteRoles, PaletteScheme, dominant_seed_rgba, palette_fo
 /// Prefix for the M3 CSS custom properties emitted by `palette_css_vars`.
 pub const CSS_VAR_PREFIX: &str = "--md-sys-color-";
 
+/// Maximum raw RGBA buffer accepted by [`dominant_seed`] /
+/// `dominant_seed_from_rgba` (`512 × 512 × 4` = 1 MiB) so oversized frames
+/// cannot irreversibly grow WASM linear memory.
+pub const MAX_RGBA_BYTES: usize = 512 * 512 * 4;
+
 /// Serialize [`palette_for_seed`] as the `PaletteScheme` JSON consumed by
 /// `theme_for_seed` and `core/theme.js`.
 ///
@@ -113,9 +118,13 @@ pub fn palette_css_vars_json(seed_argb: u32) -> String {
 
 /// Extract the dominant theme seed from raw RGBA pixels; thin wrapper over
 /// `vundabar_theme::dominant_seed_rgba` shared by the host tests and the
-/// `dominant_seed_from_rgba` export.
+/// `dominant_seed_from_rgba` export. Returns `None` when `rgba` exceeds
+/// [`MAX_RGBA_BYTES`].
 #[must_use]
 pub fn dominant_seed(width: u32, height: u32, rgba: &[u8]) -> Option<u32> {
+    if rgba.len() > MAX_RGBA_BYTES {
+        return None;
+    }
     dominant_seed_rgba(width, height, rgba)
 }
 
@@ -142,11 +151,33 @@ pub fn palette_css_vars(seed: u32) -> String {
 
 /// Extract the dominant theme seed from RGBA8 pixels.
 ///
-/// JS: `dominant_seed_from_rgba(width: number, height: number, rgba: Uint8Array): number | undefined`
+/// Rejects buffers larger than [`MAX_RGBA_BYTES`] (`512 × 512 × 4` = 1 MiB)
+/// before copying into WASM linear memory.
+///
+/// JS: `dominant_seed_from_rgba(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): number | undefined`
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
-pub fn dominant_seed_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<u32> {
-    dominant_seed(width, height, rgba)
+pub fn dominant_seed_from_rgba(width: u32, height: u32, rgba: &JsValue) -> Option<u32> {
+    let bytes = if let Some(u8_arr) = rgba.dyn_ref::<js_sys::Uint8Array>() {
+        let len = usize::try_from(u8_arr.length()).ok()?;
+        if len > MAX_RGBA_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        u8_arr.copy_to(&mut buf);
+        buf
+    } else if let Some(clamped) = rgba.dyn_ref::<js_sys::Uint8ClampedArray>() {
+        let len = usize::try_from(clamped.length()).ok()?;
+        if len > MAX_RGBA_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        clamped.copy_to(&mut buf);
+        buf
+    } else {
+        return None;
+    };
+    dominant_seed(width, height, &bytes)
 }
 
 #[cfg(test)]
@@ -375,5 +406,15 @@ mod tests {
         // Trailing bytes are ignored.
         let rgba = [10u8, 20, 30, 255, 99, 99, 99, 255];
         assert_eq!(dominant_seed(1, 1, &rgba), Some(0xFF0A_141E));
+    }
+
+    #[test]
+    fn dominant_seed_rejects_buffers_above_rgba_cap() {
+        let at_cap = [255u8, 0, 0, 255].repeat(512 * 512);
+        assert_eq!(at_cap.len(), MAX_RGBA_BYTES);
+        assert_eq!(dominant_seed(512, 512, &at_cap), Some(0xFFFF_0000));
+
+        let over_cap = vec![255u8; MAX_RGBA_BYTES + 4];
+        assert_eq!(dominant_seed(512, 513, &over_cap), None);
     }
 }

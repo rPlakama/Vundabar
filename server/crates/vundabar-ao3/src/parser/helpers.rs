@@ -1,25 +1,40 @@
 //! Shared selector/text helpers and AO3 tag classification for the parser
 //! submodules.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use parking_lot::RwLock;
 use scraper::{ElementRef, Html, Selector};
 
 pub(super) const MAX_SUMMARY_CHARS: usize = 2000;
 pub(super) const MAX_SEARCH_SUMMARY_CHARS: usize = 1200;
 
-pub(super) fn selector(css: &str) -> Option<Selector> {
-    Selector::parse(css).ok()
-}
+static SELECTOR_CACHE: LazyLock<RwLock<HashMap<&'static str, Option<Selector>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
-pub(super) fn select_first<'a>(doc: &'a Html, css: &str) -> Option<ElementRef<'a>> {
-    let sel = selector(css)?;
-    doc.select(&sel).next()
-}
-
-pub(super) fn select_all<'a>(doc: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
-    match selector(css) {
-        Some(sel) => doc.select(&sel).collect(),
-        None => Vec::new(),
+pub(super) fn with_selector<R>(css: &'static str, f: impl FnOnce(&Selector) -> R) -> Option<R> {
+    if let Some(entry) = SELECTOR_CACHE.read().get(css) {
+        return entry.as_ref().map(f);
     }
+    let compiled = Selector::parse(css).ok();
+    {
+        let mut cache = SELECTOR_CACHE.write();
+        cache.entry(css).or_insert(compiled);
+    }
+    SELECTOR_CACHE
+        .read()
+        .get(css)
+        .and_then(Option::as_ref)
+        .map(f)
+}
+
+pub(super) fn select_first<'a>(doc: &'a Html, css: &'static str) -> Option<ElementRef<'a>> {
+    with_selector(css, |sel| doc.select(sel).next()).flatten()
+}
+
+pub(super) fn select_all<'a>(doc: &'a Html, css: &'static str) -> Vec<ElementRef<'a>> {
+    with_selector(css, |sel| doc.select(sel).collect()).unwrap_or_default()
 }
 
 pub(super) fn text_of(element: &ElementRef<'_>) -> String {
@@ -35,8 +50,8 @@ pub(super) fn collapse_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(super) fn first_text(doc: &Html, selectors: &[&str]) -> Option<String> {
-    for css in selectors {
+pub(super) fn first_text(doc: &Html, selectors: &[&'static str]) -> Option<String> {
+    for &css in selectors {
         if let Some(element) = select_first(doc, css) {
             let text = text_of(&element);
             if !text.is_empty() {
@@ -47,8 +62,8 @@ pub(super) fn first_text(doc: &Html, selectors: &[&str]) -> Option<String> {
     None
 }
 
-pub(super) fn texts(doc: &Html, selectors: &[&str]) -> Vec<String> {
-    for css in selectors {
+pub(super) fn texts(doc: &Html, selectors: &[&'static str]) -> Vec<String> {
+    for &css in selectors {
         let values: Vec<String> = select_all(doc, css)
             .iter()
             .map(text_of)
@@ -61,9 +76,9 @@ pub(super) fn texts(doc: &Html, selectors: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-pub(super) fn texts_multi(doc: &Html, selectors: &[&str]) -> Vec<String> {
+pub(super) fn texts_multi(doc: &Html, selectors: &[&'static str]) -> Vec<String> {
     let mut out = Vec::new();
-    for css in selectors {
+    for &css in selectors {
         for element in select_all(doc, css) {
             let text = text_of(&element);
             if !text.is_empty() {
@@ -74,31 +89,35 @@ pub(super) fn texts_multi(doc: &Html, selectors: &[&str]) -> Vec<String> {
     out
 }
 
-pub(super) fn first_text_in(element: &ElementRef<'_>, selectors: &[&str]) -> Option<String> {
-    for css in selectors {
-        let Some(sel) = selector(css) else {
-            continue;
-        };
-        for found in element.select(&sel) {
-            let text = text_of(&found);
-            if !text.is_empty() {
-                return Some(text);
-            }
+pub(super) fn first_text_in(
+    element: &ElementRef<'_>,
+    selectors: &[&'static str],
+) -> Option<String> {
+    for &css in selectors {
+        let found = with_selector(css, |sel| {
+            element
+                .select(sel)
+                .map(|node| text_of(&node))
+                .find(|text| !text.is_empty())
+        })
+        .flatten();
+        if found.is_some() {
+            return found;
         }
     }
     None
 }
 
-pub(super) fn texts_in(element: &ElementRef<'_>, selectors: &[&str]) -> Vec<String> {
-    for css in selectors {
-        let Some(sel) = selector(css) else {
-            continue;
-        };
-        let values: Vec<String> = element
-            .select(&sel)
-            .map(|found| text_of(&found))
-            .filter(|text| !text.is_empty())
-            .collect();
+pub(super) fn texts_in(element: &ElementRef<'_>, selectors: &[&'static str]) -> Vec<String> {
+    for &css in selectors {
+        let values = with_selector(css, |sel| {
+            element
+                .select(sel)
+                .map(|found| text_of(&found))
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
         if !values.is_empty() {
             return values;
         }
@@ -106,8 +125,8 @@ pub(super) fn texts_in(element: &ElementRef<'_>, selectors: &[&str]) -> Vec<Stri
     Vec::new()
 }
 
-pub(super) fn first_element_html(doc: &Html, selectors: &[&str]) -> Option<String> {
-    for css in selectors {
+pub(super) fn first_element_html(doc: &Html, selectors: &[&'static str]) -> Option<String> {
+    for &css in selectors {
         if let Some(element) = select_first(doc, css) {
             let html = element.html();
             if !html.trim().is_empty() {

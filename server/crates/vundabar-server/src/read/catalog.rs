@@ -550,7 +550,7 @@ async fn list_library_series(
         .filter(|value| !value.is_empty())
     {
         sql.push_str(&format!(
-            " AND EXISTS (SELECT 1 FROM read_tags t WHERE t.work_id = w.id AND LOWER(t.tag) = LOWER(?{next_param}))"
+            " AND EXISTS (SELECT 1 FROM read_work_tags wt JOIN read_tags t ON t.id = wt.tag_id WHERE wt.work_id = w.id AND t.name = ?{next_param} COLLATE NOCASE)"
         ));
         binds.push(tag.to_owned());
     }

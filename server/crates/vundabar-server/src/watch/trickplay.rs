@@ -534,16 +534,20 @@ pub async fn get_tile(
     }
     let root = state.config.cache_dir.join("trickplay");
     let path = PathBuf::from(&cache.sprite_dir).join(format!("tile_{:03}.jpg", tile + 1));
-    let canonical_root = std::fs::canonicalize(&root).ok();
-    let canonical_path = std::fs::canonicalize(&path).ok();
-    let inside = match (canonical_root, canonical_path) {
-        (Some(root), Some(path)) => path.starts_with(&root),
-        _ => false,
-    };
-    if !inside {
+    let resolved = tokio::task::spawn_blocking(move || {
+        let canonical_root = std::fs::canonicalize(&root).ok()?;
+        let canonical_path = std::fs::canonicalize(&path).ok()?;
+        canonical_path
+            .starts_with(&canonical_root)
+            .then_some(canonical_path)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(resolved) = resolved else {
         return Err(AppError::not_found("trickplay tile not found"));
-    }
-    let bytes = match tokio::fs::read(&path).await {
+    };
+    let bytes = match tokio::fs::read(&resolved).await {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(AppError::not_found("trickplay tile not found"));
@@ -727,7 +731,7 @@ pub async fn cleanup_stale(state: &AppState, valid_media_ids: &HashSet<i64>) -> 
             .execute(state.db.media())
             .await?;
         if let Some(root) = &canonical_root
-            && let Ok(resolved) = std::fs::canonicalize(&sprite_dir)
+            && let Ok(resolved) = tokio::fs::canonicalize(&sprite_dir).await
             && resolved.starts_with(root)
         {
             let _ = tokio::fs::remove_dir_all(&resolved).await;

@@ -53,8 +53,14 @@ class ConnectivityMonitor @Inject constructor(
         stream.start()
         scope.launch {
             stream.connected.collect { connected ->
-                _online.value = connected
-                if (!connected) _scanEvents.value = null
+                if (connected) {
+                    _online.value = true
+                } else {
+                    if (stream.state.value != EventStreamState.Unsupported) {
+                        _online.value = false
+                    }
+                    _scanEvents.value = null
+                }
             }
         }
         scope.launch {
@@ -64,7 +70,9 @@ class ConnectivityMonitor @Inject constructor(
                     val healthy = runCatching { api.health() }.isSuccess
                     if (healthy) {
                         _online.value = true
-                        stream.reconnect()
+                        if (!stream.state.value.isTerminal) {
+                            stream.reconnect()
+                        }
                     }
                 }
             }
@@ -110,7 +118,9 @@ class ConnectivityMonitor @Inject constructor(
             val healthy = runCatching { api.health() }.isSuccess
             if (healthy) {
                 _online.value = true
-                stream.reconnect()
+                if (!stream.state.value.isTerminal) {
+                    stream.reconnect()
+                }
             } else {
                 _online.value = false
             }

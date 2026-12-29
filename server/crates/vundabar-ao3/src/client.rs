@@ -26,8 +26,8 @@ use crate::governor::{
     RateGovernor, RetryPolicy, SharedGovernor, backoff_delay, is_retryable_status,
 };
 use crate::parser::{
-    ParseError, ParsedChapter, ParsedWorkPage, parse_chapter_page, parse_search_results,
-    parse_work_page,
+    ParseError, ParsedChapter, ParsedWorkPage, parse_chapter_page, parse_chapter_page_doc,
+    parse_search_results, parse_work_page, parse_work_page_doc,
 };
 
 /// Query parameters for an AO3 works search.
@@ -359,31 +359,35 @@ impl Ao3Client {
         validate_work_id(ao3_id)?;
         let url = format!("{}/works/{}", self.base_url, ao3_id);
         let html = self.get_html(&url, cookie_header).await?;
-        let page: ParsedWorkPage = parse_work_page(&html, ao3_id)?;
-        if page.chapters.is_empty() {
-            let chapter = parse_chapter_page(&html, ao3_id, "0")?;
-            let title = if chapter.title.is_empty() || chapter.title == page.work.title {
-                page.work.title.clone()
-            } else {
-                chapter.title.clone()
-            };
-            let word_count = chapter.word_count;
-            let mut work = page.work;
-            if work.words == 0 {
-                work.words = word_count;
+        let page: ParsedWorkPage = {
+            let doc = scraper::Html::parse_document(&html);
+            let page = parse_work_page_doc(&doc, ao3_id)?;
+            if page.chapters.is_empty() {
+                let chapter = parse_chapter_page_doc(&doc, ao3_id, "0")?;
+                let title = if chapter.title.is_empty() || chapter.title == page.work.title {
+                    page.work.title.clone()
+                } else {
+                    chapter.title.clone()
+                };
+                let word_count = chapter.word_count;
+                let mut work = page.work;
+                if work.words == 0 {
+                    work.words = word_count;
+                }
+                work.chapters = 1;
+                return Ok(FetchedWork {
+                    work,
+                    chapters: vec![FetchedChapter {
+                        index: 0,
+                        title,
+                        html: chapter.html,
+                        word_count,
+                    }],
+                    language: page.language,
+                });
             }
-            work.chapters = 1;
-            return Ok(FetchedWork {
-                work,
-                chapters: vec![FetchedChapter {
-                    index: 0,
-                    title,
-                    html: chapter.html,
-                    word_count,
-                }],
-                language: page.language,
-            });
-        }
+            page
+        };
 
         let links = page.chapters.clone();
         let mut chapters = Vec::with_capacity(links.len());

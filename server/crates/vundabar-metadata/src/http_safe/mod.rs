@@ -23,8 +23,10 @@
 //! authority. Untrusted URLs can never be allowlisted implicitly.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, LOCATION};
 use serde_json::Value;
 use url::Url;
@@ -37,6 +39,10 @@ pub const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REDIRECTS: usize = 5;
 /// Default request timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Maximum cached per-pin `reqwest::Client` instances held by one `SafeHttpClient`.
+const MAX_CACHED_CLIENTS: usize = 64;
+/// Upper bound on upfront body `Vec::with_capacity` hint from `Content-Length`.
+const MAX_PREALLOC_BYTES: usize = 64 * 1024;
 
 /// Error kinds surfaced by the safe client. None of them include response
 /// bodies or request headers, so credentials never leak into logs.
@@ -195,17 +201,84 @@ impl FetchedResponse {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClientCacheKey {
+    /// Shared pool for literal-IP URLs (no DNS resolution performed).
+    Literal,
+    /// Per-(lowercased host, pinned socket address) pool so DNS pinning
+    /// stays strictly enforced on every hop.
+    Pinned { host: String, addr: SocketAddr },
+}
+
+impl ClientCacheKey {
+    fn for_target(target: &ValidatedTarget) -> Self {
+        match target.pinned {
+            Some(addr) => Self::Pinned {
+                host: target.host.to_ascii_lowercase(),
+                addr,
+            },
+            None => Self::Literal,
+        }
+    }
+}
+
+/// Bounded LRU cache of `reqwest::Client` pools keyed by pinned destination.
+#[derive(Default)]
+struct ClientCache {
+    entries: Vec<(ClientCacheKey, reqwest::Client)>,
+}
+
+impl ClientCache {
+    fn get(&mut self, key: &ClientCacheKey) -> Option<reqwest::Client> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos);
+        let client = entry.1.clone();
+        self.entries.push(entry);
+        Some(client)
+    }
+
+    fn insert(&mut self, key: ClientCacheKey, client: reqwest::Client) -> reqwest::Client {
+        if let Some(existing) = self.get(&key) {
+            return existing;
+        }
+        if self.entries.len() >= MAX_CACHED_CLIENTS {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, client.clone()));
+        client
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 /// Shared SSRF-safe HTTP client.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SafeHttpClient {
     policy: HttpPolicy,
+    clients: Arc<Mutex<ClientCache>>,
+}
+
+impl std::fmt::Debug for SafeHttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cached_clients = self.clients.lock().entries.len();
+        f.debug_struct("SafeHttpClient")
+            .field("policy", &self.policy)
+            .field("cached_clients", &cached_clients)
+            .finish()
+    }
 }
 
 impl SafeHttpClient {
     /// Build a client with the given policy.
     #[must_use]
     pub fn new(policy: HttpPolicy) -> Self {
-        Self { policy }
+        Self {
+            policy,
+            clients: Arc::new(Mutex::new(ClientCache::default())),
+        }
     }
 
     /// Strict client for untrusted external URLs.
@@ -289,6 +362,15 @@ impl SafeHttpClient {
         })
     }
 
+    fn client_for(&self, target: &ValidatedTarget) -> Result<reqwest::Client, HttpError> {
+        let key = ClientCacheKey::for_target(target);
+        if let Some(cached) = self.clients.lock().get(&key) {
+            return Ok(cached);
+        }
+        let built = self.build_client(target)?;
+        Ok(self.clients.lock().insert(key, built))
+    }
+
     fn build_client(&self, target: &ValidatedTarget) -> Result<reqwest::Client, HttpError> {
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -358,7 +440,7 @@ impl SafeHttpClient {
         body: Option<(&str, Vec<u8>)>,
     ) -> Result<FetchedResponse, HttpError> {
         let target = self.validate_target(url).await?;
-        let client = self.build_client(&target)?;
+        let client = self.client_for(&target)?;
         let http_method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
             .map_err(|e| HttpError::Request(e.to_string()))?;
         let mut request = client.request(http_method, target.url.clone());
@@ -368,25 +450,13 @@ impl SafeHttpClient {
         if let Some((ct, bytes)) = body {
             request = request.header("content-type", ct).body(bytes);
         }
-        let mut response = request
+        let response = request
             .send()
             .await
             .map_err(|e| HttpError::Request(e.to_string()))?;
         let status = response.status();
         let resp_headers = header_pairs(response.headers());
-        let mut out_body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| HttpError::Request(e.to_string()))?
-        {
-            if out_body.len().saturating_add(chunk.len()) > self.policy.max_bytes {
-                return Err(HttpError::TooLarge {
-                    limit: self.policy.max_bytes,
-                });
-            }
-            out_body.extend_from_slice(&chunk);
-        }
+        let out_body = read_bounded_body(response, self.policy.max_bytes).await?;
         Ok(FetchedResponse {
             status: status.as_u16(),
             final_url: target.url.to_string(),
@@ -409,7 +479,7 @@ impl SafeHttpClient {
 
         for hop in 0..=max_redirects {
             let target = self.validate_target(current.as_str()).await?;
-            let client = self.build_client(&target)?;
+            let client = self.client_for(&target)?;
             let http_method = reqwest::Method::from_bytes(current_method.as_bytes())
                 .map_err(|e| HttpError::Request(e.to_string()))?;
             let mut request = client.request(http_method, target.url.clone());
@@ -453,20 +523,7 @@ impl SafeHttpClient {
             }
 
             let headers = header_pairs(response.headers());
-            let mut response = response;
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|e| HttpError::Request(e.to_string()))?
-            {
-                if body.len().saturating_add(chunk.len()) > self.policy.max_bytes {
-                    return Err(HttpError::TooLarge {
-                        limit: self.policy.max_bytes,
-                    });
-                }
-                body.extend_from_slice(&chunk);
-            }
+            let body = read_bounded_body(response, self.policy.max_bytes).await?;
             return Ok(FetchedResponse {
                 status: status.as_u16(),
                 final_url: target.url.to_string(),
@@ -476,6 +533,33 @@ impl SafeHttpClient {
         }
         Err(HttpError::TooManyRedirects(max_redirects))
     }
+}
+
+async fn read_bounded_body(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpError> {
+    let advertised = response.content_length();
+    if let Some(len) = advertised
+        && len > u64::try_from(max_bytes).unwrap_or(u64::MAX)
+    {
+        return Err(HttpError::TooLarge { limit: max_bytes });
+    }
+    let mut body = match advertised.and_then(|l| usize::try_from(l).ok()) {
+        Some(len) => Vec::with_capacity(len.min(max_bytes).min(MAX_PREALLOC_BYTES)),
+        None => Vec::new(),
+    };
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| HttpError::Request(e.to_string()))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(HttpError::TooLarge { limit: max_bytes });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {

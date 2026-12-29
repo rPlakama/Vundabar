@@ -47,6 +47,6 @@ pub use pipeline::{
 };
 pub use tech_meta::{PROBE_SCHEMA_VERSION, StreamTechMeta, classify_audio};
 pub use uring_io::{
-    DEFAULT_HEADER_BYTES, DEFAULT_URING_DEPTH, HeaderRead, StatxMeta, UringBatchReader,
-    is_uring_available, statx_batch, uring_depth,
+    DEFAULT_HEADER_BYTES, DEFAULT_URING_DEPTH, HeaderRead, HeaderSlice, StatxMeta,
+    UringBatchReader, is_uring_available, statx_batch, uring_depth,
 };

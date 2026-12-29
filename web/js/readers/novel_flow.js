@@ -11,6 +11,7 @@ import * as apiRead from '../spaces/read/api_read.js';
 import { blockExcerpt } from './novel_measure.js';
 import { measureScroll } from './novel_pager.js';
 import { chapterLabel } from './novel_chrome.js';
+import { clampInt, finite } from './reader_math.js';
 
 /**
  * @param {{
@@ -130,8 +131,6 @@ export function createNovelSource({ workId, targetLang = 'en', isOfflineNow } = 
 
   return { fetchChapter, prefetchChapters, loadAnnotations, fetchBookmarks, destroy };
 }
-
-import { clampInt } from './reader_math.js';
 
 export function normalizeChapters(manifest, work) {
   const raw = Array.isArray(manifest?.chapters) ? manifest.chapters : [];

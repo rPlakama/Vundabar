@@ -350,3 +350,50 @@ async fn redirect_loop_hits_hop_limit() {
     }
     handle.abort();
 }
+
+#[tokio::test]
+async fn content_length_exceeding_cap_rejects_before_body_read() {
+    // Advertise a body larger than the cap and write zero body bytes.
+    let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2048\r\n\r\n".to_vec();
+    let Some((port, handle)) = spawn_server(resp).await else {
+        return;
+    };
+    let policy = HttpPolicy::operator("Vundabar/test", vec![format!("127.0.0.1:{port}")], 1024);
+    let client = SafeHttpClient::new(policy);
+    let result = client
+        .get(&format!("http://127.0.0.1:{port}/declared-big"), &[])
+        .await;
+    assert!(result.is_err(), "oversized Content-Length must abort");
+    if let Err(err) = result {
+        assert!(err.is_too_large(), "expected TooLarge, got {err:?}");
+    }
+    let _ = handle.await;
+}
+
+#[test]
+fn client_cache_bounds_entries_with_lru_eviction() {
+    let mut cache = ClientCache::default();
+    let Some(base) = reqwest::Client::builder().build().ok() else {
+        return;
+    };
+    for i in 0..=(MAX_CACHED_CLIENTS + 4) {
+        let port = u16::try_from(1000 + i).unwrap_or(1000);
+        let addr = SocketAddr::from(([93, 184, 216, 34], port));
+        let key = ClientCacheKey::Pinned {
+            host: format!("host-{i}.example"),
+            addr,
+        };
+        let _ = cache.insert(key, base.clone());
+    }
+    assert_eq!(cache.len(), MAX_CACHED_CLIENTS);
+    let newest = ClientCacheKey::Pinned {
+        host: format!("host-{}.example", MAX_CACHED_CLIENTS + 4),
+        addr: SocketAddr::from(([93, 184, 216, 34], 1000 + (MAX_CACHED_CLIENTS as u16) + 4)),
+    };
+    assert!(cache.get(&newest).is_some());
+    let evicted = ClientCacheKey::Pinned {
+        host: "host-0.example".to_owned(),
+        addr: SocketAddr::from(([93, 184, 216, 34], 1000)),
+    };
+    assert!(cache.get(&evicted).is_none());
+}

@@ -202,6 +202,11 @@ fn render_semaphore() -> &'static tokio::sync::Semaphore {
     SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
 }
 
+fn djvu_render_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(pdf_djvu::MAX_CONCURRENT_DDJVU))
+}
+
 async fn archive_page(
     state: &Arc<AppState>,
     work: &ReadWorkRow,
@@ -290,7 +295,10 @@ async fn rendered_page(
 
     // Cached rendered page?
     if let Some((cache_path, _mime)) = media::load_page_cache(&state.db, work.id, idx).await?
-        && let Ok(bytes) = pdf_djvu::read_cached_page_bytes(std::path::Path::new(&cache_path))
+        && let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || {
+            pdf_djvu::read_cached_page_bytes(std::path::Path::new(&cache_path))
+        })
+        .await
         && let Some(sniffed) = sniff_raster_mime(&bytes)
     {
         let etag = etag_for(&bytes);
@@ -306,7 +314,12 @@ async fn rendered_page(
     let cache_dir = state.config.cache_dir.clone();
     let path_owned = path.to_path_buf();
     let work_id = work.id;
-    let _permit = render_semaphore()
+    let semaphore = if format == vundabar_types::ReadFormat::Djvu {
+        djvu_render_semaphore()
+    } else {
+        render_semaphore()
+    };
+    let _permit = semaphore
         .acquire()
         .await
         .map_err(|_| AppError::internal("render semaphore closed"))?;

@@ -4,8 +4,8 @@ use scraper::{ElementRef, Html};
 use vundabar_types::Ao3WorkCard;
 
 use super::helpers::{
-    MAX_SEARCH_SUMMARY_CHARS, first_int, first_text_in, select_all, selector, split_tags,
-    strip_leading_label, texts_in, truncate_chars, unique,
+    MAX_SEARCH_SUMMARY_CHARS, first_int, first_text_in, select_all, split_tags,
+    strip_leading_label, texts_in, truncate_chars, unique, with_selector,
 };
 
 /// Parse the AO3 `/works/search` result list into work cards (tolerant: an
@@ -13,7 +13,12 @@ use super::helpers::{
 #[must_use]
 pub fn parse_search_results(html: &str) -> Vec<Ao3WorkCard> {
     let doc = Html::parse_document(html);
-    let items = search_items(&doc);
+    parse_search_results_doc(&doc)
+}
+
+/// Parse an already-parsed AO3 listing document into work cards.
+pub(crate) fn parse_search_results_doc(doc: &Html) -> Vec<Ao3WorkCard> {
+    let items = search_items(doc);
     let mut out: Vec<Ao3WorkCard> = Vec::new();
     for item in &items {
         if let Some(card) = parse_search_item(item)
@@ -156,16 +161,17 @@ fn work_id_from_item(item: &ElementRef<'_>) -> Option<String> {
     {
         return Some(id.to_owned());
     }
-    if let Some(sel) = selector("a[href*=\"/works/\"]") {
-        for link in item.select(&sel) {
+    with_selector("a[href*=\"/works/\"]", |sel| {
+        for link in item.select(sel) {
             if let Some(href) = link.value().attr("href")
                 && let Some(id) = work_id_from_href(href)
             {
                 return Some(id);
             }
         }
-    }
-    None
+        None
+    })
+    .flatten()
 }
 
 #[cfg(test)]

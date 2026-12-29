@@ -61,11 +61,15 @@ impl EpubZip {
     }
 
     fn read(&mut self, normalized_path: &str) -> Option<Vec<u8>> {
+        const MAX_EPUB_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
         let actual = self.lookup.get(normalized_path)?;
-        let mut entry = self.archive.by_name(actual).ok()?;
+        let entry = self.archive.by_name(actual).ok()?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).ok()?;
-        Some(bytes)
+        entry
+            .take(MAX_EPUB_ENTRY_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= MAX_EPUB_ENTRY_BYTES).then_some(bytes)
     }
 
     fn read_text(&mut self, normalized_path: &str) -> Option<String> {

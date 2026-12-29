@@ -15,7 +15,6 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use vundabar_types::ReadFormat;
 
@@ -27,6 +26,37 @@ pub const MAX_PAGE_PIXELS: u64 = 25_000_000;
 pub const MAX_PPM_BYTES: usize = 96 * 1024 * 1024;
 /// Maximum rendered PNG bytes read back from disk (64 MiB).
 pub const MAX_RENDERED_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum concurrent `ddjvu` renders (bounds peak PPM/PNG RSS).
+pub const MAX_CONCURRENT_DDJVU: usize = 2;
+
+struct DdjvuSemaphore {
+    in_flight: parking_lot::Mutex<usize>,
+    ready: parking_lot::Condvar,
+}
+
+struct DdjvuPermit<'a>(&'a DdjvuSemaphore);
+
+impl Drop for DdjvuPermit<'_> {
+    fn drop(&mut self) {
+        let mut count = self.0.in_flight.lock();
+        *count = count.saturating_sub(1);
+        self.0.ready.notify_one();
+    }
+}
+
+fn acquire_ddjvu_permit() -> DdjvuPermit<'static> {
+    static SEM: std::sync::OnceLock<DdjvuSemaphore> = std::sync::OnceLock::new();
+    let sem = SEM.get_or_init(|| DdjvuSemaphore {
+        in_flight: parking_lot::Mutex::new(0),
+        ready: parking_lot::Condvar::new(),
+    });
+    let mut count = sem.in_flight.lock();
+    while *count >= MAX_CONCURRENT_DDJVU {
+        sem.ready.wait(&mut count);
+    }
+    *count += 1;
+    DdjvuPermit(sem)
+}
 
 /// Failure modes of PDF/DjVu page counting and rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,14 +106,14 @@ fn path_arg(path: &Path) -> Result<&str, RenderError> {
         .ok_or_else(|| RenderError::Io("document path is not valid UTF-8".to_owned()))
 }
 
-/// Run a CLI helper with stdout/stderr captured. A missing binary maps to
-/// [`RenderError::ToolMissing`].
+/// Run a CLI helper with bounded time, capped output capture, and
+/// kill-on-drop semantics. A missing binary maps to [`RenderError::ToolMissing`].
 fn run_tool(
     tool: &'static str,
     args: &[&str],
     what: &str,
 ) -> Result<std::process::Output, RenderError> {
-    let output = Command::new(tool).args(args).stdin(Stdio::null()).output();
+    let output = super::archive::run_command_with_timeout(tool, args, super::archive::TOOL_TIMEOUT);
     match output {
         Ok(output) if output.status.success() => Ok(output),
         Ok(output) => {
@@ -102,6 +132,10 @@ fn run_tool(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Err(RenderError::ToolMissing(tool))
         }
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => Err(RenderError::Io(format!(
+            "{tool} {what} timed out after {}s",
+            super::archive::TOOL_TIMEOUT.as_secs()
+        ))),
         Err(err) => Err(RenderError::Io(format!("run {tool}: {err}"))),
     }
 }
@@ -245,6 +279,7 @@ fn render_pdf(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<(
 }
 
 fn render_djvu(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<(), RenderError> {
+    let _permit = acquire_ddjvu_permit();
     let document = path_arg(path)?;
     let page_1based = page_idx.saturating_add(1).to_string();
     let tmp = unique_tmp(dir, page_idx, "tmp.ppm")?;
@@ -263,6 +298,21 @@ fn render_djvu(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
+    let meta = match std::fs::metadata(&tmp) {
+        Ok(meta) => meta,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(RenderError::Corrupt(format!(
+                "ddjvu produced no page image: {err}"
+            )));
+        }
+    };
+    if meta.len() > u64::try_from(MAX_PPM_BYTES).unwrap_or(u64::MAX) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(RenderError::TooLarge(
+            "rendered DjVu PPM exceeds memory budget".to_owned(),
+        ));
+    }
     let ppm = match std::fs::read(&tmp) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -273,7 +323,7 @@ fn render_djvu(path: &Path, page_idx: u32, dir: &Path, target: &Path) -> Result<
         }
     };
     let _ = std::fs::remove_file(&tmp);
-    let png = ppm_to_png(&ppm)?;
+    let png = ppm_to_png(ppm)?;
     if u64::try_from(png.len()).unwrap_or(u64::MAX) > MAX_RENDERED_BYTES {
         return Err(RenderError::TooLarge(
             "rendered DjVu page is too large".to_owned(),
@@ -341,71 +391,78 @@ impl PnmCursor<'_> {
     }
 }
 
-/// Decode a binary PPM (`P6`) raster from `ddjvu` into RGB pixels; then encode
-/// it as PNG in memory.
-fn ppm_to_png(ppm: &[u8]) -> Result<Vec<u8>, RenderError> {
+/// Decode a binary PPM (`P6`) raster from `ddjvu` into RGB pixels, free the
+/// raw PPM buffer before encoding, then encode as PNG in memory.
+fn ppm_to_png(ppm: Vec<u8>) -> Result<Vec<u8>, RenderError> {
     if ppm.len() > MAX_PPM_BYTES {
         return Err(RenderError::TooLarge(
             "rendered PPM page is too large".to_owned(),
         ));
     }
-    let mut cursor = PnmCursor { bytes: ppm, pos: 0 };
-    let Some(magic) = cursor.next_token() else {
-        return Err(RenderError::Corrupt(
-            "ddjvu produced an empty raster".to_owned(),
-        ));
-    };
-    if magic != b"P6" {
-        return Err(RenderError::Corrupt(format!(
-            "unexpected ddjvu raster format: {}",
-            String::from_utf8_lossy(magic)
-        )));
-    }
-    let width = cursor
-        .next_u32()
-        .ok_or_else(|| RenderError::Corrupt("PPM missing width".to_owned()))?;
-    let height = cursor
-        .next_u32()
-        .ok_or_else(|| RenderError::Corrupt("PPM missing height".to_owned()))?;
-    let maxval = cursor
-        .next_u32()
-        .ok_or_else(|| RenderError::Corrupt("PPM missing maxval".to_owned()))?;
-    if width == 0 || height == 0 {
-        return Err(RenderError::Corrupt("PPM has zero dimensions".to_owned()));
-    }
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_PAGE_PIXELS {
-        return Err(RenderError::TooLarge(
-            "rendered page exceeds pixel budget".to_owned(),
-        ));
-    }
-    if maxval == 0 || maxval > 65535 {
-        return Err(RenderError::Corrupt("PPM maxval out of range".to_owned()));
-    }
-    // Exactly one whitespace byte separates the header from the raster.
-    if cursor.pos >= ppm.len() || !ppm[cursor.pos].is_ascii_whitespace() {
-        return Err(RenderError::Corrupt("PPM header is truncated".to_owned()));
-    }
-    cursor.pos += 1;
-    let samples = usize::try_from(pixels.saturating_mul(3)).unwrap_or(usize::MAX);
-    let sample_bytes = if maxval > 255 { 2 } else { 1 };
-    let needed = samples
-        .checked_mul(sample_bytes)
-        .ok_or_else(|| RenderError::TooLarge("rendered page is too large".to_owned()))?;
-    let raster = ppm
-        .get(cursor.pos..)
-        .ok_or_else(|| RenderError::Corrupt("PPM raster is truncated".to_owned()))?;
-    if raster.len() < needed {
-        return Err(RenderError::Corrupt("PPM raster is truncated".to_owned()));
-    }
-    let mut rgb = Vec::with_capacity(samples);
-    if sample_bytes == 1 {
-        rgb.extend_from_slice(&raster[..samples]);
-    } else {
-        for index in (0..needed).step_by(2) {
-            rgb.push(raster[index]);
+    let (width, height, rgb) = {
+        let mut cursor = PnmCursor {
+            bytes: &ppm,
+            pos: 0,
+        };
+        let Some(magic) = cursor.next_token() else {
+            return Err(RenderError::Corrupt(
+                "ddjvu produced an empty raster".to_owned(),
+            ));
+        };
+        if magic != b"P6" {
+            return Err(RenderError::Corrupt(format!(
+                "unexpected ddjvu raster format: {}",
+                String::from_utf8_lossy(magic)
+            )));
         }
-    }
+        let width = cursor
+            .next_u32()
+            .ok_or_else(|| RenderError::Corrupt("PPM missing width".to_owned()))?;
+        let height = cursor
+            .next_u32()
+            .ok_or_else(|| RenderError::Corrupt("PPM missing height".to_owned()))?;
+        let maxval = cursor
+            .next_u32()
+            .ok_or_else(|| RenderError::Corrupt("PPM missing maxval".to_owned()))?;
+        if width == 0 || height == 0 {
+            return Err(RenderError::Corrupt("PPM has zero dimensions".to_owned()));
+        }
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels > MAX_PAGE_PIXELS {
+            return Err(RenderError::TooLarge(
+                "rendered page exceeds pixel budget".to_owned(),
+            ));
+        }
+        if maxval == 0 || maxval > 65535 {
+            return Err(RenderError::Corrupt("PPM maxval out of range".to_owned()));
+        }
+        // Exactly one whitespace byte separates the header from the raster.
+        if cursor.pos >= ppm.len() || !ppm[cursor.pos].is_ascii_whitespace() {
+            return Err(RenderError::Corrupt("PPM header is truncated".to_owned()));
+        }
+        cursor.pos += 1;
+        let samples = usize::try_from(pixels.saturating_mul(3)).unwrap_or(usize::MAX);
+        let sample_bytes = if maxval > 255 { 2 } else { 1 };
+        let needed = samples
+            .checked_mul(sample_bytes)
+            .ok_or_else(|| RenderError::TooLarge("rendered page is too large".to_owned()))?;
+        let raster = ppm
+            .get(cursor.pos..)
+            .ok_or_else(|| RenderError::Corrupt("PPM raster is truncated".to_owned()))?;
+        if raster.len() < needed {
+            return Err(RenderError::Corrupt("PPM raster is truncated".to_owned()));
+        }
+        let mut rgb = Vec::with_capacity(samples);
+        if sample_bytes == 1 {
+            rgb.extend_from_slice(&raster[..samples]);
+        } else {
+            for index in (0..needed).step_by(2) {
+                rgb.push(raster[index]);
+            }
+        }
+        (width, height, rgb)
+    };
+    drop(ppm);
     encode_png(&rgb, width, height)
 }
 
@@ -429,21 +486,21 @@ mod tests {
     fn ppm_to_png_encodes_a_tiny_raster() {
         let mut ppm = b"P6\n2 2\n255\n".to_vec();
         ppm.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]);
-        let png = ppm_to_png(&ppm).unwrap();
+        let png = ppm_to_png(ppm).unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(vundabar_metadata::sniff_image_mime(&png), Some("image/png"));
     }
 
     #[test]
     fn ppm_parser_rejects_garbage_and_oversized_rasters() {
-        assert!(ppm_to_png(b"").is_err());
-        assert!(ppm_to_png(b"P3\n2 2\n255\n1 2 3").is_err());
-        assert!(ppm_to_png(b"P6\n2 2\n255\n\x00").is_err());
-        assert!(ppm_to_png(b"P6\n100000 100000\n255\n").is_err());
+        assert!(ppm_to_png(Vec::new()).is_err());
+        assert!(ppm_to_png(b"P3\n2 2\n255\n1 2 3".to_vec()).is_err());
+        assert!(ppm_to_png(b"P6\n2 2\n255\n\x00".to_vec()).is_err());
+        assert!(ppm_to_png(b"P6\n100000 100000\n255\n".to_vec()).is_err());
         // Comments and extra whitespace in the header are tolerated.
         let mut ppm = b"P6\n# comment\n1 1\n255\n".to_vec();
         ppm.extend_from_slice(&[1, 2, 3]);
-        assert!(ppm_to_png(&ppm).is_ok());
+        assert!(ppm_to_png(ppm).is_ok());
     }
 
     #[test]

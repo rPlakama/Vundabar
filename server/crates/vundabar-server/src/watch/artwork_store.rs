@@ -12,7 +12,7 @@
 //! series palette through [`copy_palette_to_item`].
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use sqlx::Row;
@@ -190,14 +190,18 @@ pub async fn ensure_entry_artwork(
         let cache_path: String = row.try_get("cache_path")?;
         if is_remote_artwork(&source_path, &cache_path)
             && !cache_path.is_empty()
-            && Path::new(&cache_path).is_file()
+            && tokio::fs::metadata(&cache_path)
+                .await
+                .is_ok_and(|meta| meta.is_file())
         {
             remote_kinds.insert(kind);
         }
         existing.insert(kind, (hash, cache_path));
     }
 
-    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = tokio::fs::canonicalize(root)
+        .await
+        .unwrap_or_else(|_| root.to_path_buf());
     let cache_root = state.config.cache_dir.join("artwork");
     let cache_allowed = !crate::paths::path_within(&canonical_root, &cache_root);
     let cache_dir = cache_root
@@ -388,6 +392,16 @@ fn prepare_artwork(
 ) -> Result<Option<PreparedArtwork>, vundabar_metadata::artwork::ArtworkError> {
     let canonical_source = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
     if !canonical_source.starts_with(canonical_root) {
+        return Ok(None);
+    }
+    let meta = match std::fs::metadata(&canonical_source) {
+        Ok(meta) => meta,
+        Err(_) => return Ok(None),
+    };
+    if !meta.is_file()
+        || meta.len() == 0
+        || meta.len() > vundabar_metadata::artwork::MAX_ARTWORK_BYTES as u64
+    {
         return Ok(None);
     }
     let bytes = match std::fs::read(&canonical_source) {
@@ -594,8 +608,7 @@ pub async fn cleanup_stale_watch_artwork(
         if !cache_path.is_empty()
             && let Some(root) = &canonical_cache_root
         {
-            let candidate = PathBuf::from(&cache_path);
-            let resolved = std::fs::canonicalize(&candidate).ok();
+            let resolved = tokio::fs::canonicalize(&cache_path).await.ok();
             if let Some(resolved) = resolved
                 && resolved.starts_with(root)
             {

@@ -12,8 +12,13 @@ use super::{ChapterLink, ParseError, ParsedWorkPage};
 /// Parse an AO3 `/works/<id>` page. `ao3_id` is the numeric id from the route.
 pub fn parse_work_page(html: &str, ao3_id: &str) -> Result<ParsedWorkPage, ParseError> {
     let doc = Html::parse_document(html);
+    parse_work_page_doc(&doc, ao3_id)
+}
+
+/// Parse an already-parsed AO3 `/works/<id>` document.
+pub(crate) fn parse_work_page_doc(doc: &Html, ao3_id: &str) -> Result<ParsedWorkPage, ParseError> {
     let title = first_text(
-        &doc,
+        doc,
         &["h2.title", "#workskin .title", "h1.title", "h1", "title"],
     )
     .map(|value| strip_site_suffix(&value))
@@ -21,11 +26,11 @@ pub fn parse_work_page(html: &str, ao3_id: &str) -> Result<ParsedWorkPage, Parse
     .ok_or(ParseError::MissingTitle)?;
 
     let authors = unique(texts(
-        &doc,
+        doc,
         &["a[rel=\"author\"]", ".byline a", "h3.byline a"],
     ));
     let fandoms = unique(texts(
-        &doc,
+        doc,
         &[
             "dd.fandom a.tag",
             "dd.fandom a",
@@ -35,7 +40,7 @@ pub fn parse_work_page(html: &str, ao3_id: &str) -> Result<ParsedWorkPage, Parse
         ],
     ));
     let raw_tags = unique(texts_multi(
-        &doc,
+        doc,
         &[
             "dd.relationship a.tag",
             "dd.character a.tag",
@@ -46,16 +51,16 @@ pub fn parse_work_page(html: &str, ao3_id: &str) -> Result<ParsedWorkPage, Parse
         ],
     ));
     let (tags, tag_rating, tag_warnings, tag_category) = split_tags(raw_tags);
-    let rating = first_text(&doc, &["dd.rating a.tag", "dd.rating"]).or(tag_rating);
-    let explicit_warnings = unique(texts(&doc, &["dd.warning a.tag", "dd.warning a"]));
+    let rating = first_text(doc, &["dd.rating a.tag", "dd.rating"]).or(tag_rating);
+    let explicit_warnings = unique(texts(doc, &["dd.warning a.tag", "dd.warning a"]));
     let warnings = if explicit_warnings.is_empty() {
         tag_warnings
     } else {
         explicit_warnings
     };
-    let category = first_text(&doc, &["dd.category a.tag", "dd.category"]).or(tag_category);
+    let category = first_text(doc, &["dd.category a.tag", "dd.category"]).or(tag_category);
     let summary = first_text(
-        &doc,
+        doc,
         &[
             "#summary blockquote.userstuff",
             "#summary .userstuff",
@@ -65,18 +70,18 @@ pub fn parse_work_page(html: &str, ao3_id: &str) -> Result<ParsedWorkPage, Parse
         ],
     )
     .map(|value| truncate_chars(&value, MAX_SUMMARY_CHARS));
-    let words = first_text(&doc, &["dd.words", "dl.stats dd.words"])
+    let words = first_text(doc, &["dd.words", "dl.stats dd.words"])
         .and_then(|text| first_int(&text))
         .unwrap_or(0);
-    let kudos = first_text(&doc, &["dd.kudos", "dl.stats dd.kudos"])
+    let kudos = first_text(doc, &["dd.kudos", "dl.stats dd.kudos"])
         .and_then(|text| first_int(&text))
         .unwrap_or(0);
-    let updated_at = first_text(&doc, &["dd.status", "dd.updated", "dd.published"]);
-    let language = first_text(&doc, &["dd.language"]);
+    let updated_at = first_text(doc, &["dd.status", "dd.updated", "dd.published"]);
+    let language = first_text(doc, &["dd.language"]);
 
-    let chapters = chapter_links(&doc, ao3_id);
-    let parsed_chapter_count = first_text(&doc, &["dd.chapters", "dl.stats dd.chapters"])
-        .and_then(|text| first_int(&text));
+    let chapters = chapter_links(doc, ao3_id);
+    let parsed_chapter_count =
+        first_text(doc, &["dd.chapters", "dl.stats dd.chapters"]).and_then(|text| first_int(&text));
     let chapter_count = if chapters.is_empty() {
         parsed_chapter_count.unwrap_or(1).max(1)
     } else {
@@ -111,21 +116,23 @@ pub fn parse_work_page(html: &str, ao3_id: &str) -> Result<ParsedWorkPage, Parse
 fn chapter_links(doc: &Html, ao3_id: &str) -> Vec<ChapterLink> {
     let mut links: Vec<ChapterLink> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let specific = format!("a[href*=\"/works/{ao3_id}/chapters/\"]");
-    let selectors: [&str; 2] = [specific.as_str(), "a[href*=\"/chapters/\"]"];
-    let mut found_any = false;
-    for css in selectors {
-        for anchor in select_all(doc, css) {
+    let specific_prefix = format!("/works/{ao3_id}/chapters/");
+    let all_anchors = select_all(doc, "a[href*=\"/chapters/\"]");
+    for only_specific in [true, false] {
+        for anchor in &all_anchors {
             let Some(href) = anchor.value().attr("href") else {
                 continue;
             };
+            if only_specific && !href.contains(&specific_prefix) {
+                continue;
+            }
             let Some(chapter_ref) = chapter_ref_from_href(href) else {
                 continue;
             };
             if seen.contains(&chapter_ref) {
                 continue;
             }
-            let raw_title = text_of(&anchor);
+            let raw_title = text_of(anchor);
             let title = strip_leading_number(&raw_title);
             let title = if title.is_empty() {
                 format!("Chapter {}", links.len() + 1)
@@ -134,9 +141,8 @@ fn chapter_links(doc: &Html, ao3_id: &str) -> Vec<ChapterLink> {
             };
             seen.push(chapter_ref.clone());
             links.push(ChapterLink { title, chapter_ref });
-            found_any = true;
         }
-        if found_any {
+        if !links.is_empty() {
             break;
         }
     }

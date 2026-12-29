@@ -36,14 +36,21 @@ fn read_zip_text(path: &Path, entry_name: &str) -> Result<Option<String>, Extrac
     let file = File::open(path).map_err(|err| ExtractError(format!("open DOCX: {err}")))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|err| ExtractError(format!("invalid DOCX archive: {err}")))?;
-    let mut entry = match archive.by_name(entry_name) {
+    let entry = match archive.by_name(entry_name) {
         Ok(entry) => entry,
         Err(_) => return Ok(None),
     };
+    const MAX_DOCX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
     let mut bytes = Vec::new();
     entry
+        .take(MAX_DOCX_ENTRY_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|err| ExtractError(format!("read DOCX entry {entry_name}: {err}")))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_DOCX_ENTRY_BYTES {
+        return Err(ExtractError(format!(
+            "DOCX entry {entry_name} exceeds size limit"
+        )));
+    }
     Ok(Some(super::xml::decode_markup(&bytes)))
 }
 

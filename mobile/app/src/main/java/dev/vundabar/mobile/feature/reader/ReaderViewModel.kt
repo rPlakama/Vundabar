@@ -17,7 +17,11 @@ import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
 import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.sync.OfflineStore
+import dev.vundabar.mobile.core.sync.ProgressReconciler
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
+import dev.vundabar.mobile.core.sync.QueuedProgressCodec
+import dev.vundabar.mobile.core.sync.SyncDecision
+import dev.vundabar.mobile.core.sync.SyncSpace
 import dev.vundabar.mobile.feature.reader.novel.ChapterHtmlParser
 import dev.vundabar.mobile.feature.reader.novel.NovelAnchor
 import dev.vundabar.mobile.feature.reader.novel.NovelBlock
@@ -95,6 +99,8 @@ class ReaderViewModel @Inject constructor(
 
     private var lastReportedPage: Int = -1
     private var lastReportedChapter: Long = -1L
+    private var lastReportedBlock: Int = -1
+    private var lastReportedCharOffset: Int = -1
 
     init {
         load()
@@ -129,9 +135,17 @@ class ReaderViewModel @Inject constructor(
             val fixed = detail.work.readerKind == ReaderKind.FixedPage
             val chapters = manifest?.chapters?.takeIf { it.isNotEmpty() } ?: detail.chapters
             val neighbors = detail.neighbors
-            val pending = runCatching { offlineStore.latestQueuedRead(workId) }.getOrNull()
+            val pendingEntry = runCatching {
+                offlineStore.pendingProgress()
+                    .lastOrNull { it.space == SyncSpace.Read && it.entryId == workId }
+            }.getOrNull()
+            val pending = pendingEntry?.let { QueuedProgressCodec.decodeRead(it.payloadJson) }
             val serverProgress = detail.work.progress
-            val pendingIsNewer = pending != null && (serverProgress == null || (pending.pct ?: 0.0) >= 0.0)
+            val pendingIsNewer = pendingEntry != null && pending != null &&
+                ProgressReconciler.decide(
+                    queuedAtMs = pendingEntry.queuedAt,
+                    serverUpdatedAtMs = serverProgress?.updatedAt ?: 0L,
+                ) == SyncDecision.PostQueued
             val downloaded = runCatching { offlineStore.isDownloaded(workId) }.getOrDefault(false)
             val pageFiles = if (fixed) runCatching { offlineStore.pageFileMap(workId) }.getOrDefault(emptyMap()) else emptyMap()
             val prefs = runCatching { api.translationPrefs() }.getOrNull()
@@ -348,9 +362,18 @@ class ReaderViewModel @Inject constructor(
 
     private fun reportAnchor(anchor: NovelAnchor, pageIdx: Int, pct: Double) {
         val s = _state.value
-        if (s.chapterIdx == lastReportedChapter && anchor.blockIdx == lastReportedPage) return
+        if (
+            s.chapterIdx == lastReportedChapter &&
+            anchor.blockIdx == lastReportedBlock &&
+            anchor.charOffset == lastReportedCharOffset &&
+            pageIdx == lastReportedPage
+        ) {
+            return
+        }
         lastReportedChapter = s.chapterIdx
-        lastReportedPage = anchor.blockIdx
+        lastReportedBlock = anchor.blockIdx
+        lastReportedCharOffset = anchor.charOffset
+        lastReportedPage = pageIdx
         viewModelScope.launch {
             runCatching {
                 sync.reportReadProgress(

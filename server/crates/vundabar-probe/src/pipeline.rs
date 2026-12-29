@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use crate::ffprobe::{ProbeError, ProbeOutput, probe_path};
 use crate::mkv::probe_mkv_from_head;
 use crate::mp4::probe_mp4_from_head;
-use crate::uring_io::{DEFAULT_HEADER_BYTES, UringBatchReader, uring_depth};
+use crate::uring_io::{DEFAULT_HEADER_BYTES, UringBatchReader, read_single_header, uring_depth};
 
 /// Environment variable selecting the probe engine (`auto` | `native` | `ffprobe`).
 pub const PROBE_ENGINE_ENV: &str = "VUNDABAR_PROBE_ENGINE";
@@ -82,12 +82,18 @@ pub fn probe_path_fast(path: &Path) -> Result<ProbeOutput, ProbeError> {
 
 /// Probe a single media file with an explicit [`ProbeEngine`].
 pub fn probe_path_with_engine(path: &Path, engine: ProbeEngine) -> Result<ProbeOutput, ProbeError> {
+    probe_single_with_header_bytes(path, engine, DEFAULT_HEADER_BYTES)
+}
+
+fn probe_single_with_header_bytes(
+    path: &Path,
+    engine: ProbeEngine,
+    header_bytes: usize,
+) -> Result<ProbeOutput, ProbeError> {
     if engine == ProbeEngine::Ffprobe {
         return probe_path(path);
     }
-    let mut reader = UringBatchReader::new(4, DEFAULT_HEADER_BYTES);
-    let mut reads = reader.read_headers_batch(&[path]);
-    if let Some(Ok(hdr)) = reads.pop()
+    if let Ok(hdr) = read_single_header(path, header_bytes)
         && let Some(parsed) = try_parse_native(path, &hdr.head, hdr.file_size)
         && (engine == ProbeEngine::Native || !needs_ffprobe_enrichment(&parsed))
     {
@@ -143,6 +149,16 @@ pub fn probe_batch_stream(
     if targets.is_empty() {
         return;
     }
+    if targets.len() == 1 {
+        if !cancelled.load(Ordering::Relaxed) {
+            let (idx, path) = &targets[0];
+            on_result(
+                *idx,
+                probe_single_with_header_bytes(path, config.engine, config.header_bytes),
+            );
+        }
+        return;
+    }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(config.concurrency.clamp(1, 64))
         .thread_name(|i| format!("vundabar-probe-{i}"))
@@ -182,42 +198,47 @@ pub fn probe_batch_stream(
             }
             ProbeEngine::Auto | ProbeEngine::Native => {
                 let path_refs: Vec<&Path> = chunk.iter().map(|(_, p)| p.as_path()).collect();
-                let headers = match reader.as_mut() {
-                    Some(r) => r.read_headers_batch(&path_refs),
-                    None => Vec::new(),
-                };
-                let run = || {
-                    chunk
-                        .par_iter()
-                        .zip(headers.into_par_iter())
-                        .map(|((idx, path), hdr_res)| {
-                            if cancelled.load(Ordering::Relaxed) {
-                                return (*idx, Err(ProbeError::Io("cancelled".to_owned())));
-                            }
-                            if let Ok(hdr) = hdr_res
-                                && let Some(parsed) =
-                                    try_parse_native(path, &hdr.head, hdr.file_size)
-                                && (config.engine == ProbeEngine::Native
-                                    || !needs_ffprobe_enrichment(&parsed))
-                            {
-                                return (*idx, Ok(parsed));
-                            }
-                            if config.engine == ProbeEngine::Native {
-                                return (
-                                    *idx,
-                                    Err(ProbeError::Parse(
-                                        "native probe could not parse container header".to_owned(),
-                                    )),
-                                );
-                            }
-                            (*idx, probe_path(path))
-                        })
-                        .collect::<Vec<_>>()
-                };
-                match &pool {
-                    Ok(p) => p.install(run),
-                    Err(_) => run(),
+                let mut results = Vec::with_capacity(chunk.len());
+                if let Some(r) = reader.as_mut() {
+                    r.with_headers_batch(&path_refs, |offset, headers| {
+                        let sub_chunk = &chunk[offset..offset + headers.len()];
+                        let run = || {
+                            sub_chunk
+                                .par_iter()
+                                .zip(headers.par_iter())
+                                .map(|((idx, path), hdr_res)| {
+                                    if cancelled.load(Ordering::Relaxed) {
+                                        return (*idx, Err(ProbeError::Io("cancelled".to_owned())));
+                                    }
+                                    if let Ok(hdr) = hdr_res
+                                        && let Some(parsed) =
+                                            try_parse_native(path, hdr.head, hdr.file_size)
+                                        && (config.engine == ProbeEngine::Native
+                                            || !needs_ffprobe_enrichment(&parsed))
+                                    {
+                                        return (*idx, Ok(parsed));
+                                    }
+                                    if config.engine == ProbeEngine::Native {
+                                        return (
+                                            *idx,
+                                            Err(ProbeError::Parse(
+                                                "native probe could not parse container header"
+                                                    .to_owned(),
+                                            )),
+                                        );
+                                    }
+                                    (*idx, probe_path(path))
+                                })
+                                .collect::<Vec<_>>()
+                        };
+                        let sub_results = match &pool {
+                            Ok(p) => p.install(run),
+                            Err(_) => run(),
+                        };
+                        results.extend(sub_results);
+                    });
                 }
+                results
             }
         };
 

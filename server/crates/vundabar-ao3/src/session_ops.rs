@@ -6,10 +6,21 @@
 //! no automatic redirect following so `Set-Cookie` and `Location` are
 //! inspected accurately) and acquire a slot from the shared `RateGovernor`.
 
+use std::sync::LazyLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use scraper::{Html, Selector};
 use serde::Deserialize;
+
+static LOGIN_USER_SELECTORS: [LazyLock<Option<Selector>>; 3] = [
+    LazyLock::new(|| Selector::parse("#greeting a[href^='/users/']").ok()),
+    LazyLock::new(|| Selector::parse("nav a[href^='/users/']").ok()),
+    LazyLock::new(|| Selector::parse("a[href^='/users/']").ok()),
+];
+static CSRF_META_SELECTOR: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("meta[name='csrf-token']").ok());
+static PSEUD_LINK_SELECTOR: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("ul.pseud.index li h4 a, .pseud.index h4 a").ok());
 
 use crate::client::{Ao3Client, Ao3Error};
 use crate::handoff::{SessionState, StoredSession};
@@ -99,15 +110,15 @@ fn looks_like_edge_block(status: u16, headers: &[(String, String)], body: &str) 
 #[must_use]
 pub fn extract_logged_in_username(html: &str) -> Option<String> {
     let doc = Html::parse_document(html);
-    for sel_str in [
-        "#greeting a[href^='/users/']",
-        "nav a[href^='/users/']",
-        "a[href^='/users/']",
-    ] {
-        let Ok(sel) = Selector::parse(sel_str) else {
+    extract_logged_in_username_from_doc(&doc)
+}
+
+fn extract_logged_in_username_from_doc(doc: &Html) -> Option<String> {
+    for sel_lock in &LOGIN_USER_SELECTORS {
+        let Some(sel) = sel_lock.as_ref() else {
             continue;
         };
-        for el in doc.select(&sel) {
+        for el in doc.select(sel) {
             let Some(href) = el.value().attr("href") else {
                 continue;
             };
@@ -131,8 +142,12 @@ pub fn extract_logged_in_username(html: &str) -> Option<String> {
 #[must_use]
 pub fn extract_csrf_token(html: &str) -> Option<String> {
     let doc = Html::parse_document(html);
-    let sel = Selector::parse("meta[name='csrf-token']").ok()?;
-    doc.select(&sel)
+    extract_csrf_token_from_doc(&doc)
+}
+
+fn extract_csrf_token_from_doc(doc: &Html) -> Option<String> {
+    let sel = CSRF_META_SELECTOR.as_ref()?;
+    doc.select(sel)
         .next()
         .and_then(|el| el.value().attr("content"))
         .map(str::trim)
@@ -144,11 +159,15 @@ pub fn extract_csrf_token(html: &str) -> Option<String> {
 #[must_use]
 pub fn extract_pseuds(html: &str) -> Vec<String> {
     let doc = Html::parse_document(html);
-    let Ok(sel) = Selector::parse("ul.pseud.index li h4 a, .pseud.index h4 a") else {
+    extract_pseuds_from_doc(&doc)
+}
+
+fn extract_pseuds_from_doc(doc: &Html) -> Vec<String> {
+    let Some(sel) = PSEUD_LINK_SELECTOR.as_ref() else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for el in doc.select(&sel) {
+    for el in doc.select(sel) {
         if let Some(href) = el.value().attr("href") {
             let trimmed = href.trim_end_matches('/');
             if trimmed.ends_with("/works")
@@ -250,10 +269,13 @@ pub async fn verify_session(
         });
     }
 
-    if let Some(csrf) = extract_csrf_token(&body) {
-        updated.csrf_token = Some(csrf);
-    }
-    let detected = extract_logged_in_username(&body);
+    let detected = {
+        let doc = Html::parse_document(&body);
+        if let Some(csrf) = extract_csrf_token_from_doc(&doc) {
+            updated.csrf_token = Some(csrf);
+        }
+        extract_logged_in_username_from_doc(&doc)
+    };
     let username = detected.or_else(|| username_hint.map(ToOwned::to_owned));
     let Some(ref user) = username else {
         return Ok(SessionVerifyOutcome {

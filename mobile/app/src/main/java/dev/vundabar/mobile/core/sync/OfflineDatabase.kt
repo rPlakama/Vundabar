@@ -147,7 +147,16 @@ class OfflineDatabase @Inject constructor(
         db.beginTransaction()
         try {
             db.delete(TABLE_DOWNLOADS, "work_id = ?", arrayOf(workId.toString()))
-            db.delete(TABLE_PAYLOAD, "cache_key LIKE ?", arrayOf("$workId:%"))
+            db.delete(
+                TABLE_PAYLOAD,
+                "cache_key IN (?, ?, ?) OR cache_key LIKE ?",
+                arrayOf(
+                    "work:$workId",
+                    "detail:$workId",
+                    "manifest:$workId",
+                    "$workId:chapter:%",
+                ),
+            )
             db.delete(TABLE_PAGE_FILES, "work_id = ?", arrayOf(workId.toString()))
             db.setTransactionSuccessful()
         } finally {

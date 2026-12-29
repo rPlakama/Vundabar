@@ -11,12 +11,21 @@ use super::{ParseError, ParsedChapter};
 /// chapter HTML. `chapter_ref` is only used to synthesize a fallback title.
 pub fn parse_chapter_page(
     html: &str,
-    _ao3_id: &str,
+    ao3_id: &str,
     chapter_ref: &str,
 ) -> Result<ParsedChapter, ParseError> {
     let doc = Html::parse_document(html);
+    parse_chapter_page_doc(&doc, ao3_id, chapter_ref)
+}
+
+/// Parse an already-parsed AO3 chapter (or single-chapter work) document.
+pub(crate) fn parse_chapter_page_doc(
+    doc: &Html,
+    _ao3_id: &str,
+    chapter_ref: &str,
+) -> Result<ParsedChapter, ParseError> {
     let raw = first_element_html(
-        &doc,
+        doc,
         &["#chapters .userstuff", "#workskin .userstuff", ".userstuff"],
     )
     .ok_or(ParseError::MissingChapterContent)?;
@@ -30,7 +39,7 @@ pub fn parse_chapter_page(
         return Err(ParseError::MissingChapterContent);
     }
     let title = first_text(
-        &doc,
+        doc,
         &[
             "#chapters .title",
             "#chapters h3.title",

@@ -21,8 +21,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use sevenz_rust2::{ArchiveReader, Password};
+use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use vundabar_types::ReadFormat;
 
 use super::sanitize::sniff_raster_mime;
@@ -32,6 +33,12 @@ use crate::read::series_order::natural_cmp;
 pub const MAX_PAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum `ComicInfo.xml` entry size read from an archive (16 MiB).
 pub const MAX_COMIC_INFO_BYTES: u64 = 16 * 1024 * 1024;
+/// Wall-clock timeout for external archive/document CLI helpers (`unrar`,
+/// `mutool`, `djvused`, `ddjvu`).
+pub(super) const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_TOOL_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOOL_STDERR_BYTES: u64 = 64 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One page-image entry in an archive, in natural page order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +154,7 @@ fn io_error(context: &str, err: &std::io::Error) -> ArchiveError {
     ArchiveError::Io(format!("{context}: {err}"))
 }
 
-fn read_limited<R: Read>(reader: &mut R, limit: u64) -> Result<Vec<u8>, ArchiveError> {
+fn read_limited<R: Read + ?Sized>(reader: &mut R, limit: u64) -> Result<Vec<u8>, ArchiveError> {
     let mut buf = Vec::new();
     reader
         .take(limit.saturating_add(1))
@@ -281,22 +288,111 @@ fn read_7z_comic_info(path: &Path, limit: u64) -> Option<Vec<u8>> {
         .map(|file| file.name().to_owned())
         .collect();
     let candidate = comic_info_candidate(names)?;
-    if let Some(file) = reader
-        .archive()
-        .files
-        .iter()
-        .find(|file| file.name() == candidate)
-        && file.size() > limit
-    {
-        return None;
+    read_7z_entry_limited(&mut reader, &candidate, limit).ok()
+}
+
+/// Drop guard that ensures a spawned child process is killed and reaped on
+/// early return (timeout, size limit exceeded, or I/O error).
+struct KillOnDrop {
+    child: Option<std::process::Child>,
+}
+
+impl KillOnDrop {
+    fn new(child: std::process::Child) -> Self {
+        Self { child: Some(child) }
     }
-    let bytes = reader.read_file(&candidate).ok()?;
-    (u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= limit).then_some(bytes)
+
+    fn as_mut(&mut self) -> Option<&mut std::process::Child> {
+        self.child.as_mut()
+    }
+
+    fn take(&mut self) -> Option<std::process::Child> {
+        self.child.take()
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn read_capped_to_vec(mut reader: impl Read, max_bytes: u64) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = reader.by_ref().take(max_bytes).read_to_end(&mut buf);
+    // Drain any remaining bytes so the child never blocks on a full pipe.
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    buf
+}
+
+fn wait_child_until(
+    guard: &mut KillOnDrop,
+    deadline: Instant,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        let status = match guard.as_mut() {
+            Some(child) => child.try_wait()?,
+            None => {
+                return Err(std::io::Error::other("child process handle unavailable"));
+            }
+        };
+        if let Some(status) = status {
+            let _ = guard.take();
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "subprocess timed out",
+            ));
+        }
+        std::thread::sleep(remaining.min(POLL_INTERVAL));
+    }
+}
+
+/// Run a synchronous CLI tool with bounded wall-clock time, capped pipe
+/// draining, and kill-on-drop semantics. Safe to call from `spawn_blocking` or
+/// non-Tokio threads.
+pub(super) fn run_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    let deadline = Instant::now() + timeout;
+    let child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut guard = KillOnDrop::new(child);
+    let (Some(stdout), Some(stderr)) = (
+        guard.as_mut().and_then(|c| c.stdout.take()),
+        guard.as_mut().and_then(|c| c.stderr.take()),
+    ) else {
+        return Err(std::io::Error::other("subprocess stdio unavailable"));
+    };
+    let stdout_handle = std::thread::Builder::new()
+        .spawn(move || read_capped_to_vec(stdout, MAX_TOOL_STDOUT_BYTES))?;
+    let stderr_handle = std::thread::Builder::new()
+        .spawn(move || read_capped_to_vec(stderr, MAX_TOOL_STDERR_BYTES))?;
+    let status = wait_child_until(&mut guard, deadline)?;
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Extract one RAR member while streaming its stdout through a byte cap, so a
 /// malicious/oversized sidecar cannot exhaust memory. The child is killed when
-/// the cap is exceeded.
+/// the cap or timeout is exceeded.
 fn read_rar_entry_limited(
     path: &Path,
     entry_name: &str,
@@ -306,7 +402,8 @@ fn read_rar_entry_limited(
         return Err(ArchiveError::EntryNotFound(entry_name.to_owned()));
     }
     let archive = path_arg(path)?;
-    let mut child = Command::new("unrar")
+    let deadline = Instant::now() + TOOL_TIMEOUT;
+    let child = Command::new("unrar")
         .args(["p", "-inul", "-p-", archive, "--", entry_name])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -319,32 +416,55 @@ fn read_rar_entry_limited(
                 io_error("run unrar", &err)
             }
         })?;
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(ArchiveError::Io("unrar stdout unavailable".to_owned()));
+    let mut guard = KillOnDrop::new(child);
+    let (Some(mut stdout), Some(stderr)) = (
+        guard.as_mut().and_then(|c| c.stdout.take()),
+        guard.as_mut().and_then(|c| c.stderr.take()),
+    ) else {
+        return Err(ArchiveError::Io("unrar stdio unavailable".to_owned()));
     };
-    match read_limited(&mut stdout, limit) {
-        Ok(bytes) => {
-            drop(stdout);
-            let output = child
-                .wait_with_output()
-                .map_err(|err| io_error("wait unrar", &err))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(ArchiveError::Corrupt(format!(
-                    "unrar extract failed: {}",
-                    truncate_message(&stderr)
-                )));
-            }
-            Ok(bytes)
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let stdout_handle = std::thread::Builder::new()
+        .spawn(move || {
+            let _ = stdout_tx.send(read_limited(&mut stdout, limit));
+        })
+        .map_err(|err| io_error("spawn unrar stdout reader", &err))?;
+    let stderr_handle = std::thread::Builder::new()
+        .spawn(move || read_capped_to_vec(stderr, MAX_TOOL_STDERR_BYTES))
+        .map_err(|err| io_error("spawn unrar stderr reader", &err))?;
+    let bytes = match stdout_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(err),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            return Err(ArchiveError::Io(format!(
+                "unrar extract timed out after {}s",
+                TOOL_TIMEOUT.as_secs()
+            )));
         }
-        Err(err) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(err)
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(ArchiveError::Io("unrar stdout reader stopped".to_owned()));
         }
+    };
+    let status = wait_child_until(&mut guard, deadline).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::TimedOut {
+            ArchiveError::Io(format!(
+                "unrar extract timed out after {}s",
+                TOOL_TIMEOUT.as_secs()
+            ))
+        } else {
+            io_error("wait unrar", &err)
+        }
+    })?;
+    let _ = stdout_handle.join();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        return Err(ArchiveError::Corrupt(format!(
+            "unrar extract failed: {}",
+            truncate_message(&stderr)
+        )));
     }
+    Ok(bytes)
 }
 
 fn list_zip(path: &Path) -> Result<Vec<ArchivePage>, ArchiveError> {
@@ -412,10 +532,7 @@ fn truncate_message(raw: &str) -> String {
 }
 
 fn run_unrar(args: &[&str], what: &str) -> Result<std::process::Output, ArchiveError> {
-    let output = Command::new("unrar")
-        .args(args)
-        .stdin(Stdio::null())
-        .output();
+    let output = run_command_with_timeout("unrar", args, TOOL_TIMEOUT);
     match output {
         Ok(output) if output.status.success() => Ok(output),
         Ok(output) => {
@@ -434,6 +551,10 @@ fn run_unrar(args: &[&str], what: &str) -> Result<std::process::Output, ArchiveE
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Err(ArchiveError::ToolMissing("unrar"))
         }
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => Err(ArchiveError::Io(format!(
+            "unrar {what} timed out after {}s",
+            TOOL_TIMEOUT.as_secs()
+        ))),
         Err(err) => Err(io_error("run unrar", &err)),
     }
 }
@@ -495,30 +616,50 @@ fn list_7z(path: &Path) -> Result<Vec<ArchivePage>, ArchiveError> {
     finish_pages(pages)
 }
 
-fn read_7z_page(path: &Path, entry_name: &str) -> Result<Vec<u8>, ArchiveError> {
-    let mut reader = ArchiveReader::open(path, Password::empty())
-        .map_err(|err| ArchiveError::Corrupt(format!("invalid CB7 archive: {err}")))?;
-    if let Some(file) = reader
+fn read_7z_entry_limited(
+    reader: &mut ArchiveReader<File>,
+    entry_name: &str,
+    limit: u64,
+) -> Result<Vec<u8>, ArchiveError> {
+    let Some(file) = reader
         .archive()
         .files
         .iter()
-        .find(|file| file.name() == entry_name)
-        && file.size() > MAX_PAGE_BYTES
-    {
-        return Err(ArchiveError::TooLarge {
-            limit: MAX_PAGE_BYTES,
-        });
+        .find(|file| !file.is_directory() && file.name() == entry_name)
+    else {
+        return Err(ArchiveError::EntryNotFound(entry_name.to_owned()));
+    };
+    if file.size() > limit {
+        return Err(ArchiveError::TooLarge { limit });
     }
-    let bytes = reader.read_file(entry_name).map_err(|err| match err {
-        sevenz_rust2::Error::FileNotFound => ArchiveError::EntryNotFound(entry_name.to_owned()),
-        other => ArchiveError::Corrupt(format!("CB7 extraction failed: {other}")),
-    })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PAGE_BYTES {
-        return Err(ArchiveError::TooLarge {
-            limit: MAX_PAGE_BYTES,
-        });
+    if !file.has_stream() {
+        return Ok(Vec::new());
     }
-    Ok(bytes)
+    let mut found: Option<Result<Vec<u8>, ArchiveError>> = None;
+    let res = reader.for_each_entries_with_decision(|entry, data| {
+        if !entry.is_directory() && entry.name() == entry_name {
+            found = Some(read_limited(data, limit));
+            return Ok(EntryDecision::Stop);
+        }
+        Ok(EntryDecision::Continue)
+    });
+    if let Some(result) = found {
+        return result;
+    }
+    match res {
+        Ok(()) | Err(sevenz_rust2::Error::FileNotFound) => {
+            Err(ArchiveError::EntryNotFound(entry_name.to_owned()))
+        }
+        Err(other) => Err(ArchiveError::Corrupt(format!(
+            "CB7 extraction failed: {other}"
+        ))),
+    }
+}
+
+fn read_7z_page(path: &Path, entry_name: &str) -> Result<Vec<u8>, ArchiveError> {
+    let mut reader = ArchiveReader::open(path, Password::empty())
+        .map_err(|err| ArchiveError::Corrupt(format!("invalid CB7 archive: {err}")))?;
+    read_7z_entry_limited(&mut reader, entry_name, MAX_PAGE_BYTES)
 }
 
 /// Validate that bytes look like a raster page image and return the sniffed

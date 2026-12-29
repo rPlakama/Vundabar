@@ -20,9 +20,12 @@ mod work;
 use vundabar_types::Ao3WorkCard;
 
 pub use chapters::parse_chapter_page;
+pub(crate) use chapters::parse_chapter_page_doc;
 pub use html::{count_words, html_to_text, sanitize_html};
+pub(crate) use search::parse_search_results_doc;
 pub use search::{parse_search_results, work_id_from_href};
 pub use work::parse_work_page;
+pub(crate) use work::parse_work_page_doc;
 
 /// One chapter link discovered on a work page.
 #[derive(Debug, Clone, PartialEq, Eq)]

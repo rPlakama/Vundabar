@@ -98,7 +98,7 @@ async fn read_artwork_bytes(
         &row.cache_path,
         &row.source_path,
         Some(library_root),
-        u64::MAX,
+        vundabar_metadata::artwork::MAX_ARTWORK_BYTES as u64,
     )
     .await
 }

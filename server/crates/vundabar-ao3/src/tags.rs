@@ -6,13 +6,23 @@
 //! `#` -> `*h*`) before UTF-8 percent encoding.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use scraper::{Html, Selector};
 use serde_json::Value;
 use vundabar_types::{Ao3TagEntry, Ao3WorkCard};
 
 use crate::client::{Ao3Client, Ao3Error, Ao3Query, ao3_rating_id, ao3_sort_column, encode_query};
-use crate::parser::parse_search_results;
+use crate::parser::parse_search_results_doc;
+
+static TAG_LIST_ITEM_SELECTOR: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("ol.tag.index li, ul.tags li").ok());
+static TAG_LINK_SELECTOR: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("a.tag").ok());
+static TAG_CANONICAL_SELECTOR: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("span.canonical").ok());
+static TAG_WORKS_HEADING_SELECTOR: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("h2.heading").ok());
 
 /// Parsed result of an AO3 `/tags/{tag}/works` listing page.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,20 +193,20 @@ pub fn parse_autocomplete_json(body: &str, kind: &str) -> Vec<Ao3TagEntry> {
 #[must_use]
 pub fn parse_tag_search_results(html: &str, default_kind: &str) -> Vec<Ao3TagEntry> {
     let doc = Html::parse_document(html);
-    let Ok(li_sel) = Selector::parse("ol.tag.index li, ul.tags li") else {
+    let Some(li_sel) = TAG_LIST_ITEM_SELECTOR.as_ref() else {
         return Vec::new();
     };
-    let Ok(a_sel) = Selector::parse("a.tag") else {
+    let Some(a_sel) = TAG_LINK_SELECTOR.as_ref() else {
         return Vec::new();
     };
-    let Ok(span_sel) = Selector::parse("span.canonical") else {
+    let Some(span_sel) = TAG_CANONICAL_SELECTOR.as_ref() else {
         return Vec::new();
     };
     let fallback_kind = normalize_tag_kind(default_kind).unwrap_or("tag");
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for item in doc.select(&li_sel) {
-        let Some(link) = item.select(&a_sel).next() else {
+    for item in doc.select(li_sel) {
+        let Some(link) = item.select(a_sel).next() else {
             continue;
         };
         let name = collapse_ws(&link.text().collect::<Vec<_>>().join(" "));
@@ -205,7 +215,7 @@ pub fn parse_tag_search_results(html: &str, default_kind: &str) -> Vec<Ao3TagEnt
         }
         let full_text = collapse_ws(&item.text().collect::<Vec<_>>().join(" "));
         let detected_kind = detect_kind_prefix(&full_text).unwrap_or(fallback_kind);
-        let canonical = item.select(&span_sel).next().is_some();
+        let canonical = item.select(span_sel).next().is_some();
         let work_count = extract_trailing_count(&full_text);
         let dedupe_key = (detected_kind.to_owned(), name.to_lowercase());
         if !seen.insert(dedupe_key) {
@@ -228,19 +238,19 @@ pub fn parse_tag_search_results(html: &str, default_kind: &str) -> Vec<Ao3TagEnt
 /// card parser) plus optional canonical tag name and total work count.
 #[must_use]
 pub fn parse_tag_works_page(html: &str) -> Ao3TagWorksPage {
-    let works = parse_search_results(html);
     let doc = Html::parse_document(html);
+    let works = parse_search_results_doc(&doc);
     let mut canonical_tag = None;
     let mut total = None;
-    if let Ok(h2_sel) = Selector::parse("h2.heading") {
-        let tag_sel = Selector::parse("a.tag").ok();
-        for heading in doc.select(&h2_sel) {
+    if let Some(h2_sel) = TAG_WORKS_HEADING_SELECTOR.as_ref() {
+        let tag_sel = TAG_LINK_SELECTOR.as_ref();
+        for heading in doc.select(h2_sel) {
             let text = collapse_ws(&heading.text().collect::<Vec<_>>().join(" "));
             if let Some(count) = extract_works_total(&text) {
                 total = Some(count);
             }
             if canonical_tag.is_none()
-                && let Some(ref sel) = tag_sel
+                && let Some(sel) = tag_sel
                 && let Some(a) = heading.select(sel).next()
             {
                 let name = collapse_ws(&a.text().collect::<Vec<_>>().join(" "));

@@ -60,6 +60,31 @@ internal fun planTopNavigation(
     return TopNavAction.Navigate(target = target, popUpTo = anchor, inclusive = target == anchor)
 }
 
+/**
+ * Resolves the target route when the user clicks Watch/Read in the SpaceSwitcher.
+ * Uses the live back-stack route (never a stale recomposition snapshot) to mirror
+ * Web's `activeSpaceForPath(window.location.pathname)`.
+ */
+internal fun planSpaceSwitch(
+    requestedSpace: MediaSpace,
+    liveRoute: String?,
+    fallbackSpace: MediaSpace,
+    lastWatchRoute: String,
+    lastReadRoute: String,
+): String? {
+    val liveSpace = liveRoute?.let(::spaceForRoute) ?: fallbackSpace
+    if (requestedSpace == liveSpace) return null
+    val rawTarget = if (requestedSpace == MediaSpace.Watch) lastWatchRoute else lastReadRoute
+    val targetSpace = spaceForRoute(rawTarget)
+    return if (targetSpace == requestedSpace) {
+        rawTarget
+    } else if (requestedSpace == MediaSpace.Watch) {
+        Routes.WATCH_HOME
+    } else {
+        Routes.READ_HOME
+    }
+}
+
 internal fun hasBackStackRoute(navController: NavHostController, route: String): Boolean =
     runCatching { navController.getBackStackEntry(route) }.isSuccess
 

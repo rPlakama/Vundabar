@@ -15,6 +15,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
@@ -37,11 +39,14 @@ fun WatchHomeScreen(
     viewModel: WatchHomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshOnResume()
+    }
     when {
         state.loading && state.home == null -> LoadingState("Loading Watch Home…")
         state.error != null && state.home == null -> ErrorState(
             message = state.error.orEmpty(),
-            onRetry = viewModel::load,
+            onRetry = { viewModel.load() },
             title = "Couldn't load Watch Home",
         )
         else -> {

@@ -5,10 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.vundabar.mobile.core.network.ApiException
+import dev.vundabar.mobile.core.network.ConnectivityMonitor
 import dev.vundabar.mobile.core.network.PagedUiState
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.LibraryKind
+import dev.vundabar.mobile.core.network.dto.MediaSpace
+import dev.vundabar.mobile.core.network.dto.SseEvent
 import dev.vundabar.mobile.core.network.dto.WatchFacetsDto
 import dev.vundabar.mobile.core.network.dto.WatchHomeDto
 import dev.vundabar.mobile.core.network.dto.WatchItemCard
@@ -34,24 +37,63 @@ data class WatchHomeUiState(
 @HiltViewModel
 class WatchHomeViewModel @Inject constructor(
     private val api: VundabarApi,
+    private val connectivity: ConnectivityMonitor,
 ) : ViewModel() {
     private val _state = MutableStateFlow(WatchHomeUiState())
     val state: StateFlow<WatchHomeUiState> = _state.asStateFlow()
+    private var loadJob: Job? = null
+    private var lastFetchAtMs: Long = 0L
 
     init {
-        load()
+        load(silent = false)
+        viewModelScope.launch {
+            connectivity.events.collect { event ->
+                if (event is SseEvent.LibraryUpdated && event.space == MediaSpace.Watch) {
+                    load(silent = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            var wasOnline = connectivity.online.value
+            connectivity.online.collect { isOnline ->
+                if (isOnline && !wasOnline) {
+                    load(silent = true)
+                }
+                wasOnline = isOnline
+            }
+        }
     }
 
-    fun load() {
-        _state.value = _state.value.copy(loading = true, error = null)
-        viewModelScope.launch {
+    fun refreshOnResume() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastFetchAtMs >= HOME_RESUME_REFRESH_MS) {
+            load(silent = _state.value.home != null)
+        }
+    }
+
+    fun load(silent: Boolean = false) {
+        if (silent && loadJob?.isActive == true) return
+        loadJob?.cancel()
+        lastFetchAtMs = android.os.SystemClock.elapsedRealtime()
+        if (!silent || _state.value.home == null) {
+            _state.value = _state.value.copy(loading = true, error = null)
+        }
+        loadJob = viewModelScope.launch {
             try {
                 val home = api.watchHome()
                 _state.value = WatchHomeUiState(loading = false, home = home, error = null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ApiException) {
-                _state.value = _state.value.copy(loading = false, error = e.userMessage())
+                if (!silent || _state.value.home == null) {
+                    _state.value = _state.value.copy(loading = false, error = e.userMessage())
+                }
             }
         }
+    }
+
+    private companion object {
+        const val HOME_RESUME_REFRESH_MS = 1_500L
     }
 }
 

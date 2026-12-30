@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.vundabar.mobile.core.network.ApiException
+import dev.vundabar.mobile.core.network.ConnectivityMonitor
 import dev.vundabar.mobile.core.network.PagedUiState
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.CollectionDetailDto
@@ -19,7 +20,10 @@ import dev.vundabar.mobile.core.network.dto.ReadSeriesSummary
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorksPage
 import dev.vundabar.mobile.core.network.dto.ReadWorksQuery
+import dev.vundabar.mobile.core.network.dto.SseEvent
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,23 +39,62 @@ data class ReadHomeUiState(
 @HiltViewModel
 class ReadHomeViewModel @Inject constructor(
     private val api: VundabarApi,
+    private val connectivity: ConnectivityMonitor,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ReadHomeUiState())
     val state: StateFlow<ReadHomeUiState> = _state.asStateFlow()
+    private var loadJob: Job? = null
+    private var lastFetchAtMs: Long = 0L
 
     init {
-        load()
-    }
-
-    fun load() {
-        _state.value = _state.value.copy(loading = true, error = null)
+        load(silent = false)
         viewModelScope.launch {
-            try {
-                _state.value = ReadHomeUiState(loading = false, home = api.readHome(), error = null)
-            } catch (e: ApiException) {
-                _state.value = _state.value.copy(loading = false, error = e.userMessage())
+            connectivity.events.collect { event ->
+                if (event is SseEvent.LibraryUpdated && event.space == MediaSpace.Read) {
+                    load(silent = true)
+                }
             }
         }
+        viewModelScope.launch {
+            var wasOnline = connectivity.online.value
+            connectivity.online.collect { isOnline ->
+                if (isOnline && !wasOnline) {
+                    load(silent = true)
+                }
+                wasOnline = isOnline
+            }
+        }
+    }
+
+    fun refreshOnResume() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastFetchAtMs >= HOME_RESUME_REFRESH_MS) {
+            load(silent = _state.value.home != null)
+        }
+    }
+
+    fun load(silent: Boolean = false) {
+        if (silent && loadJob?.isActive == true) return
+        loadJob?.cancel()
+        lastFetchAtMs = android.os.SystemClock.elapsedRealtime()
+        if (!silent || _state.value.home == null) {
+            _state.value = _state.value.copy(loading = true, error = null)
+        }
+        loadJob = viewModelScope.launch {
+            try {
+                _state.value = ReadHomeUiState(loading = false, home = api.readHome(), error = null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                if (!silent || _state.value.home == null) {
+                    _state.value = _state.value.copy(loading = false, error = e.userMessage())
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val HOME_RESUME_REFRESH_MS = 1_500L
     }
 }
 

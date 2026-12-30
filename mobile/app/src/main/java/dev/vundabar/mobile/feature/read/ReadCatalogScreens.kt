@@ -58,6 +58,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.core.network.dto.ReadSeriesSummary
 import dev.vundabar.mobile.ui.components.ArtworkImage
@@ -83,11 +85,14 @@ fun ReadHomeScreen(
     viewModel: ReadHomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshOnResume()
+    }
     when {
         state.loading && state.home == null -> LoadingState("Loading Read Home…")
         state.error != null && state.home == null -> ErrorState(
             message = state.error.orEmpty(),
-            onRetry = viewModel::load,
+            onRetry = { viewModel.load() },
             title = "Couldn't load Read Home",
         )
         else -> {
@@ -173,7 +178,7 @@ fun ReadLibrariesScreen(
         state.loading && state.libraries.isEmpty() -> LoadingState("Loading libraries…")
         state.error != null && state.libraries.isEmpty() -> ErrorState(
             message = state.error.orEmpty(),
-            onRetry = viewModel::load,
+            onRetry = { viewModel.load() },
             title = "Couldn't load libraries",
         )
         state.libraries.isEmpty() -> Column(modifier = Modifier.fillMaxSize()) {

@@ -99,4 +99,62 @@ class TopNavigationTest {
         )
         assertEquals(TopNavAction.NoOp, action)
     }
+
+    @Test
+    fun spaceSwitchUsesLiveRouteAndTogglesCleanlyBothWays() {
+        assertEquals(
+            Routes.READ_HOME,
+            planSpaceSwitch(
+                requestedSpace = MediaSpace.Read,
+                liveRoute = Routes.WATCH_HOME,
+                fallbackSpace = MediaSpace.Watch,
+                lastWatchRoute = Routes.WATCH_HOME,
+                lastReadRoute = Routes.READ_HOME,
+            ),
+        )
+        assertEquals(
+            Routes.WATCH_HOME,
+            planSpaceSwitch(
+                requestedSpace = MediaSpace.Watch,
+                liveRoute = Routes.READ_HOME,
+                fallbackSpace = MediaSpace.Watch,
+                lastWatchRoute = Routes.WATCH_HOME,
+                lastReadRoute = Routes.READ_HOME,
+            ),
+        )
+        assertEquals(
+            null,
+            planSpaceSwitch(
+                requestedSpace = MediaSpace.Read,
+                liveRoute = Routes.READ_HOME,
+                fallbackSpace = MediaSpace.Watch,
+                lastWatchRoute = Routes.WATCH_HOME,
+                lastReadRoute = Routes.READ_HOME,
+            ),
+        )
+    }
+
+    @Test
+    fun spaceSwitchRestoresLastRouteAndGuardsAgainstCrossSpaceCorruption() {
+        assertEquals(
+            Routes.watchLibrary(3L),
+            planSpaceSwitch(
+                requestedSpace = MediaSpace.Watch,
+                liveRoute = Routes.readLibrary(9L),
+                fallbackSpace = MediaSpace.Read,
+                lastWatchRoute = Routes.watchLibrary(3L),
+                lastReadRoute = Routes.readLibrary(9L),
+            ),
+        )
+        assertEquals(
+            Routes.WATCH_HOME,
+            planSpaceSwitch(
+                requestedSpace = MediaSpace.Watch,
+                liveRoute = Routes.READ_HOME,
+                fallbackSpace = MediaSpace.Read,
+                lastWatchRoute = Routes.READ_HOME,
+                lastReadRoute = Routes.READ_HOME,
+            ),
+        )
+    }
 }

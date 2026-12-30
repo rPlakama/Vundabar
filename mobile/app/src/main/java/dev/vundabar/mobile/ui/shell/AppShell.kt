@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -159,14 +160,14 @@ private fun MainShell(
     val route = backStack?.destination?.route ?: Routes.WATCH_HOME
     val immersive = isImmersiveRoute(route)
 
-    var lastWatchRoute by rememberSaveable { mutableStateOf(Routes.WATCH_HOME) }
-    var lastReadRoute by rememberSaveable { mutableStateOf(Routes.READ_HOME) }
-    var lastSpaceName by rememberSaveable { mutableStateOf("watch") }
+    val lastWatchRouteState = rememberSaveable { mutableStateOf(Routes.WATCH_HOME) }
+    val lastReadRouteState = rememberSaveable { mutableStateOf(Routes.READ_HOME) }
+    val lastSpaceNameState = rememberSaveable { mutableStateOf("watch") }
 
     val activeSpace = when {
         route.startsWith("read/") -> MediaSpace.Read
         route.startsWith("watch/") -> MediaSpace.Watch
-        lastSpaceName == "read" -> MediaSpace.Read
+        lastSpaceNameState.value == "read" -> MediaSpace.Read
         else -> MediaSpace.Watch
     }
     val activeDest = activeDestinationId(route, activeSpace)
@@ -176,26 +177,30 @@ private fun MainShell(
         if (isImmersiveRoute(actual)) return@LaunchedEffect
         when {
             actual.startsWith("watch/") -> {
-                lastWatchRoute = actual
-                lastSpaceName = "watch"
+                lastWatchRouteState.value = actual
+                lastSpaceNameState.value = "watch"
             }
             actual.startsWith("read/") -> {
-                lastReadRoute = actual
-                lastSpaceName = "read"
+                lastReadRouteState.value = actual
+                lastSpaceNameState.value = "read"
             }
         }
     }
 
-    fun navigateTop(target: String) {
+    val navigateTopLambda: (String) -> Unit = { target ->
+        val currentEntry = navController.currentBackStackEntry
+        val liveRoute = resolvedRoute(currentEntry)
+        val fallbackSpace = if (lastSpaceNameState.value == "read") MediaSpace.Read else MediaSpace.Watch
+        val liveSpace = liveRoute?.let(::spaceForRoute) ?: fallbackSpace
         val action = planTopNavigation(
             target = target,
-            currentRoute = resolvedRoute(backStack),
-            activeSpace = activeSpace,
+            currentRoute = liveRoute,
+            activeSpace = liveSpace,
             hasWatchHome = hasBackStackRoute(navController, Routes.WATCH_HOME),
             hasReadHome = hasBackStackRoute(navController, Routes.READ_HOME),
         )
         when (action) {
-            TopNavAction.NoOp -> return
+            TopNavAction.NoOp -> Unit
             is TopNavAction.PopTo -> {
                 if (!navController.popBackStack(action.route, inclusive = false)) {
                     navController.navigate(target) {
@@ -212,20 +217,31 @@ private fun MainShell(
             }
         }
     }
+    val currentNavigateTop by rememberUpdatedState(navigateTopLambda)
 
-    fun navigateTo(target: String) {
+    val navigateTo: (String) -> Unit = { target ->
         navController.navigate(target) { launchSingleTop = true }
     }
 
-    fun onSpaceSelected(space: MediaSpace) {
-        if (space == activeSpace) return
-        val target = if (space == MediaSpace.Watch) lastWatchRoute else lastReadRoute
-        navigateTop(target)
+    val onSpaceSelectedLambda: (MediaSpace) -> Unit = { space ->
+        val liveRoute = resolvedRoute(navController.currentBackStackEntry)
+        val fallbackSpace = if (lastSpaceNameState.value == "read") MediaSpace.Read else MediaSpace.Watch
+        val target = planSpaceSwitch(
+            requestedSpace = space,
+            liveRoute = liveRoute,
+            fallbackSpace = fallbackSpace,
+            lastWatchRoute = lastWatchRouteState.value,
+            lastReadRoute = lastReadRouteState.value,
+        )
+        if (target != null) {
+            currentNavigateTop(target)
+        }
     }
+    val currentOnSpaceSelected by rememberUpdatedState(onSpaceSelectedLambda)
 
     val username = credentials.username ?: "Account"
-    val onOpenAo3 = { navigateTop(Routes.READ_AO3) }
-    val onOpenTranslations = { navigateTop(Routes.READ_TRANSLATIONS) }
+    val onOpenAo3 = { currentNavigateTop(Routes.READ_AO3) }
+    val onOpenTranslations = { currentNavigateTop(Routes.READ_TRANSLATIONS) }
     val onOpenSettings = { navigateTo(Routes.SETTINGS) }
     val onSearch = {
         navigateTo(Routes.search())
@@ -235,7 +251,7 @@ private fun MainShell(
         { showMenuButton, onMenu ->
             ShellTopBar(
                 activeSpace = activeSpace,
-                onSpaceSelected = ::onSpaceSelected,
+                onSpaceSelected = currentOnSpaceSelected,
                 online = online,
                 pendingCount = pendingCount,
                 scan = scan,
@@ -275,7 +291,7 @@ private fun MainShell(
                                         pendingCount = pendingCount,
                                         onNavigate = { target ->
                                             scope.launch { drawerState.close() }
-                                            navigateTop(target)
+                                            currentNavigateTop(target)
                                         },
                                         onSettings = {
                                             scope.launch { drawerState.close() }
@@ -303,7 +319,7 @@ private fun MainShell(
                                     primaryDestinations(activeSpace).forEach { dest ->
                                         NavigationBarItem(
                                             selected = activeDest == dest.id,
-                                            onClick = { navigateTop(dest.route) },
+                                            onClick = { currentNavigateTop(dest.route) },
                                             icon = { Icon(dest.icon, contentDescription = null) },
                                             label = {
                                                 Text(
@@ -333,7 +349,7 @@ private fun MainShell(
                                 (primaryDestinations(activeSpace) + extendedDestinations(activeSpace)).forEach { dest ->
                                     NavigationRailItem(
                                         selected = activeDest == dest.id,
-                                        onClick = { navigateTop(dest.route) },
+                                        onClick = { currentNavigateTop(dest.route) },
                                         icon = { Icon(dest.icon, contentDescription = null) },
                                         label = {
                                             Text(
@@ -366,7 +382,7 @@ private fun MainShell(
                                     username = username,
                                     online = online,
                                     pendingCount = pendingCount,
-                                    onNavigate = { target -> navigateTop(target) },
+                                    onNavigate = { target -> currentNavigateTop(target) },
                                     onSettings = onOpenSettings,
                                     onSignOut = app::signOut,
                                 )

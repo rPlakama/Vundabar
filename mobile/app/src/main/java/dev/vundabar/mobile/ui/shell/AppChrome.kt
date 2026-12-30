@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -134,6 +135,7 @@ import kotlinx.coroutines.launch
 @Composable
 private fun SpaceSwitcher(activeSpace: MediaSpace, onSpaceSelected: (MediaSpace) -> Unit) {
     val tv = LocalIsTelevision.current
+    val currentOnSpaceSelected by rememberUpdatedState(onSpaceSelected)
     val pillFraction by animateFloatAsState(
         targetValue = if (activeSpace == MediaSpace.Watch) 0f else 1f,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
@@ -157,14 +159,14 @@ private fun SpaceSwitcher(activeSpace: MediaSpace, onSpaceSelected: (MediaSpace)
                     icon = Icons.Rounded.SmartDisplay,
                     selected = activeSpace == MediaSpace.Watch,
                     tv = tv,
-                    onClick = { onSpaceSelected(MediaSpace.Watch) },
+                    onClick = { currentOnSpaceSelected(MediaSpace.Watch) },
                 )
                 SpaceSwitcherTab(
                     label = MediaSpace.Read.label,
                     icon = Icons.AutoMirrored.Rounded.MenuBook,
                     selected = activeSpace == MediaSpace.Read,
                     tv = tv,
-                    onClick = { onSpaceSelected(MediaSpace.Read) },
+                    onClick = { currentOnSpaceSelected(MediaSpace.Read) },
                 )
             },
         ) { measurables, constraints ->

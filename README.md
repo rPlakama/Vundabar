@@ -97,6 +97,7 @@ services.vundabar.externalBridge = {
 | Topic | Document |
 | :--- | :--- |
 | **External Bridge** | [docs/external-bridge.md](docs/external-bridge.md) |
+| **Cloudflare Tunnel + Pi-hole (NixOS)** | [docs/nixos-cloudflare-pihole.md](docs/nixos-cloudflare-pihole.md) |
 | **Operator & Deployment** | [docs/operator.md](docs/operator.md) |
 | **API Reference (`/api/v1/*`)** | [docs/api.md](docs/api.md) |
 | **Web Shell & Player** | [docs/web-shell.md](docs/web-shell.md) · [docs/web-player.md](docs/web-player.md) |

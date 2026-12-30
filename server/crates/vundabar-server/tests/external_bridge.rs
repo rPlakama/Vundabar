@@ -160,12 +160,19 @@ async fn external_bridge_security_invariants_read_only() {
     assert_eq!(st, StatusCode::OK);
     let ext_token = ext_json["token"].as_str().expect("alice ext token");
 
-    // Health exposes minimal {"status":"ok"} only + security headers.
+    // Health exposes minimal status + opaque instance_id only (no version/git_rev/capabilities) + security headers.
     let (st, health_body, hdrs) = h
         .edge_req(Method::GET, "/api/v1/health", None, None, None)
         .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(health_body, json!({ "status": "ok" }));
+    assert_eq!(health_body.get("status"), Some(&json!("ok")));
+    assert_eq!(
+        health_body.get("instance_id").and_then(|v| v.as_str()),
+        Some(h.app.state.instance_id.as_str())
+    );
+    assert!(health_body.get("version").is_none());
+    assert!(health_body.get("git_rev").is_none());
+    assert!(health_body.get("capabilities").is_none());
     assert_eq!(
         hdrs.get(header::X_CONTENT_TYPE_OPTIONS)
             .and_then(|v| v.to_str().ok()),

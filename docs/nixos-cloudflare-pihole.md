@@ -1,6 +1,6 @@
 # Cloudflare Tunnel, Pi-hole, Vundabar + External on NixOS
 
-This guide sets up a split-horizon NixOS deployment for **Vundabar**:
+This guide sets up a self-contained, split-horizon NixOS deployment for **Vundabar**:
 
 - **Private (LAN + Tailscale):** Pi-hole resolves `*.example.com` to your host's LAN and Tailscale IPs; Caddy terminates wildcard TLS (Cloudflare DNS-01 ACME), restricts access to local/Tailscale CIDRs, and proxies `vundabar.example.com` to `vundabar-server` (`127.0.0.1:9882`).
 - **Public (Internet):** Cloudflare Tunnel (`cloudflared`) exposes **only** `vundabar-ext.example.com` to a loopback-only Caddy listener (`127.0.0.1:8098`), which forwards requests over the Unix socket `/run/vundabar-external/http.sock` into the three-tier [External Bridge](external-bridge.md).
@@ -38,13 +38,13 @@ This setup uses `sops-nix` for two Cloudflare secrets (never commit plaintext va
    ```
 2. **`cloudflare/tunnel-credentials`** — the JSON credentials file produced by `cloudflared tunnel create <name>` (`root:root`, mode `0400`; systemd `LoadCredential` reads it before dropping privileges).
 
-In the Cloudflare dashboard, point a CNAME for `vundabar-ext.<domain>` to `<tunnelID>.cfargotunnel.com` (proxied). Do **not** create a public DNS record for `vundabar.<domain>`.
+In the Cloudflare dashboard, point a CNAME for `vundabar-ext.example.com` to `<tunnelID>.cfargotunnel.com` (proxied). Do **not** create a public DNS record for `vundabar.example.com`.
 
 ---
 
 ## 1. Unified DNS & Reverse Proxy (`unified-dns.nix`)
 
-Configures Pi-hole FTL (with ad-blocking lists, WAL DB, and a daily gravity timer), wildcard ACME certificates via Cloudflare DNS-01, and Caddy virtual hosts restricted to LAN + Tailscale CIDRs.
+Configures Pi-hole FTL (WAL DB, daily gravity update timer), wildcard ACME certificates via Cloudflare DNS-01, and Caddy virtual hosts restricted to LAN + Tailscale CIDRs.
 
 ```nix
 {
@@ -55,139 +55,30 @@ Configures Pi-hole FTL (with ad-blocking lists, WAL DB, and a daily gravity time
 let
   cfg = config.features.unifiedDNS;
   piholeCfg = config.services.pihole-ftl;
-  domain = config.core.domain;
-  currentIP = config.core.ip;
+  domain = cfg.domain;
+  currentIP = cfg.hostIP;
 
   portOf = svc: if builtins.isInt svc then svc else svc.port;
   extraConfigOf = svc: if builtins.isInt svc then "" else svc.extraConfig;
 
   mkDnsRecords =
     ip: lib.mapAttrsToList (name: _: "${ip} ${name}.${domain}") cfg.proxyServices;
-
-  adblockLists = [
-    # Core ads, trackers & telemetry
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.plus.txt";
-      description = "HaGeZi Multi PRO++";
-    }
-    {
-      url = "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt";
-      description = "AdGuard DNS filter";
-    }
-    {
-      url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/fakenews-gambling/hosts";
-      description = "StevenBlack Unified + Fakenews + Gambling";
-    }
-    {
-      url = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext";
-      description = "Peter Lowe's Ad and Tracking Server List";
-    }
-    {
-      url = "https://adaway.org/hosts.txt";
-      description = "AdAway Default";
-    }
-    {
-      url = "https://raw.githubusercontent.com/anudeepND/blacklist/master/adservers.txt";
-      description = "AnudeepND Adservers";
-    }
-    {
-      url = "https://hostfiles.frogeye.fr/firstparty-trackers-hosts.txt";
-      description = "Frogeye First-party trackers";
-    }
-    {
-      url = "https://v.firebog.net/hosts/Easyprivacy.txt";
-      description = "Firebog EasyPrivacy";
-    }
-
-    # Anti-malware, phishing & scams
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/fake.txt";
-      description = "HaGeZi Fake";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/popupads.txt";
-      description = "HaGeZi Pop-Up Ads";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/hoster.txt";
-      description = "HaGeZi Badware Hoster";
-    }
-    {
-      url = "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains-online.txt";
-      description = "URLhaus Malicious Domains";
-    }
-    {
-      url = "https://malware-filter.gitlab.io/malware-filter/phishing-filter-domains.txt";
-      description = "Phishing Domains Blocklist";
-    }
-    {
-      url = "https://phishing.army/download/phishing_army_blocklist_extended.txt";
-      description = "Phishing Army Extended";
-    }
-    {
-      url = "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt";
-      description = "DandelionSprout Anti-Malware";
-    }
-    {
-      url = "https://v.firebog.net/hosts/Prigent-Malware.txt";
-      description = "Firebog Prigent Malware";
-    }
-    {
-      url = "https://v.firebog.net/hosts/Prigent-Crypto.txt";
-      description = "Firebog Prigent Cryptojacking";
-    }
-    {
-      url = "https://raw.githubusercontent.com/PolishFiltersTeam/KADhosts/master/KADhosts.txt";
-      description = "KADhosts";
-    }
-
-    # Gambling
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/gambling.txt";
-      description = "HaGeZi Gambling";
-    }
-
-    # Native OS / Smart TV telemetry
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.winoffice.txt";
-      description = "HaGeZi Native - Windows & Office";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.apple.txt";
-      description = "HaGeZi Native - Apple";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.samsung.txt";
-      description = "HaGeZi Native - Samsung";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.amazon.txt";
-      description = "HaGeZi Native - Amazon";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.xiaomi.txt";
-      description = "HaGeZi Native - Xiaomi";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.lgwebos.txt";
-      description = "HaGeZi Native - LG webOS";
-    }
-    {
-      url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.tiktok.txt";
-      description = "HaGeZi Native - TikTok";
-    }
-
-    # Allowlist to reduce false positives
-    {
-      url = "https://raw.githubusercontent.com/anudeepND/whitelist/master/domains/whitelist.txt";
-      type = "allow";
-      description = "AnudeepND Whitelist";
-    }
-  ];
 in
 {
   options.features.unifiedDNS = {
     enable = lib.mkEnableOption "Unified DNS and Reverse Proxy (Pi-hole + Caddy)";
+
+    domain = lib.mkOption {
+      type = lib.types.str;
+      default = "example.com";
+      description = "Base domain for local DNS records and wildcard TLS";
+    };
+
+    hostIP = lib.mkOption {
+      type = lib.types.str;
+      default = "192.168.1.10";
+      description = "LAN IP address of this host";
+    };
 
     email = lib.mkOption {
       type = lib.types.str;
@@ -290,7 +181,8 @@ in
           enable = true;
           age = 30;
         };
-        lists = adblockLists;
+        # Add your preferred blocklists here (or configure via Pi-hole UI).
+        lists = [ ];
         settings = {
           dhcp.active = false;
           dns = {
@@ -457,8 +349,6 @@ in
 }
 ```
 
-> **Note:** Replace `config.core.domain` / `config.core.ip` with your own literal domain/IP if you don't define a `core` module.
-
 ---
 
 ## 2. Cloudflare Tunnel (`cloudflare-tunnel.nix`)
@@ -502,7 +392,7 @@ in
 
     domain = lib.mkOption {
       type = lib.types.str;
-      default = config.core.domain;
+      default = "example.com";
       description = "Base domain exposed through the tunnel";
     };
 
@@ -671,7 +561,7 @@ in
 }
 ```
 
-> **Note:** Make sure the `vundabar` service user has read access to your library roots (for example via `extraGroups = [ "media" ]` matching your media directory group ownership). Media roots are strictly read-only.
+> **Note:** Ensure the `vundabar` service user has read access to your library roots (for example via `extraGroups = [ "media" ]` matching your media directory group ownership). Media roots are strictly read-only.
 
 ---
 
@@ -681,14 +571,17 @@ in
 features = {
   unifiedDNS = {
     enable = true;
+    domain = "example.com";
+    hostIP = "192.168.1.10";
     email = "you@example.com";
     gateway = "192.168.1.1";
-    tailscaleIP = "100.x.y.z";
+    tailscaleIP = "100.64.0.10";
     tailnetDomain = "tailXXXX.ts.net"; # optional
   };
 
   cloudflareTunnel = {
     enable = true;
+    domain = "example.com";
     tunnelID = "<your-tunnel-uuid>";
   };
 
@@ -709,7 +602,7 @@ dig +short @127.0.0.1 vundabar.example.com
 # 2. Private Web UI responds on LAN/Tailscale
 curl -sS https://vundabar.example.com/api/v1/health
 
-# 3. External Bridge returns only {"status":"ok"} on /health and 404 on /
+# 3. External Bridge returns status + opaque instance_id on /health and 404 on /
 curl -sS https://vundabar-ext.example.com/api/v1/health
 curl -sS -o /dev/null -w "%{http_code}\n" https://vundabar-ext.example.com/
 

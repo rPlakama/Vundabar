@@ -12,19 +12,86 @@ data class QrPairPayload(
     val userCode: String,
 )
 
+/** Parsed zero-URL direct LAN/Tailscale handoff target (`vundabar-qr://handoff?...`). */
+data class QrHandoffTarget(
+    val host: String,
+    val port: Int,
+    val token: String,
+    val deviceLabel: String,
+)
+
 /**
  * Pure Kotlin codec for Vundabar QR Code Quick Connect URIs and pairing codes.
  *
- * Wire format:
- * `vundabar-qr://pair?v=1&server=<url-encoded origin>&id=<pair_id>&code=<user_code>`
+ * Wire formats:
+ * - Server-brokered: `vundabar-qr://pair?v=1&server=<url-encoded origin>&id=<pair_id>&code=<user_code>`
+ * - Zero-URL LAN handoff: `vundabar-qr://handoff?v=1&ip=<private-ip>&port=<port>&tok=<token>&label=<label>`
  *
  * Free of Android framework imports so it is directly JVM-unit-testable.
  */
 object QrPairingCodec {
     const val SCHEME = "vundabar-qr"
     const val HOST = "pair"
+    const val HANDOFF_HOST = "handoff"
     const val VERSION = "1"
     const val CODE_LENGTH = 6
+
+    /** Build a canonical `vundabar-qr://handoff?v=1&...` URI for zero-URL LAN/Tailscale pairing. */
+    fun buildHandoffUri(
+        host: String,
+        port: Int,
+        token: String,
+        deviceLabel: String,
+    ): String {
+        val params = listOf(
+            "v=$VERSION",
+            "ip=${encode(host.trim())}",
+            "port=$port",
+            "tok=${encode(token)}",
+            "label=${encode(deviceLabel.trim().take(64).ifEmpty { "Device" })}",
+        )
+        return "$SCHEME://$HANDOFF_HOST?${params.joinToString("&")}"
+    }
+
+    /** Parse a `vundabar-qr://handoff?...` URI; rejects public IPs and hostnames. */
+    fun parseHandoff(raw: String): QrHandoffTarget? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("$SCHEME://", ignoreCase = true)) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (!SCHEME.equals(uri.scheme, ignoreCase = true)) return null
+        if (!HANDOFF_HOST.equals(uri.host, ignoreCase = true)) return null
+        val path = uri.rawPath.orEmpty()
+        if (path.isNotEmpty() && path != "/") return null
+        val params = parseQuery(uri.rawQuery.orEmpty())
+        val version = params["v"]
+        if (version != null && version != VERSION) return null
+        val host = params["ip"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!isPrivateOrTailscaleIp(host)) return null
+        val port = params["port"]?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: return null
+        val token = params["tok"]?.trim()?.takeIf { it.length >= 16 } ?: return null
+        val label = params["label"]?.trim()?.take(64)?.ifEmpty { "Device" } ?: "Device"
+        return QrHandoffTarget(host = host, port = port, token = token, deviceLabel = label)
+    }
+
+    /**
+     * Strictly accept only literal RFC1918, Tailscale CGNAT (`100.64.0.0/10`),
+     * loopback (`127.0.0.0/8`), or link-local IPv4 addresses so a QR code can
+     * never coerce the phone into pushing a newly minted API key to a public host.
+     */
+    fun isPrivateOrTailscaleIp(rawHost: String): Boolean {
+        val parts = rawHost.trim().split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val a = octets[0]
+        val b = octets[1]
+        return a == 10 ||
+            a == 127 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 100 && b in 64..127) ||
+            (a == 169 && b == 254)
+    }
 
     /**
      * Normalize a user-entered or decoded pairing code by stripping whitespace and

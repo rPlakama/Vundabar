@@ -20,9 +20,9 @@ enum class QrClientKind(val wire: String) {
 @Serializable
 data class QrStartRequest(
     @SerialName("client_kind")
-    val clientKind: QrClientKind = QrClientKind.Native,
+    val clientKind: QrClientKind,
     @SerialName("device_label")
-    val deviceLabel: String = "Android",
+    val deviceLabel: String,
 )
 
 @Serializable
@@ -78,7 +78,7 @@ data class QrApproveRequest(
     @SerialName("secondary_url")
     val secondaryUrl: String? = null,
     @SerialName("url_preference")
-    val urlPreference: ServerUrlPreference = ServerUrlPreference.PreferMain,
+    val urlPreference: ServerUrlPreference,
 )
 
 @Serializable
@@ -112,4 +112,25 @@ data class QrRedeemResponse(
 ) {
     override fun toString(): String =
         "QrRedeemResponse(status=$status, account=${account?.username}, apiKey=${if (apiKey == null) "null" else "[redacted]"}, scopes=${scopes.size}, mainUrl=$mainUrl, hasSecondary=${!secondaryUrl.isNullOrBlank()}, urlPreference=$urlPreference)"
+}
+
+/** Direct LAN/Tailscale handoff payload pushed from a signed-in device to a URL-less TV/phone. */
+@Serializable
+data class DirectHandoffPayload(
+    val token: String,
+    val account: AccountDto? = null,
+    @SerialName("api_key")
+    val apiKey: String,
+    val scopes: List<String> = emptyList(),
+    @SerialName("main_url")
+    val mainUrl: String,
+    @SerialName("secondary_url")
+    val secondaryUrl: String? = null,
+    @SerialName("url_preference")
+    val urlPreference: ServerUrlPreference,
+    @SerialName("server_instance_id")
+    val serverInstanceId: String? = null,
+) {
+    override fun toString(): String =
+        "DirectHandoffPayload(token=[redacted], account=${account?.username}, apiKey=[redacted], scopes=${scopes.size}, mainUrl=$mainUrl, hasSecondary=${!secondaryUrl.isNullOrBlank()}, urlPreference=$urlPreference)"
 }

@@ -3,6 +3,7 @@ package dev.vundabar.mobile.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.vundabar.mobile.core.auth.QrHandoffTarget
 import dev.vundabar.mobile.core.auth.QrPairingCodec
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
@@ -13,14 +14,26 @@ import dev.vundabar.mobile.core.network.EndpointHealthSnapshot
 import dev.vundabar.mobile.core.network.SecondaryVerifyResult
 import dev.vundabar.mobile.core.network.ServerEndpointSelector
 import dev.vundabar.mobile.core.network.VundabarApi
+import dev.vundabar.mobile.core.network.dto.AccountDto
+import dev.vundabar.mobile.core.network.dto.AccountRole
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
 import dev.vundabar.mobile.core.network.dto.ApiKeyScope
 import dev.vundabar.mobile.core.network.dto.ChangePasswordRequest
 import dev.vundabar.mobile.core.network.dto.CreateApiKeyRequest
+import dev.vundabar.mobile.core.network.dto.DirectHandoffPayload
 import dev.vundabar.mobile.core.network.dto.QrApproveRequest
 import dev.vundabar.mobile.core.network.dto.QrLookupResponse
 import dev.vundabar.mobile.core.network.dto.SessionDto
 import dev.vundabar.mobile.core.network.dto.SyncStats
+import dev.vundabar.mobile.core.network.dto.VundabarJson
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
 import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.core.sync.OfflineStore
@@ -47,6 +60,7 @@ data class QrApproveUiState(
     val stage: QrApproveStage = QrApproveStage.SCAN,
     val manualCode: String = "",
     val lookup: QrLookupResponse? = null,
+    val handoffTarget: QrHandoffTarget? = null,
     val includeAdmin: Boolean = false,
     val error: String? = null,
     val scanResetToken: Int = 0,
@@ -235,6 +249,27 @@ class SettingsViewModel @Inject constructor(
 
     fun lookupQr(raw: String) {
         val creds = credentials.current() ?: return
+        val handoff = QrPairingCodec.parseHandoff(raw)
+        if (handoff != null) {
+            update {
+                it.copy(
+                    qrApprove = it.qrApprove.copy(
+                        stage = QrApproveStage.CONFIRM,
+                        handoffTarget = handoff,
+                        lookup = QrLookupResponse(
+                            pairId = "",
+                            userCode = "",
+                            deviceLabel = "${handoff.deviceLabel} (${handoff.host})",
+                            clientKind = "native",
+                            status = "pending",
+                        ),
+                        includeAdmin = false,
+                        error = null,
+                    ),
+                )
+            }
+            return
+        }
         val payload = QrPairingCodec.parse(raw)
         if (payload == null) {
             update {
@@ -314,9 +349,59 @@ class SettingsViewModel @Inject constructor(
         val lookup = qr.lookup ?: return
         if (qr.stage == QrApproveStage.APPROVING) return
         val includeAdmin = qr.includeAdmin && creds.role.equals("admin", ignoreCase = true)
+        val handoff = qr.handoffTarget
         viewModelScope.launch {
             update { it.copy(qrApprove = it.qrApprove.copy(stage = QrApproveStage.APPROVING, error = null)) }
             try {
+                if (handoff != null) {
+                    val scopes = buildList {
+                        add(ApiKeyScope.ReadWatch)
+                        add(ApiKeyScope.ReadRead)
+                        add(ApiKeyScope.WriteProgress)
+                        if (includeAdmin) add(ApiKeyScope.Admin)
+                    }
+                    val label = "QR Login — ${handoff.deviceLabel}".take(64)
+                    val created = api.createApiKey(
+                        CreateApiKeyRequest(name = label, scopes = scopes, allowExternal = false),
+                    )
+                    val account = creds.accountId?.let { id ->
+                        AccountDto(
+                            id = id,
+                            username = creds.username.orEmpty(),
+                            role = if (creds.role.equals("admin", ignoreCase = true)) AccountRole.Admin else AccountRole.Member,
+                        )
+                    }
+                    val payload = DirectHandoffPayload(
+                        token = handoff.token,
+                        account = account,
+                        apiKey = created.token,
+                        scopes = scopes.map { it.wire },
+                        mainUrl = creds.baseUrl,
+                        secondaryUrl = creds.secondaryBaseUrl?.takeIf { it.isNotBlank() },
+                        urlPreference = creds.urlPreference,
+                        serverInstanceId = creds.serverInstanceId,
+                    )
+                    val delivered = postDirectHandoff(handoff, payload)
+                    if (!delivered) {
+                        runCatching { api.deleteApiKey(created.key.id) }
+                        update {
+                            it.copy(
+                                qrApprove = it.qrApprove.copy(
+                                    stage = QrApproveStage.CONFIRM,
+                                    error = "Could not reach ${handoff.host}:${handoff.port} — make sure both devices are on the same Wi-Fi/Tailscale, or enter the server URL on the TV first.",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    update {
+                        it.copy(
+                            qrApprove = it.qrApprove.copy(stage = QrApproveStage.DONE, error = null),
+                            message = "Device signed in and configured.",
+                        )
+                    }
+                    return@launch
+                }
                 api.qrApprove(
                     QrApproveRequest(
                         pairId = lookup.pairId,
@@ -343,6 +428,28 @@ class SettingsViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun postDirectHandoff(
+        target: QrHandoffTarget,
+        payload: DirectHandoffPayload,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+        val json = VundabarJson.encodeToString(DirectHandoffPayload.serializer(), payload)
+        val req = Request.Builder()
+            .url("http://${target.host}:${target.port}/handoff")
+            .post(json.toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: IOException) {
+            false
         }
     }
 

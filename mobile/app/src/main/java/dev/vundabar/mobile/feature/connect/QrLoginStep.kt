@@ -91,6 +91,12 @@ internal fun QrLoginStep(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else if (state.qrUri.startsWith("vundabar-qr://handoff", ignoreCase = true)) {
+                Text(
+                    text = "Same Wi-Fi or Tailscale — server URL will be copied automatically.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -100,10 +106,14 @@ internal fun QrLoginStep(
             modifier = Modifier.size(236.dp),
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(12.dp)) {
-                if (hasValidBitmap && bitmap != null) {
+                if (hasValidBitmap) {
                     Image(
                         bitmap = bitmap,
-                        contentDescription = "Pairing QR code for ${QrPairingCodec.formatCodeDisplay(state.qrUserCode)}",
+                        contentDescription = if (state.qrUserCode.isNotBlank()) {
+                            "Pairing QR code for ${QrPairingCodec.formatCodeDisplay(state.qrUserCode)}"
+                        } else {
+                            "Direct sign-in QR code"
+                        },
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(212.dp),
                     )
@@ -142,6 +152,10 @@ internal fun QrLoginStep(
                     StatusChip(text = "Expires in %d:%02d".format(mins, secs))
                 }
             }
+        } else if (state.qrRemainingSecs > 0) {
+            val mins = state.qrRemainingSecs / 60
+            val secs = state.qrRemainingSecs % 60
+            StatusChip(text = "Expires in %d:%02d".format(mins, secs))
         }
 
         if (state.qrExpired) {

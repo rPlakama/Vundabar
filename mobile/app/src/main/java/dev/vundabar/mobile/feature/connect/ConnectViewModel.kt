@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.vundabar.mobile.core.auth.AuthMode
+import dev.vundabar.mobile.core.auth.QrHandoffReceiver
 import dev.vundabar.mobile.core.auth.QrPairingCodec
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
@@ -12,6 +13,7 @@ import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.auth.ServerUrlPreference
 import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.VundabarApi
+import dev.vundabar.mobile.core.network.dto.AccountDto
 import dev.vundabar.mobile.core.network.dto.AuthMeResponse
 import dev.vundabar.mobile.core.network.dto.LoginRequest
 import dev.vundabar.mobile.core.network.dto.QrClientKind
@@ -72,6 +74,7 @@ class ConnectViewModel @Inject constructor(
 
     private var qrPollJob: Job? = null
     private var qrTimerJob: Job? = null
+    private var qrHandoffReceiver: QrHandoffReceiver? = null
 
     fun onServerUrlChange(value: String) = update { it.copy(serverUrl = value, error = null) }
     fun onUsernameChange(value: String) = update { it.copy(username = value, error = null) }
@@ -256,10 +259,22 @@ class ConnectViewModel @Inject constructor(
         }
     }
 
-    /** Start a QR Quick Connect pairing session for the currently entered server URL. */
+    /**
+     * Start a QR Quick Connect pairing session.
+     *
+     * - When a server URL is entered: uses server-brokered `/api/v1/auth/qr/start`.
+     * - When no server URL is entered: opens an ephemeral single-shot LAN/Tailscale
+     *   receiver (`vundabar-qr://handoff?...`) so a signed-in phone can push a fresh
+     *   API key plus its Main/Secondary server URLs directly without typing on TV.
+     */
     fun startQrLogin() {
-        val normalized = normalizeServerUrl() ?: return
         cancelQrJobs()
+        val rawUrl = _state.value.serverUrl.trim()
+        if (rawUrl.isEmpty()) {
+            startZeroUrlQrHandoff()
+            return
+        }
+        val normalized = normalizeServerUrl() ?: return
         update {
             it.copy(
                 step = ConnectStep.QR_LOGIN,
@@ -313,6 +328,118 @@ class ConnectViewModel @Inject constructor(
         }
     }
 
+    private fun startZeroUrlQrHandoff() {
+        val receiver = QrHandoffReceiver()
+        val ip = receiver.localIp
+        if (ip == null || !receiver.bind()) {
+            receiver.close()
+            update {
+                it.copy(
+                    step = ConnectStep.QR_LOGIN,
+                    qrLoading = false,
+                    qrExpired = true,
+                    qrUri = "",
+                    qrUserCode = "",
+                    error = "No local Wi-Fi or Tailscale network found. Enter your server address instead.",
+                )
+            }
+            return
+        }
+        qrHandoffReceiver = receiver
+        val deviceLabel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+        val uri = QrPairingCodec.buildHandoffUri(
+            host = ip,
+            port = receiver.port,
+            token = receiver.token,
+            deviceLabel = deviceLabel,
+        )
+        val ttl = 300
+        update {
+            it.copy(
+                step = ConnectStep.QR_LOGIN,
+                externalLogin = false,
+                busy = false,
+                error = null,
+                qrLoading = false,
+                qrExpired = false,
+                qrPairId = null,
+                qrUserCode = "",
+                qrUri = uri,
+                qrRemainingSecs = ttl,
+            )
+        }
+        startQrCountdown(ttl)
+        qrPollJob = viewModelScope.launch {
+            val payload = receiver.awaitPayload()
+            if (payload != null) {
+                cancelQrJobs()
+                completeQrAuth(
+                    apiKey = payload.apiKey,
+                    account = payload.account,
+                    scopes = payload.scopes,
+                    mainUrl = payload.mainUrl,
+                    secondaryUrl = payload.secondaryUrl,
+                    urlPreference = payload.urlPreference,
+                    serverInstanceId = payload.serverInstanceId,
+                )
+            }
+        }
+    }
+
+    private fun completeQrAuth(
+        apiKey: String,
+        account: AccountDto?,
+        scopes: List<String>,
+        mainUrl: String?,
+        secondaryUrl: String?,
+        urlPreference: ServerUrlPreference?,
+        serverInstanceId: String?,
+    ) {
+        if (!mainUrl.isNullOrBlank()) {
+            val normalizedMain = ServerOrigin.normalize(mainUrl) ?: mainUrl.trim().trimEnd('/')
+            if (credentials.current() == null) {
+                credentials.save(
+                    ServerCredentials(
+                        baseUrl = normalizedMain,
+                        secondaryBaseUrl = secondaryUrl,
+                        urlPreference = urlPreference ?: ServerUrlPreference.PreferMain,
+                        serverInstanceId = serverInstanceId,
+                    ),
+                )
+            } else {
+                credentials.updateServerUrls(
+                    mainUrl = normalizedMain,
+                    secondaryUrl = secondaryUrl,
+                    preference = urlPreference ?: ServerUrlPreference.PreferMain,
+                    serverInstanceId = serverInstanceId,
+                )
+            }
+        } else if (!serverInstanceId.isNullOrBlank()) {
+            credentials.updateServerInstanceId(serverInstanceId)
+        }
+        credentials.update { existing ->
+            if (account != null) {
+                existing.copy(
+                    username = account.username,
+                    role = account.role.name.lowercase(),
+                    accountId = account.id,
+                    scopes = scopes,
+                )
+            } else {
+                existing.copy(scopes = scopes)
+            }
+        }
+        credentials.useApiKey(apiKey)
+        update {
+            it.copy(
+                step = ConnectStep.READY,
+                error = null,
+                qrExpired = false,
+                qrRemainingSecs = 0,
+            )
+        }
+    }
+
     private fun startQrCountdown(initialSecs: Int) {
         qrTimerJob?.cancel()
         qrTimerJob = viewModelScope.launch {
@@ -349,38 +476,15 @@ class ConnectViewModel @Inject constructor(
                                 return@launch
                             }
                             cancelQrJobs()
-                            if (!res.mainUrl.isNullOrBlank()) {
-                                credentials.updateServerUrls(
-                                    mainUrl = res.mainUrl,
-                                    secondaryUrl = res.secondaryUrl,
-                                    preference = res.urlPreference ?: ServerUrlPreference.PreferMain,
-                                    serverInstanceId = res.serverInstanceId,
-                                )
-                            } else if (!res.serverInstanceId.isNullOrBlank()) {
-                                credentials.updateServerInstanceId(res.serverInstanceId)
-                            }
-                            credentials.update { existing ->
-                                val account = res.account
-                                if (account != null) {
-                                    existing.copy(
-                                        username = account.username,
-                                        role = account.role.name.lowercase(),
-                                        accountId = account.id,
-                                        scopes = res.scopes,
-                                    )
-                                } else {
-                                    existing.copy(scopes = res.scopes)
-                                }
-                            }
-                            credentials.useApiKey(apiKey)
-                            update {
-                                it.copy(
-                                    step = ConnectStep.READY,
-                                    error = null,
-                                    qrExpired = false,
-                                    qrRemainingSecs = 0,
-                                )
-                            }
+                            completeQrAuth(
+                                apiKey = apiKey,
+                                account = res.account,
+                                scopes = res.scopes,
+                                mainUrl = res.mainUrl,
+                                secondaryUrl = res.secondaryUrl,
+                                urlPreference = res.urlPreference,
+                                serverInstanceId = res.serverInstanceId,
+                            )
                             return@launch
                         }
                         "expired", "consumed", "denied", "cancelled" -> {
@@ -423,6 +527,8 @@ class ConnectViewModel @Inject constructor(
         qrPollJob = null
         qrTimerJob?.cancel()
         qrTimerJob = null
+        qrHandoffReceiver?.close()
+        qrHandoffReceiver = null
     }
 
     fun submitApiKey() {

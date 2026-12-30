@@ -22,10 +22,19 @@ pub enum QrPairingStatus {
     Expired,
 }
 
+fn default_client_kind() -> QrClientKind {
+    QrClientKind::Native
+}
+
 /// `POST /api/v1/auth/qr/start` request body.
+///
+/// Defaults tolerate older clients using `encodeDefaults = false` where
+/// `client_kind: "native"` was omitted on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrStartRequest {
+    #[serde(default = "default_client_kind")]
     pub client_kind: QrClientKind,
+    #[serde(default)]
     pub device_label: String,
 }
 
@@ -169,6 +178,19 @@ mod tests {
                 .ok()
                 .as_deref(),
             Some("\"expired\"")
+        );
+    }
+
+    #[test]
+    fn qr_start_request_defaults_missing_client_kind() {
+        let parsed: Result<QrStartRequest, _> =
+            serde_json::from_str(r#"{"device_label":"TCL Smart TV"}"#);
+        assert_eq!(
+            parsed.ok(),
+            Some(QrStartRequest {
+                client_kind: QrClientKind::Native,
+                device_label: "TCL Smart TV".to_owned(),
+            })
         );
     }
 

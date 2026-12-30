@@ -84,11 +84,16 @@ pub(crate) async fn handle_call(
 
     if matches!(request, ExternalRequest::Health) {
         // Minimal health response: never expose git_rev, version, or capabilities.
+        // Include the opaque instance_id UUID so clients can verify a Secondary
+        // external-bridge URL belongs to the exact same Vundabar instance.
         send_response(
             out,
             RpcResponse::Json(ExternalJsonResponse {
                 status: 200,
-                body: json!({ "status": "ok" }),
+                body: json!({
+                    "status": "ok",
+                    "instance_id": state.instance_id,
+                }),
             }),
         )
         .await;

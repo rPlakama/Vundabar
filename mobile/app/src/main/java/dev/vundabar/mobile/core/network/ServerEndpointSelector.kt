@@ -305,8 +305,13 @@ class ServerEndpointSelector @Inject constructor(
         try {
             probeClient.newCall(req).execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) {
+                    val hint = if (currentCreds.authMode == dev.vundabar.mobile.core.auth.AuthMode.Cookie) {
+                        " If Secondary is an external bridge (vundabar-external), sign in with an allow_external API key instead of a password session."
+                    } else {
+                        " Ensure your API key has external access enabled if Secondary is an external bridge."
+                    }
                     return@withContext SecondaryVerifyResult.AuthMismatch(
-                        "Current account/API key was rejected by Secondary URL (HTTP ${resp.code}).",
+                        "Current account/API key was rejected by Secondary URL (HTTP ${resp.code}).$hint",
                     )
                 }
                 if (!resp.isSuccessful) {

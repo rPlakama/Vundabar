@@ -1,5 +1,8 @@
 package dev.vundabar.mobile.core.auth
 
+import dev.vundabar.mobile.core.network.dto.QrClientKind
+import dev.vundabar.mobile.core.network.dto.QrStartRequest
+import dev.vundabar.mobile.core.network.dto.VundabarJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -79,5 +82,44 @@ class QrPairingTest {
         assertFalse(QrPairingCodec.isSameServerOrigin("https://other.example.com", creds))
         assertFalse(QrPairingCodec.isSameServerOrigin("http://192.168.1.10:8098", creds))
         assertFalse(QrPairingCodec.isSameServerOrigin("not a url", creds))
+    }
+
+    @Test
+    fun qrStartRequestAlwaysSerializesClientKindExplicitly() {
+        val json = VundabarJson.encodeToString(
+            QrStartRequest.serializer(),
+            QrStartRequest(clientKind = QrClientKind.Native, deviceLabel = "TCL Smart TV"),
+        )
+        assertTrue("expected client_kind in $json", json.contains("\"client_kind\":\"native\""))
+        assertTrue("expected device_label in $json", json.contains("\"device_label\":\"TCL Smart TV\""))
+    }
+
+    @Test
+    fun handoffUriRoundTripsAndRejectsPublicIps() {
+        val uri = QrPairingCodec.buildHandoffUri(
+            host = "192.168.1.50",
+            port = 43210,
+            token = "abcdefghijklmnopqrstuvwx",
+            deviceLabel = "TCL Smart TV",
+        )
+        val parsed = QrPairingCodec.parseHandoff(uri)
+        assertNotNull(parsed)
+        assertEquals("192.168.1.50", parsed?.host)
+        assertEquals(43210, parsed?.port)
+        assertEquals("abcdefghijklmnopqrstuvwx", parsed?.token)
+        assertEquals("TCL Smart TV", parsed?.deviceLabel)
+
+        assertTrue(QrPairingCodec.isPrivateOrTailscaleIp("10.0.0.5"))
+        assertTrue(QrPairingCodec.isPrivateOrTailscaleIp("172.20.1.2"))
+        assertTrue(QrPairingCodec.isPrivateOrTailscaleIp("192.168.1.1"))
+        assertTrue(QrPairingCodec.isPrivateOrTailscaleIp("100.88.4.12"))
+        assertFalse(QrPairingCodec.isPrivateOrTailscaleIp("8.8.8.8"))
+        assertFalse(QrPairingCodec.isPrivateOrTailscaleIp("1.1.1.1"))
+        assertFalse(QrPairingCodec.isPrivateOrTailscaleIp("evil.example.com"))
+        assertNull(
+            QrPairingCodec.parseHandoff(
+                QrPairingCodec.buildHandoffUri("8.8.8.8", 43210, "abcdefghijklmnopqrstuvwx", "Bad"),
+            ),
+        )
     }
 }

@@ -151,7 +151,7 @@ private fun ConnectServerStep(state: ConnectUiState, viewModel: ConnectViewModel
         if (state.step == ConnectStep.SERVER) {
             OutlinedButton(
                 onClick = viewModel::startQrLogin,
-                enabled = !state.busy && state.serverUrl.isNotBlank(),
+                enabled = !state.busy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusHighlight(FocusHighlightDefaults.ButtonShape),

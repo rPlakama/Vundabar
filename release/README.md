@@ -26,11 +26,17 @@ server-brokered QR Code Quick Connect login across server, Web Shell, and Androi
     auto-failover/failback, hard-error `instance_id` + `/auth/me` verification
     before saving or ever sending credentials to a Secondary URL, live SSE
     restart on origin change, and `WatchDownloadManager` using `activeBaseUrl`.
+  - `vundabar-external` `/api/v1/health` returns `{"status":"ok","instance_id":"<uuid>"}`
+    (still hides `version`, `git_rev`, and `capabilities`) so an external bridge
+    URL validates as the same instance; `ServerEndpointSelector` surfaces a clearer
+    401/403 hint explaining that `vundabar-external` requires an `allow_external`
+    API key rather than a password cookie session.
 - **QR Code Quick Connect Login:**
   - Server `QrPairingStore` (`/api/v1/auth/qr/{start,lookup,approve,redeem}`):
     300s TTL, hashed `poll_secret` with constant-time compare, `require_browser_session`
     enforcement on approve (rejects API keys and admin `web` pairing without
     `include_admin`), redacted `Debug` DTOs, safe reverse-proxy path prefixes,
+    defaults missing `client_kind` / `device_label` on `/start`,
     and single-use atomic redeem (mints revocable `vnd_...` API key + inherited
     `main_url`/`secondary_url`/`url_preference`/`server_instance_id` for `native`,
     or `HttpOnly` cookie session for `web`).
@@ -38,9 +44,12 @@ server-brokered QR Code Quick Connect login across server, Web Shell, and Androi
     (`qr_svg.js`), `auth_qr.js` panel with `AbortController`, countdown, `429`
     backoff, `forced-color-adjust: none` on SVG, and `#icon-qr` sprite.
   - Android: CameraX `1.4.2` + ZXing `3.5.3` pinned offline in `mobile/deps.json`,
-    `QrLoginStep` on `ConnectScreen`, and `QrScanLoginDialog` under
-    Settings → Account (with 6-char manual fallback, merged `Role.Checkbox`
-    `toggleable` row, 2-button M3 `AlertDialog`, and scrollable layout).
+    `QrLoginStep` on `ConnectScreen` (enabled without pre-entering a URL via
+    single-shot LAN/Tailscale `QrHandoffReceiver`, rejecting public IPs on the
+    approving phone), explicit wire serialization of `client_kind`, `device_label`,
+    and `url_preference`, and `QrScanLoginDialog` under Settings → Account (with
+    6-char manual fallback, merged `Role.Checkbox` `toggleable` row, 2-button M3
+    `AlertDialog`, and scrollable layout).
 
 ### Android
 
@@ -48,10 +57,11 @@ server-brokered QR Code Quick Connect login across server, Web Shell, and Androi
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
   `18`, versionName `0.1.8`, 6,325,977 bytes).
 - `vundabar-0.1.8-mobile-release.apk.sha256` — SHA-256
-  `ad38dde4d9f070ab1b54ad2ed3d72425c5df0acf4c723c054a70a283c0ec1b47`.
+  `ea7cc7d52a7b8881b34b6cbf0806bed76af6f6353172f9045b3080deffc51caa`.
 
-Built with `nix build .#mobile-release`
-(`/nix/store/6nqn7vpcpclvjrx3cprw8nfb81g74753-vundabar-mobile-release-0.1.8`),
+Built from `a6f7a10` (rebuilt `0.1.8` artifact; `v0.1.8` tag moved per tag-move
+policy) with `nix build .#mobile-release`
+(`/nix/store/mjq51k3d6g1zsaj065s1w0l0vr5wdp01-vundabar-mobile-release-0.1.8`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26). JVM unit tests passed via
 `nix build .#mobile-tests --no-link`. Note: CameraX adds
@@ -77,15 +87,16 @@ Previous `0.1.7` release artifacts remain in Git history at tag `v0.1.7`.
 
 The server binary is Nix-first (no standalone binary committed):
 
-- `.#server`: `/nix/store/580l99yxz55xgpig1q5587bn2iq96qhk-vundabar-server-0.1.8`
-- `.#wasm-assets`: `/nix/store/j2nn9ldhh2sv6jlp8xcsf2iy9ccqhh56-vundabar-wasm-assets-0.1.8`
+- `.#server`: `/nix/store/dq0qk0lhj3w8mkq45gk4xm99hf3ayhj1-vundabar-server-0.1.8`
+- `.#wasm-assets`: `/nix/store/6qqib77pd1d0vqd7az3d3ldsnna1b1qr-vundabar-wasm-assets-0.1.8`
   (raw `183,516` bytes, gzip `78,833` bytes / 21.9% of 350 KiB gate).
 
 **Smoke test (2026-12-30):** launched `vundabar-server 0.1.8` (`git_rev`
-`dbbad1f`) with a temp `VUNDABAR_CONFIG` and temp storage dirs: `/api/v1/health`
-returned HTTP 200 with `"version":"0.1.8"`, `"git_rev":"dbbad1f"`, and persistent
-`"instance_id"`; `/js/core/qr_svg.js` returned HTTP 200 with cached ETag + strict
-CSP; `SIGTERM` exited cleanly with code `0`.
+`a6f7a10`) with a temp `VUNDABAR_CONFIG` and temp storage dirs: `/api/v1/health`
+returned HTTP 200 with `"version":"0.1.8"`, `"git_rev":"a6f7a10"`, and persistent
+`"instance_id"`; `POST /api/v1/auth/qr/start` with `{"device_label":"TCL Smart TV"}`
+(omitted `client_kind`) returned HTTP 200 with `pair_id`, `user_code`, `poll_secret`,
+and `ttl_secs: 300`; `SIGTERM` exited cleanly with code `0`.
 
 ## 0.1.7
 

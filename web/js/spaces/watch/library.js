@@ -38,6 +38,7 @@ import {
   buildFiltersBar,
   isAdminContext,
   libraryErrorMessage,
+  libraryKindLabel,
   openAdminLibraries,
   seriesCard,
   toggleFavorite,
@@ -209,7 +210,7 @@ export async function mount(root, ctx = {}) {
   function renderHeader() {
     const lib = state.library;
     const name = (lib && lib.name) || 'Library';
-    const kind = lib ? libraryKindLabelOf(lib) : '';
+    const kind = lib ? libraryKindLabel(lib.kind) : '';
     let count = state.total;
     if ((count === null || count === undefined) && lib && lib.entry_count !== null && lib.entry_count !== undefined) {
       count = Number(lib.entry_count);
@@ -236,11 +237,6 @@ export async function mount(root, ctx = {}) {
       ),
     );
     if (lib && lib.name) ctx.setTitle?.(lib.name);
-  }
-
-  function libraryKindLabelOf(lib) {
-    const labels = { films: 'Films', series: 'Series', anime: 'Anime', manga: 'Manga', novels: 'Novels', books: 'Books' };
-    return labels[String((lib && lib.kind) || '')] || 'Library';
   }
 
   function renderTabs() {

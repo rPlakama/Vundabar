@@ -1,7 +1,6 @@
 package dev.vundabar.mobile.feature.read
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -241,16 +240,7 @@ private fun ReadDetailContent(
                     Text(work.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (actionError != null) ErrorBanner(message = actionError)
-                if (message != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = { /* dismissed on next action */ }),
-                    ) {
-                        Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                if (message != null) MessageBanner(message = message)
                 if (downloading) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         LinearProgressIndicator(
@@ -258,7 +248,7 @@ private fun ReadDetailContent(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            "Downloading for offline reading — ${(downloadProgress * 100).toInt()}%",
+                            "Downloading for offline reading — ${formatPct(downloadProgress * 100.0)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

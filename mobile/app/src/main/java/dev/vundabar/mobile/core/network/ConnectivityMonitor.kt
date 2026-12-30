@@ -94,17 +94,7 @@ class ConnectivityMonitor @Inject constructor(
                     if (creds == null || !creds.isConfigured) continue
                     if (!_online.value) {
                         fallbackProbeElapsedMs = 0L
-                        val snapshot = endpointSelector.evaluateAndApply()
-                        val activeProbe = when (snapshot.activeSlot) {
-                            dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary -> snapshot.secondary ?: snapshot.main
-                            dev.vundabar.mobile.core.auth.ActiveServerSlot.Main -> snapshot.main
-                        }
-                        if (activeProbe.reachable) {
-                            _online.value = true
-                            if (!stream.state.value.isTerminal) {
-                                stream.reconnect()
-                            }
-                        }
+                        probeAndReconnect(markOfflineOnFailure = false)
                     } else if (endpointSelector.isOnFallbackSlot()) {
                         fallbackProbeElapsedMs += HEALTH_PROBE_INTERVAL_MS
                         if (fallbackProbeElapsedMs >= FALLBACK_REPROBE_INTERVAL_MS) {
@@ -165,19 +155,23 @@ class ConnectivityMonitor @Inject constructor(
     /** Force an immediate endpoint probe + SSE reconnect (e.g. after reconnect button). */
     fun probeNow() {
         scope.launch {
-            val snapshot = endpointSelector.evaluateAndApply()
-            val activeProbe = when (snapshot.activeSlot) {
-                dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary -> snapshot.secondary ?: snapshot.main
-                dev.vundabar.mobile.core.auth.ActiveServerSlot.Main -> snapshot.main
+            probeAndReconnect(markOfflineOnFailure = true)
+        }
+    }
+
+    private suspend fun probeAndReconnect(markOfflineOnFailure: Boolean) {
+        val snapshot = endpointSelector.evaluateAndApply()
+        val activeProbe = when (snapshot.activeSlot) {
+            dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary -> snapshot.secondary ?: snapshot.main
+            dev.vundabar.mobile.core.auth.ActiveServerSlot.Main -> snapshot.main
+        }
+        if (activeProbe.reachable) {
+            _online.value = true
+            if (!stream.state.value.isTerminal) {
+                stream.reconnect()
             }
-            if (activeProbe.reachable) {
-                _online.value = true
-                if (!stream.state.value.isTerminal) {
-                    stream.reconnect()
-                }
-            } else {
-                _online.value = false
-            }
+        } else if (markOfflineOnFailure) {
+            _online.value = false
         }
     }
 

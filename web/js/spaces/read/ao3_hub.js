@@ -12,12 +12,12 @@ import {
   el,
   button,
   emptyState,
-  errorState,
   icon,
   linkButton,
   renderSkeleton,
 } from '../../core/components.js';
-import { api, encodeSeg, isAdminAuth } from '../../core/api.js';
+import { isAdminAuth } from '../../core/api.js';
+import { syncSearchUrl } from '../../core/search_view_shared.js';
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
@@ -150,11 +150,7 @@ export async function mount(root, ctx) {
     abortController(searchAbort);
     searchAbort = null;
     searchForm.setBusy(false);
-    try {
-      window.history.replaceState(window.history.state, '', '/read/ao3');
-    } catch {
-      /* ignore */
-    }
+    syncSearchUrl('/read/ao3');
     showIdle();
   }
 
@@ -212,12 +208,7 @@ export async function mount(root, ctx) {
 
   async function runSearch(values) {
     const params = ao3QueryParams(values, { limit: 20 });
-    try {
-      const qs = new URLSearchParams(params).toString();
-      window.history.replaceState(window.history.state, '', `/read/ao3${qs ? `?${qs}` : ''}`);
-    } catch {
-      /* ignore */
-    }
+    syncSearchUrl(`/read/ao3${read.toQuery(params)}`);
     const token = ++searchSeq;
     abortController(searchAbort);
     const controller = new AbortController();
@@ -226,7 +217,7 @@ export async function mount(root, ctx) {
     resultsHost.replaceChildren(renderSkeleton({ kind: 'grid', count: 6 }));
     searchForm.setBusy(true);
     try {
-      const data = await api.get(`${read.READ}/ao3/search${read.toQuery(params)}`, { signal: controller.signal });
+      const data = await read.searchAo3(params, { signal: controller.signal });
       if (disposed || token !== searchSeq) return;
       renderResults(data);
     } catch (err) {
@@ -400,7 +391,7 @@ export async function mountWork(root, ctx) {
     contentHost.textContent = '';
     contentHost.appendChild(renderSkeleton({ kind: 'detail', count: 5 }));
     try {
-      const detail = await api.get(`${read.READ}/ao3/works/${encodeSeg(ao3Id)}`, { signal: controller.signal });
+      const detail = await read.getAo3Work(ao3Id, { signal: controller.signal });
       if (disposed || token !== loadSeq) return;
       renderWork(detail);
     } catch (err) {

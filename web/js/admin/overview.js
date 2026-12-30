@@ -1,17 +1,16 @@
 // Admin · Overview — server identity/health, counts, storage & database stats,
 // live scans/jobs (overview snapshot + SSE), and active sessions/devices.
 
+import { clampPct } from '../core/api_helpers.js';
 import {
   el,
   icon,
   showSnackbar,
-  confirmDialog,
   formatBytes,
 } from '../core/components.js';
 import {
   getOverview,
   listSessions,
-  revokeSession,
   cancelScans,
   errorMessage,
   onAdminEvent,
@@ -23,21 +22,22 @@ import {
   progressBar,
   fmtDateTime,
   fmtUptime,
-  scanPhaseLabel,
-  scanPhaseTone,
-  scanPct,
-  scanCountsText,
   kvRow,
   jobStatusLabel,
   jobStatusTone,
-  spaceLabel,
-  deviceLabel,
   adminLoading,
   adminError,
   alertRegion,
   setAlert,
   shortRev,
+  captureFocus,
+  restoreFocus,
+  scanCard as sharedScanCard,
+  inlineError,
+  setBusyAttr,
+  createRefresher,
 } from './admin_shell.js';
+import { buildSessionsTable, confirmAndRevokeSession } from './sessions_table.js';
 
 const REFRESH_THROTTLE_MS = 550;
 
@@ -58,10 +58,13 @@ export async function mount(container, ctx = {}) {
     pendingRefresh: false,
     disposed: false,
   };
-  let refreshTimer = null;
   let offScan = () => {};
   let offJob = () => {};
   let offLibrary = () => {};
+  const refresher = createRefresher(() => load({ silent: true }), {
+    defaultDelay: REFRESH_THROTTLE_MS,
+    isDisposed: () => state.disposed || state.loading,
+  });
 
   const root = el('div', { class: 'admin-tab admin-overview', id: 'admin-overview' });
   const updatedEl = el('span', { class: 'admin-toolbar-meta muted', id: 'admin-overview-updated' }, 'Loading overview…');
@@ -80,27 +83,6 @@ export async function mount(container, ctx = {}) {
     el('div', { class: 'admin-toolbar-actions' }, refreshBtn));
   root.append(toolbar, alertNode, body);
   container.replaceChildren(root);
-
-  // --- focus helpers (keep keyboard focus across re-renders) -----------------
-
-  function captureFocus(scope) {
-    const active = document.activeElement;
-    if (!active || active === document.body) return '';
-    if (scope && scope.contains && !scope.contains(active)) return '';
-    return active.id || '';
-  }
-
-  function restoreFocus(scope, id) {
-    if (!id || !scope || !scope.querySelector) return;
-    const node = scope.querySelector(`#${id}`);
-    if (node && typeof node.focus === 'function') {
-      try {
-        node.focus({ preventScroll: true });
-      } catch {
-        node.focus();
-      }
-    }
-  }
 
   // --- data ------------------------------------------------------------------
 
@@ -178,12 +160,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function scheduleRefresh(delay = REFRESH_THROTTLE_MS) {
-    if (state.disposed || state.loading) return;
-    if (refreshTimer !== null) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null;
-      load({ silent: true });
-    }, delay);
+    refresher.schedule(delay);
   }
 
   function announce(message) {
@@ -195,10 +172,7 @@ export async function mount(container, ctx = {}) {
   // --- rendering -------------------------------------------------------------
 
   function renderToolbar() {
-    const busy = state.loading || state.refreshing;
-    refreshBtn.disabled = busy;
-    if (busy) refreshBtn.setAttribute('aria-busy', 'true');
-    else refreshBtn.removeAttribute('aria-busy');
+    setBusyAttr(refreshBtn, state.loading || state.refreshing);
     if (state.updatedAt && state.data) {
       updatedEl.textContent = `Last updated ${fmtDateTime(state.updatedAt)}`;
     } else if (state.loading) {
@@ -283,35 +257,23 @@ export async function mount(container, ctx = {}) {
 
   function scanCard(scan) {
     const key = String(scan.library_id);
-    const pct = scanPct(scan);
     const cancelling = state.cancelling.has(key);
-    const phase = scan.phase || 'queued';
-    return el('div', { class: 'admin-scan-card', dataset: { libraryId: key } },
-      el('div', { class: 'admin-scan-head' },
-        el('div', { class: 'admin-scan-title' },
-          el('strong', { class: 'admin-scan-name' }, scan.library_name || `Library ${key}`),
-          badge(spaceLabel(scan.space), scan.space === 'read' ? 'read' : 'watch'),
-          badge(scanPhaseLabel(phase), scanPhaseTone(phase))),
-        el('div', { class: 'admin-scan-actions' },
-          adminButton({
-            id: `overview-scan-cancel-${key}`,
-            label: 'Cancel scan',
-            iconName: 'close',
-            variant: 'outlined',
-            disabled: cancelling,
-            ariaLabel: `Cancel scan for ${scan.library_name || `library ${key}`}`,
-            onClick: () => cancelScan(key),
-          }))),
-      progressBar({
-        pct: pct === null ? 0 : pct,
-        label: `Scan progress for ${scan.library_name || `library ${key}`}`,
-        indeterminate: pct === null,
-      }),
-      el('p', { class: 'admin-scan-meta muted' }, scanCountsText(scan)));
+    return sharedScanCard(scan, {
+      trailing: el('div', { class: 'admin-scan-actions' },
+        adminButton({
+          id: `overview-scan-cancel-${key}`,
+          label: 'Cancel scan',
+          iconName: 'close',
+          variant: 'outlined',
+          disabled: cancelling,
+          ariaLabel: `Cancel scan for ${scan.library_name || `library ${key}`}`,
+          onClick: () => cancelScan(key),
+        })),
+    });
   }
 
   function jobCard(job) {
-    const pct = job.pct === null || job.pct === undefined ? null : Math.max(0, Math.min(100, Math.round(Number(job.pct))));
+    const pct = job.pct === null || job.pct === undefined ? null : Math.round(clampPct(job.pct));
     const status = job.status || 'running';
     return el('div', { class: 'admin-job-card', dataset: { jobId: String(job.job_id || '') } },
       el('div', { class: 'admin-scan-head' },
@@ -365,66 +327,19 @@ export async function mount(container, ctx = {}) {
 
   // --- sessions --------------------------------------------------------------
 
-  function sessionRow(session, { showUser = true, idPrefix = 'overview' } = {}) {
-    const isCurrent = Boolean(session.current);
-    const ua = session.user_agent || '';
-    const revoking = state.revoking.has(session.id);
-    const cells = [];
-    if (showUser) {
-      cells.push(el('td', { class: 'admin-cell-user' },
-        el('span', { class: 'admin-strong' }, session.username || '—')));
-    }
-    cells.push(el('td', { class: 'admin-cell-device' },
-      el('span', { class: 'admin-device', title: ua || 'No user agent recorded' }, deviceLabel(ua))));
-    cells.push(el('td', { class: 'admin-cell-when' }, fmtDateTime(session.created_at)));
-    cells.push(el('td', { class: 'admin-cell-when' }, session.last_seen_at ? fmtDateTime(session.last_seen_at) : '—'));
-    cells.push(el('td', { class: 'admin-cell-status' },
-      isCurrent ? badge('Current session', 'primary') : badge('Active', 'neutral')));
-    cells.push(el('td', { class: 'admin-cell-actions' },
-      adminButton({
-        id: `${idPrefix}-session-revoke-${session.id}`,
-        label: 'Revoke',
-        iconName: 'logout',
-        variant: 'outlined',
-        className: 'admin-btn-danger',
-        disabled: revoking,
-        ariaLabel: `Revoke session for ${session.username || 'account'} on ${deviceLabel(ua)}`,
-        onClick: () => revokeSessionRow(session),
-      })));
-    return el('tr', { dataset: { sessionId: String(session.id), current: isCurrent ? 'true' : 'false' } }, ...cells);
-  }
-
-  function sessionsTable() {
-    const rows = state.sessions.length
-      ? state.sessions.map((session) => sessionRow(session))
-      : [el('tr', { class: 'admin-empty-row' },
-        el('td', { colspan: '6' }, el('p', { class: 'admin-inline-empty muted' }, 'No active sessions.')))];
-    return el('table', { class: 'data-table admin-table admin-sessions-table', id: 'admin-sessions' },
-      el('caption', { class: 'visually-hidden' }, 'Active sessions and devices'),
-      el('thead', {},
-        el('tr', {},
-          el('th', { scope: 'col' }, 'User'),
-          el('th', { scope: 'col' }, 'Device'),
-          el('th', { scope: 'col' }, 'Signed in'),
-          el('th', { scope: 'col' }, 'Last seen'),
-          el('th', { scope: 'col' }, 'Status'),
-          el('th', { scope: 'col' }, 'Actions'))),
-      el('tbody', {}, ...rows));
-  }
-
   function buildSessionsSection() {
     const parts = [];
     if (state.sessionsError) {
-      parts.push(el('div', { class: 'admin-inline-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.sessionsError),
-        adminButton({
-          label: 'Retry sessions',
-          iconName: 'refresh',
-          variant: 'outlined',
-          onClick: () => load({ manual: true }),
-        })));
+      parts.push(inlineError(state.sessionsError, { label: 'Retry sessions', onRetry: () => load({ manual: true }) }));
     }
-    parts.push(el('div', { class: 'table-wrap' }, sessionsTable()));
+    parts.push(buildSessionsTable({
+      sessions: state.sessions,
+      busyIds: state.revoking,
+      idPrefix: 'overview',
+      caption: 'Active sessions and devices',
+      currentLabel: 'Current session',
+      onRevoke: (session) => revokeSessionRow(session),
+    }));
     return panel({
       title: 'Active sessions & devices',
       description: 'Cookie sessions currently signed in across browsers and devices. Revoking a session signs that device out immediately.',
@@ -434,40 +349,30 @@ export async function mount(container, ctx = {}) {
   }
 
   async function revokeSessionRow(session) {
-    if (state.revoking.has(session.id)) return;
-    const isCurrent = Boolean(session.current);
-    const ok = await confirmDialog({
-      title: 'Revoke session?',
-      message: isCurrent
-        ? 'This is your current session. Revoking it signs you out immediately and you will need to sign in again.'
-        : `${session.username || 'This account'} will be signed out on ${deviceLabel(session.user_agent)}.`,
-      confirmLabel: 'Revoke session',
-      cancelLabel: 'Cancel',
-      danger: true,
+    await confirmAndRevokeSession({
+      session,
+      busyIds: state.revoking,
+      isDisposed: () => state.disposed,
+      includeCurrentWarning: true,
+      onBefore: () => {
+        const focusId = captureFocus(body);
+        render();
+        restoreFocus(body, focusId);
+      },
+      onSuccess: async (target) => {
+        state.sessions = state.sessions.filter((item) => item.id !== target.id);
+        showSnackbar('Session revoked.', { variant: 'success' });
+        state.alert = '';
+        setAlert(alertNode, '');
+        await load({ silent: true });
+      },
+      onError: (message) => {
+        state.alert = message;
+        setAlert(alertNode, message);
+        showSnackbar(message, { variant: 'error' });
+        render();
+      },
     });
-    if (!ok || state.disposed) return;
-    state.revoking.add(session.id);
-    const focusId = captureFocus(body);
-    render();
-    restoreFocus(body, focusId);
-    try {
-      await revokeSession(session.id);
-      if (state.disposed) return;
-      state.revoking.delete(session.id);
-      state.sessions = state.sessions.filter((item) => item.id !== session.id);
-      showSnackbar('Session revoked.', { variant: 'success' });
-      state.alert = '';
-      setAlert(alertNode, '');
-      await load({ silent: true });
-    } catch (err) {
-      if (state.disposed) return;
-      state.revoking.delete(session.id);
-      const message = errorMessage(err, 'Could not revoke the session.');
-      state.alert = message;
-      setAlert(alertNode, message);
-      showSnackbar(message, { variant: 'error' });
-      render();
-    }
   }
 
   // --- cancel scan -----------------------------------------------------------
@@ -581,10 +486,7 @@ export async function mount(container, ctx = {}) {
   function dispose() {
     if (state.disposed) return;
     state.disposed = true;
-    if (refreshTimer !== null) {
-      clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
+    refresher.cancel();
     offScan();
     offJob();
     offLibrary();

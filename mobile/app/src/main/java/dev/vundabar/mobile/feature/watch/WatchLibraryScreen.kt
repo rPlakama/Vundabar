@@ -67,6 +67,7 @@ import dev.vundabar.mobile.ui.components.AutoLoadMoreEffect
 import dev.vundabar.mobile.ui.components.CardProgressBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FacetChipGroup
 import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.InlineLoading
@@ -680,41 +681,6 @@ private fun WatchFiltersTab(
                         Text("Clear filters")
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FacetChipGroup(
-    label: String,
-    values: List<String>,
-    selectedValue: String?,
-    onToggle: (String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            values.forEach { value ->
-                val selected = selectedValue == value
-                FilterChip(
-                    selected = selected,
-                    onClick = { onToggle(value) },
-                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ChipShape),
-                    label = { Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = if (selected) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    } else {
-                        null
-                    },
-                )
             }
         }
     }

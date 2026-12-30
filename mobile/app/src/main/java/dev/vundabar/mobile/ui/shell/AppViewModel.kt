@@ -141,12 +141,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             val message = try {
                 val result = sync.flush()
-                when {
-                    result.remaining == 0 && result.replayed + result.droppedStale == 0 -> "Nothing to sync."
-                    else -> "Synced ${result.replayed} item(s)" +
-                        (if (result.droppedStale > 0) ", kept ${result.droppedStale} newer server value(s)" else "") +
-                        (if (result.remaining > 0) ", ${result.remaining} still queued" else "") + "."
-                }
+                result.toUserMessage()
             } catch (e: ApiException) {
                 if (e.isNetwork) "Sync failed — try again when online." else e.userMessage()
             } catch (_: Exception) {

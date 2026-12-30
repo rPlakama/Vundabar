@@ -191,22 +191,30 @@ where
     Ok(())
 }
 
-/// Write a length-prefixed JSON control frame and flush.
-pub async fn write_control_frame<W, T>(writer: &mut W, msg: &T) -> Result<(), FrameError>
+async fn send_json_frame<W, T>(writer: &mut W, kind: FrameKind, value: &T) -> Result<(), FrameError>
 where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let payload = serde_json::to_vec(msg)?;
+    let payload = serde_json::to_vec(value)?;
     if payload.len() > MAX_CONTROL_FRAME_BYTES {
         return Err(FrameError::FrameTooLarge {
             len: payload.len(),
             max: MAX_CONTROL_FRAME_BYTES,
         });
     }
-    write_frame(writer, FrameKind::Control, &payload).await?;
+    write_frame(writer, kind, &payload).await?;
     writer.flush().await?;
     Ok(())
+}
+
+/// Write a length-prefixed JSON control frame and flush.
+pub async fn write_control_frame<W, T>(writer: &mut W, msg: &T) -> Result<(), FrameError>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    send_json_frame(writer, FrameKind::Control, msg).await
 }
 
 /// Write a control frame bounded by [`CONTROL_FRAME_TIMEOUT`].
@@ -230,16 +238,7 @@ where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let payload = serde_json::to_vec(err)?;
-    if payload.len() > MAX_CONTROL_FRAME_BYTES {
-        return Err(FrameError::FrameTooLarge {
-            len: payload.len(),
-            max: MAX_CONTROL_FRAME_BYTES,
-        });
-    }
-    write_frame(writer, FrameKind::ProtocolError, &payload).await?;
-    writer.flush().await?;
-    Ok(())
+    send_json_frame(writer, FrameKind::ProtocolError, err).await
 }
 
 /// Read a length-prefixed JSON control frame, returning `Ok(None)` on clean EOF

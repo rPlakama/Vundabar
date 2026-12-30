@@ -698,16 +698,8 @@ pub struct TranslationPrefsUpdate {
     pub clear_api_key: Option<bool>,
 }
 
-/// Status of a translation job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TranslationJobStatus {
-    Queued,
-    Running,
-    Completed,
-    Failed,
-    Cancelled,
-}
+/// Status of a translation job (alias of [`crate::events::JobStatus`]).
+pub type TranslationJobStatus = crate::events::JobStatus;
 
 /// Translation job DTO.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

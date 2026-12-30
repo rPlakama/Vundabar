@@ -34,7 +34,7 @@ pub const TAG_LEN: usize = 16;
 
 /// Secret wrapper whose `Debug`/`Display` emit `[redacted]` and whose buffer
 /// is zeroized on drop. Never derives `Debug` and never exposes content via
-/// formatting. Mirrors `vundabar_server::auth::secret::SecretString`.
+/// formatting. Re-exported by `vundabar_server::auth::secret::SecretString`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretString(String);
 

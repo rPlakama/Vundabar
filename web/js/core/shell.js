@@ -8,11 +8,12 @@ import { api, isAdminAuth } from './api.js';
 import { onLocaleChange, t } from './i18n.js';
 import { SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
 import { el, icon, clearChildren, openMenu, closeOpenMenu } from './components.js';
+import { isDialogOpen, isEditableTarget, trapFocusTab } from './dom.js';
+import { isImmersivePath } from './router.js';
 import { initScanHud } from './scan_hud.js';
 
 const LAST_SPACE_KEY = 'vundabar.lastSpace';
 const lastRouteKey = (space) => `vundabar.lastRoute.${space}`;
-const IMMERSIVE_RE = /^\/(watch\/play|read\/open)\/[^/]+$/;
 
 function readSession(key) {
   try {
@@ -27,22 +28,6 @@ function writeSession(key, value) {
     window.sessionStorage.setItem(key, value);
   } catch {
     /* private mode: in-memory only */
-  }
-}
-
-function isImmersivePath(pathname) {
-  return IMMERSIVE_RE.test(pathname);
-}
-
-function isEditableTarget(node) {
-  if (!node || node.nodeType !== 1) return false;
-  const tag = node.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (node.isContentEditable) return true;
-  try {
-    return Boolean(node.closest('[contenteditable=""], [contenteditable="true"]'));
-  } catch {
-    return false;
   }
 }
 
@@ -135,15 +120,6 @@ export function initShell({ api: apiArg = api, router } = {}) {
   }
 
   /* ---------------- drawer ---------------- */
-  function drawerFocusables() {
-    if (!els.drawer) return [];
-    const selector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    return Array.from(els.drawer.querySelectorAll(selector)).filter((node) => {
-      if (node.hidden || node.closest('[hidden]')) return false;
-      return node.getClientRects().length > 0;
-    });
-  }
-
   function openDrawer() {
     if (!els.appShell || !els.drawer || window.innerWidth >= 600) return;
     drawerOpen = true;
@@ -435,32 +411,13 @@ export function initShell({ api: apiArg = api, router } = {}) {
         closeDrawer({ restoreFocus: true });
         return;
       }
-      if (event.key === 'Tab') {
-        const list = drawerFocusables();
-        if (!list.length) {
-          event.preventDefault();
-          return;
-        }
-        const first = list[0];
-        const last = list[list.length - 1];
-        const active = document.activeElement;
-        if (event.shiftKey) {
-          if (active === first || !els.drawer.contains(active)) {
-            event.preventDefault();
-            last.focus();
-          }
-        } else if (active === last || !els.drawer.contains(active)) {
-          event.preventDefault();
-          first.focus();
-        }
-        return;
-      }
+      if (trapFocusTab(event, els.drawer)) return;
     }
     // Global `/` shortcut: focus the space-scoped search field.
     if (event.key !== '/') return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
-    if (document.querySelector('dialog[open]')) return;
+    if (isDialogOpen()) return;
     if (document.querySelector('.menu[role="menu"]')) return;
     if (els.appShell && els.appShell.dataset.immersive === 'true') return;
     if (els.appShell && els.appShell.dataset.chrome === 'hidden') return;

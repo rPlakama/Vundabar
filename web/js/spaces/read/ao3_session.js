@@ -2,7 +2,7 @@
 // connection dialog (Browser Handoff cURL/JSON/Header, Cookie File upload,
 // Username/Password login, Ping verification, CSRF token refresh, 5-state badge).
 
-import { el, button, formatDate, icon, openDialog, showSnackbar, splitButton } from '../../core/components.js';
+import { el, button, formatDate, icon, openDialog, showSnackbar, splitButton, tabs } from '../../core/components.js';
 import * as read from './api_read.js';
 
 const ATTRIBUTE_NAMES = new Set([
@@ -428,40 +428,23 @@ export function createSessionCard({ onChange } = {}) {
         autocomplete: 'current-password',
       });
 
-      const tabButtons = [
-        { id: 'handoff', label: 'Browser handoff' },
-        { id: 'cookie_file', label: 'Cookie file' },
-        { id: 'login', label: 'Sign in' },
-      ];
-      const tabEls = new Map();
-      const tabBar = el(
-        'div',
-        { class: 'ao3-mode-tabs', role: 'tablist', 'aria-label': 'AO3 connection method' },
-        ...tabButtons.map((tab) => {
-          const btn = el(
-            'button',
-            {
-              type: 'button',
-              role: 'tab',
-              class: 'ao3-mode-tab',
-              'aria-selected': tab.id === activeMode ? 'true' : 'false',
-              onClick: () => {
-                activeMode = tab.id;
-                errorEl.hidden = true;
-                renderMode();
-              },
-            },
-            tab.label,
-          );
-          tabEls.set(tab.id, btn);
-          return btn;
-        }),
-      );
+      const tabBar = tabs({
+        id: 'ao3-mode',
+        label: 'AO3 connection method',
+        active: activeMode,
+        items: [
+          { id: 'handoff', label: 'Browser handoff' },
+          { id: 'cookie_file', label: 'Cookie file' },
+          { id: 'login', label: 'Sign in' },
+        ],
+        onSelect: (id) => {
+          activeMode = id;
+          errorEl.hidden = true;
+          renderMode();
+        },
+      });
 
       function renderMode() {
-        for (const [id, btn] of tabEls.entries()) {
-          btn.setAttribute('aria-selected', id === activeMode ? 'true' : 'false');
-        }
         if (activeMode === 'handoff') {
           modePanel.replaceChildren(
             el(

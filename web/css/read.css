@@ -11,23 +11,10 @@
 /* ------------------------------------------------------------------ */
 .read-offline-note { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.875rem; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-medium); background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); font-size: 0.875rem; line-height: 1.375rem; }
 .read-offline-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background-color: var(--md-sys-color-tertiary); }
-/* ------------------------------------------------------------------ */
-/* Library tiles (home shelf + libraries index)                        */
-/* ------------------------------------------------------------------ */
-.read-library-tile { display: flex; align-items: center; gap: 0.75rem; min-width: 0; min-height: 72px; padding: 0.625rem 0.75rem; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); background-color: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-on-surface); text-decoration: none; transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard); }
-.read-library-tile:hover { background-color: var(--md-sys-color-surface-container-high); }
-.read-library-tile:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
-.read-library-tile-art { flex: none; display: grid; place-items: center; width: 3.25rem; height: 3.25rem; overflow: hidden; border-radius: var(--md-sys-shape-corner-medium); background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
-.read-library-tile-art img { width: 100%; height: 100%; object-fit: cover; }
-.read-library-tile-body { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
-.read-library-tile-name { font-size: 0.9375rem; font-weight: 600; line-height: 1.25rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.read-library-tile-meta { color: var(--md-sys-color-on-surface-variant); font-size: 0.75rem; line-height: 1rem; }
-.read-library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: 0.75rem; min-width: 0; }
-.read-library-grid .read-library-tile { min-height: 84px; }
+/* Library tile geometry lives in views_shared.css. */
 .read-home-body { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .read-home-body .shelf { margin-bottom: 0.75rem; }
 .read-home-body .shelf-track { align-items: stretch; }
-.read-home-body .shelf-item > .read-library-tile { width: 14.25rem; }
 /* Plain responsive card grid (downloaded filter, suggestions). */
 .read-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr)); gap: 1rem 0.75rem; min-width: 0; }
 .read-library-grid-host { min-height: 1px; }
@@ -116,10 +103,7 @@
 .read-chapter-mark { flex: none; }
 .read-order-item { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem 0.75rem; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); background-color: var(--md-sys-color-surface-container-low); contain: layout style; }
 .read-order-item.is-current { border-color: var(--md-sys-color-primary); background-color: var(--md-sys-color-surface-container); }
-.read-order-item.is-selected { border-color: var(--md-sys-color-primary); background-color: var(--md-sys-color-surface-container-high); }
-.read-order-select { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 -0.25rem; border-radius: 50%; cursor: pointer; }
-.read-order-select:hover { background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
-.read-order-checkbox { width: 1.125rem; height: 1.125rem; accent-color: var(--md-sys-color-primary); cursor: pointer; }
+.read-order-select { margin: 0 -0.25rem; }
 .read-order-index { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font-size: 0.8125rem; font-weight: 700; }
 .read-order-main { display: flex; flex-direction: column; gap: 0.25rem; flex: 1 1 12rem; min-width: 0; }
 .read-order-title { color: var(--md-sys-color-on-surface); font-size: 0.9375rem; font-weight: 600; line-height: 1.375rem; text-decoration: none; overflow-wrap: anywhere; }
@@ -162,58 +146,4 @@
 
   .read-hero-poster { width: clamp(5rem, 25vw, 7rem); }
   .read-hero-main { flex: 1 1 12rem; }
-}
-
-@container (min-width: 15em) {
-  .read-hero {
-    display: grid;
-    grid-template-columns: clamp(5rem, 25vw, 6.5rem) minmax(0, 1fr);
-    align-items: start;
-    column-gap: 0.75rem;
-    row-gap: 0.5rem;
-  }
-
-  .read-hero-poster {
-    width: auto;
-    grid-column: 1;
-    grid-row: 1 / span 3;
-    aspect-ratio: 2 / 3;
-  }
-
-  .read-hero-main { display: contents; }
-
-  .read-hero-main > * {
-    grid-column: 2;
-    min-width: 0;
-  }
-
-  .read-hero-main > :nth-child(n + 4) { grid-column: 1 / -1; }
-}
-
-/* Compact-height landscape (e.g. 640x360): same two-track hero so the primary
-   CTA and overview stay near the first screen instead of below a tall poster row. */
-@media (min-width: 600px) and (max-height: 479px) {
-  .read-hero {
-    display: grid;
-    grid-template-columns: clamp(5rem, 25vw, 6.5rem) minmax(0, 1fr);
-    align-items: start;
-    column-gap: 0.75rem;
-    row-gap: 0.5rem;
-  }
-
-  .read-hero-poster {
-    width: auto;
-    grid-column: 1;
-    grid-row: 1 / span 3;
-    aspect-ratio: 2 / 3;
-  }
-
-  .read-hero-main { display: contents; }
-
-  .read-hero-main > * {
-    grid-column: 2;
-    min-width: 0;
-  }
-
-  .read-hero-main > :nth-child(n + 4) { grid-column: 1 / -1; }
 }

@@ -12,19 +12,19 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
 use sqlx::Row;
 use vundabar_types::watch::{
     FavoriteRequest, PlayedRequest, WatchListDto, WatchProgressDto, WatchProgressUpdate,
 };
-use vundabar_types::{ApiKeyScope, OkResponse, PageInfo};
+use vundabar_types::{ApiKeyScope, MediaSpace, OkResponse, PageInfo};
 
 use crate::auth::extractors::AuthUser;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
+pub use crate::http::pagination::ListQuery;
 use crate::progress_sync::{
-    ProgressSyncDecision, normalize_watch_position, resolve_progress_timestamp,
+    ProgressSyncDecision, normalize_watch_position, resolve_progress_timestamp, set_like,
 };
 use crate::state::AppState;
 use crate::watch::access::{require_item_access, require_series_access};
@@ -37,15 +37,6 @@ const LIST_DEFAULT_LIMIT: u32 = 50;
 const LIST_MAX_LIMIT: u32 = 200;
 /// Default / maximum page size for `/watch/continue`.
 const CONTINUE_DEFAULT_LIMIT: u32 = 24;
-
-/// Query params for user-list endpoints.
-#[derive(Debug, Default, Deserialize)]
-pub struct ListQuery {
-    #[serde(default)]
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
 
 /// Progress/favorites/list routes (mounted under `/api/v1`).
 pub fn router() -> Router<Arc<AppState>> {
@@ -217,35 +208,6 @@ pub async fn mark_played(
     Ok(Json(dto))
 }
 
-async fn set_like(
-    state: &AppState,
-    account_id: i64,
-    entry_id: i64,
-    favorite: bool,
-) -> AppResult<()> {
-    if favorite {
-        sqlx::query(
-            "INSERT OR IGNORE INTO likes (account_id, space, entry_id, created_at)
-             VALUES (?1, 'watch', ?2, ?3)",
-        )
-        .bind(account_id)
-        .bind(entry_id)
-        .bind(now_ms())
-        .execute(state.db.library())
-        .await?;
-    } else {
-        sqlx::query(
-            "DELETE FROM likes WHERE account_id = ?1 AND space = 'watch' AND entry_id = ?2",
-        )
-        .bind(account_id)
-        .bind(entry_id)
-        .execute(state.db.library())
-        .await?;
-    }
-    state.db.bump_write_epoch();
-    Ok(())
-}
-
 /// `POST /api/v1/watch/items/{id}/favorite` — `{favorite: bool}` → `{ok:true}`.
 pub async fn favorite_item(
     State(state): State<Arc<AppState>>,
@@ -257,7 +219,14 @@ pub async fn favorite_item(
     auth.require_csrf(&headers)?;
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     let (item, _library) = require_item_access(&state.db, &auth, item_id).await?;
-    set_like(&state, auth.account.id, item.id, body.favorite).await?;
+    set_like(
+        &state.db,
+        auth.account.id,
+        MediaSpace::Watch,
+        item.id,
+        body.favorite,
+    )
+    .await?;
     Ok(Json(OkResponse::ok()))
 }
 
@@ -275,14 +244,21 @@ pub async fn favorite_series(
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     let (series, _library) = require_series_access(&state.db, &auth, series_id).await?;
     let key = cards::series_favorite_key(series.id);
-    set_like(&state, auth.account.id, key, body.favorite).await?;
+    set_like(
+        &state.db,
+        auth.account.id,
+        MediaSpace::Watch,
+        key,
+        body.favorite,
+    )
+    .await?;
     Ok(Json(OkResponse::ok()))
 }
 
 // --- lists -----------------------------------------------------------------
 
 fn clamp_limit(limit: Option<u32>, default: u32) -> u32 {
-    limit.unwrap_or(default).clamp(1, LIST_MAX_LIMIT)
+    crate::http::pagination::clamp_limit(limit, default, LIST_MAX_LIMIT)
 }
 
 fn parse_list_cursor(raw: Option<&str>) -> AppResult<Option<(i64, i64)>> {
@@ -316,6 +292,12 @@ async fn list_page(
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+enum WatchListKind {
+    Likes,
+    History,
+}
+
 /// `GET /api/v1/watch/likes` — favorited items, newest like first.
 pub async fn list_likes(
     State(state): State<Arc<AppState>>,
@@ -324,7 +306,14 @@ pub async fn list_likes(
 ) -> AppResult<Json<WatchListDto>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     Ok(Json(
-        likes_page(&state, auth.account.id, auth.bypasses_library_acl(), &query).await?,
+        user_list_page(
+            &state,
+            auth.account.id,
+            auth.bypasses_library_acl(),
+            &query,
+            WatchListKind::Likes,
+        )
+        .await?,
     ))
 }
 
@@ -337,7 +326,14 @@ pub async fn list_history(
 ) -> AppResult<Json<WatchListDto>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     Ok(Json(
-        history_page(&state, auth.account.id, auth.bypasses_library_acl(), &query).await?,
+        user_list_page(
+            &state,
+            auth.account.id,
+            auth.bypasses_library_acl(),
+            &query,
+            WatchListKind::History,
+        )
+        .await?,
     ))
 }
 
@@ -373,79 +369,43 @@ pub async fn list_continue(
     ))
 }
 
-async fn likes_page(
+async fn user_list_page(
     state: &AppState,
     account_id: i64,
     admin: bool,
     query: &ListQuery,
+    kind: WatchListKind,
 ) -> AppResult<WatchListDto> {
     let limit = clamp_limit(query.limit, LIST_DEFAULT_LIMIT);
     let cursor = parse_list_cursor(query.cursor.as_deref())?;
-    let mut sql = format!(
-        "SELECT {CARD_COLUMNS}, l.created_at AS cursor_at FROM likes l
-         JOIN watch_items i ON i.id = l.entry_id
-         LEFT JOIN watch_series s ON s.id = i.series_id
-         WHERE l.account_id = ?1 AND l.space = 'watch' AND l.entry_id > 0
-           AND i.kind IN ('film', 'episode')
-           AND (?2 = 1 OR EXISTS (SELECT 1 FROM account_library_access a WHERE a.account_id = ?1 AND a.library_id = i.library_id))"
-    );
-    if cursor.is_some() {
-        sql.push_str(" AND (l.created_at < ?3 OR (l.created_at = ?3 AND l.entry_id < ?4))");
-    }
-    sql.push_str(&format!(
-        " ORDER BY l.created_at DESC, l.entry_id DESC LIMIT ?{}",
-        if cursor.is_some() { 5 } else { 3 }
-    ));
-    let mut query_builder = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(account_id)
-        .bind(i64::from(admin));
-    if let Some((key, id)) = cursor {
-        query_builder = query_builder.bind(key).bind(id);
-    }
-    let rows = query_builder
-        .bind(i64::from(limit) + 1)
-        .fetch_all(state.db.library())
-        .await?;
-    let has_more = rows.len() > limit as usize;
-    let mut sources = Vec::with_capacity(rows.len().min(limit as usize));
-    let mut last_key: Option<(i64, i64)> = None;
-    for (index, row) in rows.iter().enumerate() {
-        if index >= limit as usize {
-            break;
-        }
-        let source = card_source_from_row(row)?;
-        last_key = Some((row.try_get("cursor_at")?, source.id));
-        sources.push(source);
-    }
-    let next_cursor = if has_more {
-        last_key.map(|(ts, id)| encode_cursor(&ts.to_string(), id))
-    } else {
-        None
+    let (from_join, where_pred, cursor_ts, cursor_id) = match kind {
+        WatchListKind::Likes => (
+            "FROM likes l JOIN watch_items i ON i.id = l.entry_id",
+            "l.account_id = ?1 AND l.space = 'watch' AND l.entry_id > 0",
+            "l.created_at",
+            "l.entry_id",
+        ),
+        WatchListKind::History => (
+            "FROM watch_progress p JOIN watch_items i ON i.id = p.item_id",
+            "p.account_id = ?1 AND (p.watched = 1 OR p.position_ms > 0)",
+            "p.updated_at",
+            "p.item_id",
+        ),
     };
-    list_page(state, account_id, &sources, limit, next_cursor).await
-}
-
-async fn history_page(
-    state: &AppState,
-    account_id: i64,
-    admin: bool,
-    query: &ListQuery,
-) -> AppResult<WatchListDto> {
-    let limit = clamp_limit(query.limit, LIST_DEFAULT_LIMIT);
-    let cursor = parse_list_cursor(query.cursor.as_deref())?;
     let mut sql = format!(
-        "SELECT {CARD_COLUMNS}, p.updated_at AS cursor_at FROM watch_progress p
-         JOIN watch_items i ON i.id = p.item_id
+        "SELECT {CARD_COLUMNS}, {cursor_ts} AS cursor_at {from_join}
          LEFT JOIN watch_series s ON s.id = i.series_id
-         WHERE p.account_id = ?1 AND (p.watched = 1 OR p.position_ms > 0)
+         WHERE {where_pred}
            AND i.kind IN ('film', 'episode')
            AND (?2 = 1 OR EXISTS (SELECT 1 FROM account_library_access a WHERE a.account_id = ?1 AND a.library_id = i.library_id))"
     );
     if cursor.is_some() {
-        sql.push_str(" AND (p.updated_at < ?3 OR (p.updated_at = ?3 AND p.item_id < ?4))");
+        sql.push_str(&format!(
+            " AND ({cursor_ts} < ?3 OR ({cursor_ts} = ?3 AND {cursor_id} < ?4))"
+        ));
     }
     sql.push_str(&format!(
-        " ORDER BY p.updated_at DESC, p.item_id DESC LIMIT ?{}",
+        " ORDER BY {cursor_ts} DESC, {cursor_id} DESC LIMIT ?{}",
         if cursor.is_some() { 5 } else { 3 }
     ));
     let mut query_builder = sqlx::query(sqlx::AssertSqlSafe(sql))

@@ -15,6 +15,7 @@
 //   watchCard, libraryTile, toggleFavorite, setFavoriteUi, favoriteButtonFromEvent.
 
 import { api, isAdminAuth } from '../../core/api.js';
+import { episodeLabel, libraryKindLabel } from '../../core/api_helpers.js';
 import {
   button,
   chip,
@@ -23,6 +24,7 @@ import {
   emptyState,
   errorState,
   formatDuration,
+  initials as coreInitials,
   mediaCard,
   renderSkeleton,
   setFavoriteButtonState,
@@ -33,49 +35,15 @@ import { getHome, getLibraries, setFavorite } from './api_watch.js';
 
 export const KIND_LABELS = { film: 'Film', episode: 'Episode', extra: 'Extra', series: 'Series' };
 
-const LIBRARY_KIND_LABELS = {
-  films: 'Films',
-  series: 'Series',
-  anime: 'Anime',
-  manga: 'Manga',
-  novels: 'Novels',
-  books: 'Books',
-};
+export { episodeLabel, libraryKindLabel };
 
 export function kindLabel(kind) {
   return KIND_LABELS[String(kind || '')] || 'Title';
 }
 
-export function libraryKindLabel(kind) {
-  return LIBRARY_KIND_LABELS[String(kind || '')] || 'Library';
-}
-
 /** 1–2 letter monogram used when artwork is absent (never requests missing art). */
 export function initials(text) {
-  const words = String(text || '')
-    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (words.length === 0) return '?';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
-}
-
-function pad2(value) {
-  return String(Math.max(0, Number(value) || 0)).padStart(2, '0');
-}
-
-/** `S01E02` (or `E02`) for episode cards; empty for films. */
-export function episodeLabel(card) {
-  if (!card) return '';
-  const season = card.season_number;
-  const episode = card.episode_number;
-  if (season !== null && season !== undefined && episode !== null && episode !== undefined) {
-    return `S${pad2(season)}E${pad2(episode)}`;
-  }
-  if (episode !== null && episode !== undefined) return `E${pad2(episode)}`;
-  return '';
+  return coreInitials(text, '?');
 }
 
 /** Secondary line for a media card: year·duration for films, series·SxxEyy for episodes. */

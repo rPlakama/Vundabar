@@ -11,8 +11,8 @@ use bytes::Bytes;
 use futures_util::stream;
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ExternalEnvelope, ExternalError, ExternalRequest, RpcResponse, read_control_frame,
-    read_stream_chunk, write_control_frame,
+    ExternalEnvelope, ExternalError, ExternalRequest, FrameError, RpcResponse,
+    read_control_frame_timeout, read_stream_chunk, write_control_frame_timeout,
 };
 
 use crate::http::error_response;
@@ -48,16 +48,21 @@ impl BridgeClient {
             bearer_token,
             request,
         };
-        tokio::time::timeout(self.rpc_timeout, write_control_frame(&mut stream, &env))
+        write_control_frame_timeout(&mut stream, &env, self.rpc_timeout)
             .await
-            .map_err(|_| ExternalError::service_unavailable("bridge write timeout"))?
-            .map_err(|_| ExternalError::service_unavailable("bridge write failed"))?;
+            .map_err(|err| match err {
+                FrameError::Timeout => ExternalError::service_unavailable("bridge write timeout"),
+                _ => ExternalError::service_unavailable("bridge write failed"),
+            })?;
 
-        let resp: RpcResponse =
-            tokio::time::timeout(self.rpc_timeout, read_control_frame(&mut stream))
-                .await
-                .map_err(|_| ExternalError::service_unavailable("bridge response timeout"))?
-                .map_err(|_| ExternalError::service_unavailable("bridge response failed"))?;
+        let resp: RpcResponse = read_control_frame_timeout(&mut stream, self.rpc_timeout)
+            .await
+            .map_err(|err| match err {
+                FrameError::Timeout => {
+                    ExternalError::service_unavailable("bridge response timeout")
+                }
+                _ => ExternalError::service_unavailable("bridge response failed"),
+            })?;
         Ok((stream, resp))
     }
 

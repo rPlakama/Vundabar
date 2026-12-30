@@ -54,7 +54,7 @@ fn push_collapsed_char(out: &mut String, pending_space: &mut bool, ch: char) {
 }
 
 fn try_decode_entity(rest: &str) -> Option<(char, usize)> {
-    let limit = rest.len().min(10);
+    let limit = rest.len().min(11);
     let prefix = rest.as_bytes().get(..limit)?;
     let semi = prefix.iter().position(|&b| b == b';')?;
     let name = rest.get(..semi)?;
@@ -68,13 +68,56 @@ fn decode_html_entity(entity: &str) -> Option<char> {
         "lt" => Some('<'),
         "gt" => Some('>'),
         "quot" => Some('"'),
-        "apos" | "#39" | "#x27" | "#X27" => Some('\''),
+        "apos" => Some('\''),
         "nbsp" => Some(' '),
         "hellip" => Some('…'),
         "mdash" => Some('—'),
         "ndash" => Some('–'),
-        _ => None,
+        "rsquo" => Some('’'),
+        "lsquo" => Some('‘'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
+        _ => {
+            if let Some(hex) = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+            {
+                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+            } else if let Some(dec) = entity.strip_prefix('#') {
+                dec.parse::<u32>().ok().and_then(char::from_u32)
+            } else {
+                None
+            }
+        }
     }
+}
+
+/// Percent-encode a URL component with configurable space encoding (`+` vs
+/// `%20`) and extra unreserved ASCII bytes beyond `A-Z`, `a-z`, `0-9`, `-`,
+/// `_`, `~`.
+#[must_use]
+pub fn percent_encode(value: &str, space_as_plus: bool, extra_unreserved: &[u8]) -> String {
+    let mut out = String::with_capacity(value.len() + 8);
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' if space_as_plus => out.push('+'),
+            other if extra_unreserved.contains(&other) => out.push(other as char),
+            other => {
+                out.push('%');
+                out.push_str(&format!("{other:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// Percent-encode a query-string component (`+` for spaces, `.` unreserved).
+#[must_use]
+pub fn encode_query(value: &str) -> String {
+    percent_encode(value, true, b".")
 }
 
 #[cfg(test)]
@@ -108,5 +151,26 @@ mod tests {
         assert_eq!(strip_html_to_text("   <br>  &nbsp; "), "");
         assert_eq!(strip_html_to_text("a & b; c"), "a & b; c");
         assert_eq!(strip_html_to_text("a&amp;b"), "a&b");
+    }
+
+    #[test]
+    fn decodes_curly_quotes_and_numeric_entities() {
+        assert_eq!(
+            strip_html_to_text("&lsquo;a&rsquo; &ldquo;b&rdquo; &#65; &#x42; &#X43;"),
+            "‘a’ “b” A B C"
+        );
+        assert_eq!(
+            strip_html_to_text("&#1114111; &#x10FFFF;"),
+            "\u{10FFFF} \u{10FFFF}"
+        );
+    }
+
+    #[test]
+    fn percent_encode_and_encode_query() {
+        assert_eq!(
+            encode_query("hello world.txt?a=1"),
+            "hello+world.txt%3Fa%3D1"
+        );
+        assert_eq!(percent_encode("a*b c.d", false, b"*"), "a*b%20c%2Ed");
     }
 }

@@ -1,7 +1,6 @@
 package dev.vundabar.mobile.feature.watch
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,11 +72,13 @@ import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.rememberHeroHeight
 import dev.vundabar.mobile.ui.components.formatDuration
+import dev.vundabar.mobile.ui.components.formatPct
 import dev.vundabar.mobile.ui.components.formatRuntime
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
 import dev.vundabar.mobile.ui.theme.LocalDynamicCoverPalette
@@ -263,14 +264,7 @@ private fun WatchDetailContent(
                     ErrorBanner(message = actionError)
                 }
                 if (message != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onDismissMessages),
-                    ) {
-                        Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-                    }
+                    MessageBanner(message = message, onClick = onDismissMessages)
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -362,8 +356,8 @@ private fun WatchDetailContent(
                                         text = {
                                             Text(
                                                 if (downloading) {
-                                                    val pct = ((download?.progressPct ?: 0f) * 100).toInt()
-                                                    if (pct > 0) "Downloading $pct%" else "Downloading…"
+                                                    val rawPct = (download?.progressPct ?: 0f) * 100.0
+                                                    if (rawPct >= 1.0) "Downloading ${formatPct(rawPct)}" else "Downloading…"
                                                 } else {
                                                     "Download"
                                                 },

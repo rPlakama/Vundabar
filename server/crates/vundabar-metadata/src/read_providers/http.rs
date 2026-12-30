@@ -609,20 +609,4 @@ async fn hardcover_by_isbn(
     Ok(parse_hardcover(&value, limit))
 }
 
-/// Percent-encode a query-string component (`+` for spaces).
-pub(super) fn encode_query(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 8);
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            b' ' => out.push('+'),
-            other => {
-                out.push('%');
-                out.push_str(&format!("{other:02X}"));
-            }
-        }
-    }
-    out
-}
+pub(super) use crate::encode_query;

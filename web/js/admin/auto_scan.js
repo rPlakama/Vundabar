@@ -7,7 +7,7 @@ import {
   listTasks, updateTask, updateLibraryOptions, errorMessage, onAdminEvent,
 } from './api_admin.js';
 import {
-  adminButton, adminField, badge, panel, setBtnBusy,
+  adminButton, adminField, badge, checkRow, panel, setBtnBusy,
   fmtDateTime, fmtInterval, jobStatusLabel, jobStatusTone, alertRegion, setAlert,
 } from './admin_shell.js';
 
@@ -316,12 +316,12 @@ export function createAutoScanCard({ isDisposed = () => false } = {}) {
 
     const body = el('div', { class: 'admin-auto-scan-body' },
       alertNode,
-      el('label', { class: 'admin-check-row', htmlFor: 'auto-scan-enabled' },
-        enabledInput,
-        el('span', { class: 'admin-check-text' },
-          el('span', { class: 'admin-check-title' }, 'Enable automatic library scanning'),
-          el('span', { class: 'admin-check-hint muted' },
-            'Scans all opted-in Watch and Read libraries automatically. Toggle Auto-scan per library below to opt out.'))),
+      checkRow({
+        id: 'auto-scan-enabled',
+        input: enabledInput,
+        title: 'Enable automatic library scanning',
+        hint: 'Scans all opted-in Watch and Read libraries automatically. Toggle Auto-scan per library below to opt out.',
+      }),
       el('div', { class: `admin-auto-scan-controls${d.enabled ? '' : ' is-disabled'}` },
         el('div', { class: 'admin-auto-scan-row' },
           el('div', { class: 'admin-field' },
@@ -334,11 +334,12 @@ export function createAutoScanCard({ isDisposed = () => false } = {}) {
             control: el('div', { class: 'admin-time-pair' }, hourSelect, el('span', { class: 'muted' }, ':'), minuteSelect),
             hint: `Server time: ${tzLabel}`,
           })),
-        el('label', { class: 'admin-check-row', htmlFor: 'auto-scan-startup' },
-          startupInput,
-          el('span', { class: 'admin-check-text' },
-            el('span', { class: 'admin-check-title' }, 'Also scan on server startup'),
-            el('span', { class: 'admin-check-hint muted' }, 'Runs one automatic scan shortly after the server starts.')))),
+        checkRow({
+          id: 'auto-scan-startup',
+          input: startupInput,
+          title: 'Also scan on server startup',
+          hint: 'Runs one automatic scan shortly after the server starts.',
+        })),
       el('div', { class: 'admin-auto-scan-footer' },
         el('div', { class: 'admin-auto-scan-meta' },
           el('p', { class: 'admin-auto-scan-summary' }, summarySentence()),

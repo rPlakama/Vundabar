@@ -23,6 +23,7 @@ import {
   virtualGrid,
 } from '../../core/components.js';
 import { ledger } from '../../core/offline_ledger.js';
+import { syncSearchUrl } from '../../core/search_view_shared.js';
 import * as read from './api_read.js';
 import {
   SORT_OPTIONS,
@@ -155,22 +156,17 @@ export async function mount(root, ctx) {
 
   // --- URL / chrome sync --------------------------------------------------------
   function syncUrl() {
-    try {
-      const params = new URLSearchParams();
-      if (state.tab !== 'works') params.set('tab', state.tab);
-      if (state.sort !== 'title' || state.order !== 'asc') {
-        params.set('sort', state.sort);
-        params.set('order', state.order);
-      }
-      if (state.includeTags.size) params.set('tag', [...state.includeTags].join(','));
-      if (state.excludeTags.size) params.set('exclude', [...state.excludeTags].join(','));
-      if (state.downloaded) params.set('downloaded', '1');
-      if (state.q) params.set('q', state.q);
-      const qs = params.toString();
-      window.history.replaceState(window.history.state, '', `/read/library/${encodeURIComponent(libraryId)}${qs ? `?${qs}` : ''}`);
-    } catch {
-      /* history may be unavailable (sandboxed iframe) */
+    const queryObj = {};
+    if (state.tab !== 'works') queryObj.tab = state.tab;
+    if (state.sort !== 'title' || state.order !== 'asc') {
+      queryObj.sort = state.sort;
+      queryObj.order = state.order;
     }
+    if (state.includeTags.size) queryObj.tag = [...state.includeTags].join(',');
+    if (state.excludeTags.size) queryObj.exclude = [...state.excludeTags].join(',');
+    if (state.downloaded) queryObj.downloaded = '1';
+    if (state.q) queryObj.q = state.q;
+    syncSearchUrl(`/read/library/${encodeURIComponent(libraryId)}${read.toQuery(queryObj)}`);
   }
 
   function updateSubtitle() {

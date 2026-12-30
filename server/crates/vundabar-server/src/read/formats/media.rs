@@ -531,33 +531,44 @@ pub async fn purge_work_content_keep_cover(
     Ok(())
 }
 
-/// Purge every rebuildable media cache row/file of a work, including artwork
-/// and palette rows (error cleanup, prune).
-pub async fn purge_work_media(db: &Db, cache_dir: &Path, work_id: i64) -> AppResult<()> {
+async fn purge_entry_artwork_and_palette(
+    db: &Db,
+    cache_dir: &Path,
+    entry_kind: &'static str,
+    entry_id: i64,
+) -> AppResult<()> {
     let art_paths: Vec<String> = sqlx::query(
         "SELECT cache_path FROM artwork_cache
-         WHERE space = 'read' AND entry_kind = 'read_work' AND entry_id = ?1 AND cache_path <> ''",
+         WHERE space = 'read' AND entry_kind = ?1 AND entry_id = ?2 AND cache_path <> ''",
     )
-    .bind(work_id)
+    .bind(entry_kind)
+    .bind(entry_id)
     .fetch_all(db.media())
     .await?
     .iter()
     .filter_map(|row| row.try_get::<String, _>("cache_path").ok())
     .collect();
-    purge_work_content_keep_cover(db, cache_dir, work_id).await?;
     let mut tx = db.media().begin().await?;
     for statement in [
-        "DELETE FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_work' AND entry_id = ?1",
-        "DELETE FROM palette_cache WHERE space = 'read' AND entry_kind = 'read_work' AND entry_id = ?1",
+        "DELETE FROM artwork_cache WHERE space = 'read' AND entry_kind = ?1 AND entry_id = ?2",
+        "DELETE FROM palette_cache WHERE space = 'read' AND entry_kind = ?1 AND entry_id = ?2",
     ] {
         sqlx::query(statement)
-            .bind(work_id)
+            .bind(entry_kind)
+            .bind(entry_id)
             .execute(&mut *tx)
             .await?;
     }
     tx.commit().await?;
     remove_artwork_files(cache_dir, &art_paths);
     Ok(())
+}
+
+/// Purge every rebuildable media cache row/file of a work, including artwork
+/// and palette rows (error cleanup, prune).
+pub async fn purge_work_media(db: &Db, cache_dir: &Path, work_id: i64) -> AppResult<()> {
+    purge_work_content_keep_cover(db, cache_dir, work_id).await?;
+    purge_entry_artwork_and_palette(db, cache_dir, "read_work", work_id).await
 }
 
 /// Delete local works whose `fs_path` is no longer discovered and purge their
@@ -590,28 +601,7 @@ pub async fn prune_works(
 
 /// Purge media cache rows/files for one series entry.
 pub async fn purge_series_media(db: &Db, cache_dir: &Path, series_id: i64) -> AppResult<()> {
-    let art_paths: Vec<String> = sqlx::query(
-        "SELECT cache_path FROM artwork_cache
-         WHERE space = 'read' AND entry_kind = 'read_series' AND entry_id = ?1 AND cache_path <> ''",
-    )
-    .bind(series_id)
-    .fetch_all(db.media())
-    .await?
-    .iter()
-    .filter_map(|row| row.try_get::<String, _>("cache_path").ok())
-    .collect();
-    let mut tx = db.media().begin().await?;
-    sqlx::query("DELETE FROM artwork_cache WHERE space = 'read' AND entry_kind = 'read_series' AND entry_id = ?1")
-        .bind(series_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM palette_cache WHERE space = 'read' AND entry_kind = 'read_series' AND entry_id = ?1")
-        .bind(series_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    remove_artwork_files(cache_dir, &art_paths);
-    Ok(())
+    purge_entry_artwork_and_palette(db, cache_dir, "read_series", series_id).await
 }
 
 /// Delete series rows of a library that no longer have any works (after

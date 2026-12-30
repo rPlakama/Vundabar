@@ -377,7 +377,7 @@ class ProgressSyncManager @Inject constructor(
                         invalidToDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
                         droppedStale += 1
                     } else {
-                        val sentAt = payload.clientUpdatedAt?.takeIf { it > 0L } ?: entry.queuedAt
+                        val sentAt = ProgressReconciler.effectiveClientTimestamp(payload.clientUpdatedAt, entry.queuedAt)
                         watchEntries += SyncWatchEntry(
                             itemId = entry.entryId,
                             positionMs = payload.positionMs,
@@ -395,7 +395,7 @@ class ProgressSyncManager @Inject constructor(
                         invalidToDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
                         droppedStale += 1
                     } else {
-                        val sentAt = payload.clientUpdatedAt?.takeIf { it > 0L } ?: entry.queuedAt
+                        val sentAt = ProgressReconciler.effectiveClientTimestamp(payload.clientUpdatedAt, entry.queuedAt)
                         readEntries += SyncReadEntry(
                             workId = entry.entryId,
                             chapterIdx = payload.chapterIdx,
@@ -476,58 +476,42 @@ class ProgressSyncManager @Inject constructor(
             val chunkToDelete = mutableListOf<OfflineDatabase.PendingKey>()
             val readCacheUpdates = mutableListOf<Pair<Long, ReadProgressDto>>()
 
-            for (outcome in response.watch) {
-                val (queuedAt, _) = watchMeta[outcome.itemId] ?: continue
-                val currentQueued = latestQueuedAt[SyncSpace.Watch to outcome.itemId]
-                val hasNewerInFlight = currentQueued != null && currentQueued > queuedAt
-                when (outcome.status) {
-                    SyncEntryStatus.Accepted -> {
-                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
-                        replayed += 1
+            val watchCounts = applySyncOutcomes(
+                space = SyncSpace.Watch,
+                outcomes = response.watch,
+                meta = watchMeta,
+                latestQueuedAt = latestQueuedAt,
+                chunkToDelete = chunkToDelete,
+                entryIdOf = { it.itemId },
+                statusOf = { it.status },
+                onKeptServer = { itemId, outcome ->
+                    outcome.progress?.let {
+                        _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(itemId, it))
                     }
-                    SyncEntryStatus.KeptServer -> {
-                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
-                        if (!hasNewerInFlight) {
-                            outcome.progress?.let {
-                                _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(outcome.itemId, it))
-                            }
-                        }
-                        droppedStale += 1
-                    }
-                    SyncEntryStatus.NotFound -> {
-                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
-                        droppedStale += 1
-                    }
-                    SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
-                }
-            }
+                },
+            )
+            replayed += watchCounts.replayed
+            droppedStale += watchCounts.droppedStale
+            failed += watchCounts.failed
 
-            for (outcome in response.read) {
-                val (queuedAt, _) = readMeta[outcome.workId] ?: continue
-                val currentQueued = latestQueuedAt[SyncSpace.Read to outcome.workId]
-                val hasNewerInFlight = currentQueued != null && currentQueued > queuedAt
-                when (outcome.status) {
-                    SyncEntryStatus.Accepted -> {
-                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
-                        replayed += 1
+            val readCounts = applySyncOutcomes(
+                space = SyncSpace.Read,
+                outcomes = response.read,
+                meta = readMeta,
+                latestQueuedAt = latestQueuedAt,
+                chunkToDelete = chunkToDelete,
+                entryIdOf = { it.workId },
+                statusOf = { it.status },
+                onKeptServer = { workId, outcome ->
+                    outcome.progress?.let {
+                        readCacheUpdates += workId to it
+                        _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(workId, it))
                     }
-                    SyncEntryStatus.KeptServer -> {
-                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
-                        if (!hasNewerInFlight) {
-                            outcome.progress?.let {
-                                readCacheUpdates += outcome.workId to it
-                                _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(outcome.workId, it))
-                            }
-                        }
-                        droppedStale += 1
-                    }
-                    SyncEntryStatus.NotFound -> {
-                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
-                        droppedStale += 1
-                    }
-                    SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
-                }
-            }
+                },
+            )
+            replayed += readCounts.replayed
+            droppedStale += readCounts.droppedStale
+            failed += readCounts.failed
 
             for (item in response.pulledWatch) {
                 if (item.itemId in queuedWatchIds) continue
@@ -596,14 +580,8 @@ class ProgressSyncManager @Inject constructor(
                         if (payload == null) {
                             null
                         } else {
-                            val sentAt = payload.clientUpdatedAt?.takeIf { it > 0L } ?: entry.queuedAt
-                            val stamped = if (payload.clientUpdatedAt == sentAt) payload else payload.copy(clientUpdatedAt = sentAt)
-                            val returned = api.watchProgress(entry.entryId, stamped)
-                            val serverNewer = ProgressBatchPolicy.isServerOverwrite(sentAt, returned.updatedAt)
-                            if (serverNewer) {
-                                _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(entry.entryId, returned))
-                            }
-                            serverNewer
+                            val sentAt = ProgressReconciler.effectiveClientTimestamp(payload.clientUpdatedAt, entry.queuedAt)
+                            sendWatchAtomic(entry.entryId, payload, sentAt = sentAt, poolQueuedAt = null)
                         }
                     }
                     SyncSpace.Read -> {
@@ -611,15 +589,8 @@ class ProgressSyncManager @Inject constructor(
                         if (payload == null) {
                             null
                         } else {
-                            val sentAt = payload.clientUpdatedAt?.takeIf { it > 0L } ?: entry.queuedAt
-                            val stamped = if (payload.clientUpdatedAt == sentAt) payload else payload.copy(clientUpdatedAt = sentAt)
-                            val returned = api.readProgress(entry.entryId, stamped)
-                            val serverNewer = ProgressBatchPolicy.isServerOverwrite(sentAt, returned.updatedAt)
-                            if (serverNewer) {
-                                store.updateCachedReadProgress(entry.entryId, returned)
-                                _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(entry.entryId, returned))
-                            }
-                            serverNewer
+                            val sentAt = ProgressReconciler.effectiveClientTimestamp(payload.clientUpdatedAt, entry.queuedAt)
+                            sendReadAtomic(entry.entryId, payload, sentAt = sentAt, poolQueuedAt = null)
                         }
                     }
                 }
@@ -650,36 +621,112 @@ class ProgressSyncManager @Inject constructor(
         return SyncFlushResult(replayed = replayed, droppedStale = droppedStale, failed = failed, remaining = remaining)
     }
 
+    private data class OutcomeCounts(
+        val replayed: Int = 0,
+        val droppedStale: Int = 0,
+        val failed: Int = 0,
+    )
+
+    private fun <O> applySyncOutcomes(
+        space: SyncSpace,
+        outcomes: List<O>,
+        meta: Map<Long, Pair<Long, Long>>,
+        latestQueuedAt: Map<Pair<SyncSpace, Long>, Long>,
+        chunkToDelete: MutableList<OfflineDatabase.PendingKey>,
+        entryIdOf: (O) -> Long,
+        statusOf: (O) -> SyncEntryStatus,
+        onKeptServer: (Long, O) -> Unit,
+    ): OutcomeCounts {
+        var replayed = 0
+        var droppedStale = 0
+        var failed = 0
+        for (outcome in outcomes) {
+            val entryId = entryIdOf(outcome)
+            val (queuedAt, _) = meta[entryId] ?: continue
+            val currentQueued = latestQueuedAt[space to entryId]
+            val hasNewerInFlight = currentQueued != null && currentQueued > queuedAt
+            when (statusOf(outcome)) {
+                SyncEntryStatus.Accepted -> {
+                    chunkToDelete += OfflineDatabase.PendingKey(space, entryId, queuedAt)
+                    replayed += 1
+                }
+                SyncEntryStatus.KeptServer -> {
+                    chunkToDelete += OfflineDatabase.PendingKey(space, entryId, queuedAt)
+                    if (!hasNewerInFlight) {
+                        onKeptServer(entryId, outcome)
+                    }
+                    droppedStale += 1
+                }
+                SyncEntryStatus.NotFound -> {
+                    chunkToDelete += OfflineDatabase.PendingKey(space, entryId, queuedAt)
+                    droppedStale += 1
+                }
+                SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
+            }
+        }
+        return OutcomeCounts(replayed = replayed, droppedStale = droppedStale, failed = failed)
+    }
+
+    private suspend fun <P, R> sendAtomic(
+        space: SyncSpace,
+        entryId: Long,
+        payload: P,
+        sentAt: Long,
+        poolQueuedAt: Long?,
+        stamp: (P, Long) -> P,
+        post: suspend (Long, P) -> R,
+        updatedAtOf: (R) -> Long,
+        onServerOverwrite: suspend (Long, R) -> Unit,
+    ): Boolean {
+        val returned = post(entryId, stamp(payload, sentAt))
+        val serverNewer = ProgressBatchPolicy.isServerOverwrite(sentAt, updatedAtOf(returned))
+        if (serverNewer) {
+            onServerOverwrite(entryId, returned)
+        }
+        if (poolQueuedAt != null) {
+            store.removePendingIfNotNewer(space, entryId, poolQueuedAt)
+        }
+        return serverNewer
+    }
+
     private suspend fun sendWatchAtomic(
         itemId: Long,
         payload: WatchProgressUpdate,
         sentAt: Long,
-        poolQueuedAt: Long,
-    ): WatchProgressDto {
-        val stamped = if (payload.clientUpdatedAt == sentAt) payload else payload.copy(clientUpdatedAt = sentAt)
-        val returned = api.watchProgress(itemId, stamped)
-        if (ProgressBatchPolicy.isServerOverwrite(sentAt, returned.updatedAt)) {
-            _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(itemId, returned))
-        }
-        store.removePendingIfNotNewer(SyncSpace.Watch, itemId, poolQueuedAt)
-        return returned
-    }
+        poolQueuedAt: Long?,
+    ): Boolean = sendAtomic(
+        space = SyncSpace.Watch,
+        entryId = itemId,
+        payload = payload,
+        sentAt = sentAt,
+        poolQueuedAt = poolQueuedAt,
+        stamp = { p, ts -> if (p.clientUpdatedAt == ts) p else p.copy(clientUpdatedAt = ts) },
+        post = api::watchProgress,
+        updatedAtOf = WatchProgressDto::updatedAt,
+        onServerOverwrite = { id, dto ->
+            _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(id, dto))
+        },
+    )
 
     private suspend fun sendReadAtomic(
         workId: Long,
         payload: ReadProgressUpdate,
         sentAt: Long,
-        poolQueuedAt: Long,
-    ): ReadProgressDto {
-        val stamped = if (payload.clientUpdatedAt == sentAt) payload else payload.copy(clientUpdatedAt = sentAt)
-        val returned = api.readProgress(workId, stamped)
-        if (ProgressBatchPolicy.isServerOverwrite(sentAt, returned.updatedAt)) {
-            store.updateCachedReadProgress(workId, returned)
-            _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(workId, returned))
-        }
-        store.removePendingIfNotNewer(SyncSpace.Read, workId, poolQueuedAt)
-        return returned
-    }
+        poolQueuedAt: Long?,
+    ): Boolean = sendAtomic(
+        space = SyncSpace.Read,
+        entryId = workId,
+        payload = payload,
+        sentAt = sentAt,
+        poolQueuedAt = poolQueuedAt,
+        stamp = { p, ts -> if (p.clientUpdatedAt == ts) p else p.copy(clientUpdatedAt = ts) },
+        post = api::readProgress,
+        updatedAtOf = ReadProgressDto::updatedAt,
+        onServerOverwrite = { id, dto ->
+            store.updateCachedReadProgress(id, dto)
+            _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(id, dto))
+        },
+    )
 
     /**
      * Schedule a network-constrained JobScheduler pass so queued progress is

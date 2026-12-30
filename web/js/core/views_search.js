@@ -13,7 +13,7 @@ import {
   initials,
   renderSkeleton,
 } from './components.js';
-import { api } from './api.js';
+import { api, toQuery } from './api.js';
 import { formatTagToken, normalizeQuery, stripTagToken } from './search_query.js';
 import {
   createSearchRunner,
@@ -234,8 +234,7 @@ export async function mount(root, ctx = {}) {
     const req = runner.nextRequest();
     renderLoading();
     try {
-      const qs = new URLSearchParams({ space: 'all', q, limit: String(SEARCH_LIMIT) });
-      const response = await api.get(`/api/v1/search?${qs.toString()}`, {
+      const response = await api.get(`/api/v1/search${toQuery({ space: 'all', q, limit: SEARCH_LIMIT })}`, {
         signal: req.signal,
       });
       if (!req.isCurrent()) return;

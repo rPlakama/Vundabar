@@ -68,26 +68,13 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Escape SQL `LIKE` wildcards (`\`, `%`, `_`) so the kind prefix match treats
-/// the filter as a literal prefix. Used with `ESCAPE '\'`.
-fn escape_like(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    for ch in value.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 /// `kind` filter: substring match on the dotted kind, so the Admin UI's
 /// category select works directly (`admin` → every `admin.*` entry, `backup` →
 /// `admin.backup_*`, `library` → `admin.library_*`, `task` → `task.*` +
 /// `admin.task_*`, `scan` → `scan.*` + `admin.scan_*`, `auth` → `auth.*`), and
 /// a full dotted kind (`admin.user_created`) matches exactly (and only) itself.
 fn kind_like_pattern(kind: Option<&str>) -> Option<String> {
-    kind.map(|kind| format!("%{}%", escape_like(kind)))
+    kind.map(crate::http::pagination::like_pattern)
 }
 
 /// GET /api/v1/admin/activity

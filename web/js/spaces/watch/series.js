@@ -37,11 +37,6 @@ import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import { getSeries, setPlayed, setSeriesFavorite } from './api_watch.js';
 import { episodeLabel, initials, toggleFavorite, watchCard } from './home.js';
 
-function fmt(ms) {
-  const value = Number(ms);
-  return formatDuration(Number.isFinite(value) && value > 0 ? value : 0);
-}
-
 function seasonKey(group, index) {
   const season = group && group.season;
   if (season) {
@@ -430,9 +425,9 @@ export async function mount(root, ctx = {}) {
     );
 
     const parts = [];
-    if (Number(card.duration_ms) > 0) parts.push(fmt(card.duration_ms));
+    if (Number(card.duration_ms) > 0) parts.push(formatDuration(card.duration_ms));
     if (!watched && card.progress && Number(card.progress.position_ms) > 0) {
-      parts.push(`Resume at ${fmt(card.progress.position_ms)}`);
+      parts.push(`Resume at ${formatDuration(card.progress.position_ms)}`);
     } else if (!watched && pct > 0) {
       parts.push(`${Math.round(pct)}% watched`);
     }

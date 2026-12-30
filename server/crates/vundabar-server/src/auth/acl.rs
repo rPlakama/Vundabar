@@ -390,9 +390,10 @@ pub async fn library_dtos(db: &Db, rows: Vec<LibraryRow>) -> AppResult<Vec<Libra
     Ok(out)
 }
 
-async fn check_library_acl(db: &Db, auth: &AuthContext, library_id: i64) -> AppResult<()> {
+/// Whether `auth` may read `library_id` (admin accounts always return `true`).
+pub async fn has_library_access(db: &Db, auth: &AuthContext, library_id: i64) -> AppResult<bool> {
     if auth.bypasses_library_acl() {
-        return Ok(());
+        return Ok(true);
     }
     let granted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM account_library_access WHERE account_id = ?1 AND library_id = ?2",
@@ -401,7 +402,11 @@ async fn check_library_acl(db: &Db, auth: &AuthContext, library_id: i64) -> AppR
     .bind(library_id)
     .fetch_one(db.library_ro())
     .await?;
-    if granted == 0 {
+    Ok(granted > 0)
+}
+
+async fn check_library_acl(db: &Db, auth: &AuthContext, library_id: i64) -> AppResult<()> {
+    if !has_library_access(db, auth, library_id).await? {
         return Err(AppError::forbidden(
             "you do not have access to this library",
         ));

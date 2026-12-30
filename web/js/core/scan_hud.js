@@ -5,7 +5,7 @@
 // Safe when #scan-hud elements are absent (no-ops). No layout-shifting toast.
 
 import { api } from './api.js';
-import { el, clampPct as clampPctBase, clearChildren, formatPct } from './components.js';
+import { el, clampPct as clampPctBase, clearChildren, formatPct, progressBar } from './components.js';
 
 const FINISHED_PHASES = new Set(['completed', 'failed', 'cancelled']);
 export const PHASE_LABEL = Object.freeze({
@@ -153,19 +153,13 @@ function renderDetails(list) {
     );
     if (entry.sub) row.appendChild(el('div', { class: 'scan-hud-row-sub' }, entry.sub));
     if (entry.pct !== null && entry.pct !== undefined) {
-      const clamped = clampPct(entry.pct) ?? 0;
-      const bar = el('div', {
-        class: 'progress',
-        role: 'progressbar',
-        'aria-valuemin': '0',
-        'aria-valuemax': '100',
-        'aria-valuenow': String(Math.round(clamped)),
-        'aria-label': `${entry.label} progress`,
-      });
-      const fill = el('span', { class: 'progress-bar' });
-      fill.style.setProperty('--vnd-progress', `${clamped}%`);
-      bar.appendChild(fill);
-      row.appendChild(bar);
+      row.appendChild(
+        progressBar(clampPct(entry.pct) ?? 0, {
+          label: `${entry.label} progress`,
+          barClass: 'progress',
+          fillClass: 'progress-bar',
+        }),
+      );
     }
     details.appendChild(row);
   }

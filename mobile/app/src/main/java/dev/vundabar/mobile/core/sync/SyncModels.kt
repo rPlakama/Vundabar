@@ -2,6 +2,7 @@ package dev.vundabar.mobile.core.sync
 
 import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
+import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.network.dto.VundabarJson
 import dev.vundabar.mobile.core.network.dto.WatchProgressDto
 import dev.vundabar.mobile.core.network.dto.WatchProgressUpdate
@@ -15,7 +16,12 @@ enum class SyncSpace(val wire: String) {
     Watch("watch"),
 
     @SerialName("read")
-    Read("read"),
+    Read("read");
+
+    companion object {
+        fun fromWire(raw: String?): SyncSpace =
+            entries.firstOrNull { it.wire == raw } ?: Read
+    }
 }
 
 /**
@@ -175,6 +181,15 @@ data class SyncFlushResult(
     val remaining: Int = 0,
 ) {
     val didWork: Boolean get() = replayed > 0 || droppedStale > 0 || failed > 0
+
+    /** User-facing summary of this replay pass, with optional trailing telemetry suffix. */
+    fun toUserMessage(suffix: String = ""): String = when {
+        remaining == 0 && replayed + droppedStale == 0 -> "All caught up$suffix."
+        else -> "Synced $replayed change(s)" +
+            (if (droppedStale > 0) ", kept $droppedStale newer server value(s)" else "") +
+            (if (remaining > 0) ", $remaining still queued" else "") +
+            "$suffix."
+    }
 }
 
 /** Snapshot of what is available offline (used by Settings/Reader badges). */
@@ -184,7 +199,7 @@ data class DownloadedWork(
     val workId: Long,
     val title: String = "",
     @SerialName("reader_kind")
-    val readerKind: String = "fixed_page",
+    val readerKind: String = ReaderKind.FixedPage.wire,
     @SerialName("downloaded_at")
     val downloadedAt: Long = 0,
     @SerialName("page_count")

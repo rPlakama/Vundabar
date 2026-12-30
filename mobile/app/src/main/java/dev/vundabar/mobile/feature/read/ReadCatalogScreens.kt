@@ -4,8 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,7 +27,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -63,6 +60,7 @@ import dev.vundabar.mobile.ui.components.AutoLoadMoreEffect
 import dev.vundabar.mobile.ui.components.CardProgressBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FacetChipGroup
 import dev.vundabar.mobile.ui.components.LibraryTile
 import dev.vundabar.mobile.ui.components.PaginationFooter
 import dev.vundabar.mobile.ui.components.StatusChip
@@ -429,7 +427,6 @@ private fun ReadSortToolbar(state: ReadLibraryUiState, viewModel: ReadLibraryVie
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReadFiltersTab(state: ReadLibraryUiState, viewModel: ReadLibraryViewModel) {
     LazyColumn(
@@ -462,55 +459,34 @@ private fun ReadFiltersTab(state: ReadLibraryUiState, viewModel: ReadLibraryView
         }
         if (state.facets.tags.isNotEmpty()) {
             item {
-                Text("Tags", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            }
-            item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.facets.tags.take(40).forEach { tag ->
-                        FilterChip(
-                            selected = state.tag == tag,
-                            onClick = { viewModel.toggleTag(tag) },
-                            label = { Text("#$tag") },
-                            leadingIcon = if (state.tag == tag) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                }
+                FacetChipGroup(
+                    label = "Tags",
+                    values = state.facets.tags.take(40),
+                    selectedValue = state.tag,
+                    onToggle = viewModel::toggleTag,
+                    formatLabel = { "#$it" },
+                )
             }
         }
         if (state.facets.authors.isNotEmpty()) {
             item {
-                Text("Authors", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            }
-            item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.facets.authors.take(24).forEach { author ->
-                        FilterChip(
-                            selected = state.author == author,
-                            onClick = { viewModel.toggleAuthor(author) },
-                            label = { Text(author, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
+                FacetChipGroup(
+                    label = "Authors",
+                    values = state.facets.authors.take(24),
+                    selectedValue = state.author,
+                    onToggle = viewModel::toggleAuthor,
+                )
             }
         }
         if (state.facets.kinds.isNotEmpty()) {
             item {
-                Text("Format", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            }
-            item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.facets.kinds.forEach { kind ->
-                        FilterChip(
-                            selected = state.kind == kind,
-                            onClick = { viewModel.toggleKind(kind) },
-                            label = { Text(kind.replaceFirstChar { c -> c.uppercase() }) },
-                        )
-                    }
-                }
+                FacetChipGroup(
+                    label = "Format",
+                    values = state.facets.kinds,
+                    selectedValue = state.kind,
+                    onToggle = viewModel::toggleKind,
+                    formatLabel = { kind -> kind.replaceFirstChar { c -> c.uppercase() } },
+                )
             }
         }
         item {

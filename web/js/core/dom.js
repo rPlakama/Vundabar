@@ -235,6 +235,75 @@ function runAction(fn, ...args) {
   }
 }
 
+export function isEditableTarget(target) {
+  if (!target) return false;
+  if (typeof target.closest === 'function') {
+    try {
+      if (target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return true;
+    } catch {
+      /* ignore */
+    }
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(target.isContentEditable);
+}
+
+/** True while a native modal `<dialog>` is open. */
+export function isDialogOpen() {
+  try {
+    return typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+  } catch {
+    return false;
+  }
+}
+
+/** True while a native `<dialog>` or an anchored `.menu[role="menu"]` is open. */
+export function isOverlayOpen() {
+  try {
+    return typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open], .menu[role="menu"]'));
+  } catch {
+    return false;
+  }
+}
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Visible, enabled, tabbable descendants inside `container`. */
+export function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter((node) => {
+    if (node.hidden || (typeof node.closest === 'function' && node.closest('[hidden]'))) return false;
+    return typeof node.getClientRects === 'function' ? node.getClientRects().length > 0 : true;
+  });
+}
+
+/** Trap `Tab`/`Shift+Tab` inside `container`. Returns true when handled. */
+export function trapFocusTab(event, container) {
+  if (!event || event.key !== 'Tab' || !container) return false;
+  const list = getFocusableElements(container);
+  if (!list.length) {
+    event.preventDefault();
+    return true;
+  }
+  const first = list[0];
+  const last = list[list.length - 1];
+  const active = document.activeElement;
+  const outside = active === container || !container.contains(active);
+  if (event.shiftKey && (active === first || outside)) {
+    event.preventDefault();
+    last.focus();
+    return true;
+  }
+  if (!event.shiftKey && (active === last || outside)) {
+    event.preventDefault();
+    first.focus();
+    return true;
+  }
+  return false;
+}
+
 export { nextId, warn, appendChildren, invokeCallback, runAction };
 
 export default {
@@ -245,4 +314,9 @@ export default {
   setButtonBusy,
   invokeCallback,
   runAction,
+  isEditableTarget,
+  isDialogOpen,
+  isOverlayOpen,
+  getFocusableElements,
+  trapFocusTab,
 };

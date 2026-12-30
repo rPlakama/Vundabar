@@ -288,77 +288,12 @@ pub fn html_escape(text: &str) -> String {
     out
 }
 
-fn decode_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        let Some(semi) = after.find(';').filter(|semi| *semi <= 10) else {
-            out.push('&');
-            rest = after;
-            continue;
-        };
-        let entity = &after[..semi];
-        let replacement: Option<char> = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some(' '),
-            "mdash" => Some('—'),
-            "ndash" => Some('–'),
-            "hellip" => Some('…'),
-            "rsquo" => Some('’'),
-            "lsquo" => Some('‘'),
-            "ldquo" => Some('“'),
-            "rdquo" => Some('”'),
-            _ => {
-                if let Some(hex) = entity
-                    .strip_prefix("#x")
-                    .or_else(|| entity.strip_prefix("#X"))
-                {
-                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
-                } else if let Some(dec) = entity.strip_prefix('#') {
-                    dec.parse::<u32>().ok().and_then(char::from_u32)
-                } else {
-                    None
-                }
-            }
-        };
-        match replacement {
-            Some(ch) => out.push(ch),
-            None => {
-                out.push('&');
-                out.push_str(entity);
-                out.push(';');
-            }
-        }
-        rest = &after[semi + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Convert sanitized HTML to plain text (tags stripped, common entities
-/// decoded). Used for word counts and search snippets.
+/// Convert sanitized HTML to plain text (tags stripped, common named/numeric
+/// entities decoded in a single pass, whitespace collapsed). Used for word
+/// counts and search snippets.
 #[must_use]
 pub fn html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            other if !in_tag => out.push(other),
-            _ => {}
-        }
-    }
-    decode_entities(&out)
+    vundabar_metadata::strip_html_to_text(html)
 }
 
 /// Count words in an HTML fragment (whitespace-separated tokens of the plain

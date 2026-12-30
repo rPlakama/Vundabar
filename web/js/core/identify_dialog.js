@@ -1,11 +1,11 @@
 // Vundabar — Shared Manual Identify / Metadata Match dialog for Read works,
 // Watch items, and Watch series. Uses the core M3 <dialog> primitive.
 
-import { api } from './api.js';
+import { api, encodeSeg, toQuery } from './api.js';
 import { el, button, openDialog, showSnackbar } from './components.js';
 
 function endpointFor(kind, id) {
-  const seg = encodeURIComponent(String(id));
+  const seg = encodeSeg(id);
   if (kind === 'watch_item') return `/api/v1/watch/items/${seg}/identify`;
   if (kind === 'watch_series') return `/api/v1/watch/series/${seg}/identify`;
   if (kind === 'read_series') return `/api/v1/read/series/${seg}/identify`;
@@ -19,9 +19,10 @@ function endpointFor(kind, id) {
  * @param {number|string} opts.id
  * @param {string} opts.title
  * @param {string} [opts.initialQuery]
+ * @param {function} [opts.search]
  * @param {function} [opts.onApplied]
  */
-export function openIdentifyDialog({ kind = 'read_work', id, title = '', initialQuery = '', onApplied } = {}) {
+export function openIdentifyDialog({ kind = 'read_work', id, title = '', initialQuery = '', search, onApplied } = {}) {
   const base = endpointFor(kind, id);
   const input = el('input', {
     class: 'field-input',
@@ -96,7 +97,7 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', initial
     statusEl.textContent = 'Searching enabled metadata providers…';
     resultsHost.replaceChildren();
     try {
-      const res = await api.get(`${base}?q=${encodeURIComponent(q)}`);
+      const res = await (typeof search === 'function' ? search(q) : api.get(`${base}${toQuery({ q })}`));
       const candidates = Array.isArray(res && res.candidates) ? res.candidates : [];
       const providers = Array.isArray(res && (res.providers || res.provider_status)) ? (res.providers || res.provider_status) : [];
       if (!providers.length) {

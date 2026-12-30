@@ -92,18 +92,12 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-fn truncate_message(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let mut out: String = trimmed.chars().take(240).collect();
-    if trimmed.chars().count() > 240 {
-        out.push('…');
-    }
-    out
-}
+use super::archive::truncate_message;
 
 fn path_arg(path: &Path) -> Result<&str, RenderError> {
-    path.to_str()
-        .ok_or_else(|| RenderError::Io("document path is not valid UTF-8".to_owned()))
+    super::archive::path_arg_with(path, || {
+        RenderError::Io("document path is not valid UTF-8".to_owned())
+    })
 }
 
 /// Run a CLI helper with bounded time, capped output capture, and

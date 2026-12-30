@@ -201,6 +201,7 @@ export async function mount(root, ctx) {
       id: workId,
       title,
       initialQuery: identifyQuery,
+      search: (q) => read.searchIdentify(workId, q),
       onApplied: () => load(),
     });
     let progressBusy = false;

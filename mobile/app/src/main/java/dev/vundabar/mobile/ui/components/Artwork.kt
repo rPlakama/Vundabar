@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import dev.vundabar.mobile.core.auth.ServerOrigin
+import dev.vundabar.mobile.core.image.ImagePipeline
 
 /** Configured server origin provided by the shell so artwork/page URLs resolve against it. */
 val LocalServerBaseUrl = compositionLocalOf { "" }
@@ -33,13 +33,7 @@ val LocalServerBaseUrl = compositionLocalOf { "" }
 fun rememberArtworkUrl(path: String?): String? {
     val baseUrl = LocalServerBaseUrl.current
     return remember(path, baseUrl) {
-        val p = path?.trim().orEmpty()
-        when {
-            p.isEmpty() -> null
-            p.startsWith("http://") || p.startsWith("https://") -> p
-            baseUrl.isBlank() -> null
-            else -> ServerOrigin.resolve(baseUrl, p)
-        }
+        ImagePipeline.resolveArtworkUrl(path, baseUrl)
     }
 }
 
@@ -97,11 +91,21 @@ fun ArtworkImage(
         )
         if (url != null) {
             val context = LocalContext.current
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val cacheKey = remember(path) { ImagePipeline.cacheKeyFor(path) }
+            val request = remember(context, url, cacheKey) {
+                ImageRequest.Builder(context)
                     .data(url)
+                    .apply {
+                        if (cacheKey != null) {
+                            memoryCacheKey(cacheKey)
+                            diskCacheKey(cacheKey)
+                        }
+                    }
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),

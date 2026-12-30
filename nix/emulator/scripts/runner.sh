@@ -1,5 +1,6 @@
 # Vundabar Nix-managed KVM Android / Google TV Emulator runner.
-# Concatenated after `nix/android/apk-resolve.sh` by `nix/emulator/runners.nix`.
+# Concatenated after `nix/android/apk-resolve.sh` and
+# `nix/android/launch-helpers.sh` by `nix/emulator/runners.nix`.
 #
 # Zero host setup: uses the pinned Android SDK emulator, system image, adb,
 # avdmanager, and apksigner directly from the Nix store. Only `/dev/kvm` is
@@ -43,6 +44,7 @@ DRY_RUN=0
 
 TMP_DIR=""
 EMU_PID=""
+ACTIVE_SERIAL=""
 
 log() { printf '%s\n' "$*"; }
 note() { printf 'note: %s\n' "$*" >&2; }
@@ -293,28 +295,18 @@ wait_for_boot() {
   return 1
 }
 
+emu_shell() {
+  "$ADB_BIN" -s "$ACTIVE_SERIAL" shell "$@"
+}
+
 launch_app() {
-  local serial="$1" out=""
+  ACTIVE_SERIAL="$1"
   if [ "$EMU_MODE" = "google-tv" ]; then
     log "Launching $PKG via LEANBACK_LAUNCHER intent..."
-    out="$("$ADB_BIN" -s "$serial" shell am start -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -p "$PKG" 2>&1 || true)"
-    printf '%s\n' "$out"
-    case "$out" in
-      *"Error:"*|*"Error type"*|*"Exception"*)
-        warn "implicit Leanback intent did not resolve; falling back to explicit component $PKG/$LAUNCH_ACTIVITY"
-        "$ADB_BIN" -s "$serial" shell am start -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -n "$PKG/$LAUNCH_ACTIVITY"
-        ;;
-    esac
+    launch_leanback_with_fallback emu_shell "$PKG" "$PKG/$LAUNCH_ACTIVITY"
   else
     log "Launching $PKG/$LAUNCH_ACTIVITY..."
-    out="$("$ADB_BIN" -s "$serial" shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$PKG/$LAUNCH_ACTIVITY" 2>&1 || true)"
-    printf '%s\n' "$out"
-    case "$out" in
-      *"Error:"*|*"Error type"*|*"Exception"*)
-        warn "explicit launch failed; falling back to monkey"
-        "$ADB_BIN" -s "$serial" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
-        ;;
-    esac
+    launch_activity_with_monkey_fallback emu_shell "$PKG" "$PKG/$LAUNCH_ACTIVITY"
   fi
 }
 

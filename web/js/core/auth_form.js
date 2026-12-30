@@ -290,24 +290,6 @@ export function ensureAuthStyles() {
 const SETTINGS_CSS = `
 .settings-page { box-sizing: border-box; width: 100%; max-width: 780px; margin: 0 auto; min-width: 0; }
 .settings-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.settings-tabs {
-  display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto;
-  border-bottom: 1px solid var(--md-sys-color-outline-variant, #49454f);
-  margin: 0 0 4px; padding: 0 2px;
-}
-.settings-tab {
-  position: relative; flex: 1 1 0; min-width: 0; min-height: 48px; padding: 10px 16px;
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  background: transparent; border: none; border-bottom: 2px solid transparent;
-  color: var(--md-sys-color-on-surface-variant, #cac4d0); font: inherit; font-weight: 500;
-  cursor: pointer; white-space: nowrap;
-}
-.settings-tab:hover { color: var(--md-sys-color-on-surface, #e6e1e5); background: color-mix(in srgb, var(--md-sys-color-on-surface, #e6e1e5) 6%, transparent); }
-.settings-tab[aria-selected="true"] {
-  color: var(--md-sys-color-primary, #d0bcff); font-weight: 600;
-  border-bottom-color: var(--md-sys-color-primary, #d0bcff);
-}
-.settings-tab:focus-visible { outline: 2px solid var(--md-sys-color-primary, #d0bcff); outline-offset: -2px; border-radius: 8px 8px 0 0; }
 .settings-tabpanel { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .settings-amoled-row { margin: 14px 0 0; }
 .settings-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }

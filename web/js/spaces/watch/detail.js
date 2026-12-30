@@ -44,11 +44,6 @@ import {
 } from './api_watch.js';
 import { initials, episodeLabel, toggleFavorite, watchCard } from './home.js';
 
-function fmt(ms) {
-  const value = Number(ms);
-  return formatDuration(Number.isFinite(value) && value > 0 ? value : 0);
-}
-
 function itemCountLabel(count) {
   const n = Math.max(0, Number(count) || 0);
   return `${n} ${n === 1 ? 'item' : 'items'}`;
@@ -194,7 +189,7 @@ export async function mount(root, ctx = {}) {
   function playCta() {
     const pos = local.progress && Number(local.progress.position_ms) > 0 ? Number(local.progress.position_ms) : 0;
     if (local.watched) return 'Play again';
-    if (pos > 0) return `Resume · ${fmt(pos)}`;
+    if (pos > 0) return `Resume · ${formatDuration(pos)}`;
     return 'Play';
   }
 
@@ -566,7 +561,7 @@ export async function mount(root, ctx = {}) {
     const tag = episodeLabel(item);
     if (tag) meta.append(el('span', { class: 'watch-meta-text watch-episode-code' }, tag));
     if (item.year) meta.append(el('span', { class: 'watch-meta-text' }, String(item.year)));
-    if (Number(item.duration_ms) > 0) meta.append(el('span', { class: 'watch-meta-text' }, fmt(item.duration_ms)));
+    if (Number(item.duration_ms) > 0) meta.append(el('span', { class: 'watch-meta-text' }, formatDuration(item.duration_ms)));
     if (detail.rating !== null && detail.rating !== undefined && Number.isFinite(Number(detail.rating))) {
       meta.append(el('span', { class: 'watch-meta-text watch-rating' }, `★ ${Number(detail.rating).toFixed(1)}`));
     }
@@ -707,7 +702,7 @@ export async function mount(root, ctx = {}) {
           { class: 'watch-chapter-row' },
           el('span', { class: 'watch-chapter-index muted' }, String(index + 1).padStart(2, '0')),
           el('span', { class: 'watch-chapter-name' }, chapter.title || `Chapter ${index + 1}`),
-          el('span', { class: 'watch-chapter-time muted' }, end !== null ? `${fmt(start)} – ${fmt(end)}` : fmt(start)),
+          el('span', { class: 'watch-chapter-time muted' }, end !== null ? `${formatDuration(start)} – ${formatDuration(end)}` : formatDuration(start)),
         ),
       );
     });

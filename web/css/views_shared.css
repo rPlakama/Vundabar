@@ -524,3 +524,204 @@
     display: none;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Shared Watch + Read library tiles, bulk-select rows & two-track hero */
+/* ------------------------------------------------------------------ */
+.watch-library-grid,
+.read-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.watch-library-grid .watch-library-tile,
+.read-library-grid .read-library-tile {
+  min-height: 84px;
+}
+
+.watch-library-tile,
+.read-library-tile {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 72px;
+  padding: 0.625rem 0.75rem;
+  color: var(--md-sys-color-on-surface);
+  text-decoration: none;
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+
+.watch-library-tile:hover,
+.read-library-tile:hover {
+  background-color: var(--md-sys-color-surface-container-high);
+}
+
+.watch-library-tile:focus-visible,
+.read-library-tile:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.watch-home .shelf-item > .watch-library-tile,
+.read-home-body .shelf-item > .read-library-tile {
+  width: 14.25rem;
+}
+
+.watch-library-tile-media,
+.read-library-tile-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  overflow: hidden;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.watch-library-tile-img,
+.read-library-tile-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.watch-library-tile-body,
+.read-library-tile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.watch-library-tile-name,
+.read-library-tile-name {
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.watch-library-tile-meta,
+.read-library-tile-meta {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.watch-episode-row.is-selected,
+.read-order-item.is-selected {
+  background-color: var(--md-sys-color-surface-container-high);
+  border-color: var(--md-sys-color-primary);
+}
+
+.watch-episode-select,
+.read-order-select {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.watch-episode-select:hover,
+.read-order-select:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+}
+
+.watch-episode-checkbox,
+.read-order-checkbox {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--md-sys-color-primary);
+  cursor: pointer;
+}
+
+/* Two-track compact detail hero (shared by Watch & Read detail/series pages).
+   Only applies when the container is >= 15em wide (preserves 200% zoom reflow)
+   or in compact-height landscape viewports. */
+@container (min-width: 15em) {
+  .watch-hero-panel,
+  .read-hero {
+    display: grid;
+    grid-template-columns: clamp(5rem, 25vw, 6.5rem) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 0.75rem;
+    row-gap: 0.5rem;
+  }
+
+  .watch-hero-poster,
+  .read-hero-poster {
+    width: auto;
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    aspect-ratio: 2 / 3;
+  }
+
+  .watch-hero-body,
+  .read-hero-main {
+    display: contents;
+  }
+
+  .watch-hero-body > *,
+  .read-hero-main > * {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  .watch-hero-body > :nth-child(n + 4),
+  .read-hero-main > :nth-child(n + 4) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 600px) and (max-height: 479px) {
+  .watch-hero-panel,
+  .read-hero {
+    display: grid;
+    grid-template-columns: clamp(5rem, 25vw, 6.5rem) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 0.75rem;
+    row-gap: 0.5rem;
+  }
+
+  .watch-hero-poster,
+  .read-hero-poster {
+    width: auto;
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    aspect-ratio: 2 / 3;
+  }
+
+  .watch-hero-body,
+  .read-hero-main {
+    display: contents;
+  }
+
+  .watch-hero-body > *,
+  .read-hero-main > * {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  .watch-hero-body > :nth-child(n + 4),
+  .read-hero-main > :nth-child(n + 4) {
+    grid-column: 1 / -1;
+  }
+}

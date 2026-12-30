@@ -517,12 +517,17 @@ fn read_zip_page(
     read_limited(&mut entry, MAX_PAGE_BYTES)
 }
 
-fn path_arg(path: &Path) -> Result<&str, ArchiveError> {
-    path.to_str()
-        .ok_or_else(|| ArchiveError::Io("archive path is not valid UTF-8".to_owned()))
+pub(super) fn path_arg_with<E>(path: &Path, on_err: impl FnOnce() -> E) -> Result<&str, E> {
+    path.to_str().ok_or_else(on_err)
 }
 
-fn truncate_message(raw: &str) -> String {
+fn path_arg(path: &Path) -> Result<&str, ArchiveError> {
+    path_arg_with(path, || {
+        ArchiveError::Io("archive path is not valid UTF-8".to_owned())
+    })
+}
+
+pub(super) fn truncate_message(raw: &str) -> String {
     let trimmed = raw.trim();
     let mut out: String = trimmed.chars().take(240).collect();
     if trimmed.chars().count() > 240 {

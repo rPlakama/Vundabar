@@ -8,7 +8,9 @@ use serde_json::Value;
 use url::Url;
 
 use crate::http_safe::SafeHttpClient;
-use crate::watch_providers::{MAX_RESULTS, ProviderCandidate, ProviderError, sanitize_http_error};
+use crate::watch_providers::{
+    MAX_RESULTS, ProviderCandidate, ProviderError, get_json_bytes, parse_year_prefix,
+};
 
 pub const IMDB_ENDPOINT: &str = "https://v3.sg.media-imdb.com";
 pub const TVMAZE_ENDPOINT: &str = "https://api.tvmaze.com";
@@ -37,14 +39,10 @@ pub(crate) async fn search_imdb(
         .map_err(|_| ProviderError::InvalidConfig("base_url cannot be a base".to_owned()))?
         .pop_if_empty()
         .push(&format!("{slug}.json"));
-    let response = http
-        .get(url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if !response.is_success() {
-        return Err(ProviderError::Status(response.status));
-    }
-    parse_imdb_search_bytes(&response.body, year, is_series)
+    let body = get_json_bytes(http, url.as_str(), false)
+        .await?
+        .ok_or(ProviderError::Status(404))?;
+    parse_imdb_search_bytes(&body, year, is_series)
 }
 
 pub fn parse_imdb_search(
@@ -138,17 +136,10 @@ pub(crate) async fn lookup_tvmaze_by_imdb(
     let mut url = Url::parse(&format!("{base_url}/lookup/shows"))
         .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
     url.query_pairs_mut().append_pair("imdb", imdb_id);
-    let response = http
-        .get(url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if response.status == 404 {
+    let Some(body) = get_json_bytes(http, url.as_str(), true).await? else {
         return Ok(Vec::new());
-    }
-    if !response.is_success() {
-        return Err(ProviderError::Status(response.status));
-    }
-    let show: Value = serde_json::from_slice(&response.body)
+    };
+    let show: Value = serde_json::from_slice(&body)
         .map_err(|err| ProviderError::Parse(format!("invalid TVMaze JSON: {err}")))?;
     Ok(parse_tvmaze_show(&show).into_iter().collect())
 }
@@ -171,14 +162,10 @@ pub(crate) async fn lookup_omdb_by_imdb(
         pairs.append_pair("i", imdb_id);
         pairs.append_pair("plot", "full");
     }
-    let response = http
-        .get(url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if !response.is_success() {
-        return Err(ProviderError::Status(response.status));
-    }
-    parse_omdb_title_bytes(&response.body)
+    let body = get_json_bytes(http, url.as_str(), false)
+        .await?
+        .ok_or(ProviderError::Status(404))?;
+    parse_omdb_title_bytes(&body)
 }
 
 pub(crate) async fn search_tvmaze(
@@ -189,14 +176,10 @@ pub(crate) async fn search_tvmaze(
     let mut url = Url::parse(&format!("{base_url}/search/shows"))
         .map_err(|_| ProviderError::InvalidConfig("base_url is not a valid URL".to_owned()))?;
     url.query_pairs_mut().append_pair("q", query);
-    let response = http
-        .get(url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if !response.is_success() {
-        return Err(ProviderError::Status(response.status));
-    }
-    parse_tvmaze_search_bytes(&response.body)
+    let body = get_json_bytes(http, url.as_str(), false)
+        .await?
+        .ok_or(ProviderError::Status(404))?;
+    parse_tvmaze_search_bytes(&body)
 }
 
 pub(crate) async fn search_jikan(
@@ -212,14 +195,10 @@ pub(crate) async fn search_jikan(
         pairs.append_pair("limit", &MAX_RESULTS.to_string());
         pairs.append_pair("sfw", "true");
     }
-    let response = http
-        .get(url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if !response.is_success() {
-        return Err(ProviderError::Status(response.status));
-    }
-    parse_jikan_search_bytes(&response.body)
+    let body = get_json_bytes(http, url.as_str(), false)
+        .await?
+        .ok_or(ProviderError::Status(404))?;
+    parse_jikan_search_bytes(&body)
 }
 
 pub(crate) async fn search_omdb(
@@ -247,14 +226,10 @@ pub(crate) async fn search_omdb(
             pairs.append_pair("y", &y.to_string());
         }
     }
-    let response = http
-        .get(url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if !response.is_success() {
-        return Err(ProviderError::Status(response.status));
-    }
-    let exact = parse_omdb_title_bytes(&response.body)?;
+    let body = get_json_bytes(http, url.as_str(), false)
+        .await?
+        .ok_or(ProviderError::Status(404))?;
+    let exact = parse_omdb_title_bytes(&body)?;
     if !exact.is_empty() {
         return Ok(exact);
     }
@@ -271,14 +246,10 @@ pub(crate) async fn search_omdb(
             pairs.append_pair("y", &y.to_string());
         }
     }
-    let search_resp = http
-        .get(search_url.as_str(), &[("accept", "application/json")])
-        .await
-        .map_err(|err| sanitize_http_error(&err))?;
-    if !search_resp.is_success() {
-        return Err(ProviderError::Status(search_resp.status));
-    }
-    parse_omdb_search_bytes(&search_resp.body)
+    let search_body = get_json_bytes(http, search_url.as_str(), false)
+        .await?
+        .ok_or(ProviderError::Status(404))?;
+    parse_omdb_search_bytes(&search_body)
 }
 
 /// Parse TVMaze `/search/shows` JSON response.
@@ -308,8 +279,7 @@ fn parse_tvmaze_show(show: &Value) -> Option<ProviderCandidate> {
     let year = show
         .get("premiered")
         .and_then(Value::as_str)
-        .and_then(|s| s.get(..4))
-        .and_then(|y| y.parse::<i32>().ok());
+        .and_then(parse_year_prefix);
     let overview = show
         .get("summary")
         .and_then(Value::as_str)
@@ -394,8 +364,7 @@ pub(crate) fn parse_jikan_search_bytes(
                 item.get("aired")
                     .and_then(|a| a.get("from"))
                     .and_then(Value::as_str)
-                    .and_then(|s| s.get(..4))
-                    .and_then(|y| y.parse::<i32>().ok())
+                    .and_then(parse_year_prefix)
             });
         let overview = item
             .get("synopsis")
@@ -469,8 +438,7 @@ pub(crate) fn parse_omdb_title_bytes(json: &[u8]) -> Result<Vec<ProviderCandidat
     let year = root
         .get("Year")
         .and_then(Value::as_str)
-        .and_then(|s| s.get(..4))
-        .and_then(|y| y.parse::<i32>().ok());
+        .and_then(parse_year_prefix);
     let overview = root
         .get("Plot")
         .and_then(Value::as_str)
@@ -537,8 +505,7 @@ pub(crate) fn parse_omdb_search_bytes(
         let year = item
             .get("Year")
             .and_then(Value::as_str)
-            .and_then(|s| s.get(..4))
-            .and_then(|y| y.parse::<i32>().ok());
+            .and_then(parse_year_prefix);
         let poster_url = item
             .get("Poster")
             .and_then(Value::as_str)

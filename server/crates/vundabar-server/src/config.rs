@@ -359,7 +359,7 @@ impl Config {
         for (label, dir) in storage_dirs {
             for lib in &self.declarative_libraries {
                 let root = Path::new(&lib.root_path);
-                if dir.starts_with(root) {
+                if dir.starts_with(root) || crate::paths::path_within(root, dir) {
                     return Err(ConfigError::Invalid(format!(
                         "{label} ({}) must not be inside library '{}' root ({}) — library roots are strictly read-only",
                         dir.display(),
@@ -383,26 +383,8 @@ impl Config {
                     root.display()
                 )));
             }
-            let meta = std::fs::metadata(root).map_err(|e| {
-                ConfigError::Invalid(format!(
-                    "library '{}' root_path {} is not accessible: {e}",
-                    lib.name,
-                    root.display()
-                ))
-            })?;
-            if !meta.is_dir() {
-                return Err(ConfigError::Invalid(format!(
-                    "library '{}' root_path {} is not a directory",
-                    lib.name,
-                    root.display()
-                )));
-            }
-            std::fs::read_dir(root).map_err(|e| {
-                ConfigError::Invalid(format!(
-                    "library '{}' root_path {} is not readable: {e}",
-                    lib.name,
-                    root.display()
-                ))
+            let _ = crate::paths::validate_library_root(&lib.root_path).map_err(|(_, msg)| {
+                ConfigError::Invalid(format!("library '{}' {msg}", lib.name))
             })?;
         }
         if self.internal_rpc_socket.is_some() && self.internal_rpc_peer_uid.is_none() {

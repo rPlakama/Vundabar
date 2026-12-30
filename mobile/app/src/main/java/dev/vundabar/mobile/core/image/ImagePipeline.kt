@@ -64,14 +64,8 @@ class ImagePipeline @Inject constructor(
     }
 
     /** Resolve an artwork path (relative or absolute) for Coil. */
-    fun resolveArtworkUrl(path: String?): String? {
-        val p = path?.trim().orEmpty()
-        if (p.isEmpty()) return null
-        if (p.startsWith("http://") || p.startsWith("https://")) return p
-        val base = credentials.current()?.activeBaseUrl?.takeIf { it.isNotBlank() }
-            ?: return p.takeIf { it.startsWith("http") }
-        return ServerOrigin.resolve(base, p)
-    }
+    fun resolveArtworkUrl(path: String?): String? =
+        resolveArtworkUrl(path, credentials.current()?.activeBaseUrl)
 
     /** Resolve any same-origin URL (e.g. a page manifest entry) to an absolute URL. */
     fun resolveUrl(path: String): String {
@@ -84,12 +78,7 @@ class ImagePipeline @Inject constructor(
      * Origin-independent cache key for same-server artwork/pages so switching
      * Main ↔ Secondary reuses Coil's memory and disk cache without redownloading.
      */
-    fun cacheKeyFor(path: String?): String? {
-        val p = path?.trim().orEmpty()
-        if (p.isEmpty()) return null
-        if (p.startsWith("http://") || p.startsWith("https://")) return p
-        return "vundabar:$p"
-    }
+    fun cacheKeyFor(path: String?): String? = Companion.cacheKeyFor(path)
 
     /** Clear Coil's memory and disk caches (e.g. when switching servers). */
     fun clearCache(context: Context) {
@@ -98,9 +87,26 @@ class ImagePipeline @Inject constructor(
         loader.diskCache?.clear()
     }
 
-    private companion object {
-        const val MEMORY_CACHE_MAX_PERCENT = 0.20
-        const val DISK_CACHE_DIR = "image_cache"
-        const val DISK_CACHE_MAX_BYTES = 128L * 1024L * 1024L
+    companion object {
+        private const val MEMORY_CACHE_MAX_PERCENT = 0.20
+        private const val DISK_CACHE_DIR = "image_cache"
+        private const val DISK_CACHE_MAX_BYTES = 128L * 1024L * 1024L
+
+        /** Resolve a server-relative artwork/page path against [baseUrl] (foreign URLs pass through). */
+        fun resolveArtworkUrl(path: String?, baseUrl: String?): String? {
+            val p = path?.trim().orEmpty()
+            if (p.isEmpty()) return null
+            if (p.startsWith("http://") || p.startsWith("https://")) return p
+            val base = baseUrl?.trim().takeIf { !it.isNullOrEmpty() } ?: return null
+            return ServerOrigin.resolve(base, p)
+        }
+
+        /** Origin-independent cache key for same-server artwork/pages. */
+        fun cacheKeyFor(path: String?): String? {
+            val p = path?.trim().orEmpty()
+            if (p.isEmpty()) return null
+            if (p.startsWith("http://") || p.startsWith("https://")) return p
+            return "vundabar:$p"
+        }
     }
 }

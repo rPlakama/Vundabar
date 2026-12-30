@@ -17,6 +17,7 @@ import {
   showSnackbar,
 } from '../../core/components.js';
 import { isAdminAuth } from '../../core/api.js';
+import { libraryKindLabel as coreLibraryKindLabel } from '../../core/api_helpers.js';
 import * as read from './api_read.js';
 
 export const SORT_OPTIONS = [
@@ -29,16 +30,7 @@ export const SORT_OPTIONS = [
 export const SORT_FIELDS = ['title', 'added', 'year', 'progress'];
 
 export function libraryKindLabel(kind) {
-  switch (String(kind || '').toLowerCase()) {
-    case 'manga':
-      return 'Manga';
-    case 'novels':
-      return 'Novels';
-    case 'books':
-      return 'Books';
-    default:
-      return 'Read';
-  }
+  return coreLibraryKindLabel(kind, 'Read');
 }
 
 export function parseTagList(raw) {

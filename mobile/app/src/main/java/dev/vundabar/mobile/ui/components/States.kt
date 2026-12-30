@@ -260,14 +260,33 @@ fun ErrorBanner(message: String, modifier: Modifier = Modifier) {
 
 /** Inline informational/success status banner (polite live region). */
 @Composable
-fun MessageBanner(message: String, modifier: Modifier = Modifier) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
+fun MessageBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val bannerModifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+    val content: @Composable () -> Unit = {
         Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+    }
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = shape,
+            modifier = bannerModifier,
+            content = content,
+        )
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = shape,
+            modifier = bannerModifier,
+            content = content,
+        )
     }
 }
 

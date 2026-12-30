@@ -666,12 +666,11 @@ pub async fn search_handler(
     crate::http::extract::ApiQuery(query): crate::http::extract::ApiQuery<SearchQuery>,
 ) -> AppResult<Json<SearchResponse>> {
     let raw = query.q.unwrap_or_default();
-    let limit = usize::try_from(
-        query
-            .limit
-            .unwrap_or(DEFAULT_SEARCH_LIMIT)
-            .clamp(1, MAX_SEARCH_LIMIT),
-    )
+    let limit = usize::try_from(crate::http::pagination::clamp_limit(
+        query.limit,
+        DEFAULT_SEARCH_LIMIT,
+        MAX_SEARCH_LIMIT,
+    ))
     .unwrap_or(DEFAULT_SEARCH_LIMIT as usize);
     let space_raw = query
         .space

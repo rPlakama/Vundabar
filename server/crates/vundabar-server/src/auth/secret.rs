@@ -1,74 +1,8 @@
 //! Secret wrapper whose `Debug`/`Display` emit `[redacted]` and whose bytes
-//! are zeroized on drop. Never derives `Debug` and never exposes the inner
-//! value through formatting.
+//! are zeroized on drop. Re-exported from `vundabar_ao3` so the workspace
+//! shares one canonical type.
 
-use zeroize::Zeroize;
-
-/// Opaque secret string (tokens, passwords, API keys, decrypted cookies).
-#[derive(Clone, PartialEq, Eq)]
-pub struct SecretString(String);
-
-impl SecretString {
-    /// Wrap a secret value.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// Borrow the plaintext. Callers must never log the returned value.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-
-    /// Consume the wrapper and return the plaintext.
-    #[must_use]
-    pub fn into_inner(mut self) -> String {
-        std::mem::take(&mut self.0)
-    }
-
-    /// Length in bytes.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether the secret is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl Drop for SecretString {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl std::fmt::Debug for SecretString {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[redacted]")
-    }
-}
-
-impl std::fmt::Display for SecretString {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[redacted]")
-    }
-}
-
-impl From<String> for SecretString {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<&str> for SecretString {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}
+pub use vundabar_ao3::SecretString;
 
 #[cfg(test)]
 mod tests {

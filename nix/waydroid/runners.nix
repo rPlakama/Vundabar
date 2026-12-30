@@ -94,6 +94,7 @@ in
     parts = [
       "common.sh"
       ../android/apk-resolve.sh
+      ../android/launch-helpers.sh
       "apk.sh"
       "android-shell.sh"
       "server-hint.sh"
@@ -114,6 +115,7 @@ in
       "common.sh"
       "session-stop.sh"
       ../android/apk-resolve.sh
+      ../android/launch-helpers.sh
       "apk.sh"
       "android-shell.sh"
       "server-hint.sh"

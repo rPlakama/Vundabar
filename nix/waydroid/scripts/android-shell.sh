@@ -95,26 +95,9 @@ shell_exec() {
   esac
 }
 
-# Run `am start ...` inside Android and decide success from both the exit code
-# and the output. `Warning:` results (task brought to front, delivered to top)
-# are treated as success; any `Error:` / `Error type` / `Exception` is failure.
+# Run `am start ...` inside Android via the shared `run_am_start` helper.
 am_start() {
-  local out="" rc=0
-  out="$(shell_exec am start "$@" 2>&1)" || rc=$?
-  if [ -n "$out" ]; then
-    printf '%s\n' "$out"
-  fi
-  if [ "$rc" -eq 124 ]; then
-    err "timed out running 'am start' inside Waydroid"
-    return 1
-  fi
-  if [ "$rc" -ne 0 ]; then
-    return 1
-  fi
-  case "$out" in
-    *"Error:"*|*"Error type"*|*"Exception"*|*"does not exist"*) return 1 ;;
-  esac
-  return 0
+  run_am_start shell_exec "$@"
 }
 
 # Verify the app process exists. `pidof` matches the process name; fall back
@@ -145,26 +128,9 @@ wait_for_app_running() {
   return 1
 }
 
-# `monkey -p <pkg> -c android.intent.category.LAUNCHER 1` is the classic
-# fallback when the platform launch service fails; it sends one launch event
-# for the package's launcher activity.
+# `monkey -p <pkg> -c android.intent.category.LAUNCHER 1` via shared helper.
 monkey_launch() {
-  local pkg="$1" out="" rc=0
-  out="$(shell_exec monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 2>&1)" || rc=$?
-  if [ -n "$out" ]; then
-    printf '%s\n' "$out"
-  fi
-  if [ "$rc" -eq 124 ]; then
-    err "timed out running 'monkey' inside Waydroid"
-    return 1
-  fi
-  if [ "$rc" -ne 0 ]; then
-    return 1
-  fi
-  case "$out" in
-    *"No activities found"*|*"aborted"*|*"Error"*|*"Exception"*) return 1 ;;
-  esac
-  return 0
+  run_monkey_launch shell_exec "$1"
 }
 
 # Last-resort fallbacks shared by the mobile and TV runners (both need a shell

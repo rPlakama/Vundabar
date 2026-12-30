@@ -1,6 +1,6 @@
 // Vundabar — overlay primitives: native <dialog> modals (focus trap + invoker
 // restore), anchored menus, and snackbars. Publicly exported via components.js.
-import { el, icon, button, appendChildren, nextId, warn, invokeCallback } from './dom.js';
+import { el, icon, button, appendChildren, nextId, warn, invokeCallback, trapFocusTab } from './dom.js';
 
 /* ------------------------------------------------------------------ */
 /* Dialogs (native <dialog>, modal focus trap + invoker restore)       */
@@ -121,35 +121,8 @@ export function openDialog({ title, body, actions = [], size = 'medium', id, onC
     setBusy: (value) => applyBusy(Boolean(value), null),
   };
 
-  function dialogTabbables() {
-    const selector = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    return Array.from(dialog.querySelectorAll(selector)).filter((node) => {
-      if (node.hidden || node.closest('[hidden]')) return false;
-      return node.getClientRects().length > 0;
-    });
-  }
   dialog.addEventListener('keydown', (event) => {
-    if (event.key !== 'Tab') return;
-    const list = dialogTabbables();
-    if (!list.length) {
-      event.preventDefault();
-      return;
-    }
-    const first = list[0];
-    const last = list[list.length - 1];
-    const active = document.activeElement;
-    if (active === dialog || !dialog.contains(active)) {
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-      return;
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    trapFocusTab(event, dialog);
   });
 
   dialog.addEventListener('cancel', (event) => {

@@ -20,4 +20,4 @@ pub use http_safe::{
     authority_of, base_mime, client_for_provider, client_for_provider_with_timeout, is_public_ip,
     is_raster_image_mime, sniff_image_mime,
 };
-pub use text::strip_html_to_text;
+pub use text::{encode_query, percent_encode, strip_html_to_text};

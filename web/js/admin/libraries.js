@@ -8,8 +8,8 @@ import {
   startMetadataMatch, errorMessage, onAdminEvent,
 } from './api_admin.js';
 import {
-  adminButton, adminField, badge, panel, progressBar, setBtnBusy,
-  scanPhaseLabel, scanPhaseTone, scanPct, scanCountsText, spaceLabel, kindLabel, kindsForSpace,
+  adminButton, adminField, badge, checkRow, panel, setBtnBusy, setBusyAttr,
+  scanCard, formFail, createRefresher, spaceLabel, kindLabel, kindsForSpace,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
 import { createAutoScanCard, createAutoScanToggle } from './auto_scan.js';
@@ -22,8 +22,14 @@ export async function mount(container, ctx = {}) {
     updatedAt: null, rowBusy: new Set(), scanAllBusy: false, cancelBusy: false,
     pendingRefresh: false, disposed: false,
   };
-  let refreshTimer = null;
-  let scansTimer = null;
+  const refresher = createRefresher(() => load({ silent: true }), {
+    defaultDelay: REFRESH_THROTTLE_MS,
+    isDisposed: () => state.disposed || state.loading,
+  });
+  const scansRefresher = createRefresher(() => syncScans(), {
+    defaultDelay: 200,
+    isDisposed: () => state.disposed,
+  });
   let offScan = () => {};
   let offLibrary = () => {};
 
@@ -63,16 +69,10 @@ export async function mount(container, ctx = {}) {
       ? 'Loading libraries…'
       : `${libs} librar${libs === 1 ? 'y' : 'ies'}${scanning ? ` · ${scanning} scanning` : ''}`;
     updatedEl.textContent = state.updatedAt && !state.loading ? `Updated ${new Date(state.updatedAt).toLocaleTimeString()}` : '';
-    refreshBtn.disabled = busy;
-    refreshBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
-    if (!busy) refreshBtn.removeAttribute('aria-busy');
-    scanAllBtn.disabled = state.scanAllBusy || busy || libs === 0;
-    scanAllBtn.setAttribute('aria-busy', state.scanAllBusy ? 'true' : 'false');
-    if (!state.scanAllBusy) scanAllBtn.removeAttribute('aria-busy');
+    setBusyAttr(refreshBtn, busy);
+    setBusyAttr(scanAllBtn, state.scanAllBusy, { disabled: state.scanAllBusy || busy || libs === 0 });
     scanAllBtn.title = libs === 0 ? 'Add a library before scanning.' : 'Start a scan for every library.';
-    cancelBtn.disabled = state.cancelBusy || !scanning;
-    cancelBtn.setAttribute('aria-busy', state.cancelBusy ? 'true' : 'false');
-    if (!state.cancelBusy) cancelBtn.removeAttribute('aria-busy');
+    setBusyAttr(cancelBtn, state.cancelBusy, { disabled: state.cancelBusy || !scanning });
     cancelBtn.title = scanning ? 'Cancel all active scans.' : 'No scans are running.';
   }
 
@@ -101,24 +101,6 @@ export async function mount(container, ctx = {}) {
 
   function syncAllRows() {
     state.libraries.forEach((lib) => syncRow(lib.id));
-  }
-
-  function scanCard(scan) {
-    const pct = scanPct(scan);
-    const phase = scan.phase || 'queued';
-    return el('div', { class: 'admin-scan-card', dataset: { libraryId: String(scan.library_id) } },
-      el('div', { class: 'admin-scan-head' },
-        el('div', { class: 'admin-scan-title' },
-          el('strong', { class: 'admin-scan-name' }, scan.library_name || `Library ${scan.library_id}`),
-          badge(spaceLabel(scan.space), scan.space === 'read' ? 'read' : 'watch'),
-          badge(scanPhaseLabel(phase), scanPhaseTone(phase))),
-        el('span', { class: 'admin-scan-percent admin-tabular' }, pct === null ? '…' : `${pct}%`)),
-      progressBar({
-        pct: pct === null ? 0 : pct,
-        label: `Scan progress for ${scan.library_name || `library ${scan.library_id}`}`,
-        indeterminate: pct === null,
-      }),
-      el('p', { class: 'admin-scan-meta muted' }, scanCountsText(scan)));
   }
 
   function buildScanCards() {
@@ -192,11 +174,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function scheduleRefresh(delay = REFRESH_THROTTLE_MS) {
-    if (state.disposed || state.loading || refreshTimer !== null) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null;
-      load({ silent: true });
-    }, delay);
+    refresher.schedule(delay);
   }
 
   async function syncScans() {
@@ -214,11 +192,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function scheduleScansSync(delay = 200) {
-    if (state.disposed || scansTimer !== null) return;
-    scansTimer = setTimeout(() => {
-      scansTimer = null;
-      syncScans();
-    }, delay);
+    scansRefresher.schedule(delay);
   }
 
   function buildEmpty() {
@@ -540,17 +514,19 @@ export async function mount(container, ctx = {}) {
     const trickplayInput = el('input', { type: 'checkbox', id: 'library-trickplay', name: 'trickplay_enabled' });
     trickplayInput.checked = Boolean(existingOptions.trickplay_enabled);
     const trickplayRow = el('div', { class: 'admin-form-options', id: 'library-trickplay-row' },
-      el('label', { class: 'admin-check-row', htmlFor: 'library-trickplay' },
-        trickplayInput,
-        el('span', { class: 'admin-check-text' },
-          el('span', { class: 'admin-check-title' }, 'Generate trickplay previews'),
-          el('span', { class: 'admin-check-hint muted' }, 'Builds thumbnail sprite sheets for the video player timeline when watch items are scanned. Uses extra CPU and cache space.'))));
+      checkRow({
+        id: 'library-trickplay',
+        input: trickplayInput,
+        title: 'Generate trickplay previews',
+        hint: 'Builds thumbnail sprite sheets for the video player timeline when watch items are scanned. Uses extra CPU and cache space.',
+      }));
     const autoMatchRow = el('div', { class: 'admin-form-options', id: 'library-automatch-row' },
-      el('label', { class: 'admin-check-row', htmlFor: 'library-auto-match' },
-        autoMatchDialogInput,
-        el('span', { class: 'admin-check-text' },
-          el('span', { class: 'admin-check-title' }, 'Auto-match metadata'),
-          el('span', { class: 'admin-check-hint muted' }, 'Automatically match unmatched items against enabled metadata providers.'))));
+      checkRow({
+        id: 'library-auto-match',
+        input: autoMatchDialogInput,
+        title: 'Auto-match metadata',
+        hint: 'Automatically match unmatched items against enabled metadata providers.',
+      }));
     const validationHost = el('div', { class: 'admin-validation', id: 'library-validation-result', role: 'status', 'aria-live': 'polite' });
     const formError = alertRegion('library-form-error');
     const cancelBtn = adminButton({ id: 'library-cancel', label: 'Cancel', variant: 'text', onClick: () => { if (dlg) dlg.close(); } });
@@ -651,13 +627,7 @@ export async function mount(container, ctx = {}) {
       const kind = kindSelect.value;
       nameInput.removeAttribute('aria-invalid');
       rootInput.removeAttribute('aria-invalid');
-      const fail = (message, node) => {
-        setAlert(formError, message);
-        if (node) {
-          if (node.setAttribute) node.setAttribute('aria-invalid', 'true');
-          node.focus();
-        }
-      };
+      const fail = (message, node) => formFail(formError, message, node);
       if (!name) return fail('Library name is required.', nameInput);
       if (name.length > 64) return fail('Library name must be at most 64 characters.', nameInput);
       if (!rootPath) return fail('Root path is required.', rootInput);
@@ -755,14 +725,8 @@ export async function mount(container, ctx = {}) {
   function dispose() {
     if (state.disposed) return;
     state.disposed = true;
-    if (refreshTimer !== null) {
-      clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
-    if (scansTimer !== null) {
-      clearTimeout(scansTimer);
-      scansTimer = null;
-    }
+    refresher.cancel();
+    scansRefresher.cancel();
     offScan();
     offLibrary();
     autoScan.dispose();

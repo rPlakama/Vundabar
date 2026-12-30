@@ -38,19 +38,8 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 .watch-home-content, .watch-home-shelves { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .watch-home-actions { flex: 0 1 auto; }
 .watch-home .shelf { margin-bottom: 1.25rem; }
-.watch-home .shelf-item > .watch-library-tile { width: 14.25rem; }
-/* Library tile (home Libraries shelf + /watch/libraries index). */
-.watch-library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: 0.75rem; min-width: 0; }
-.watch-library-grid .watch-library-tile { min-height: 84px; }
-.watch-library-tile { display: flex; align-items: center; gap: 0.75rem; min-width: 0; min-height: 72px; padding: 0.625rem 0.75rem; color: var(--md-sys-color-on-surface); text-decoration: none; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard); }
-.watch-library-tile:hover { background-color: var(--md-sys-color-surface-container-high); }
-.watch-library-tile:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
-.watch-library-tile-media { flex: none; display: grid; place-items: center; width: 3.25rem; height: 3.25rem; overflow: hidden; border-radius: var(--md-sys-shape-corner-medium); background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
-.watch-library-tile-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Library tile geometry lives in views_shared.css. */
 .watch-library-tile-monogram { font-size: 1rem; font-weight: 700; letter-spacing: 0.04em; line-height: 1; }
-.watch-library-tile-body { display: flex; flex-direction: column; gap: 0.125rem; flex: 1 1 auto; min-width: 0; }
-.watch-library-tile-name { color: var(--md-sys-color-on-surface); font-size: 0.9375rem; font-weight: 600; line-height: 1.25rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.watch-library-tile-meta { color: var(--md-sys-color-on-surface-variant); font-size: 0.75rem; line-height: 1rem; overflow-wrap: anywhere; }
 /* ------------------------------------------------------------------ */
 /* Detail / series hero (shared)                                        */
 /* ------------------------------------------------------------------ */
@@ -106,7 +95,7 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 .watch-series-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0.875rem; min-width: 0; }
 .watch-series-card { display: flex; align-items: center; gap: 0.75rem; min-width: 0; padding: 0.625rem; color: var(--md-sys-color-on-surface); text-decoration: none; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard); }
 .watch-series-card:hover { background-color: var(--md-sys-color-surface-container); border-color: var(--md-sys-color-outline); }
-.watch-series-card-poster { display: flex; flex: none; align-items: center; justify-content: center; width: 3.75rem; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--md-sys-shape-corner-small); background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-secondary-container); background-color: var(--md-sys-color-secondary-container); }
+.watch-series-card-poster { display: flex; flex: none; align-items: center; justify-content: center; width: 3.75rem; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--md-sys-shape-corner-small); background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .watch-series-card-img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .watch-series-card-monogram { font-size: 1rem; font-weight: 700; letter-spacing: 0.04em; }
 .watch-series-card-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 0.125rem; min-width: 0; }
@@ -126,10 +115,7 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
 .watch-episode-list { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
 .watch-episode-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem; min-width: 0; padding: 0.75rem; background-color: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--md-sys-shape-corner-large); contain: layout style; }
 .watch-episode-row.is-next-up { background-color: var(--md-sys-color-surface-container); border-color: var(--md-sys-color-primary); }
-.watch-episode-row.is-selected { background-color: var(--md-sys-color-surface-container-high); border-color: var(--md-sys-color-primary); }
-.watch-episode-select { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0.5rem -0.25rem 0 -0.25rem; border-radius: 50%; cursor: pointer; }
-.watch-episode-select:hover { background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
-.watch-episode-checkbox { width: 1.125rem; height: 1.125rem; accent-color: var(--md-sys-color-primary); cursor: pointer; }
+.watch-episode-select { margin: 0.5rem -0.25rem 0 -0.25rem; }
 .watch-episode-number { display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 0.125rem; width: 4rem; min-height: 4rem; padding: 0.25rem; border-radius: var(--md-sys-shape-corner-medium); background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); font-size: 0.8125rem; font-weight: 700; line-height: 1.125rem; font-variant-numeric: tabular-nums; text-align: center; }
 .watch-episode-row.is-next-up .watch-episode-number { background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
 .watch-episode-number-code { overflow-wrap: anywhere; }
@@ -273,62 +259,6 @@ Watch-specific classes are prefixed `watch-`; shared primitives (`.page`,
   .watch-search-submit .btn-label { display: none; }
   .watch-search-submit { width: 44px; padding: 0; min-width: 44px; }
 }
-/* Side-by-side hero only while the hero container has room in text-relative
-   terms; at 200% text zoom (< 15em) the stacked flex base above is kept. */
-@container (min-width: 15em) {
-  .watch-hero-panel {
-    display: grid;
-    grid-template-columns: clamp(5rem, 25vw, 6.5rem) minmax(0, 1fr);
-    align-items: start;
-    column-gap: 0.75rem;
-    row-gap: 0.5rem;
-  }
-
-  .watch-hero-poster {
-    width: auto;
-    grid-column: 1;
-    grid-row: 1 / span 3;
-    aspect-ratio: 2 / 3;
-  }
-
-  .watch-hero-body { display: contents; }
-
-  .watch-hero-body > * {
-    grid-column: 2;
-    min-width: 0;
-  }
-
-  .watch-hero-body > :nth-child(n + 4) { grid-column: 1 / -1; }
-}
-
-/* Compact-height landscape (e.g. 640x360): two-track hero keeps the primary
-   CTA/overview near the first screen; poster keeps its 2:3 ratio. */
-@media (min-width: 600px) and (max-height: 479px) {
-  .watch-hero-panel {
-    display: grid;
-    grid-template-columns: clamp(5rem, 25vw, 6.5rem) minmax(0, 1fr);
-    align-items: start;
-    column-gap: 0.75rem;
-    row-gap: 0.5rem;
-  }
-
-  .watch-hero-poster {
-    width: auto;
-    grid-column: 1;
-    grid-row: 1 / span 3;
-    aspect-ratio: 2 / 3;
-  }
-
-  .watch-hero-body { display: contents; }
-
-  .watch-hero-body > * {
-    grid-column: 2;
-    min-width: 0;
-  }
-
-  .watch-hero-body > :nth-child(n + 4) { grid-column: 1 / -1; }
-}
-
 /* Static layout under reduced motion: no transitions on tiles/cards. */
 @media (prefers-reduced-motion: reduce) {
   .watch-library-tile, .watch-series-card, .watch-collection-card { transition: none; }

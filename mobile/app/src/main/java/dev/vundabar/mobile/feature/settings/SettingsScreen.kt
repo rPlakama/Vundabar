@@ -72,6 +72,7 @@ import dev.vundabar.mobile.core.auth.AuthMode
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
 import dev.vundabar.mobile.core.network.dto.ApiKeyScope
+import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.network.dto.SessionDto
 import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
 import dev.vundabar.mobile.core.sync.DownloadedWork
@@ -79,9 +80,11 @@ import dev.vundabar.mobile.ui.components.BusyBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
+import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.focusHighlight
+import dev.vundabar.mobile.ui.components.formatBytes
 import androidx.compose.ui.res.stringResource
 import dev.vundabar.mobile.R
 import dev.vundabar.mobile.ui.theme.AppLanguage
@@ -204,16 +207,7 @@ fun SettingsScreen(
                         item { ErrorBanner(message = state.error.orEmpty(), modifier = Modifier.padding(horizontal = 16.dp)) }
                     }
                     if (state.message != null) {
-                        item {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            ) {
-                                Text(state.message.orEmpty(), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
+                        item { MessageBanner(message = state.message.orEmpty(), modifier = Modifier.padding(horizontal = 16.dp)) }
                     }
 
                     when (selectedTab) {
@@ -610,9 +604,8 @@ private fun WatchDownloadRow(download: RustWatchDownloadRecord, onDelete: () -> 
         onDelete = onDelete,
     ) {
         Text(download.title.ifBlank { "Video #${download.itemId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        val mb = download.downloadedBytes / (1024 * 1024)
         Text(
-            "${download.qualityLabel} · ${download.status} · ${mb} MiB",
+            "${download.qualityLabel} · ${download.status} · ${formatBytes(download.downloadedBytes)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -627,7 +620,7 @@ private fun DownloadRow(download: DownloadedWork, onDelete: () -> Unit) {
         onDelete = onDelete,
     ) {
         Text(download.title.ifBlank { "Work #${download.workId}" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        val detail = if (download.readerKind == "fixed_page") {
+        val detail = if (download.readerKind == ReaderKind.FixedPage.wire) {
             "${download.pageCount} pages offline"
         } else {
             "${download.chapterCount} chapters offline"

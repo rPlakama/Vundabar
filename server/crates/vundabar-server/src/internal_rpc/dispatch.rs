@@ -18,7 +18,8 @@ use vundabar_types::{
     FavoriteRequest, LikeRequest, MediaSpace, PlayedRequest,
 };
 
-use crate::auth::acl::{AuthContext, Credential};
+use crate::auth::acl::AuthContext;
+use crate::auth::api_keys::ResolvedApiKey;
 use crate::auth::extractors::{AdminUser, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
@@ -44,7 +45,8 @@ fn build_auth_context(caller: VerifiedCaller, allow_admin: bool) -> AuthContext 
             .filter(|s| *s != ApiKeyScope::Admin)
             .collect()
     };
-    AuthContext {
+    AuthContext::from_api_key(ResolvedApiKey {
+        key_id: caller.key_id,
         account: AccountDto {
             id: caller.account_id,
             username: caller.username,
@@ -52,11 +54,9 @@ fn build_auth_context(caller: VerifiedCaller, allow_admin: bool) -> AuthContext 
             disabled: false,
             created_at: 0,
         },
-        credential: Credential::ApiKey {
-            key_id: caller.key_id,
-        },
         scopes,
-    }
+        allow_external: true,
+    })
 }
 
 pub(crate) fn app_error_to_external(err: AppError) -> ExternalError {

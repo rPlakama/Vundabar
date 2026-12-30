@@ -3,11 +3,6 @@ package dev.vundabar.mobile.feature.watch.player
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -15,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,19 +28,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEvent
@@ -54,12 +41,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,6 +52,8 @@ import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.rust.RustPlayerBridge
 import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
+import dev.vundabar.mobile.ui.components.MediaScrubber
+import dev.vundabar.mobile.ui.components.MediaScrubberColors
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
 import dev.vundabar.mobile.ui.tv.PlayerFocusTier
@@ -275,128 +259,41 @@ internal fun PlayerTimelineScrubber(
     onScrubChange: (Float) -> Unit,
     onScrubFinish: () -> Unit,
 ) {
-    var dragging by remember { mutableStateOf(false) }
-    var focused by remember { mutableStateOf(false) }
-    val active = dragging || focused
-    val trackHeight by animateDpAsState(targetValue = if (active) 6.dp else 4.dp, label = "scrubberTrack")
-    val thumbRadius by animateDpAsState(targetValue = if (active) 9.dp else 7.dp, label = "scrubberThumb")
-    val activeColor = MaterialTheme.colorScheme.primary
-    val clamped = fraction.coerceIn(0f, 1f)
-    val clampedBuf = bufferedFraction.coerceIn(clamped, 1f)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .focusRequester(focusRequester)
-            .focusProperties {
-                up = upTarget
-                down = downTarget
-            }
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (TvKeyMapper.playerAction(event.key.toRemoteKey())) {
-                    PlayerRemoteAction.SEEK_BACK -> {
-                        onStepSeek(-10_000L)
-                        true
-                    }
-                    PlayerRemoteAction.SEEK_FORWARD -> {
-                        onStepSeek(10_000L)
-                        true
-                    }
-                    PlayerRemoteAction.TOGGLE_PLAY -> {
-                        onTogglePlayback()
-                        true
-                    }
-                    null -> false
+    MediaScrubber(
+        fraction = fraction,
+        bufferedFraction = bufferedFraction,
+        chapterTicks = chapterFractions,
+        contentDescription = "Playback timeline",
+        focusRequester = focusRequester,
+        upTarget = upTarget,
+        downTarget = downTarget,
+        colors = MediaScrubberColors(
+            active = MaterialTheme.colorScheme.primary,
+            inactive = Color.White.copy(alpha = 0.28f),
+            buffered = Color.White.copy(alpha = 0.48f),
+            tick = Color.Black.copy(alpha = 0.65f),
+        ),
+        onRemoteKey = { event ->
+            if (event.type != KeyEventType.KeyDown) return@MediaScrubber false
+            when (TvKeyMapper.playerAction(event.key.toRemoteKey())) {
+                PlayerRemoteAction.SEEK_BACK -> {
+                    onStepSeek(-10_000L)
+                    true
                 }
-            }
-            .onFocusChanged { focused = it.isFocused }
-            .focusHighlight(shape = RoundedCornerShape(12.dp), matchDescendants = false)
-            .focusable()
-            .semantics {
-                contentDescription = "Playback timeline"
-                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
-            }
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val w = size.width.coerceAtLeast(1).toFloat()
-                    onScrubChange((offset.x / w).coerceIn(0f, 1f))
-                    onScrubFinish()
+                PlayerRemoteAction.SEEK_FORWARD -> {
+                    onStepSeek(10_000L)
+                    true
                 }
+                PlayerRemoteAction.TOGGLE_PLAY -> {
+                    onTogglePlayback()
+                    true
+                }
+                null -> false
             }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        dragging = true
-                        val w = size.width.coerceAtLeast(1).toFloat()
-                        onScrubChange((offset.x / w).coerceIn(0f, 1f))
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        onScrubFinish()
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        onScrubFinish()
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val w = size.width.coerceAtLeast(1).toFloat()
-                        onScrubChange((change.position.x / w).coerceIn(0f, 1f))
-                    },
-                )
-            }
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
-            val hPx = trackHeight.toPx()
-            val y = (size.height - hPx) / 2f
-            val corner = CornerRadius(hPx / 2f, hPx / 2f)
-
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.28f),
-                topLeft = Offset(0f, y),
-                size = Size(size.width, hPx),
-                cornerRadius = corner,
-            )
-            if (clampedBuf > 0f) {
-                drawRoundRect(
-                    color = Color.White.copy(alpha = 0.48f),
-                    topLeft = Offset(0f, y),
-                    size = Size(size.width * clampedBuf, hPx),
-                    cornerRadius = corner,
-                )
-            }
-            val activeW = size.width * clamped
-            if (activeW > 0f) {
-                drawRoundRect(
-                    color = activeColor,
-                    topLeft = Offset(0f, y),
-                    size = Size(activeW, hPx),
-                    cornerRadius = corner,
-                )
-            }
-            chapterFractions.forEach { tick ->
-                val x = size.width * tick
-                drawRect(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    topLeft = Offset(x - 1.dp.toPx(), y),
-                    size = Size(2.dp.toPx(), hPx),
-                )
-            }
-            val thumbX = activeW.coerceIn(
-                thumbRadius.toPx(),
-                (size.width - thumbRadius.toPx()).coerceAtLeast(thumbRadius.toPx()),
-            )
-            drawCircle(
-                color = activeColor,
-                radius = thumbRadius.toPx(),
-                center = Offset(thumbX, size.height / 2f),
-            )
-        }
-    }
+        },
+        onScrubFraction = onScrubChange,
+        onScrubFinish = onScrubFinish,
+    )
 }
 
 @Composable

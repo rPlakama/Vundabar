@@ -5,7 +5,8 @@
 // role="combobox", role="listbox") with full keyboard navigation.
 
 import { api } from '../../core/api.js';
-import { el, button, emptyState, formatDate, icon, linkButton, setButtonBusy, showSnackbar } from '../../core/components.js';
+import { el, button, emptyState, formatDate, icon, linkButton, setButtonBusy, showSnackbar, tabs } from '../../core/components.js';
+import { nextId } from '../../core/dom.js';
 import { READ, openRoute, toQuery, errorMessage, importAo3Work } from './api_read.js';
 
 export const AO3_TAG_KINDS = Object.freeze([
@@ -189,7 +190,7 @@ export function renderAo3TagGroup({ fandoms = [], tags = [], warnings = [], maxF
  */
 export function attachAo3Autocomplete(input, { kind = 'tag', onPick } = {}) {
   if (!input || !input.parentElement) return { destroy() {} };
-  const listId = `ao3-ac-${Math.random().toString(36).slice(2, 9)}`;
+  const listId = nextId('ao3-ac');
   const wrap = el('div', { class: 'ao3-ac-wrap' });
   input.parentElement.insertBefore(wrap, input);
   wrap.appendChild(input);
@@ -430,32 +431,16 @@ export function createKnownTagsPanel() {
   });
   const form = el('form', { class: 'ao3-tag-browser-form' }, queryInput, liveBtn);
 
-  const chipRow = el('div', {
-    class: 'ao3-mode-tabs',
-    role: 'group',
-    'aria-label': 'Filter cached AO3 tags by kind',
-  });
-  const chipButtons = new Map();
-  for (const item of AO3_TAG_KINDS) {
-    const btn = el(
-      'button',
-      {
-        type: 'button',
-        class: 'ao3-mode-tab',
-        'aria-selected': String(item.id === activeKind),
-      },
-      item.label,
-    );
-    btn.addEventListener('click', () => {
-      activeKind = item.id;
-      for (const [id, node] of chipButtons.entries()) {
-        node.setAttribute('aria-selected', String(id === activeKind));
-      }
+  const chipRow = tabs({
+    id: 'ao3-tag-browser',
+    label: 'Filter cached AO3 tags by kind',
+    active: activeKind,
+    items: AO3_TAG_KINDS,
+    onSelect: (id) => {
+      activeKind = id;
       void loadLocal();
-    });
-    chipButtons.set(item.id, btn);
-    chipRow.appendChild(btn);
-  }
+    },
+  });
 
   const statusLine = el('p', { class: 'ao3-hub-note', id: 'ao3-tag-browser-status' }, 'Loading local tag cache…');
   const grid = el('div', { class: 'ao3-known-tags-grid', id: 'ao3-tag-browser-grid' });
@@ -482,10 +467,19 @@ export function createKnownTagsPanel() {
       if (k !== 'pseud' && Number.isFinite(Number(v))) total += Number(v);
     }
     for (const item of AO3_TAG_KINDS) {
-      const btn = chipButtons.get(item.id);
+      const btn = chipRow.querySelector(`[data-tab="${item.id}"]`);
       if (!btn) continue;
       const n = item.id === 'all' ? total : Number(counts[item.id] ?? 0);
-      btn.textContent = n > 0 ? `${item.label} (${n.toLocaleString()})` : item.label;
+      let badgeEl = btn.querySelector('.tab-badge');
+      if (n > 0) {
+        if (!badgeEl) {
+          badgeEl = el('span', { class: 'tab-badge' });
+          btn.appendChild(badgeEl);
+        }
+        badgeEl.textContent = n.toLocaleString();
+      } else if (badgeEl) {
+        badgeEl.remove();
+      }
     }
   }
 

@@ -63,7 +63,7 @@ pub async fn home(
 ) -> AppResult<Json<WatchHomeDto>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     let account_id = auth.account.id;
-    let admin = i64::from(auth.is_admin());
+    let admin = i64::from(auth.bypasses_library_acl());
     let libraries = accessible_libraries(&state.db, &auth, MediaSpace::Watch).await?;
     let continue_watching = load_continue_watching(&state, account_id, admin).await?;
     let next_up = load_next_up(&state, account_id, admin).await?;

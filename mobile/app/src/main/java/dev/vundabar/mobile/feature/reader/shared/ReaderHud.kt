@@ -1,19 +1,19 @@
 package dev.vundabar.mobile.feature.reader.shared
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,19 +25,11 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -46,13 +38,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.vundabar.mobile.ui.components.MediaScrubber
+import dev.vundabar.mobile.ui.components.MediaScrubberColors
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.tv.ReaderFocusTier
 import dev.vundabar.mobile.ui.tv.ReaderScrubberAction
@@ -295,11 +284,57 @@ fun ReaderTopBackButton(
 }
 
 /**
+ * Shared top-bar chrome for the manga and novel readers: animated visibility,
+ * status-bar insets, TV-focusable back button, and elevated title/meta pill.
+ */
+@Composable
+fun ReaderTopChrome(
+    visible: Boolean,
+    onBack: () -> Unit,
+    focusRequester: FocusRequester,
+    downTarget: FocusRequester,
+    modifier: Modifier = Modifier,
+    enter: EnterTransition = fadeIn(),
+    exit: ExitTransition = fadeOut(),
+    titleContent: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = enter,
+        exit = exit,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ReaderTopBackButton(
+                onBack = onBack,
+                focusRequester = focusRequester,
+                downTarget = downTarget,
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            ) {
+                titleContent()
+            }
+        }
+    }
+}
+
+/**
  * Dedicated TV scrubber pill placed directly above the reader action pill so
  * LEFT/RIGHT step one page/block (mirroring RTL manga) without ever trapping
  * horizontal navigation between buttons. CENTER retracts the HUD back to
- * reading controls. Matches `PlayerTimelineScrubber`'s single-node Canvas
- * focus model so no inner Slider child steals focus.
+ * reading controls. Delegates rendering, gestures, semantics, and focus to
+ * [MediaScrubber].
  */
 @Composable
 fun ReaderTvScrubber(
@@ -317,21 +352,8 @@ fun ReaderTvScrubber(
 ) {
     if (itemCount <= 1) return
     val maxIndex = itemCount - 1
-    var focused by remember { mutableStateOf(false) }
-    var dragging by remember { mutableStateOf(false) }
-    val active = focused || dragging
-    val trackHeight by animateDpAsState(targetValue = if (active) 6.dp else 4.dp, label = "readerScrubberTrack")
-    val thumbRadius by animateDpAsState(targetValue = if (active) 9.dp else 7.dp, label = "readerScrubberThumb")
-    val activeColor = MaterialTheme.colorScheme.primary
-    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
     val clamped = currentIndex.coerceIn(0, maxIndex)
     val fraction = clamped.toFloat() / maxIndex.toFloat()
-
-    fun indexFromX(x: Float, width: Float): Int {
-        val raw = (x / width.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val logical = if (rtl) 1f - raw else raw
-        return (logical * maxIndex).toInt().coerceIn(0, maxIndex)
-    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -341,16 +363,28 @@ fun ReaderTvScrubber(
         shadowElevation = ReaderHudTokens.PillElevation,
         modifier = modifier
             .widthIn(max = maxWidth)
-            .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .focusProperties {
-                up = upTarget
-                down = downTarget
-            }
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            .fillMaxWidth(),
+    ) {
+        MediaScrubber(
+            fraction = fraction,
+            rtl = rtl,
+            contentDescription = contentDescription,
+            focusRequester = focusRequester,
+            upTarget = upTarget,
+            downTarget = downTarget,
+            colors = MediaScrubberColors(
+                active = MaterialTheme.colorScheme.primary,
+                inactive = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+            ),
+            height = 36.dp,
+            horizontalPadding = 16.dp,
+            focusShape = RoundedCornerShape(16.dp),
+            range = 0f..maxIndex.toFloat(),
+            semanticValue = clamped.toFloat(),
+            onRemoteKey = { event ->
+                if (event.type != KeyEventType.KeyDown) return@MediaScrubber false
                 val action = TvKeyMapper.readerScrubberAction(event.key.toRemoteKey(), rtl = rtl)
-                    ?: return@onPreviewKeyEvent false
+                    ?: return@MediaScrubber false
                 when (action) {
                     ReaderScrubberAction.STEP_PREV, ReaderScrubberAction.STEP_NEXT -> {
                         val next = TvKeyMapper.readerScrubTarget(clamped, itemCount, action)
@@ -362,69 +396,10 @@ fun ReaderTvScrubber(
                         true
                     }
                 }
-            }
-            .onFocusChanged { focused = it.isFocused }
-            .focusHighlight(shape = RoundedCornerShape(16.dp), matchDescendants = false)
-            .focusable()
-            .semantics {
-                this.contentDescription = contentDescription
-                progressBarRangeInfo = ProgressBarRangeInfo(clamped.toFloat(), 0f..maxIndex.toFloat())
             },
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .pointerInput(rtl, maxIndex) {
-                    detectTapGestures { offset ->
-                        onScrub(indexFromX(offset.x, size.width.toFloat()))
-                    }
-                }
-                .pointerInput(rtl, maxIndex) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            dragging = true
-                            onScrub(indexFromX(offset.x, size.width.toFloat()))
-                        },
-                        onDragEnd = { dragging = false },
-                        onDragCancel = { dragging = false },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            onScrub(indexFromX(change.position.x, size.width.toFloat()))
-                        },
-                    )
-                }
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
-                val hPx = trackHeight.toPx()
-                val y = (size.height - hPx) / 2f
-                val corner = CornerRadius(hPx / 2f, hPx / 2f)
-                drawRoundRect(
-                    color = inactiveColor,
-                    topLeft = Offset(0f, y),
-                    size = Size(size.width, hPx),
-                    cornerRadius = corner,
-                )
-                val fillW = size.width * fraction
-                if (fillW > 0f) {
-                    drawRoundRect(
-                        color = activeColor,
-                        topLeft = Offset(if (rtl) size.width - fillW else 0f, y),
-                        size = Size(fillW, hPx),
-                        cornerRadius = corner,
-                    )
-                }
-                val rawThumbX = if (rtl) size.width - fillW else fillW
-                val r = thumbRadius.toPx()
-                val thumbX = rawThumbX.coerceIn(r, (size.width - r).coerceAtLeast(r))
-                drawCircle(
-                    color = activeColor,
-                    radius = r,
-                    center = Offset(thumbX, size.height / 2f),
-                )
-            }
-        }
+            onScrubFraction = { logical ->
+                onScrub((logical * maxIndex).toInt().coerceIn(0, maxIndex))
+            },
+        )
     }
 }

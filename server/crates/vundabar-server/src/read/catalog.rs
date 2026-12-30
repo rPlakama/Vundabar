@@ -19,6 +19,7 @@ use crate::auth::extractors::AuthUser;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::ApiQuery;
+use crate::http::pagination::like_pattern;
 use crate::read::access::{
     ReadWorkRow, load_series, require_read_library_access, require_series_access,
     require_work_access,
@@ -109,20 +110,6 @@ fn parse_order(raw: Option<&str>, sort: SortField) -> AppResult<bool> {
             "unsupported order '{other}' (expected asc|desc)"
         ))),
     }
-}
-
-/// Escape `%`, `_` and `\` for a `LIKE ... ESCAPE '\'` pattern.
-fn like_pattern(query: &str) -> String {
-    let mut out = String::with_capacity(query.len() + 2);
-    out.push('%');
-    for ch in query.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out.push('%');
-    out
 }
 
 struct ListFilters<'a> {

@@ -78,19 +78,7 @@ pub fn ao3_encode_tag_segment(tag: &str) -> String {
             other => substituted.push(other),
         }
     }
-    let mut encoded = String::with_capacity(substituted.len() + 12);
-    for byte in substituted.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' | b'*' => {
-                encoded.push(byte as char);
-            }
-            other => {
-                encoded.push('%');
-                encoded.push_str(&format!("{other:02X}"));
-            }
-        }
-    }
-    encoded
+    vundabar_metadata::percent_encode(&substituted, false, b"*")
 }
 
 /// Build the `/tags/{tag}/works` path with optional filter/sort/page parameters.

@@ -2,9 +2,10 @@
 // transcoding, metadata providers, translation defaults, AO3, backup retention)
 // plus backup export / download / validated restore.
 
+import { HEX_COLOR_RE } from '../core/api_helpers.js';
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, formatBytes } from '../core/components.js';
 import { getSettings, updateSettings, exportBackup, listBackups, backupDownloadUrl, restoreBackup, getServerMeta, errorMessage } from './api_admin.js';
-import { adminButton, adminField, checkRow, kvRow as sharedKvRow, panel, setBtnBusy, fmtDateTime, adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus } from './admin_shell.js';
+import { adminButton, adminField, checkRow, formFail, inlineError, kvRow as sharedKvRow, panel, setBtnBusy, setBusyAttr, fmtDateTime, adminLoading, adminError, alertRegion, setAlert } from './admin_shell.js';
 
 const PROVIDER_OPTIONS = [
   { value: 'libre_translate', label: 'LibreTranslate' },
@@ -21,7 +22,6 @@ const HW_OPTIONS = [
   { value: 'qsv', label: 'Intel Quick Sync (QSV)' },
   { value: 'nvenc', label: 'NVIDIA NVENC' },
 ];
-const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 const URL_RE = /^https?:\/\//i;
 function normalizeSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -33,7 +33,7 @@ function normalizeSettings(raw) {
     branding: {
       title: typeof b.title === 'string' ? b.title : '',
       tagline: typeof b.tagline === 'string' ? b.tagline : '',
-      accent: typeof b.accent === 'string' && HEX_RE.test(b.accent) ? b.accent : null,
+      accent: typeof b.accent === 'string' && HEX_COLOR_RE.test(b.accent) ? b.accent : null,
     },
     search_index_budget_mib: num(s.search_index_budget_mib, 64),
     hw_transcode: ['auto', 'none', 'vaapi', 'qsv', 'nvenc'].includes(s.hw_transcode) ? s.hw_transcode : 'auto',
@@ -365,14 +365,7 @@ export async function mount(container, ctx = {}) {
   function collectPayload() {
     const r = refs;
     for (const node of r.form.querySelectorAll('[aria-invalid]')) node.removeAttribute('aria-invalid');
-    const fail = (message, node) => {
-      setAlert(r.error, message);
-      if (node) {
-        if (typeof node.setAttribute === 'function') node.setAttribute('aria-invalid', 'true');
-        if (typeof node.focus === 'function') node.focus();
-      }
-      return null;
-    };
+    const fail = (message, node) => formFail(r.error, message, node);
     const title = r.title.value.trim();
     if (!title) return fail('Branding title is required (1–48 characters).', r.title);
     if (title.length > 48) return fail('Branding title must be at most 48 characters.', r.title);
@@ -521,9 +514,7 @@ export async function mount(container, ctx = {}) {
   function updateBackupControls() {
     if (refs.exportBtn) {
       const busy = state.exporting || state.validating || state.restoring;
-      refs.exportBtn.disabled = busy;
-      refs.exportBtn.setAttribute('aria-busy', state.exporting ? 'true' : 'false');
-      if (!state.exporting) refs.exportBtn.removeAttribute('aria-busy');
+      setBusyAttr(refs.exportBtn, state.exporting, { disabled: busy });
     }
     if (refs.backupListHost) {
       const disabled = state.validating || state.restoring;
@@ -564,9 +555,7 @@ export async function mount(container, ctx = {}) {
     const host = refs.backupListHost;
     if (!host) return;
     if (state.backupsError) {
-      host.replaceChildren(el('div', { class: 'admin-inline-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.backupsError),
-        adminButton({ label: 'Retry backups', iconName: 'refresh', variant: 'outlined', onClick: () => loadBackups() })));
+      host.replaceChildren(inlineError(state.backupsError, { label: 'Retry backups', onRetry: () => loadBackups() }));
       return;
     }
     if (!state.backups.length) {

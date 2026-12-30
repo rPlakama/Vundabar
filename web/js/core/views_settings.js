@@ -18,6 +18,7 @@ import {
   errorState,
   setButtonBusy,
   clearChildren,
+  tabs,
 } from './components.js';
 import { api } from './api.js';
 import {
@@ -460,21 +461,13 @@ export async function mountSettings(root, ctx = {}) {
   let sessionsLoaded = false;
   const requestedTab = String(ctx?.query?.get?.('tab') || '').toLowerCase();
   let activeTab = tabSpecs.some((t) => t.id === requestedTab) ? requestedTab : 'appearance';
-  const tabButtons = new Map();
   const tabPanels = new Map();
 
-  function selectTab(tabId, { focus = false } = {}) {
+  function selectTab(tabId) {
     activeTab = tabId;
     for (const spec of tabSpecs) {
-      const selected = spec.id === activeTab;
-      const btn = tabButtons.get(spec.id);
       const panel = tabPanels.get(spec.id);
-      if (btn) {
-        btn.setAttribute('aria-selected', selected ? 'true' : 'false');
-        btn.tabIndex = selected ? 0 : -1;
-        if (selected && focus) btn.focus();
-      }
-      if (panel) panel.hidden = !selected;
+      if (panel) panel.hidden = spec.id !== activeTab;
     }
     if (activeTab === 'account' && !sessionsLoaded) {
       sessionsLoaded = true;
@@ -482,58 +475,32 @@ export async function mountSettings(root, ctx = {}) {
     }
   }
 
-  const tablist = el('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': t('settings.tabs.label') });
-  const panels = [];
-  for (let i = 0; i < tabSpecs.length; i += 1) {
-    const spec = tabSpecs[i];
-    const tabId = `settings-tab-${spec.id}`;
-    const panelId = `settings-panel-${spec.id}`;
-    const btn = el(
-      'button',
-      {
-        class: 'settings-tab',
-        id: tabId,
-        type: 'button',
-        role: 'tab',
-        'aria-selected': 'false',
-        'aria-controls': panelId,
-        tabindex: '-1',
-      },
-      spec.label,
-    );
-    btn.addEventListener('click', () => selectTab(spec.id));
-    btn.addEventListener('keydown', (event) => {
-      if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        selectTab(tabSpecs[(i + 1) % tabSpecs.length].id, { focus: true });
-      } else if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        selectTab(tabSpecs[(i - 1 + tabSpecs.length) % tabSpecs.length].id, { focus: true });
-      } else if (event.key === 'Home') {
-        event.preventDefault();
-        selectTab(tabSpecs[0].id, { focus: true });
-      } else if (event.key === 'End') {
-        event.preventDefault();
-        selectTab(tabSpecs[tabSpecs.length - 1].id, { focus: true });
-      }
-    });
-    tabButtons.set(spec.id, btn);
-    tablist.append(btn);
-
+  const tablist = tabs({
+    id: 'settings',
+    label: t('settings.tabs.label'),
+    active: activeTab,
+    items: tabSpecs.map((spec) => ({
+      id: spec.id,
+      label: spec.label,
+      controls: `settings-panel-${spec.id}`,
+    })),
+    onSelect: (id) => selectTab(id),
+  });
+  const panels = tabSpecs.map((spec) => {
     const panel = el(
       'div',
       {
         class: 'settings-tabpanel',
-        id: panelId,
+        id: `settings-panel-${spec.id}`,
         role: 'tabpanel',
-        'aria-labelledby': tabId,
-        hidden: true,
+        'aria-labelledby': `settings-tab-${spec.id}`,
+        hidden: spec.id !== activeTab,
       },
       ...spec.nodes,
     );
     tabPanels.set(spec.id, panel);
-    panels.push(panel);
-  }
+    return panel;
+  });
 
   selectTab(activeTab);
   root.append(

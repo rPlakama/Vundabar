@@ -7,8 +7,9 @@
 #   * `google-tv` -> API 36 x86_64 `android-tv` real Google TV / Leanback emulator
 #                    (default APK: highest `releases/vundabar-google-tv-<version>.apk`)
 #
-# Shared APK release-discovery & aapt2 inspection come from
-# `nix/android/apk-resolve.sh` (single source of truth shared with Waydroid).
+# Shared APK release-discovery, aapt2 inspection, and am start/monkey launch
+# helpers come from `nix/android/apk-resolve.sh` and
+# `nix/android/launch-helpers.sh` (single source of truth shared with Waydroid).
 {
   pkgs,
   lib,
@@ -17,12 +18,14 @@
   defaultReleasesDir ? "",
 }:
 let
+  buildToolsVersion = "36.0.0";
+
   mkEmulatorSdk =
     systemImageType:
     (pkgs.androidenv.composeAndroidPackages {
       cmdLineToolsVersion = "8.0";
       platformVersions = [ "36" ];
-      buildToolsVersions = [ "36.0.0" ];
+      buildToolsVersions = [ buildToolsVersion ];
       includeEmulator = true;
       includeSystemImages = true;
       includeCmake = false;
@@ -36,6 +39,7 @@ let
 
   readText = path: builtins.readFile path;
   apkResolveText = readText ../android/apk-resolve.sh;
+  launchHelpersText = readText ../android/launch-helpers.sh;
   runnerText = readText ./scripts/runner.sh;
 
   mkEmulatorRunner =
@@ -54,7 +58,7 @@ let
     let
       substitutions = {
         "@ANDROID_SDK_ROOT@" = lib.escapeShellArg "${sdk}/libexec/android-sdk";
-        "@BUILD_TOOLS_DIR@" = lib.escapeShellArg "${sdk}/libexec/android-sdk/build-tools/36.0.0";
+        "@BUILD_TOOLS_DIR@" = lib.escapeShellArg "${sdk}/libexec/android-sdk/build-tools/${buildToolsVersion}";
         "@EMU_MODE@" = lib.escapeShellArg mode;
         "@APK_PREFIX@" = lib.escapeShellArg apkPrefix;
         "@DEFAULT_RELEASES_DIR@" = lib.escapeShellArg defaultReleasesDir;
@@ -77,7 +81,7 @@ let
         pkgs.jdk17
         pkgs.aapt
       ];
-      text = render (apkResolveText + "\n\n" + runnerText);
+      text = render (apkResolveText + "\n\n" + launchHelpersText + "\n\n" + runnerText);
       meta = { inherit description; };
     };
 in

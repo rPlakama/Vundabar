@@ -14,12 +14,14 @@
 import {
   el,
   button,
+  clampPct,
   emptyState,
   errorState,
   formatDate,
   icon,
   linkButton,
   openDialog,
+  progressBar,
   renderSkeleton,
   setButtonBusy,
   showSnackbar,
@@ -43,7 +45,7 @@ function jobPercent(job) {
   const total = Number(job && job.total) || 0;
   const progress = Number(job && job.progress) || 0;
   if (job && job.status === 'completed' && total <= 0) return 100;
-  if (total > 0) return Math.max(0, Math.min(100, Math.round((progress / total) * 100)));
+  if (total > 0) return Math.round(clampPct((progress / total) * 100));
   return 0;
 }
 
@@ -392,18 +394,13 @@ export async function mount(root, ctx) {
       ),
     );
     const showBar = status === 'queued' || status === 'running' || status === 'completed';
-    const bar = el('div', {
-      class: `read-progress${(status === 'queued' || status === 'running') && pct <= 0 ? ' read-progress--indeterminate' : ''}`,
-      role: 'progressbar',
-      'aria-label': `Progress for ${title}`,
-      'aria-valuemin': '0',
-      'aria-valuemax': '100',
-      'aria-valuenow': String(pct),
-      hidden: !showBar,
+    const isIndeterminate = (status === 'queued' || status === 'running') && pct <= 0;
+    const bar = progressBar(pct, {
+      label: `Progress for ${title}`,
+      barClass: `read-progress${isIndeterminate ? ' read-progress--indeterminate' : ''}`,
+      fillClass: 'read-progress-fill',
     });
-    const fill = el('span', { class: 'read-progress-fill' });
-    fill.style.setProperty('--vnd-progress', `${pct}%`);
-    bar.appendChild(fill);
+    bar.hidden = !showBar;
     card.appendChild(bar);
     const errorEl = el('p', { class: 'read-job-error', hidden: !job.error }, job.error || '');
     card.appendChild(errorEl);
@@ -442,12 +439,13 @@ export async function mount(root, ctx) {
     jobsHost.textContent = '';
     if (jobsError && !jobs.length) {
       jobsHost.appendChild(
-        el(
-          'div',
-          { class: 'read-inline-error' },
-          el('span', { class: 'read-inline-error-text' }, jobsError),
-          button({ label: 'Retry', icon: 'refresh', variant: 'tonal', onClick: () => void loadJobs() }),
-        ),
+        errorState({
+          title: 'Could not load translation jobs',
+          message: jobsError,
+          retry: () => {
+            void loadJobs();
+          },
+        }),
       );
       return;
     }
@@ -556,7 +554,7 @@ export async function mount(root, ctx) {
     if (event.message) job.error = String(event.message);
     // SSE `pct` is an integer 0..100 (JobProgressDto.pct: Option<u32>).
     if (Number.isFinite(Number(event.pct)) && job.total > 0) {
-      const raw = Math.max(0, Math.min(100, Number(event.pct)));
+      const raw = clampPct(event.pct);
       job.progress = Math.max(0, Math.min(job.total, Math.round((raw / 100) * job.total)));
     }
     let card = null;
@@ -686,7 +684,6 @@ export async function mount(root, ctx) {
     }
     unsubscribers.length = 0;
     disposedFns.length = 0;
-    void errorState;
     void icon;
   });
 }

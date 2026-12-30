@@ -46,6 +46,19 @@ pub fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
     })
 }
 
+async fn read_confined_file(root: PathBuf, candidate: PathBuf, max_bytes: u64) -> Option<Vec<u8>> {
+    let resolved =
+        tokio::task::spawn_blocking(move || crate::paths::canonical_within(&root, &candidate))
+            .await
+            .ok()
+            .flatten()?;
+    let meta = tokio::fs::metadata(&resolved).await.ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+        return None;
+    }
+    tokio::fs::read(&resolved).await.ok()
+}
+
 /// Read artwork bytes while verifying that `cache_path` stays under
 /// `cache_dir/artwork` and `source_path` stays under `library_root` (when
 /// provided). Prevents stale or tampered cache rows from reading arbitrary files.
@@ -56,49 +69,25 @@ pub async fn read_confined_artwork_bytes(
     library_root: Option<&Path>,
     max_bytes: u64,
 ) -> Option<Vec<u8>> {
-    if !cache_path.is_empty() {
-        let cache_root = cache_dir.join("artwork");
-        let candidate = PathBuf::from(cache_path);
-        let resolved = tokio::task::spawn_blocking(move || {
-            let root = std::fs::canonicalize(&cache_root).ok()?;
-            let file = std::fs::canonicalize(&candidate).ok()?;
-            file.starts_with(&root).then_some(file)
-        })
+    if !cache_path.is_empty()
+        && let Some(bytes) = read_confined_file(
+            cache_dir.join("artwork"),
+            PathBuf::from(cache_path),
+            max_bytes,
+        )
         .await
-        .ok()
-        .flatten();
-        if let Some(resolved) = resolved
-            && let Ok(meta) = tokio::fs::metadata(&resolved).await
-            && meta.is_file()
-            && meta.len() > 0
-            && meta.len() <= max_bytes
-            && let Ok(bytes) = tokio::fs::read(&resolved).await
-        {
-            return Some(bytes);
-        }
+    {
+        return Some(bytes);
     }
     if !source_path.is_empty()
         && let Some(library_root) = library_root
     {
-        let root_owned = library_root.to_path_buf();
-        let candidate = PathBuf::from(source_path);
-        let resolved = tokio::task::spawn_blocking(move || {
-            let root = std::fs::canonicalize(&root_owned).ok()?;
-            let file = std::fs::canonicalize(&candidate).ok()?;
-            file.starts_with(&root).then_some(file)
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(resolved) = resolved
-            && let Ok(meta) = tokio::fs::metadata(&resolved).await
-            && meta.is_file()
-            && meta.len() > 0
-            && meta.len() <= max_bytes
-            && let Ok(bytes) = tokio::fs::read(&resolved).await
-        {
-            return Some(bytes);
-        }
+        return read_confined_file(
+            library_root.to_path_buf(),
+            PathBuf::from(source_path),
+            max_bytes,
+        )
+        .await;
     }
     None
 }

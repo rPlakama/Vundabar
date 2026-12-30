@@ -37,11 +37,6 @@ import {
 } from './api_watch.js';
 import { episodeLabel, initials, toggleFavorite, watchCard } from './home.js';
 
-function fmt(ms) {
-  const value = Number(ms);
-  return formatDuration(Number.isFinite(value) && value > 0 ? value : 0);
-}
-
 function itemCountLabel(count) {
   return countLabel(count, 'item');
 }
@@ -554,8 +549,8 @@ function historyRow(card) {
     if (stamp) metaParts.push(`Updated ${stamp}`);
   }
   if (watched) metaParts.push('Watched');
-  else if (position > 0) metaParts.push(`Resume at ${fmt(position)}`);
-  else if (Number(card.duration_ms) > 0) metaParts.push(fmt(card.duration_ms));
+  else if (position > 0) metaParts.push(`Resume at ${formatDuration(position)}`);
+  else if (Number(card.duration_ms) > 0) metaParts.push(formatDuration(card.duration_ms));
 
   const playLabel = watched ? 'Play again' : position > 0 ? 'Resume' : 'Play';
   return el(

@@ -269,17 +269,7 @@ async fn resolve_entry(
 }
 
 async fn library_accessible(db: &Db, auth: &AuthContext, library_id: i64) -> AppResult<bool> {
-    if auth.bypasses_library_acl() {
-        return Ok(true);
-    }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM account_library_access WHERE account_id = ?1 AND library_id = ?2",
-    )
-    .bind(auth.account.id)
-    .bind(library_id)
-    .fetch_one(db.library())
-    .await?;
-    Ok(count > 0)
+    crate::auth::acl::has_library_access(db, auth, library_id).await
 }
 
 /// Detect whether an entry exists in the given space (used before adding).

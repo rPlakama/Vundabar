@@ -41,3 +41,62 @@ export function errorMessage(err, fallback = 'Something went wrong. Please try a
   }
   return fallback;
 }
+
+/** Strict 6-digit `#rrggbb` hex color pattern. */
+export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Display labels for Watch and Read library kinds. */
+export const LIBRARY_KIND_LABELS = Object.freeze({
+  films: 'Films',
+  series: 'Series',
+  anime: 'Anime',
+  manga: 'Manga',
+  novels: 'Novels',
+  books: 'Books',
+});
+
+/** Human label for a library kind wire value. */
+export function libraryKindLabel(kind, fallback = 'Library') {
+  return LIBRARY_KIND_LABELS[String(kind || '').toLowerCase()] || fallback;
+}
+
+/** Clamp a percentage into `0..100` (non-finite => `0`); optional rounding decimals. */
+export function clampPct(value, { decimals = 0 } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.min(100, Math.max(0, n));
+  if (decimals > 0) {
+    const factor = 10 ** decimals;
+    return Math.round(clamped * factor) / factor;
+  }
+  return clamped;
+}
+
+/** 0:01:32 (under an hour) or 1:02:03; invalid/negative => "0:00". */
+export function formatDuration(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '0:00';
+  const totalSeconds = Math.floor(n / 1000);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const hours = Math.floor(totalSeconds / 3600);
+  const ss = String(seconds).padStart(2, '0');
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
+  return `${Math.floor(totalSeconds / 60)}:${ss}`;
+}
+
+function pad2(value) {
+  return String(Math.max(0, Number(value) || 0)).padStart(2, '0');
+}
+
+/** `S01E02` (or `E02`) for episode items; empty string otherwise. */
+export function episodeLabel(item) {
+  if (!item) return '';
+  const season = item.season_number;
+  const episode = item.episode_number;
+  if (season !== null && season !== undefined && episode !== null && episode !== undefined) {
+    return `S${pad2(season)}E${pad2(episode)}`;
+  }
+  if (episode !== null && episode !== undefined) return `E${pad2(episode)}`;
+  return '';
+}

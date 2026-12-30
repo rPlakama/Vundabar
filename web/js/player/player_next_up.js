@@ -6,6 +6,7 @@
 // next episode. The ended-state actions (Next episode / Replay / Details) are
 // built here too, so the player view only orchestrates lifecycle and handoff.
 
+import { episodeLabel } from '../core/api_helpers.js';
 import { el, icon } from '../core/components.js';
 import { t } from '../core/i18n.js';
 
@@ -29,19 +30,10 @@ function isEndingChapterTitle(title) {
   );
 }
 
-function episodeTag(item) {
-  const season = item && item.season_number;
-  const episode = item && item.episode_number;
-  if (season !== null && season !== undefined && episode !== null && episode !== undefined) {
-    return `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
-  }
-  return episode !== null && episode !== undefined ? `E${String(episode).padStart(2, '0')}` : '';
-}
-
 function nextLabel(item) {
   const fallback = t('player.nextEpisode');
   if (!item) return fallback;
-  const tag = episodeTag(item);
+  const tag = episodeLabel(item);
   return tag ? `${tag} · ${item.title || fallback}` : item.title || fallback;
 }
 

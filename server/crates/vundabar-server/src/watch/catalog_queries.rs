@@ -162,7 +162,7 @@ impl ListParams {
     pub fn from_query(account_id: i64, query: &WatchItemsQuery) -> AppResult<Self> {
         let sort = SortKey::parse(query.sort.as_deref())?;
         let order = SortOrder::parse(query.order.as_deref(), sort.default_order())?;
-        let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let limit = crate::http::pagination::clamp_limit(query.limit, DEFAULT_LIMIT, MAX_LIMIT);
         let cursor = match query.cursor.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(raw) => {

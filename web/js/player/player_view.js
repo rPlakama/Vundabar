@@ -10,12 +10,14 @@
 // `player_next_up.js`. This file only coordinates those controllers and the
 // transport/DOM state.
 
+import { episodeLabel } from '../core/api_helpers.js';
 import {
   clamp,
   formatDuration,
   icon,
   showSnackbar,
 } from '../core/components.js';
+import { isOverlayOpen } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { getItem, getPlaybackInfo, stopSession } from '../spaces/watch/api_watch.js';
 import { createPlayerActions } from './player_actions.js';
@@ -36,26 +38,6 @@ import { createTrickplay } from './trickplay.js';
 const IDLE_MS = 3000;
 const SKIP_DEBOUNCE_MS = 220;
 const OSD_MS = 1600;
-
-function fmt(ms) {
-  const value = Number(ms);
-  return formatDuration(Number.isFinite(value) && value > 0 ? value : 0);
-}
-
-function pad2(value) {
-  return String(Math.max(0, Number(value) || 0)).padStart(2, '0');
-}
-
-function episodeTag(item) {
-  if (!item) return '';
-  const season = item.season_number;
-  const episode = item.episode_number;
-  if (season !== null && season !== undefined && episode !== null && episode !== undefined) {
-    return `S${pad2(season)}E${pad2(episode)}`;
-  }
-  if (episode !== null && episode !== undefined) return `E${pad2(episode)}`;
-  return '';
-}
 
 /**
  * Mount the immersive player.
@@ -234,7 +216,7 @@ export async function mount(root, ctx = {}) {
   }
 
   function overlayOpen() {
-    return !!document.querySelector('dialog[open], .menu[role="menu"]');
+    return isOverlayOpen();
   }
 
   function revealControls() {
@@ -375,10 +357,10 @@ export async function mount(root, ctx = {}) {
     const item = detail.item;
     if (item.kind === 'episode') {
       const seriesTitle = (detail.series && detail.series.title) || item.subtitle || '';
-      const tag = episodeTag(item);
+      const tag = episodeLabel(item);
       return [seriesTitle, tag].filter(Boolean).join(' · ');
     }
-    return [item.year ? String(item.year) : '', fmt(item.duration_ms)].filter(Boolean).join(' · ');
+    return [item.year ? String(item.year) : '', formatDuration(item.duration_ms)].filter(Boolean).join(' · ');
   }
 
   function computeStartMs() {

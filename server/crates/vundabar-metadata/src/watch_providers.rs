@@ -205,6 +205,28 @@ pub(crate) fn sanitize_http_error(err: &HttpError) -> ProviderError {
     }
 }
 
+pub(crate) async fn get_json_bytes(
+    http: &SafeHttpClient,
+    url: &str,
+    allow_404: bool,
+) -> Result<Option<Vec<u8>>, ProviderError> {
+    let response = http
+        .get(url, &[("accept", "application/json")])
+        .await
+        .map_err(|err| sanitize_http_error(&err))?;
+    if allow_404 && response.status == 404 {
+        return Ok(None);
+    }
+    if !response.is_success() {
+        return Err(ProviderError::Status(response.status));
+    }
+    Ok(Some(response.body))
+}
+
+pub(crate) fn parse_year_prefix(raw: &str) -> Option<i32> {
+    raw.get(..4).and_then(|y| y.parse::<i32>().ok())
+}
+
 /// Client for one configured provider.
 #[derive(Debug, Clone)]
 pub struct WatchProviderClient {
@@ -373,15 +395,10 @@ impl WatchProviderClient {
         if let Some(key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
             url.query_pairs_mut().append_pair("api_key", key);
         }
-        let response = self
-            .http
-            .get(url.as_str(), &[("accept", "application/json")])
-            .await
-            .map_err(|err| sanitize_http_error(&err))?;
-        if !response.is_success() {
-            return Err(ProviderError::Status(response.status));
-        }
-        let root: Value = serde_json::from_slice(&response.body)
+        let body = get_json_bytes(&self.http, url.as_str(), false)
+            .await?
+            .ok_or(ProviderError::Status(404))?;
+        let root: Value = serde_json::from_slice(&body)
             .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
         Ok(parse_tmdb_item(&root).into_iter().collect())
     }
@@ -400,15 +417,10 @@ impl WatchProviderClient {
             }
             pairs.append_pair("external_source", "imdb_id");
         }
-        let response = self
-            .http
-            .get(url.as_str(), &[("accept", "application/json")])
-            .await
-            .map_err(|err| sanitize_http_error(&err))?;
-        if !response.is_success() {
-            return Err(ProviderError::Status(response.status));
-        }
-        let root: Value = serde_json::from_slice(&response.body)
+        let body = get_json_bytes(&self.http, url.as_str(), false)
+            .await?
+            .ok_or(ProviderError::Status(404))?;
+        let root: Value = serde_json::from_slice(&body)
             .map_err(|err| ProviderError::Parse(format!("invalid JSON: {err}")))?;
         let key = if is_series {
             "tv_results"
@@ -477,15 +489,10 @@ impl WatchProviderClient {
                 );
             }
         }
-        let response = self
-            .http
-            .get(url.as_str(), &[("accept", "application/json")])
-            .await
-            .map_err(|err| sanitize_http_error(&err))?;
-        if !response.is_success() {
-            return Err(ProviderError::Status(response.status));
-        }
-        parse_tmdb_search_bytes(&response.body)
+        let body = get_json_bytes(&self.http, url.as_str(), false)
+            .await?
+            .ok_or(ProviderError::Status(404))?;
+        parse_tmdb_search_bytes(&body)
     }
 }
 
@@ -610,8 +617,7 @@ fn parse_tmdb_item(item: &Value) -> Option<ProviderCandidate> {
         .or_else(|| item.get("first_air_date"))
         .and_then(Value::as_str);
     let year = date
-        .and_then(|d| d.get(..4))
-        .and_then(|y| y.parse::<i32>().ok())
+        .and_then(parse_year_prefix)
         .filter(|y| (1880..=2100).contains(y));
     let overview = item
         .get("overview")

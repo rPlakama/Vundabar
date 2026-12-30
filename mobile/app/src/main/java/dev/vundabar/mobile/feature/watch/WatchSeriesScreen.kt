@@ -65,12 +65,14 @@ import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.Shelf
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.WatchCard
 import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.components.formatPct
 import dev.vundabar.mobile.ui.components.formatRuntime
 import dev.vundabar.mobile.ui.components.rememberHeroHeight
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
@@ -209,16 +211,7 @@ private fun WatchSeriesContent(
                         }
                     }
                     if (actionError != null) ErrorBanner(message = actionError)
-                    if (message != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                    if (message != null) MessageBanner(message = message)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -429,7 +422,7 @@ private fun EpisodeRow(
                 episode.episodeLabel?.let { append(it).append(" · ") }
                 append(formatRuntime(episode.durationMs))
                 if (watched) append(" · Watched")
-                else if (episode.progressPct > 0.0) append(" · ${episode.progressPct.toInt()}% watched")
+                else if (episode.progressPct > 0.0) append(" · ${formatPct(episode.progressPct)} watched")
                 if (episode.favorite) append(" · favorite")
             },
             artworkPath = episode.posterUrl,

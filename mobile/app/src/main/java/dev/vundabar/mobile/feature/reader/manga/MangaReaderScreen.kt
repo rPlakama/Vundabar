@@ -7,20 +7,16 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,7 +49,7 @@ import dev.vundabar.mobile.feature.reader.shared.PullAxis
 import dev.vundabar.mobile.feature.reader.shared.PullTarget
 import dev.vundabar.mobile.feature.reader.shared.ReaderFocusRefs
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudBottomBar
-import dev.vundabar.mobile.feature.reader.shared.ReaderTopBackButton
+import dev.vundabar.mobile.feature.reader.shared.ReaderTopChrome
 import dev.vundabar.mobile.feature.reader.shared.ReaderTvScrubber
 import dev.vundabar.mobile.feature.reader.shared.StretchyChapterEdgeOverlay
 import dev.vundabar.mobile.feature.reader.shared.handleReaderRemoteKey
@@ -386,42 +382,22 @@ fun MangaReaderScreen(
             // Top chrome: back + title pill. The page counter lives in the HUD
             // pill below so the same number is never shown twice on screen.
             val topBackDownTarget = if (hasScrubber) focusRefs.scrubber else focusRefs.bottomDefault
-            AnimatedVisibility(
+            ReaderTopChrome(
                 visible = chromeVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                onBack = onBack,
+                focusRequester = focusRefs.topBack,
+                downTarget = topBackDownTarget,
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ReaderTopBackButton(
-                        onBack = onBack,
-                        focusRequester = focusRefs.topBack,
-                        downTarget = topBackDownTarget,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = state.work?.title ?: "Reading",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
-                }
+                Text(
+                    text = state.work?.title ?: "Reading",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
             }
 
             // Bottom chrome: centered floating pill with transport, scrubber,

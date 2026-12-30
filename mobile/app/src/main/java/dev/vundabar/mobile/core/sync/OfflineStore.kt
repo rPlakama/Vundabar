@@ -12,7 +12,7 @@ import dev.vundabar.mobile.core.network.dto.ReadProgressDto
 import dev.vundabar.mobile.core.network.dto.ReadProgressUpdate
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
-import dev.vundabar.mobile.core.network.dto.VundabarJson
+import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.network.dto.WatchProgressUpdate
 import java.io.File
 import javax.inject.Inject
@@ -89,14 +89,11 @@ class OfflineStore @Inject constructor(
                     val localTs = ProgressReconciler.effectiveClientTimestamp(pendingPayload?.clientUpdatedAt, pending.queuedAt)
                     if (localTs >= progress.updatedAt) continue
                 }
-                val detail = decode<ReadWorkDetail>(db.getPayload(keyDetail(workId))) ?: continue
+                val detail = db.getJson<ReadWorkDetail>(OfflineCacheKeys.detail(workId)) ?: continue
                 val existingAt = detail.work.progress?.updatedAt ?: 0L
                 if (progress.updatedAt < existingAt) continue
                 val updatedWork = applyReadProgressToCard(detail.work, progress)
-                db.putPayload(
-                    keyDetail(workId),
-                    VundabarJson.encodeToString(ReadWorkDetail.serializer(), detail.copy(work = updatedWork)),
-                )
+                db.putJson(OfflineCacheKeys.detail(workId), detail.copy(work = updatedWork))
             }
         }
 
@@ -125,48 +122,45 @@ class OfflineStore @Inject constructor(
     // ---- Reader payload cache ---------------------------------------------
 
     suspend fun saveWorkCard(work: ReadWorkCard) = withContext(Dispatchers.IO) {
-        db.putPayload(keyWork(work.id), VundabarJson.encodeToString(ReadWorkCard.serializer(), work))
+        db.putJson(OfflineCacheKeys.work(work.id), work)
     }
 
     suspend fun cachedWorkCard(workId: Long): ReadWorkCard? = withContext(Dispatchers.IO) {
-        decode<ReadWorkCard>(db.getPayload(keyWork(workId)))
+        db.getJson<ReadWorkCard>(OfflineCacheKeys.work(workId))
     }
 
     suspend fun saveWorkDetail(detail: ReadWorkDetail) = withContext(Dispatchers.IO) {
-        db.putPayload(keyDetail(detail.work.id), VundabarJson.encodeToString(ReadWorkDetail.serializer(), detail))
+        db.putJson(OfflineCacheKeys.detail(detail.work.id), detail)
     }
 
     suspend fun cachedWorkDetail(workId: Long): ReadWorkDetail? = withContext(Dispatchers.IO) {
-        decode<ReadWorkDetail>(db.getPayload(keyDetail(workId)))
+        db.getJson<ReadWorkDetail>(OfflineCacheKeys.detail(workId))
     }
 
     suspend fun updateCachedReadProgress(workId: Long, progress: ReadProgressDto) = withContext(Dispatchers.IO) {
-        val detail = decode<ReadWorkDetail>(db.getPayload(keyDetail(workId))) ?: return@withContext
+        val detail = db.getJson<ReadWorkDetail>(OfflineCacheKeys.detail(workId)) ?: return@withContext
         val updatedWork = applyReadProgressToCard(detail.work, progress)
-        db.putPayload(
-            keyDetail(workId),
-            VundabarJson.encodeToString(ReadWorkDetail.serializer(), detail.copy(work = updatedWork)),
-        )
+        db.putJson(OfflineCacheKeys.detail(workId), detail.copy(work = updatedWork))
     }
 
     suspend fun saveManifest(manifest: PageManifestDto) = withContext(Dispatchers.IO) {
-        db.putPayload(keyManifest(manifest.workId), VundabarJson.encodeToString(PageManifestDto.serializer(), manifest))
+        db.putJson(OfflineCacheKeys.manifest(manifest.workId), manifest)
     }
 
     suspend fun cachedManifest(workId: Long): PageManifestDto? = withContext(Dispatchers.IO) {
-        decode<PageManifestDto>(db.getPayload(keyManifest(workId)))
+        db.getJson<PageManifestDto>(OfflineCacheKeys.manifest(workId))
     }
 
     suspend fun saveChapter(workId: Long, chapterIdx: Long, content: ReadChapterContent, translated: Boolean = false) =
         withContext(Dispatchers.IO) {
-            val key = keyChapter(workId, chapterIdx, content.translatedLang, translated)
-            db.putPayload(key, VundabarJson.encodeToString(ReadChapterContent.serializer(), content))
+            val key = OfflineCacheKeys.chapter(workId, chapterIdx, content.translatedLang, translated)
+            db.putJson(key, content)
         }
 
     suspend fun cachedChapter(workId: Long, chapterIdx: Long, lang: String? = null): ReadChapterContent? = withContext(Dispatchers.IO) {
-        val translatedKey = if (!lang.isNullOrBlank()) keyChapter(workId, chapterIdx, lang, translated = true) else null
-        val candidates = listOfNotNull(translatedKey, keyChapter(workId, chapterIdx, null, false))
-        candidates.firstNotNullOfOrNull { decode<ReadChapterContent>(db.getPayload(it)) }
+        val translatedKey = if (!lang.isNullOrBlank()) OfflineCacheKeys.chapter(workId, chapterIdx, lang, translated = true) else null
+        val candidates = listOfNotNull(translatedKey, OfflineCacheKeys.chapter(workId, chapterIdx, null, false))
+        candidates.firstNotNullOfOrNull { db.getJson<ReadChapterContent>(it) }
     }
 
     /** Offline page image file for fixed-page readers, or null when not downloaded. */
@@ -202,7 +196,7 @@ class OfflineStore @Inject constructor(
             val manifest = api.pageManifest(workId)
             saveManifest(manifest)
             val readerKind = manifest.readerKind.wire
-            if (readerKind == "reflowable") {
+            if (readerKind == ReaderKind.Reflowable.wire) {
                 val chapters = manifest.chapters
                 val total = chapters.size.coerceAtLeast(1)
                 chapters.forEachIndexed { index, chapter ->
@@ -269,17 +263,6 @@ class OfflineStore @Inject constructor(
 
     /** Absolute origin for diagnostics-free display of server host. */
     fun originHost(baseUrl: String): String = ServerOrigin.normalize(baseUrl) ?: baseUrl
-
-    private inline fun <reified T> decode(raw: String?): T? {
-        if (raw.isNullOrBlank()) return null
-        return runCatching { VundabarJson.decodeFromString<T>(raw) }.getOrNull()
-    }
-
-    private fun keyWork(workId: Long) = "work:$workId"
-    private fun keyDetail(workId: Long) = "detail:$workId"
-    private fun keyManifest(workId: Long) = "manifest:$workId"
-    private fun keyChapter(workId: Long, idx: Long, lang: String?, translated: Boolean): String =
-        if (translated && !lang.isNullOrBlank()) "$workId:chapter:$idx:t:$lang" else "$workId:chapter:$idx:src"
 
     companion object {
         /** Apply server `ReadProgressDto` (0..1 `pct`) to a `ReadWorkCard` (0..100 `progressPct`). */

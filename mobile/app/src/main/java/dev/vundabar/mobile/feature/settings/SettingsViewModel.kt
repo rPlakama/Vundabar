@@ -117,6 +117,7 @@ class SettingsViewModel @Inject constructor(
     private val offlineStore: OfflineStore,
     private val watchDownloads: WatchDownloadManager,
     private val endpointSelector: ServerEndpointSelector,
+    private val okHttpClient: OkHttpClient,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
@@ -437,7 +438,10 @@ class SettingsViewModel @Inject constructor(
         target: QrHandoffTarget,
         payload: DirectHandoffPayload,
     ): Boolean = withContext(Dispatchers.IO) {
-        val client = OkHttpClient.Builder()
+        // Reuse the app's OkHttp pool/dispatcher, but strip BaseUrlInterceptor & AuthInterceptor
+        // so the peer LAN IP is never rewritten and server credentials never leave the origin.
+        val client = okHttpClient.newBuilder()
+            .apply { interceptors().clear() }
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .writeTimeout(4, TimeUnit.SECONDS)
@@ -570,14 +574,7 @@ class SettingsViewModel @Inject constructor(
                     pendingCount = pending,
                     syncStats = stats,
                     error = syncError,
-                    message = when {
-                        result == null -> null
-                        result.remaining == 0 && result.replayed + result.droppedStale == 0 -> "All caught up$perfSuffix."
-                        else -> "Synced ${result.replayed} change(s)" +
-                            (if (result.droppedStale > 0) ", kept ${result.droppedStale} newer server value(s)" else "") +
-                            (if (result.remaining > 0) ", ${result.remaining} still queued" else "") +
-                            "$perfSuffix."
-                    },
+                    message = result?.toUserMessage(suffix = perfSuffix),
                 )
             }
         }

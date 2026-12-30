@@ -28,6 +28,7 @@ use vundabar_types::{MediaSpace, ParsedQuery, SearchHit};
 
 use crate::db::Db;
 use crate::error::AppResult;
+use crate::http::pagination::like_pattern;
 
 use super::query::text_tokens;
 use super::sql::SqlBuilder;
@@ -742,20 +743,6 @@ fn fts_expression(tokens: &[String]) -> Option<String> {
         .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
         .collect();
     Some(terms.join(" AND "))
-}
-
-/// `%token%` with LIKE wildcards escaped (`ESCAPE '\'`).
-fn like_pattern(token: &str) -> String {
-    let mut pattern = String::with_capacity(token.len() + 2);
-    pattern.push('%');
-    for ch in token.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
-    pattern
 }
 
 fn looks_like_fts_error(message: &str) -> bool {

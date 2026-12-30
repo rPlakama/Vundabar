@@ -112,7 +112,7 @@ function restoreScrollWhenReady(y) {
   apply();
 }
 
-function isImmersivePath(pathname) {
+export function isImmersivePath(pathname) {
   return /^\/watch\/play\/[^/]+$/.test(pathname) || /^\/read\/open\/[^/]+$/.test(pathname);
 }
 

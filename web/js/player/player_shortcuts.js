@@ -24,10 +24,9 @@
 //   0–9              seek to 0%–90% of duration
 //   Escape           exit fullscreen → close stats → leave player
 
-export function isEditableTarget(target) {
-  if (!target || typeof target.closest !== 'function') return false;
-  return !!target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
-}
+import { isDialogOpen, isEditableTarget } from '../core/dom.js';
+
+export { isEditableTarget };
 
 export function isNativeSpaceTarget(target) {
   if (!target || typeof target.closest !== 'function') return false;
@@ -69,7 +68,7 @@ export function bindPlayerShortcuts(handlers) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
     if (isEditableTarget(target)) return;
-    if (document.querySelector('dialog[open]')) return;
+    if (isDialogOpen()) return;
 
     const key = event.key;
     if (key === 'Escape') {

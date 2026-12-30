@@ -20,17 +20,16 @@ use vundabar_bridge_proto::{
     RpcResponse, STREAM_CHUNK_TIMEOUT, StreamHeader, write_control_frame_timeout,
     write_stream_chunk_timeout, write_stream_eof_timeout,
 };
-use vundabar_types::{ApiKeyScope, ReadFormat, ReaderKind};
+use vundabar_types::{ReadFormat, ReaderKind};
 
 use crate::auth::extractors::AuthUser;
 use crate::error::AppResult;
 use crate::read::access as read_access;
 use crate::read::formats::{media as read_media, pdf_djvu, sanitize::sniff_raster_mime};
 use crate::state::AppState;
-use crate::watch::access::require_item_access;
+use crate::watch::access::load_authorized_media_file;
 use crate::watch::playback::codec::direct_content_type;
 use crate::watch::playback::direct::weak_etag;
-use crate::watch::playback::media as watch_media;
 use crate::watch::playback::stream_io::{self, ReadHint};
 
 use super::dispatch::app_error_to_external;
@@ -57,6 +56,26 @@ async fn send_bytes_stream(out: &mut UnixStream, header_info: StreamHeader, byte
         .is_err()
     {
         return;
+    }
+    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
+}
+
+async fn pipe_body_stream<S, E>(out: &mut UnixStream, mut body_stream: S)
+where
+    S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+{
+    while let Some(chunk_res) = body_stream.next().await {
+        match chunk_res {
+            Ok(bytes) => {
+                if write_stream_chunk_timeout(out, &bytes, STREAM_CHUNK_TIMEOUT)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(_) => break,
+        }
     }
     let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
 }
@@ -96,23 +115,7 @@ pub(crate) async fn send_app_response_or_error(res: AppResult<Response>, out: &m
     {
         return;
     }
-    let mut body_stream = response.into_body().into_data_stream();
-    while let Some(chunk_res) = body_stream.next().await {
-        match chunk_res {
-            Ok(bytes) => {
-                if write_stream_chunk_timeout(out, &bytes, STREAM_CHUNK_TIMEOUT)
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            Err(_) => {
-                break;
-            }
-        }
-    }
-    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
+    pipe_body_stream(out, response.into_body().into_data_stream()).await;
 }
 
 async fn stream_cached_file(
@@ -178,21 +181,13 @@ pub(crate) async fn handle_watch_direct_stream(
     head_only: bool,
     out: &mut UnixStream,
 ) {
-    if let Err(err) = auth.require_scope(ApiKeyScope::ReadWatch) {
-        send_error(out, app_error_to_external(err)).await;
-        return;
-    }
-    let media = match watch_media::load_media_file(&state.db, media_file_id).await {
+    let media = match load_authorized_media_file(&state.db, &auth, media_file_id).await {
         Ok(m) => m,
         Err(err) => {
             send_error(out, app_error_to_external(err)).await;
             return;
         }
     };
-    if let Err(err) = require_item_access(&state.db, &auth, media.item_id).await {
-        send_error(out, app_error_to_external(err)).await;
-        return;
-    }
     let path = PathBuf::from(&media.fs_path);
     let content_type = direct_content_type(&media.container).to_owned();
 
@@ -277,22 +272,11 @@ pub(crate) async fn handle_watch_direct_stream(
     }
 
     let hint = stream_io::classify_range_hint(start_pos, length, total);
-    let mut body_stream =
-        stream_io::stream_opened_range(opened, start_pos, length, hint).into_data_stream();
-    while let Some(chunk_res) = body_stream.next().await {
-        match chunk_res {
-            Ok(bytes) => {
-                if write_stream_chunk_timeout(out, &bytes, STREAM_CHUNK_TIMEOUT)
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
+    pipe_body_stream(
+        out,
+        stream_io::stream_opened_range(opened, start_pos, length, hint).into_data_stream(),
+    )
+    .await;
 }
 
 /// Serve cached subtitle bytes; return `503` on miss when subprocesses are disabled.
@@ -304,18 +288,7 @@ pub(crate) async fn handle_watch_subtitle(
     raw: bool,
     out: &mut UnixStream,
 ) {
-    if let Err(err) = auth.require_scope(ApiKeyScope::ReadWatch) {
-        send_error(out, app_error_to_external(err)).await;
-        return;
-    }
-    let media = match watch_media::load_media_file(&state.db, media_file_id).await {
-        Ok(m) => m,
-        Err(err) => {
-            send_error(out, app_error_to_external(err)).await;
-            return;
-        }
-    };
-    if let Err(err) = require_item_access(&state.db, &auth, media.item_id).await {
+    if let Err(err) = load_authorized_media_file(&state.db, &auth, media_file_id).await {
         send_error(out, app_error_to_external(err)).await;
         return;
     }
@@ -410,18 +383,7 @@ pub(crate) async fn handle_watch_font(
     attachment_index: i32,
     out: &mut UnixStream,
 ) {
-    if let Err(err) = auth.require_scope(ApiKeyScope::ReadWatch) {
-        send_error(out, app_error_to_external(err)).await;
-        return;
-    }
-    let media = match watch_media::load_media_file(&state.db, media_file_id).await {
-        Ok(m) => m,
-        Err(err) => {
-            send_error(out, app_error_to_external(err)).await;
-            return;
-        }
-    };
-    if let Err(err) = require_item_access(&state.db, &auth, media.item_id).await {
+    if let Err(err) = load_authorized_media_file(&state.db, &auth, media_file_id).await {
         send_error(out, app_error_to_external(err)).await;
         return;
     }

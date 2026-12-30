@@ -3,14 +3,16 @@
 
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState } from '../core/components.js';
 import {
-  listUsers, listLibraries, getAccessMatrix, listSessions, revokeSession,
+  listUsers, listLibraries, getAccessMatrix, listSessions,
   listApiKeys, revokeApiKey, createUser, updateUser, deleteUser, errorMessage,
 } from './api_admin.js';
 import {
-  adminButton, adminField, badge, checkRow, panel, setBtnBusy, kindLabel, spaceLabel,
-  fmtDateTime, deviceLabel, sortLibraries, aclChecklist,
+  adminButton, adminField, badge, checkRow, panel, setBtnBusy, setBusyAttr,
+  formFail, inlineError, createRefresher, spaceLabel,
+  fmtDateTime, sortLibraries, aclChecklist,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
+import { buildSessionsTable, confirmAndRevokeSession } from './sessions_table.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.-]{1,32}$/;
 const MIN_PASSWORD_LEN = 8;
@@ -28,7 +30,10 @@ export async function mount(container, ctx = {}) {
     rowBusy: new Set(), sessionBusy: new Set(), keyBusy: new Set(),
     pendingRefresh: false, disposed: false,
   };
-  let refreshTimer = null;
+  const refresher = createRefresher(() => load({ silent: true }), {
+    defaultDelay: 400,
+    isDisposed: () => state.disposed || state.loading,
+  });
 
   const root = el('div', { class: 'admin-tab admin-tab--users', id: 'admin-users' });
   const summaryEl = el('span', { class: 'admin-toolbar-summary', id: 'admin-users-summary' }, 'Loading users…');
@@ -63,9 +68,7 @@ export async function mount(container, ctx = {}) {
       ? 'Loading users…'
       : `${total} user${total === 1 ? '' : 's'} · ${admins} admin${admins === 1 ? '' : 's'} · ${state.sessions.length} active session${state.sessions.length === 1 ? '' : 's'}`;
     updatedEl.textContent = state.updatedAt && !state.loading ? `Updated ${new Date(state.updatedAt).toLocaleTimeString()}` : '';
-    refreshBtn.disabled = busy;
-    refreshBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
-    if (!busy) refreshBtn.removeAttribute('aria-busy');
+    setBusyAttr(refreshBtn, busy);
   }
 
   async function load({ initial = false, silent = false, manual = false } = {}) {
@@ -150,11 +153,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function scheduleRefresh(delay = 400) {
-    if (state.disposed || state.loading || refreshTimer !== null) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null;
-      load({ silent: true });
-    }, delay);
+    refresher.schedule(delay);
   }
 
   // --- add user dialog ---------------------------------------------------------
@@ -178,13 +177,7 @@ export async function mount(container, ctx = {}) {
     const cancelBtn = adminButton({ id: 'user-cancel', label: 'Cancel', variant: 'text', onClick: () => { if (dlg) dlg.close(); } });
     const saveBtn = adminButton({ id: 'user-create', label: 'Create user', iconName: 'check', variant: 'filled', type: 'submit' });
 
-    function fail(message, node) {
-      setAlert(formError, message);
-      if (node) {
-        if (node.setAttribute) node.setAttribute('aria-invalid', 'true');
-        node.focus();
-      }
-    }
+    const fail = (message, node) => formFail(formError, message, node);
 
     async function submit() {
       if (saving) return;
@@ -288,13 +281,7 @@ export async function mount(container, ctx = {}) {
     const cancelBtn = adminButton({ id: 'user-edit-cancel', label: 'Cancel', variant: 'text', onClick: () => { if (dlg) dlg.close(); } });
     const saveBtn = adminButton({ id: 'user-edit-save', label: 'Save changes', iconName: 'check', variant: 'filled', type: 'submit' });
 
-    function fail(message, node) {
-      setAlert(formError, message);
-      if (node) {
-        if (node.setAttribute) node.setAttribute('aria-invalid', 'true');
-        node.focus();
-      }
-    }
+    const fail = (message, node) => formFail(formError, message, node);
 
     async function submit() {
       if (saving) return;
@@ -424,34 +411,28 @@ export async function mount(container, ctx = {}) {
   }
 
   async function revokeSessionRow(session) {
-    if (state.sessionBusy.has(session.id)) return;
-    const ok = await confirmDialog({
-      title: 'Revoke session?',
-      message: `${session.username || 'This account'} will be signed out on ${deviceLabel(session.user_agent)}.`,
-      confirmLabel: 'Revoke session', cancelLabel: 'Cancel', danger: true,
+    await confirmAndRevokeSession({
+      session,
+      busyIds: state.sessionBusy,
+      isDisposed: () => state.disposed,
+      onBefore: () => {
+        state.alert = '';
+        setAlert(alertNode, '');
+        render();
+      },
+      onSuccess: async (target) => {
+        state.sessions = state.sessions.filter((item) => item.id !== target.id);
+        showSnackbar('Session revoked.', { variant: 'success' });
+        render();
+        await load({ silent: true });
+      },
+      onError: (message) => {
+        state.alert = message;
+        setAlert(alertNode, message);
+        showSnackbar(message, { variant: 'error' });
+        render();
+      },
     });
-    if (!ok || state.disposed) return;
-    state.sessionBusy.add(session.id);
-    state.alert = '';
-    setAlert(alertNode, '');
-    render();
-    try {
-      await revokeSession(session.id);
-      if (state.disposed) return;
-      state.sessionBusy.delete(session.id);
-      state.sessions = state.sessions.filter((item) => item.id !== session.id);
-      showSnackbar('Session revoked.', { variant: 'success' });
-      render();
-      await load({ silent: true });
-    } catch (err) {
-      if (state.disposed) return;
-      state.sessionBusy.delete(session.id);
-      const message = errorMessage(err, 'Could not revoke the session.');
-      state.alert = message;
-      setAlert(alertNode, message);
-      showSnackbar(message, { variant: 'error' });
-      render();
-    }
   }
 
   async function revokeKeyRow(key) {
@@ -571,9 +552,7 @@ export async function mount(container, ctx = {}) {
   function buildMatrixSection() {
     let bodyNode;
     if (state.matrixError) {
-      bodyNode = el('div', { class: 'admin-inline-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.matrixError),
-        adminButton({ label: 'Retry matrix', iconName: 'refresh', variant: 'outlined', onClick: () => load({ manual: true }) }));
+      bodyNode = inlineError(state.matrixError, { label: 'Retry matrix', onRetry: () => load({ manual: true }) });
     } else if (!state.libraries.length) {
       bodyNode = el('div', { class: 'admin-empty-wrap' },
         emptyState({
@@ -602,36 +581,16 @@ export async function mount(container, ctx = {}) {
   function buildSessionsSection() {
     const parts = [];
     if (state.sessionsError) {
-      parts.push(el('div', { class: 'admin-inline-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.sessionsError),
-        adminButton({ label: 'Retry sessions', iconName: 'refresh', variant: 'outlined', onClick: () => load({ manual: true }) })));
+      parts.push(inlineError(state.sessionsError, { label: 'Retry sessions', onRetry: () => load({ manual: true }) }));
     }
-    const rows = state.sessions.map((session) => el('tr', { dataset: { sessionId: String(session.id) } },
-      el('td', { class: 'admin-cell-user' }, el('span', { class: 'admin-strong' }, session.username || '—')),
-      el('td', { class: 'admin-cell-device' },
-        el('span', { class: 'admin-device', title: session.user_agent || 'No user agent recorded' }, deviceLabel(session.user_agent))),
-      el('td', { class: 'admin-cell-when' }, fmtDateTime(session.created_at)),
-      el('td', { class: 'admin-cell-when' }, session.last_seen_at ? fmtDateTime(session.last_seen_at) : '—'),
-      el('td', { class: 'admin-cell-status' }, session.current ? badge('Current', 'primary') : badge('Active', 'neutral')),
-      el('td', { class: 'admin-cell-actions' },
-        adminButton({
-          id: `users-session-revoke-${session.id}`, action: 'revoke-session', label: 'Revoke', iconName: 'logout',
-          variant: 'outlined', className: 'admin-btn-danger', disabled: state.sessionBusy.has(session.id),
-          dataset: { sessionId: String(session.id) },
-          ariaLabel: `Revoke session for ${session.username || 'account'} on ${deviceLabel(session.user_agent)}`,
-          onClick: () => revokeSessionRow(session),
-        }))));
-    const tableRows = rows.length
-      ? rows
-      : [el('tr', { class: 'admin-empty-row' }, el('td', { colspan: '6' }, el('p', { class: 'admin-inline-empty muted' }, 'No active sessions.')))];
-    parts.push(el('div', { class: 'table-wrap' },
-      el('table', { class: 'data-table admin-table admin-sessions-table', id: 'admin-sessions' },
-        el('caption', { class: 'visually-hidden' }, 'Active sessions across all accounts'),
-        el('thead', {}, el('tr', {},
-          el('th', { scope: 'col' }, 'User'), el('th', { scope: 'col' }, 'Device'),
-          el('th', { scope: 'col' }, 'Signed in'), el('th', { scope: 'col' }, 'Last seen'),
-          el('th', { scope: 'col' }, 'Status'), el('th', { scope: 'col' }, 'Actions'))),
-        el('tbody', {}, ...tableRows))));
+    parts.push(buildSessionsTable({
+      sessions: state.sessions,
+      busyIds: state.sessionBusy,
+      idPrefix: 'users',
+      caption: 'Active sessions across all accounts',
+      currentLabel: 'Current',
+      onRevoke: (session) => revokeSessionRow(session),
+    }));
     return panel({
       title: 'Active sessions',
       description: 'Cookie sessions across all accounts. Revoking a session signs that device out immediately.',
@@ -643,9 +602,7 @@ export async function mount(container, ctx = {}) {
   function buildKeysSection() {
     const parts = [];
     if (state.keysError) {
-      parts.push(el('div', { class: 'admin-inline-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.keysError),
-        adminButton({ label: 'Retry API keys', iconName: 'refresh', variant: 'outlined', onClick: () => load({ manual: true }) })));
+      parts.push(inlineError(state.keysError, { label: 'Retry API keys', onRetry: () => load({ manual: true }) }));
     }
     const rows = state.apiKeys.map((key) => {
       const scopes = Array.isArray(key.scopes) ? key.scopes : [];
@@ -721,10 +678,7 @@ export async function mount(container, ctx = {}) {
   function dispose() {
     if (state.disposed) return;
     state.disposed = true;
-    if (refreshTimer !== null) {
-      clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
+    refresher.cancel();
   }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(dispose);
 

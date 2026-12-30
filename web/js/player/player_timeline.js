@@ -24,11 +24,6 @@ const SKIP_LABEL_KEYS = {
   preview: 'player.skipPreview',
 };
 
-function fmt(ms) {
-  const value = Number(ms);
-  return formatDuration(Number.isFinite(value) && value > 0 ? value : 0);
-}
-
 /**
  * @param {{
  *   refs: object,                    // player_chrome refs (timelineEl, progressEl, bufferEl, ticksEl, timeEl, skipSlot)
@@ -134,10 +129,10 @@ export function createTimelineController({ refs, trickplay, onSeek, onSeekRelati
     const pct = dur > 0 ? clamp((pos / dur) * 100, 0, 100) : 0;
     refs.progressEl.style.width = `${pct}%`;
     updateBufferUi();
-    refs.timeEl.textContent = `${fmt(pos)} / ${fmt(dur)}`;
+    refs.timeEl.textContent = `${formatDuration(pos)} / ${formatDuration(dur)}`;
     refs.timelineEl.setAttribute('aria-valuemax', String(Math.round(dur)));
     refs.timelineEl.setAttribute('aria-valuenow', String(Math.round(pos)));
-    refs.timelineEl.setAttribute('aria-valuetext', `${fmt(pos)} of ${fmt(dur)}`);
+    refs.timelineEl.setAttribute('aria-valuetext', `${formatDuration(pos)} of ${formatDuration(dur)}`);
     updateSkip(pos);
   }
 

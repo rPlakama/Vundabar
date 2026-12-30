@@ -6,6 +6,43 @@
 //! clamped to `server_now_ms` so a skewed-ahead device clock can never lock out
 //! future updates while still preserving authentic offline reading/watching time.
 
+use vundabar_types::MediaSpace;
+
+use crate::db::{Db, now_ms};
+use crate::error::AppResult;
+
+/// Idempotently add or remove a like/favorite row for `space` and bump the
+/// DB write epoch.
+pub(crate) async fn set_like(
+    db: &Db,
+    account_id: i64,
+    space: MediaSpace,
+    entry_id: i64,
+    liked: bool,
+) -> AppResult<()> {
+    if liked {
+        sqlx::query(
+            "INSERT OR IGNORE INTO likes (account_id, space, entry_id, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(account_id)
+        .bind(space.as_str())
+        .bind(entry_id)
+        .bind(now_ms())
+        .execute(db.library())
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM likes WHERE account_id = ?1 AND space = ?2 AND entry_id = ?3")
+            .bind(account_id)
+            .bind(space.as_str())
+            .bind(entry_id)
+            .execute(db.library())
+            .await?;
+    }
+    db.bump_write_epoch();
+    Ok(())
+}
+
 /// Outcome of comparing an incoming progress update against stored state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressSyncDecision {

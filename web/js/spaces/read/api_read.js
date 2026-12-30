@@ -37,6 +37,7 @@ import {
   toQuery,
 } from '../../core/api.js';
 import { clampPct, el, mediaCard, tabs } from '../../core/components.js';
+import { nextId } from '../../core/dom.js';
 
 export { deleteCollection, errorMessage, getCollection, removeFromCollection, toQuery };
 
@@ -406,13 +407,13 @@ export function deleteAo3Session() {
 }
 
 /** `GET /read/ao3/search` `{q, fandom, tag, rating, sort, page, limit}` → Ao3SearchResponse. */
-export function searchAo3(params = {}) {
-  return api.get(`${READ}/ao3/search${toQuery(params)}`);
+export function searchAo3(params = {}, { signal } = {}) {
+  return api.get(`${READ}/ao3/search${toQuery(params)}`, signal ? { signal } : {});
 }
 
 /** `GET /read/ao3/works/:ao3Id` → Ao3WorkDetail. */
-export function getAo3Work(ao3Id) {
-  return api.get(`${READ}/ao3/works/${seg(ao3Id)}`);
+export function getAo3Work(ao3Id, { signal } = {}) {
+  return api.get(`${READ}/ao3/works/${seg(ao3Id)}`, signal ? { signal } : {});
 }
 
 /** `POST /read/ao3/works/:ao3Id/import` `{target_language?}` → Ao3ImportResponse `{local_work_id, title, chapter_count}`. */
@@ -671,7 +672,7 @@ export function textField({
   step,
   inputMode,
 } = {}) {
-  const fieldId = id || `read-field-${name || Math.random().toString(36).slice(2, 8)}`;
+  const fieldId = id || (name ? `read-field-${name}` : nextId('read-field'));
   const hintId = hint ? `${fieldId}-hint` : '';
   const input = el('input', {
     class: 'read-input',
@@ -710,7 +711,7 @@ export function selectField({
   required = false,
   includeEmpty = null,
 } = {}) {
-  const fieldId = id || `read-select-${name || Math.random().toString(36).slice(2, 8)}`;
+  const fieldId = id || (name ? `read-select-${name}` : nextId('read-select'));
   const hintId = hint ? `${fieldId}-hint` : '';
   const normalized = options.map((option) =>
     option && typeof option === 'object'

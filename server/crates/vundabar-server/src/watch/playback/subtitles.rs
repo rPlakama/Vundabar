@@ -603,16 +603,12 @@ async fn resolve_external_subtitle(raw_path: &FsPath, library: &LibraryRow) -> A
 
 /// External subtitle files must resolve inside the owning library root.
 async fn verify_within_library(path: &FsPath, library: &LibraryRow) -> AppResult<PathBuf> {
-    let canonical = tokio::fs::canonicalize(path)
+    let root = PathBuf::from(&library.root_path);
+    let candidate = path.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::paths::canonical_within(&root, &candidate))
         .await
-        .map_err(|_| AppError::not_found("subtitle file is not available"))?;
-    let root = tokio::fs::canonicalize(FsPath::new(&library.root_path))
-        .await
-        .map_err(|_| AppError::not_found("subtitle file is not available"))?;
-    if !canonical.starts_with(&root) {
-        return Err(AppError::not_found("subtitle file is not available"));
-    }
-    Ok(canonical)
+        .map_err(|_| AppError::not_found("subtitle file is not available"))?
+        .ok_or_else(|| AppError::not_found("subtitle file is not available"))
 }
 
 async fn read_cached_subtitle(

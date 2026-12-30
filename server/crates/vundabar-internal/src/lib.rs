@@ -14,6 +14,7 @@ pub mod policy;
 pub mod sanitize;
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -77,6 +78,22 @@ pub async fn serve(
         },
     )
     .await
+}
+
+pub(crate) async fn core_rpc_roundtrip(
+    socket_path: &Path,
+    request: &InternalRpcRequest,
+) -> Result<(UnixStream, InternalRpcResponse), ExternalError> {
+    let mut stream = UnixStream::connect(socket_path)
+        .await
+        .map_err(|_| ExternalError::service_unavailable("core server unavailable"))?;
+    write_control_frame_timeout(&mut stream, request, CONTROL_FRAME_TIMEOUT)
+        .await
+        .map_err(|_| ExternalError::service_unavailable("core RPC write failed"))?;
+    let resp: InternalRpcResponse = read_control_frame_timeout(&mut stream, CONTROL_FRAME_TIMEOUT)
+        .await
+        .map_err(|_| ExternalError::service_unavailable("core RPC read failed"))?;
+    Ok((stream, resp))
 }
 
 async fn send_edge_error(edge: &mut UnixStream, err: ExternalError) {
@@ -170,43 +187,16 @@ async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) 
     let account_id = caller.as_ref().map(|c| c.account_id);
     let key_id = caller.as_ref().map(|c| c.key_id);
 
-    let mut core = match UnixStream::connect(&state.config.internal_rpc_socket).await {
-        Ok(s) => s,
-        Err(_) => {
-            send_edge_error(
-                &mut edge,
-                ExternalError::service_unavailable("core server unavailable"),
-            )
-            .await;
-            return;
-        }
-    };
     let is_admin_op = envelope.request.is_admin();
     let core_req = InternalRpcRequest::Call {
         caller,
         request: Box::new(envelope.request),
     };
-    if write_control_frame_timeout(&mut core, &core_req, CONTROL_FRAME_TIMEOUT)
-        .await
-        .is_err()
-    {
-        send_edge_error(
-            &mut edge,
-            ExternalError::service_unavailable("core RPC write failed"),
-        )
-        .await;
-        return;
-    }
-
-    let core_resp: InternalRpcResponse =
-        match read_control_frame_timeout(&mut core, CONTROL_FRAME_TIMEOUT).await {
-            Ok(r) => r,
-            Err(_) => {
-                send_edge_error(
-                    &mut edge,
-                    ExternalError::service_unavailable("core RPC read failed"),
-                )
-                .await;
+    let (mut core, core_resp) =
+        match core_rpc_roundtrip(&state.config.internal_rpc_socket, &core_req).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                send_edge_error(&mut edge, err).await;
                 return;
             }
         };

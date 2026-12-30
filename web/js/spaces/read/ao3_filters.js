@@ -4,6 +4,7 @@
 // reads/writes `?q=&fandom=...` URL state, and serialises values into the
 // `/api/v1/read/ao3/search` query object.
 
+import { toQuery } from '../../core/api_helpers.js';
 import { el, button, chip, icon, setButtonBusy } from '../../core/components.js';
 import { selectField, textField } from './api_read.js';
 import { attachAo3Autocomplete } from './ao3_tags_shared.js';
@@ -69,11 +70,7 @@ export function ao3QueryParams(values, { limit } = {}) {
 
 /** Serialise values into a URL query string (without the leading `?`). */
 export function ao3QueryString(values) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(ao3QueryParams(values))) {
-    params.set(key, String(value));
-  }
-  return params.toString();
+  return toQuery(ao3QueryParams(values)).replace(/^\?/, '');
 }
 
 function selectValues(options, current) {

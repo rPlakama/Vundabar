@@ -21,6 +21,7 @@ import { createMangaZoom } from './manga_zoom.js';
 import { createMangaRenderer } from './manga_worker.js';
 import { createMangaPrefetch } from './manga_prefetch.js';
 import { createWebtoonView } from './manga_webtoon.js';
+import { bindResizeObserver, createPagedWheelHandler } from './reader_common.js';
 
 export function createMangaReader({ shell }) {
   const { ctx, work, manifest, neighbors, body, root } = shell;
@@ -43,16 +44,14 @@ export function createMangaReader({ shell }) {
   let night = false;
   let page = 0;
   let lastRenderedPage = -1;
-  let lastWheelAt = 0;
   let zoomCtl = null;
   let renderer = null;
   let token = 0;
   let bookmarkBusy = false;
   let webtoon = null;
   let loadController = null;
-  let resizeRaf = 0;
   let redrawRaf = 0;
-  let resizeObserver = null;
+  let unbindResize = null;
 
   const prefetch = createMangaPrefetch({ workId, pageCount, neighbors, isOfflineNow, pageUrlFor });
 
@@ -504,21 +503,14 @@ export function createMangaReader({ shell }) {
     });
   }
 
-  function onWheel(event) {
-    if (destroyed || mode === 'webtoon' || (zoomCtl && zoomCtl.zoom > 1)) return;
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
-    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-    if (Math.abs(delta) < 8) return;
-    const atStart = delta < 0 && nav.atStart({ mode: activeMode(), page, pageCount, rtl });
-    const atEnd = delta > 0 && nav.atEnd({ mode: activeMode(), page, pageCount, rtl });
-    if (atStart || atEnd) return;
-    event.preventDefault();
-    const now = Date.now();
-    if (now - lastWheelAt < 140) return;
-    lastWheelAt = now;
-    if (delta > 0) void next();
-    else void prev();
-  }
+  const onWheel = createPagedWheelHandler({
+    canHandle: () => !destroyed && mode !== 'webtoon' && !(zoomCtl && zoomCtl.zoom > 1),
+    atBoundary: (delta) =>
+      (delta < 0 && nav.atStart({ mode: activeMode(), page, pageCount, rtl })) ||
+      (delta > 0 && nav.atEnd({ mode: activeMode(), page, pageCount, rtl })),
+    onNext: next,
+    onPrev: prev,
+  });
 
   // --- webtoon mode ---------------------------------------------------------------
   function onWebtoonChange(idx) {
@@ -629,16 +621,11 @@ export function createMangaReader({ shell }) {
   }
 
   // --- lifecycle --------------------------------------------------------------
-  function onResize() {
+  function handleResizeFrame() {
     if (destroyed || mode === 'webtoon' || !renderer) return;
-    if (resizeRaf) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      if (destroyed || mode === 'webtoon' || !renderer) return;
-      clampPan();
-      if (renderer.isFallback()) void renderAt(page, { track: false });
-      else redrawWithRing();
-    });
+    clampPan();
+    if (renderer.isFallback()) void renderAt(page, { track: false });
+    else redrawWithRing();
   }
 
   async function start() {
@@ -698,11 +685,9 @@ export function createMangaReader({ shell }) {
     }
     await renderAt(page, { track: true });
     if (destroyed) return;
-    if (typeof ResizeObserver === 'function' && wrap) {
-      resizeObserver = new ResizeObserver(onResize);
-      resizeObserver.observe(wrap);
-    }
-    window.addEventListener('resize', onResize);
+    unbindResize = bindResizeObserver(wrap, handleResizeFrame, {
+      shouldRun: () => !destroyed && mode !== 'webtoon' && Boolean(renderer),
+    });
     void prefetch.prefetchNeighbors();
   }
 
@@ -718,19 +703,13 @@ export function createMangaReader({ shell }) {
       }
       loadController = null;
     }
-    if (resizeRaf) cancelAnimationFrame(resizeRaf);
     if (redrawRaf) cancelAnimationFrame(redrawRaf);
-    if (resizeObserver) {
-      try {
-        resizeObserver.disconnect();
-      } catch {
-        /* ignore */
-      }
-      resizeObserver = null;
+    if (unbindResize) {
+      unbindResize();
+      unbindResize = null;
     }
     const wrap = canvasWrap();
     if (wrap) wrap.removeEventListener('wheel', onWheel);
-    window.removeEventListener('resize', onResize);
     if (zoomCtl) {
       try {
         zoomCtl.destroy();

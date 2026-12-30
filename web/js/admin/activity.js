@@ -5,7 +5,7 @@ import { el, showSnackbar, confirmDialog, emptyState } from '../core/components.
 import { listActivity, listLibraries, pruneActivity, errorMessage } from './api_admin.js';
 import {
   adminButton, badge, fmtDateTime, adminLoading, adminError, alertRegion, setAlert,
-  captureFocus, restoreFocus,
+  inlineError, setBusyAttr, captureFocus, restoreFocus,
 } from './admin_shell.js';
 
 const PAGE_SIZE = 50;
@@ -141,12 +141,8 @@ export async function mount(container, ctx = {}) {
     const busy = state.loading || state.refreshing;
     applyBtn.disabled = busy;
     resetBtn.disabled = busy || (!state.kind && !state.level);
-    refreshBtn.disabled = busy;
-    refreshBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
-    if (!busy) refreshBtn.removeAttribute('aria-busy');
-    pruneBtn.disabled = state.pruning || busy;
-    pruneBtn.setAttribute('aria-busy', state.pruning ? 'true' : 'false');
-    if (!state.pruning) pruneBtn.removeAttribute('aria-busy');
+    setBusyAttr(refreshBtn, busy);
+    setBusyAttr(pruneBtn, state.pruning, { disabled: state.pruning || busy });
   }
 
   function syncSelects() {
@@ -346,12 +342,11 @@ export async function mount(container, ctx = {}) {
         `Showing ${shown}${totalText} entr${shown === 1 && state.total === null ? 'y' : 'ies'}`,
         state.updatedAt ? ` · updated ${new Date(state.updatedAt).toLocaleTimeString()}` : ''));
     if (state.loadMoreError) {
-      footer.append(el('div', { class: 'admin-inline-error admin-loadmore-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.loadMoreError),
-        adminButton({
-          label: 'Retry load more', iconName: 'refresh', variant: 'outlined',
-          onClick: () => loadMore(),
-        })));
+      footer.append(inlineError(state.loadMoreError, {
+        label: 'Retry load more',
+        className: 'admin-loadmore-error',
+        onRetry: () => loadMore(),
+      }));
       return footer;
     }
     if (state.nextCursor) {

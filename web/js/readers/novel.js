@@ -43,6 +43,7 @@ import {
 } from './novel_flow.js';
 import { createNovelSearch } from './novel_search.js';
 import { clamp01, clampInt, finite } from './reader_math.js';
+import { bindResizeObserver, createPagedWheelHandler } from './reader_common.js';
 
 export function createNovelReader({ shell }) {
   const { ctx, work, manifest, neighbors, body, root } = shell;
@@ -70,15 +71,13 @@ export function createNovelReader({ shell }) {
   let geometry = { contentWidth: 640, contentHeight: 480, colWidth: 640, columnGap: 48, columns: 1, colStride: 688, pageStride: 688 };
   let lastAnchor = null;
   let restoring = false;
-  let lastWheelAt = 0;
   let lastBodySize = { width: 0, height: 0 };
   let dom = null;
   let layer = null;
   let search = null;
   let scrollRaf = 0;
-  let resizeRaf = 0;
   let imageRaf = 0;
-  let resizeObserver = null;
+  let unbindResize = null;
   const source = createNovelSource({ workId, targetLang, isOfflineNow });
   const { startChapter, startSpec } = resolveNovelStart({ query: ctx?.query, work, chapterCount });
 
@@ -594,41 +593,34 @@ export function createNovelReader({ shell }) {
     });
   }
 
-  function onWheel(event) {
-    if (destroyed || mode !== 'paged' || !dom || !chapter) return;
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
-    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-    if (Math.abs(delta) < 8) return;
-    if ((delta < 0 && page <= 0) || (delta > 0 && page >= pageCount - 1)) return;
-    event.preventDefault();
-    const now = Date.now();
-    if (now - lastWheelAt < 140) return;
-    lastWheelAt = now;
-    if (delta > 0) void next();
-    else void prev();
-  }
+  const onWheel = createPagedWheelHandler({
+    canHandle: () => !destroyed && mode === 'paged' && Boolean(dom) && Boolean(chapter),
+    atBoundary: (delta) => (delta < 0 && page <= 0) || (delta > 0 && page >= pageCount - 1),
+    onNext: next,
+    onPrev: prev,
+  });
 
-  function onResize() {
-    if (destroyed || !dom || !chapter) return;
+  function shouldReflowOnResize() {
+    if (destroyed || !dom || !chapter) return false;
     const w = Math.round(body?.clientWidth || root?.clientWidth || 0);
     const h = Math.round(body?.clientHeight || root?.clientHeight || 0);
-    if (w === lastBodySize.width && h === lastBodySize.height) return;
+    if (w === lastBodySize.width && h === lastBodySize.height) return false;
     lastBodySize = { width: w, height: h };
-    if (resizeRaf) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      if (destroyed || !dom || !chapter) return;
-      // Use the pinned pre-reflow anchor — the DOM has already resized!
-      const anchor = lastAnchor || sampleCurrentAnchor();
-      lastAnchor = anchor;
-      restoring = true;
-      applyLayout();
-      restoreAnchorPosition(anchor, { instant: true });
-      restoring = false;
-      syncScrubber();
-      syncEdge();
-      updateHud();
-    });
+    return true;
+  }
+
+  function handleResizeFrame() {
+    if (destroyed || !dom || !chapter) return;
+    // Use the pinned pre-reflow anchor — the DOM has already resized!
+    const anchor = lastAnchor || sampleCurrentAnchor();
+    lastAnchor = anchor;
+    restoring = true;
+    applyLayout();
+    restoreAnchorPosition(anchor, { instant: true });
+    restoring = false;
+    syncScrubber();
+    syncEdge();
+    updateHud();
   }
 
   // --- lifecycle ----------------------------------------------------------------------
@@ -679,11 +671,7 @@ export function createNovelReader({ shell }) {
     dom.content.addEventListener('load', onImageLoad, true);
     dom.content.addEventListener('error', onImageLoad, true);
     lastBodySize = { width: Math.round(body?.clientWidth || 0), height: Math.round(body?.clientHeight || 0) };
-    window.addEventListener('resize', onResize);
-    if (typeof ResizeObserver === 'function' && body) {
-      resizeObserver = new ResizeObserver(onResize);
-      resizeObserver.observe(body);
-    }
+    unbindResize = bindResizeObserver(body, handleResizeFrame, { shouldRun: shouldReflowOnResize });
     mode = prefs.mode === 'scroll' ? 'scroll' : 'paged';
     applyLayout();
     syncScrubber();
@@ -715,17 +703,11 @@ export function createNovelReader({ shell }) {
     chapterToken += 1;
     source.destroy();
     if (scrollRaf) cancelAnimationFrame(scrollRaf);
-    if (resizeRaf) cancelAnimationFrame(resizeRaf);
     if (imageRaf) cancelAnimationFrame(imageRaf);
-    if (resizeObserver) {
-      try {
-        resizeObserver.disconnect();
-      } catch {
-        /* ignore */
-      }
-      resizeObserver = null;
+    if (unbindResize) {
+      unbindResize();
+      unbindResize = null;
     }
-    window.removeEventListener('resize', onResize);
     if (dom) {
       dom.scroller.removeEventListener('scroll', onScroll);
       dom.scroller.removeEventListener('wheel', onWheel);

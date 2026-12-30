@@ -6,12 +6,12 @@
 // = light). `html[data-appearance]` records the user preference
 // (`dark|light|auto`) and `html[data-theme]` the resolved `dark|light`.
 
+import { HEX_COLOR_RE } from './api_helpers.js';
 import { paletteCssVars } from './wasm.js';
 
 const STORAGE_KEY = 'vundabar.theme';
 const ACCENT_STORAGE_KEY = 'vundabar.accent';
 const AMOLED_STORAGE_KEY = 'vundabar.amoled';
-const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const VALID_PREFERENCES = new Set(['dark', 'light', 'auto']);
 const PALETTE_ATTR = 'data-palette-scope';
 const SYSTEM_DARK = '(prefers-color-scheme: dark)';

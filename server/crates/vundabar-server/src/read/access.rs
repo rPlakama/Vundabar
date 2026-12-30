@@ -6,7 +6,7 @@
 use sqlx::Row;
 use vundabar_types::{MediaSpace, ReadFormat, ReadWorkKind, ReaderKind};
 
-use crate::auth::acl::{AuthContext, LibraryRow, get_library, require_library_access};
+use crate::auth::acl::{AuthContext, LibraryRow, require_space_library_access};
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 
@@ -158,26 +158,16 @@ pub async fn require_read_library_access(
     auth: &AuthContext,
     library_id: i64,
 ) -> AppResult<LibraryRow> {
-    auth.require_scope(vundabar_types::ApiKeyScope::ReadRead)?;
-    let library = require_library_access(db, auth, library_id).await?;
-    if library.space != MediaSpace::Read {
-        return Err(AppError::not_found("read library not found"));
-    }
-    Ok(library)
+    require_space_library_access(db, auth, MediaSpace::Read, library_id).await
 }
 
-/// Require access to a Read library by id and return its row.
+/// Require access to a Read library by id and return its row (scope checked).
 pub async fn require_library_row(
     db: &Db,
     auth: &AuthContext,
     library_id: i64,
 ) -> AppResult<LibraryRow> {
-    auth.require_scope(vundabar_types::ApiKeyScope::ReadRead)?;
-    let library = get_library(db, library_id).await?;
-    if library.space != MediaSpace::Read {
-        return Err(AppError::not_found("read library not found"));
-    }
-    require_library_access(db, auth, library_id).await
+    require_read_library_access(db, auth, library_id).await
 }
 
 /// Resolve a work + its library and enforce scope + ACL. AO3-cached works

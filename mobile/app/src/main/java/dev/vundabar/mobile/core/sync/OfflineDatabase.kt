@@ -124,10 +124,7 @@ class OfflineDatabase @Inject constructor(
             "queued_at ASC, entry_id ASC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val space = when (cursor.getString(0)) {
-                    SyncSpace.Watch.wire -> SyncSpace.Watch
-                    else -> SyncSpace.Read
-                }
+                val space = SyncSpace.fromWire(cursor.getString(0))
                 out.add(QueuedProgress(space, cursor.getLong(1), cursor.getString(2), cursor.getLong(3)))
             }
         }
@@ -151,10 +148,7 @@ class OfflineDatabase @Inject constructor(
             "1",
         ).use { cursor ->
             if (!cursor.moveToFirst()) return null
-            val resolvedSpace = when (cursor.getString(0)) {
-                SyncSpace.Watch.wire -> SyncSpace.Watch
-                else -> SyncSpace.Read
-            }
+            val resolvedSpace = SyncSpace.fromWire(cursor.getString(0))
             return QueuedProgress(resolvedSpace, cursor.getLong(1), cursor.getString(2), cursor.getLong(3))
         }
     }
@@ -208,14 +202,14 @@ class OfflineDatabase @Inject constructor(
     }
 
     /** Persist/read the last bidirectional sync ring cursor (Unix ms). */
-    fun syncCursorMs(): Long? = getPayload(KEY_SYNC_CURSOR)?.toLongOrNull()
+    fun syncCursorMs(): Long? = getPayload(OfflineCacheKeys.SYNC_CURSOR)?.toLongOrNull()
 
     fun setSyncCursorMs(cursorMs: Long) {
-        if (cursorMs > 0L) putPayload(KEY_SYNC_CURSOR, cursorMs.toString(), cursorMs)
+        if (cursorMs > 0L) putPayload(OfflineCacheKeys.SYNC_CURSOR, cursorMs.toString(), cursorMs)
     }
 
     fun clearSyncCursor() {
-        deletePayload(KEY_SYNC_CURSOR)
+        deletePayload(OfflineCacheKeys.SYNC_CURSOR)
     }
 
     fun clearPending() {
@@ -229,7 +223,7 @@ class OfflineDatabase @Inject constructor(
         database.beginTransaction()
         try {
             deleted = database.delete(TABLE_PROGRESS, null, null)
-            database.delete(TABLE_PAYLOAD, "cache_key = ?", arrayOf(KEY_SYNC_CURSOR))
+            database.delete(TABLE_PAYLOAD, "cache_key = ?", arrayOf(OfflineCacheKeys.SYNC_CURSOR))
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -313,10 +307,10 @@ class OfflineDatabase @Inject constructor(
                 TABLE_PAYLOAD,
                 "cache_key IN (?, ?, ?) OR cache_key LIKE ?",
                 arrayOf(
-                    "work:$workId",
-                    "detail:$workId",
-                    "manifest:$workId",
-                    "$workId:chapter:%",
+                    OfflineCacheKeys.work(workId),
+                    OfflineCacheKeys.detail(workId),
+                    OfflineCacheKeys.manifest(workId),
+                    OfflineCacheKeys.chapterPrefix(workId),
                 ),
             )
             db.delete(TABLE_PAGE_FILES, "work_id = ?", arrayOf(workId.toString()))
@@ -471,9 +465,20 @@ class OfflineDatabase @Inject constructor(
         const val TABLE_PAYLOAD = "payload_cache"
         const val TABLE_DOWNLOADS = "offline_downloads"
         const val TABLE_PAGE_FILES = "offline_page_files"
-        const val KEY_SYNC_CURSOR = "sync_cursor_v1"
         const val STREAM_BUFFER_BYTES = 16 * 1024
     }
+}
+
+/** Single source of truth for `payload_cache` key formats. */
+object OfflineCacheKeys {
+    const val SYNC_CURSOR = "sync_cursor_v1"
+
+    fun work(workId: Long): String = "work:$workId"
+    fun detail(workId: Long): String = "detail:$workId"
+    fun manifest(workId: Long): String = "manifest:$workId"
+    fun chapterPrefix(workId: Long): String = "$workId:chapter:%"
+    fun chapter(workId: Long, idx: Long, lang: String?, translated: Boolean): String =
+        if (translated && !lang.isNullOrBlank()) "$workId:chapter:$idx:t:$lang" else "$workId:chapter:$idx:src"
 }
 
 /** Convenience extension to decode a cached JSON payload with kotlinx.serialization. */

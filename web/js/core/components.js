@@ -6,10 +6,12 @@
 // Implementation is split for modularity: dom.js (el/icon/buttons), overlays.js
 // (dialog/menu/snackbar), virtual_grid.js (virtualGrid); this file re-exports
 // them and defines cards, shelves, chips, tabs, fields, states and formatters.
+import { clampPct, formatDuration } from './api_helpers.js';
 import { el, icon, button, linkButton, setButtonBusy, runAction, nextId, warn } from './dom.js';
 import { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 import { virtualGrid } from './virtual_grid.js';
 
+export { clampPct, formatDuration } from './api_helpers.js';
 export { el, icon, button, linkButton, setButtonBusy } from './dom.js';
 export { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 export { virtualGrid } from './virtual_grid.js';
@@ -229,6 +231,7 @@ export function tabs({ items = [], active, onSelect, label = 'Sections', id } = 
       id: String(item.id ?? item.value ?? index),
       label: item.label ?? item.title ?? '',
       badge: item.badge,
+      controls: item.controls,
     }));
   const rootId = id || nextId('tabs');
   let activeId = active !== undefined && active !== null ? String(active) : (list[0] ? list[0].id : null);
@@ -258,7 +261,7 @@ export function tabs({ items = [], active, onSelect, label = 'Sections', id } = 
   }
 
   for (const item of list) {
-    const btn = el('button', {
+    const btnAttrs = {
       class: 'tab',
       type: 'button',
       role: 'tab',
@@ -266,7 +269,9 @@ export function tabs({ items = [], active, onSelect, label = 'Sections', id } = 
       'aria-selected': item.id === activeId ? 'true' : 'false',
       tabindex: item.id === activeId ? '0' : '-1',
       'data-tab': item.id,
-    }, el('span', { class: 'tab-label' }, String(item.label ?? item.id)));
+    };
+    if (item.controls) btnAttrs['aria-controls'] = String(item.controls);
+    const btn = el('button', btnAttrs, el('span', { class: 'tab-label' }, String(item.label ?? item.id)));
     if (item.badge !== undefined && item.badge !== null && item.badge !== '') {
       btn.appendChild(el('span', { class: 'tab-badge' }, String(item.badge)));
     }
@@ -302,7 +307,11 @@ export function tabs({ items = [], active, onSelect, label = 'Sections', id } = 
 /* Media card, shelf, virtual grid                                     */
 /* ------------------------------------------------------------------ */
 export function initials(title, fallback = 'Read') {
-  const words = String(title || '').trim().split(/\s+/).filter(Boolean);
+  const words = String(title || '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
   if (!words.length) return fallback;
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0]}${words[1][0]}`.toUpperCase();
@@ -630,19 +639,6 @@ export function formField({ label, name, type = 'text', value = '', required = f
 /* ------------------------------------------------------------------ */
 /* Formatting and small utilities                                      */
 /* ------------------------------------------------------------------ */
-/** 0:01:32 (under an hour) or 1:02:03; invalid/negative => "0:00". */
-export function formatDuration(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return '0:00';
-  const totalSeconds = Math.floor(n / 1000);
-  const seconds = totalSeconds % 60;
-  const minutes = Math.floor(totalSeconds / 60) % 60;
-  const hours = Math.floor(totalSeconds / 3600);
-  const ss = String(seconds).padStart(2, '0');
-  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
-  return `${Math.floor(totalSeconds / 60)}:${ss}`;
-}
-
 let cachedDateFormat = null;
 /** Short locale date (e.g. "Dec 24, 2026"); empty string for invalid input. */
 export function formatDate(ms) {
@@ -675,18 +671,6 @@ export function formatBytes(bytes) {
   if (unit === 0) return `${Math.round(value)} B`;
   const digits = value >= 10 ? 0 : 1;
   return `${value.toFixed(digits).replace(/\.0$/, '')} ${units[unit]}`;
-}
-
-/** Clamp a percentage into `0..100` (non-finite => `0`); optional rounding decimals. */
-export function clampPct(value, { decimals = 0 } = {}) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  const clamped = Math.min(100, Math.max(0, n));
-  if (decimals > 0) {
-    const factor = 10 ** decimals;
-    return Math.round(clamped * factor) / factor;
-  }
-  return clamped;
 }
 
 /** Accessible M3 linear progress bar driven by the `--vnd-progress` CSS variable. */

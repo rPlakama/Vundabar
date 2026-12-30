@@ -8,7 +8,6 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
 use sqlx::Row;
 use vundabar_types::{
     ApiKeyScope, LikeRequest, MediaSpace, OkResponse, PageInfo, ReadListDto, ReadProgressDto,
@@ -20,7 +19,8 @@ use crate::auth::extractors::AuthUser;
 use crate::db::{Db, now_ms};
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
-use crate::progress_sync::{ProgressSyncDecision, resolve_progress_timestamp};
+pub(crate) use crate::http::pagination::ListQuery;
+use crate::progress_sync::{ProgressSyncDecision, resolve_progress_timestamp, set_like};
 use crate::read::access::require_work_access;
 use crate::read::catalog_queries::{
     CONTINUE_MAX_PCT, build_cards, clamp_limit, decode_cursor, encode_cursor, placeholders,
@@ -39,14 +39,6 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/read/likes", get(get_likes))
         .route("/api/v1/read/history", get(get_history))
         .route("/api/v1/read/continue", get(get_continue))
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct ListQuery {
-    #[serde(default)]
-    limit: Option<u32>,
-    #[serde(default)]
-    cursor: Option<String>,
 }
 
 fn validate_pct(raw: f64) -> AppResult<f64> {
@@ -218,24 +210,14 @@ pub(crate) async fn post_like(
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     auth.require_csrf(&headers)?;
     let (work, _library) = require_work_access(&state.db, &auth, work_id).await?;
-    let account_id = auth.account.id;
-    if body.liked {
-        sqlx::query(
-            "INSERT OR IGNORE INTO likes (account_id, space, entry_id, created_at) VALUES (?1, 'read', ?2, ?3)",
-        )
-        .bind(account_id)
-        .bind(work.id)
-        .bind(now_ms())
-        .execute(state.db.library())
-        .await?;
-    } else {
-        sqlx::query("DELETE FROM likes WHERE account_id = ?1 AND space = 'read' AND entry_id = ?2")
-            .bind(account_id)
-            .bind(work.id)
-            .execute(state.db.library())
-            .await?;
-    }
-    state.db.bump_write_epoch();
+    set_like(
+        &state.db,
+        auth.account.id,
+        MediaSpace::Read,
+        work.id,
+        body.liked,
+    )
+    .await?;
     Ok(Json(OkResponse::ok()))
 }
 

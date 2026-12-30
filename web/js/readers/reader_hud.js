@@ -10,31 +10,15 @@
 // The edge-pull overlay (#reader-edge) is created by `reader_edge_surface.js`.
 
 import { el, icon } from '../core/components.js';
+import { isDialogOpen, isEditableTarget } from '../core/dom.js';
+
+export { isDialogOpen, isEditableTarget };
 
 /** True when the document has a non-collapsed selection (text highlighted). */
 export function hasActiveSelection() {
   try {
     const selection = window.getSelection();
     return Boolean(selection && selection.rangeCount && !selection.isCollapsed);
-  } catch {
-    return false;
-  }
-}
-
-/** True when `target` is an editable control (keyboard shortcuts must ignore it). */
-export function isEditableTarget(target) {
-  if (!target || typeof target.closest !== 'function') return false;
-  try {
-    return Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'));
-  } catch {
-    return false;
-  }
-}
-
-/** True while a native `<dialog>` is open (menus/dialogs own the keyboard). */
-export function isDialogOpen() {
-  try {
-    return Boolean(document.querySelector('dialog[open]'));
   } catch {
     return false;
   }

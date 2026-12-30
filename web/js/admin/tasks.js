@@ -1,12 +1,14 @@
 // Admin · Scheduled Tasks — schedule table (enable toggle, run now, cancel,
 // edit interval/name), SSE job progress and persisted run history.
 
+import { clampPct } from '../core/api_helpers.js';
 import { el, icon, showSnackbar, openDialog } from '../core/components.js';
 import {
   listTasks, listTaskRuns, updateTask, runTask, cancelTask, errorMessage, onAdminEvent,
 } from './api_admin.js';
 import {
-  adminButton, adminField, badge, checkRow, panel, progressBar, setBtnBusy,
+  adminButton, adminField, badge, checkRow, panel, progressBar, setBtnBusy, setBusyAttr,
+  formFail, inlineError, createRefresher,
   fmtDateTime, fmtInterval, fmtDurationMs, jobStatusLabel, jobStatusTone,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
@@ -41,8 +43,14 @@ export async function mount(container, ctx = {}) {
     rowBusy: new Set(), activeJobs: new Map(), triggered: new Map(),
     pendingRefresh: false, disposed: false,
   };
-  let refreshTimer = null;
-  let runsTimer = null;
+  const refresher = createRefresher(() => load({ silent: true }), {
+    defaultDelay: 400,
+    isDisposed: () => state.disposed || state.loading,
+  });
+  const runsRefresher = createRefresher(() => refreshRuns(), {
+    defaultDelay: 300,
+    isDisposed: () => state.disposed,
+  });
   let offJob = () => {};
 
   const root = el('div', { class: 'admin-tab admin-tab--tasks', id: 'admin-tasks' });
@@ -103,9 +111,7 @@ export async function mount(container, ctx = {}) {
       ? 'Loading tasks…'
       : `${total} task${total === 1 ? '' : 's'} · ${enabled} enabled${running ? ` · ${running} running` : ''}`;
     updatedEl.textContent = state.updatedAt && !state.loading ? `Updated ${new Date(state.updatedAt).toLocaleTimeString()}` : '';
-    refreshBtn.disabled = busy;
-    refreshBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
-    if (!busy) refreshBtn.removeAttribute('aria-busy');
+    setBusyAttr(refreshBtn, busy);
   }
 
   function clearAlert() {
@@ -195,11 +201,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function scheduleRefresh(delay = 400) {
-    if (state.disposed || state.loading || refreshTimer !== null) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null;
-      load({ silent: true });
-    }, delay);
+    refresher.schedule(delay);
   }
 
   async function refreshRuns({ manual = false } = {}) {
@@ -224,11 +226,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function scheduleRunsRefresh(delay = 300) {
-    if (state.disposed || runsTimer !== null) return;
-    runsTimer = setTimeout(() => {
-      runsTimer = null;
-      refreshRuns();
-    }, delay);
+    runsRefresher.schedule(delay);
   }
 
   // --- actions ----------------------------------------------------------------
@@ -353,13 +351,7 @@ export async function mount(container, ctx = {}) {
       }
     }
 
-    function fail(message, node) {
-      setAlert(formError, message);
-      if (node) {
-        if (node.setAttribute) node.setAttribute('aria-invalid', 'true');
-        node.focus();
-      }
-    }
+    const fail = (message, node) => formFail(formError, message, node);
 
     async function submit() {
       if (saving) return;
@@ -457,7 +449,7 @@ export async function mount(container, ctx = {}) {
     let progressNode = null;
     if (running) {
       const job = active ? active.job : null;
-      const pct = job && job.pct !== null && job.pct !== undefined ? Math.max(0, Math.min(100, Math.round(Number(job.pct)))) : null;
+      const pct = job && job.pct !== null && job.pct !== undefined ? Math.round(clampPct(job.pct)) : null;
       progressNode = el('div', { class: 'admin-task-progress', dataset: { taskProgress: key } },
         progressBar({
           pct: pct === null ? 0 : pct,
@@ -560,14 +552,12 @@ export async function mount(container, ctx = {}) {
     });
     const parts = [];
     if (state.runsError) {
-      parts.push(el('div', { class: 'admin-inline-error' },
-        el('p', { class: 'admin-inline-error-text', role: 'alert' }, state.runsError),
-        adminButton({
-          label: 'Retry run history', iconName: 'refresh', variant: 'outlined',
-          onClick: () => {
-            if (!state.runsLoading) refreshRuns({ manual: true });
-          },
-        })));
+      parts.push(inlineError(state.runsError, {
+        label: 'Retry run history',
+        onRetry: () => {
+          if (!state.runsLoading) refreshRuns({ manual: true });
+        },
+      }));
     }
     if (!rows.length) {
       parts.push(el('p', { class: 'admin-inline-empty muted', id: 'admin-runs-empty' },
@@ -635,14 +625,8 @@ export async function mount(container, ctx = {}) {
   function dispose() {
     if (state.disposed) return;
     state.disposed = true;
-    if (refreshTimer !== null) {
-      clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
-    if (runsTimer !== null) {
-      clearTimeout(runsTimer);
-      runsTimer = null;
-    }
+    refresher.cancel();
+    runsRefresher.cancel();
     offJob();
   }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(dispose);

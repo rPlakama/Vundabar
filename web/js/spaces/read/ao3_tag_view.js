@@ -9,11 +9,12 @@ import {
   el,
   button,
   emptyState,
+  errorState,
   linkButton,
   renderSkeleton,
   setButtonBusy,
 } from '../../core/components.js';
-import { createSearchRunner } from '../../core/search_view_shared.js';
+import { createSearchRunner, syncSearchUrl } from '../../core/search_view_shared.js';
 import * as read from './api_read.js';
 import { AO3_RATINGS, AO3_SORTS, createAo3TagField } from './ao3_filters.js';
 import { joinAo3Tags } from './ao3_tag_list.js';
@@ -149,19 +150,16 @@ export async function mount(root, ctx) {
   }
 
   function syncUrl() {
-    const params = new URLSearchParams();
-    params.set('name', tag);
-    if (state.q) params.set('q', state.q);
-    if (state.tag) params.set('tag', state.tag);
-    if (state.rating) params.set('rating', state.rating);
-    if (state.sort) params.set('sort', state.sort);
-    if (state.page > 1) params.set('page', String(state.page));
-    const qs = params.toString();
-    try {
-      window.history.replaceState(window.history.state, '', `/read/ao3/tag?${qs}`);
-    } catch {
-      /* ignore */
-    }
+    syncSearchUrl(
+      `/read/ao3/tag${read.toQuery({
+        name: tag,
+        q: state.q,
+        tag: state.tag,
+        rating: state.rating,
+        sort: state.sort,
+        page: state.page > 1 ? state.page : '',
+      })}`,
+    );
   }
 
   function renderCard(card) {
@@ -258,25 +256,16 @@ export async function mount(root, ctx) {
     } catch (err) {
       if (!req.isCurrent() || (err && (err.name === 'AbortError' || err.code === 'aborted'))) return;
       resultsHost.setAttribute('aria-busy', 'false');
-      resultsHost.replaceChildren(
-        el(
-          'div',
-          { class: 'ao3-error-panel', role: 'alert' },
-          el('h2', { class: 'ao3-error-panel-title' }, 'Could not load works for this tag'),
-          el('p', { class: 'ao3-error-panel-text' }, read.errorMessage(err, 'AO3 could not be reached.')),
-          el(
-            'div',
-            { class: 'ao3-error-panel-actions' },
-            button({
-              label: 'Retry',
-              icon: 'refresh',
-              variant: 'filled',
-              onClick: () => void load({ refresh: true }),
-            }),
-            linkButton({ href: '/read/ao3', label: 'Back to AO3', icon: 'back', variant: 'text' }),
-          ),
-        ),
-      );
+      const errNode = errorState({
+        title: 'Could not load works for this tag',
+        message: read.errorMessage(err, 'AO3 could not be reached.'),
+        retry: () => {
+          void load({ refresh: true });
+        },
+      });
+      const actions = errNode.querySelector('.error-state-actions');
+      if (actions) actions.appendChild(linkButton({ href: '/read/ao3', label: 'Back to AO3', icon: 'back', variant: 'text' }));
+      resultsHost.replaceChildren(errNode);
     } finally {
       req.finish();
       if (req.isCurrent()) {

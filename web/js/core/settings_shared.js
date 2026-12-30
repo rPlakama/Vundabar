@@ -6,6 +6,7 @@
 
 import { el, icon, button, formField, formatDate, openDialog, showSnackbar } from './components.js';
 import { api } from './api.js';
+import { HEX_COLOR_RE } from './api_helpers.js';
 import { SUPPORTED_LOCALES, getLocale, setLocale, t } from './i18n.js';
 import {
   getAccentColor,
@@ -313,7 +314,7 @@ function buildThemeSection({ idPrefix, headingId, title, description, onLocaleCh
   hexInput.addEventListener('change', () => {
     const v = hexInput.value.trim();
     if (!v) applyAccent(null);
-    else if (/^#[0-9a-fA-F]{6}$/.test(v)) applyAccent(v);
+    else if (HEX_COLOR_RE.test(v)) applyAccent(v);
   });
   syncAccentUi(currentAccent);
   const accentRow = el('div', { class: 'settings-accent-row' }, swatches, picker, hexInput, resetBtn);

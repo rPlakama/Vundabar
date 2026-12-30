@@ -74,7 +74,7 @@ import dev.vundabar.mobile.feature.reader.shared.PullAxis
 import dev.vundabar.mobile.feature.reader.shared.PullTarget
 import dev.vundabar.mobile.feature.reader.shared.ReaderFocusRefs
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudBottomBar
-import dev.vundabar.mobile.feature.reader.shared.ReaderTopBackButton
+import dev.vundabar.mobile.feature.reader.shared.ReaderTopChrome
 import dev.vundabar.mobile.feature.reader.shared.ReaderTvScrubber
 import dev.vundabar.mobile.feature.reader.shared.StretchyChapterEdgeOverlay
 import dev.vundabar.mobile.feature.reader.shared.handleReaderRemoteKey
@@ -83,7 +83,9 @@ import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
 import dev.vundabar.mobile.feature.reader.shared.requestReaderHudFocus
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.focusHighlight
+import dev.vundabar.mobile.ui.components.formatPct
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import dev.vundabar.mobile.ui.tv.ReaderFocusTier
 import kotlinx.coroutines.Dispatchers
@@ -477,92 +479,70 @@ fun NovelReaderScreen(
 
             // Top chrome: back + title/chapter pill (retracts on center tap).
             val topBackDownTarget = if (hasScrubber) focusRefs.scrubber else focusRefs.bottomDefault
-            AnimatedVisibility(
+            ReaderTopChrome(
                 visible = chromeVisible,
+                onBack = onBack,
+                focusRequester = focusRefs.topBack,
+                downTarget = topBackDownTarget,
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ReaderTopBackButton(
-                    onBack = onBack,
-                    focusRequester = focusRefs.topBack,
-                    downTarget = topBackDownTarget,
-                )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.work?.title ?: "Reading",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val chapterTitle = chapters.firstOrNull { it.index == state.chapterIdx }?.title
-                                ?: state.chapterContent?.title
-                                ?: "Chapter ${state.chapterIdx + 1}"
-                            // Translated state lives once in the always-visible top
-                            // bar (prefix, so long chapter titles ellipsize after it)
-                            // instead of adding a badge under the floating pill.
-                            val translatedPrefix = if (state.showTranslated) {
-                                buildString {
-                                    append("Translated")
-                                    state.chapterContent?.translatedLang?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-                                    append(" · ")
-                                }
-                            } else {
-                                ""
-                            }
-                            Text(
-                                text = "${translatedPrefix}Ch. ${state.chapterIdx + 1} · $chapterTitle",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (scrollMode) {
-                                "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size}"
-                            } else if (activePages.isEmpty()) {
-                                "— / —"
-                            } else {
-                                "${(pagerState.currentPage + 1).coerceAtMost(activePages.size)} / ${activePages.size}"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
+                            text = state.work?.title ?: "Reading",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val chapterTitle = chapters.firstOrNull { it.index == state.chapterIdx }?.title
+                            ?: state.chapterContent?.title
+                            ?: "Chapter ${state.chapterIdx + 1}"
+                        // Translated state lives once in the always-visible top
+                        // bar (prefix, so long chapter titles ellipsize after it)
+                        // instead of adding a badge under the floating pill.
+                        val translatedPrefix = if (state.showTranslated) {
+                            buildString {
+                                append("Translated")
+                                state.chapterContent?.translatedLang?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                append(" · ")
+                            }
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "${translatedPrefix}Ch. ${state.chapterIdx + 1} · $chapterTitle",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (scrollMode) {
+                            "${(listState.firstVisibleItemIndex + 1).coerceAtMost(blocks.size)} / ${blocks.size}"
+                        } else if (activePages.isEmpty()) {
+                            "— / —"
+                        } else {
+                            "${(pagerState.currentPage + 1).coerceAtMost(activePages.size)} / ${activePages.size}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            }
             }
 
             if (state.message != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                MessageBanner(
+                    message = state.message,
                     modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp, start = 16.dp, end = 16.dp),
-                ) {
-                    Text(state.message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
-                }
+                )
             }
 
             // Bottom chrome: centered floating pill
@@ -732,7 +712,7 @@ fun NovelReaderScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "Ch. ${bookmark.chapterIdx + 1} · block ${bookmark.blockIdx + 1} · ${(bookmark.pct * 100).toInt()}% of work",
+                                            text = "Ch. ${bookmark.chapterIdx + 1} · block ${bookmark.blockIdx + 1} · ${formatPct(bookmark.pct * 100.0)} of work",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

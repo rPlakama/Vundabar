@@ -34,6 +34,7 @@ import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.FocusableSurface
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
@@ -95,16 +96,7 @@ private fun Ao3Hub(
             item { ErrorBanner(message = state.error, modifier = Modifier.padding(horizontal = 16.dp)) }
         }
         if (state.message != null) {
-            item {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                ) {
-                    Text(state.message, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            item { MessageBanner(message = state.message, modifier = Modifier.padding(horizontal = 16.dp)) }
         }
         val results = state.results
         when {

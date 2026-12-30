@@ -50,18 +50,26 @@ server-brokered QR Code Quick Connect login across server, Web Shell, and Androi
     and `url_preference`, and `QrScanLoginDialog` under Settings → Account (with
     6-char manual fallback, merged `Role.Checkbox` `toggleable` row, 2-button M3
     `AlertDialog`, and scrollable layout).
+- **Watch Library Web-Parity Tabs & TV Reader D-pad (`b0f4ad0`):**
+  - Series/Anime libraries default to `Series | Genres & Filters | Unwatched | Items`
+    with adaptive series cards backed by `GET /api/v1/watch/libraries/{id}/series`
+    (Films keep `Items` first); facets moved into `Genres & Filters`.
+  - Tiered TV D-pad controls (`TOP_BAR` ↔ `SCRUBBER` ↔ `BOTTOM_ACTIONS`) across
+    both Manga and Novel readers: TV defaults to retracted HUD, `CENTER` toggles
+    HUD retract/extend, D-pad drives HUD/scrubber when extended and page/scroll
+    (with RTL inversion) when retracted, and `BACK` closes sheet → retracts HUD → exits.
 
 ### Android
 
 - `vundabar-0.1.8-mobile-release.apk` — **signed** R8-minified,
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
-  `18`, versionName `0.1.8`, 6,325,977 bytes).
+  `18`, versionName `0.1.8`, 6,358,745 bytes).
 - `vundabar-0.1.8-mobile-release.apk.sha256` — SHA-256
-  `ea7cc7d52a7b8881b34b6cbf0806bed76af6f6353172f9045b3080deffc51caa`.
+  `5b2850573797c7e6e3c3e4b8c544bf92d1bdb658490f9b48fc9f8540c7d3a43a`.
 
-Built from `a6f7a10` (rebuilt `0.1.8` artifact; `v0.1.8` tag moved per tag-move
+Built from `b0f4ad0` (rebuilt `0.1.8` artifact; `v0.1.8` tag moved per tag-move
 policy) with `nix build .#mobile-release`
-(`/nix/store/mjq51k3d6g1zsaj065s1w0l0vr5wdp01-vundabar-mobile-release-0.1.8`),
+(`/nix/store/b7pbp67rmd5pph9r6sqwra5y9x1xqnj7-vundabar-mobile-release-0.1.8`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26). JVM unit tests passed via
 `nix build .#mobile-tests --no-link`. Note: CameraX adds

@@ -11,8 +11,9 @@ use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ExternalError, InternalAuthCheckRequest, InternalAuthCheckResponse, InternalRpcRequest,
-    InternalRpcResponse, VerifiedCaller, read_control_frame, write_control_frame,
+    CONTROL_FRAME_TIMEOUT, ExternalError, InternalAuthCheckRequest, InternalAuthCheckResponse,
+    InternalRpcRequest, InternalRpcResponse, VerifiedCaller, read_control_frame_timeout,
+    write_control_frame_timeout,
 };
 use vundabar_types::ApiKeyScope;
 
@@ -223,10 +224,10 @@ async fn fetch_auth_from_core(
         .await
         .map_err(|_| ExternalError::service_unavailable("core server unavailable"))?;
     let req = InternalRpcRequest::AuthCheck(InternalAuthCheckRequest { token_sha256 });
-    write_control_frame(&mut stream, &req)
+    write_control_frame_timeout(&mut stream, &req, CONTROL_FRAME_TIMEOUT)
         .await
         .map_err(|_| ExternalError::service_unavailable("core RPC write failed"))?;
-    let resp: InternalRpcResponse = read_control_frame(&mut stream)
+    let resp: InternalRpcResponse = read_control_frame_timeout(&mut stream, CONTROL_FRAME_TIMEOUT)
         .await
         .map_err(|_| ExternalError::service_unavailable("core RPC read failed"))?;
     match resp {

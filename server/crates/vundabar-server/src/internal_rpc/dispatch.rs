@@ -9,8 +9,9 @@ use axum::http::HeaderMap;
 use serde_json::json;
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ExternalError, ExternalJsonResponse, ExternalRequest, InternalRpcResponse, RpcResponse,
-    VerifiedCaller, validate_request, write_control_frame,
+    CONTROL_FRAME_TIMEOUT, ExternalError, ExternalJsonResponse, ExternalRequest,
+    InternalRpcResponse, RpcResponse, VerifiedCaller, validate_request,
+    write_control_frame_timeout,
 };
 use vundabar_types::{
     AccountDto, AccountRole, ApiKeyScope, AuthMeResponse, CollectionItemsRequest, ErrorCode,
@@ -68,7 +69,7 @@ pub(crate) fn app_error_to_external(err: AppError) -> ExternalError {
 
 async fn send_response(stream: &mut UnixStream, resp: RpcResponse) {
     let wrapped = InternalRpcResponse::Call(resp);
-    let _ = write_control_frame(stream, &wrapped).await;
+    let _ = write_control_frame_timeout(stream, &wrapped, CONTROL_FRAME_TIMEOUT).await;
 }
 
 pub(crate) async fn handle_call(

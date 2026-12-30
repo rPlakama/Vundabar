@@ -16,7 +16,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
-use vundabar_bridge_proto::bind_group_socket;
+use vundabar_bridge_proto::bind_group_socket_locked;
 
 use crate::config::{ExternalConfig, ListenMode};
 use crate::http::{IpRateLimiter, MAX_REQUEST_BODY_BYTES, harden_middleware};
@@ -49,7 +49,7 @@ pub async fn serve(
     let app = build_app(&config);
     match config.listen {
         ListenMode::Unix { socket, mode } => {
-            let listener = bind_group_socket(&socket, mode)?;
+            let (listener, _lock) = bind_group_socket_locked(&socket, mode)?;
             tracing::info!(
                 http_socket = %socket.display(),
                 ext_socket = %config.ext_socket.display(),

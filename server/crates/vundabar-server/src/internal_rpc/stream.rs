@@ -16,8 +16,9 @@ use sqlx::Row;
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ByteRange, ExternalError, InternalRpcResponse, MAX_STREAM_CHUNK_BYTES, RpcResponse,
-    StreamHeader, write_control_frame, write_stream_chunk, write_stream_eof,
+    ByteRange, CONTROL_FRAME_TIMEOUT, ExternalError, InternalRpcResponse, MAX_STREAM_CHUNK_BYTES,
+    RpcResponse, STREAM_CHUNK_TIMEOUT, StreamHeader, write_control_frame_timeout,
+    write_stream_chunk_timeout, write_stream_eof_timeout,
 };
 use vundabar_types::{ApiKeyScope, ReadFormat, ReaderKind};
 
@@ -35,18 +36,29 @@ use crate::watch::playback::stream_io::{self, ReadHint};
 use super::dispatch::app_error_to_external;
 
 async fn send_error(out: &mut UnixStream, err: ExternalError) {
-    let _ = write_control_frame(out, &InternalRpcResponse::Call(RpcResponse::Error(err))).await;
+    let _ = write_control_frame_timeout(
+        out,
+        &InternalRpcResponse::Call(RpcResponse::Error(err)),
+        CONTROL_FRAME_TIMEOUT,
+    )
+    .await;
 }
 
 async fn send_bytes_stream(out: &mut UnixStream, header_info: StreamHeader, bytes: &[u8]) {
     let start = InternalRpcResponse::Call(RpcResponse::StreamStart(header_info));
-    if write_control_frame(out, &start).await.is_err() {
+    if write_control_frame_timeout(out, &start, CONTROL_FRAME_TIMEOUT)
+        .await
+        .is_err()
+    {
         return;
     }
-    if write_stream_chunk(out, bytes).await.is_err() {
+    if write_stream_chunk_timeout(out, bytes, STREAM_CHUNK_TIMEOUT)
+        .await
+        .is_err()
+    {
         return;
     }
-    let _ = write_stream_eof(out).await;
+    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
 }
 
 pub(crate) async fn send_app_response_or_error(res: AppResult<Response>, out: &mut UnixStream) {
@@ -78,14 +90,20 @@ pub(crate) async fn send_app_response_or_error(res: AppResult<Response>, out: &m
         cache_control: get_hdr(header::CACHE_CONTROL),
     };
     let start = InternalRpcResponse::Call(RpcResponse::StreamStart(header_info));
-    if write_control_frame(out, &start).await.is_err() {
+    if write_control_frame_timeout(out, &start, CONTROL_FRAME_TIMEOUT)
+        .await
+        .is_err()
+    {
         return;
     }
     let mut body_stream = response.into_body().into_data_stream();
     while let Some(chunk_res) = body_stream.next().await {
         match chunk_res {
             Ok(bytes) => {
-                if write_stream_chunk(out, &bytes).await.is_err() {
+                if write_stream_chunk_timeout(out, &bytes, STREAM_CHUNK_TIMEOUT)
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -94,7 +112,7 @@ pub(crate) async fn send_app_response_or_error(res: AppResult<Response>, out: &m
             }
         }
     }
-    let _ = write_stream_eof(out).await;
+    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
 }
 
 async fn stream_cached_file(
@@ -122,7 +140,10 @@ async fn stream_cached_file(
         cache_control: Some(cache_control.to_owned()),
     };
     let start = InternalRpcResponse::Call(RpcResponse::StreamStart(hdr));
-    if write_control_frame(out, &start).await.is_err() {
+    if write_control_frame_timeout(out, &start, CONTROL_FRAME_TIMEOUT)
+        .await
+        .is_err()
+    {
         return true;
     }
     let mut buf = vec![0u8; MAX_STREAM_CHUNK_BYTES];
@@ -130,14 +151,17 @@ async fn stream_cached_file(
         match file.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
-                if write_stream_chunk(out, &buf[..n]).await.is_err() {
+                if write_stream_chunk_timeout(out, &buf[..n], STREAM_CHUNK_TIMEOUT)
+                    .await
+                    .is_err()
+                {
                     return true;
                 }
             }
             Err(_) => break,
         }
     }
-    let _ = write_stream_eof(out).await;
+    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
     true
 }
 
@@ -198,8 +222,11 @@ pub(crate) async fn handle_watch_direct_stream(
             cache_control: Some("private, max-age=60".to_owned()),
         };
         let start_frame = InternalRpcResponse::Call(RpcResponse::StreamStart(header_info));
-        if write_control_frame(out, &start_frame).await.is_ok() {
-            let _ = write_stream_eof(out).await;
+        if write_control_frame_timeout(out, &start_frame, CONTROL_FRAME_TIMEOUT)
+            .await
+            .is_ok()
+        {
+            let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
         }
         return;
     }
@@ -238,11 +265,14 @@ pub(crate) async fn handle_watch_direct_stream(
         cache_control: Some("private, max-age=60".to_owned()),
     };
     let start_frame = InternalRpcResponse::Call(RpcResponse::StreamStart(header_info));
-    if write_control_frame(out, &start_frame).await.is_err() {
+    if write_control_frame_timeout(out, &start_frame, CONTROL_FRAME_TIMEOUT)
+        .await
+        .is_err()
+    {
         return;
     }
     if length == 0 {
-        let _ = write_stream_eof(out).await;
+        let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
         return;
     }
 
@@ -252,14 +282,17 @@ pub(crate) async fn handle_watch_direct_stream(
     while let Some(chunk_res) = body_stream.next().await {
         match chunk_res {
             Ok(bytes) => {
-                if write_stream_chunk(out, &bytes).await.is_err() {
+                if write_stream_chunk_timeout(out, &bytes, STREAM_CHUNK_TIMEOUT)
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
             Err(_) => break,
         }
     }
-    let _ = write_stream_eof(out).await;
+    let _ = write_stream_eof_timeout(out, CONTROL_FRAME_TIMEOUT).await;
 }
 
 /// Serve cached subtitle bytes; return `503` on miss when subprocesses are disabled.

@@ -19,10 +19,11 @@ use std::time::Instant;
 
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ExternalEnvelope, ExternalError, InternalRpcRequest, InternalRpcResponse,
-    MAX_STREAM_CHUNK_BYTES, RpcResponse, is_valid_bearer_token_format, read_control_frame,
-    read_stream_chunk_into, serve_unix_listener, write_control_frame, write_stream_chunk,
-    write_stream_eof,
+    CONTROL_FRAME_TIMEOUT, ExternalEnvelope, ExternalError, InternalRpcRequest,
+    InternalRpcResponse, MAX_STREAM_CHUNK_BYTES, RpcResponse, STREAM_CHUNK_TIMEOUT,
+    is_valid_bearer_token_format, read_control_frame_timeout, read_stream_chunk_into_timeout,
+    serve_unix_listener, write_control_frame_timeout, write_protocol_error,
+    write_stream_chunk_timeout, write_stream_eof_timeout,
 };
 
 use crate::auth_cache::AuthCache;
@@ -79,18 +80,21 @@ pub async fn serve(
 }
 
 async fn send_edge_error(edge: &mut UnixStream, err: ExternalError) {
-    let _ = write_control_frame(edge, &RpcResponse::Error(err)).await;
+    let _ =
+        write_control_frame_timeout(edge, &RpcResponse::Error(err), CONTROL_FRAME_TIMEOUT).await;
 }
 
 async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) {
     let started = Instant::now();
-    let mut envelope: ExternalEnvelope = match read_control_frame(&mut edge).await {
-        Ok(env) => env,
-        Err(_) => {
-            send_edge_error(&mut edge, ExternalError::bad_request("invalid envelope")).await;
-            return;
-        }
-    };
+    let mut envelope: ExternalEnvelope =
+        match read_control_frame_timeout(&mut edge, CONTROL_FRAME_TIMEOUT).await {
+            Ok(env) => env,
+            Err(err) => {
+                let msg = format!("invalid envelope: {err}");
+                let _ = write_protocol_error(&mut edge, &ExternalError::bad_request(msg)).await;
+                return;
+            }
+        };
     let op = envelope.request.op_name();
 
     let (caller, _stream_permit): (Option<_>, Option<StreamPermit>) =
@@ -182,7 +186,10 @@ async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) 
         caller,
         request: Box::new(envelope.request),
     };
-    if write_control_frame(&mut core, &core_req).await.is_err() {
+    if write_control_frame_timeout(&mut core, &core_req, CONTROL_FRAME_TIMEOUT)
+        .await
+        .is_err()
+    {
         send_edge_error(
             &mut edge,
             ExternalError::service_unavailable("core RPC write failed"),
@@ -191,17 +198,18 @@ async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) 
         return;
     }
 
-    let core_resp: InternalRpcResponse = match read_control_frame(&mut core).await {
-        Ok(r) => r,
-        Err(_) => {
-            send_edge_error(
-                &mut edge,
-                ExternalError::service_unavailable("core RPC read failed"),
-            )
-            .await;
-            return;
-        }
-    };
+    let core_resp: InternalRpcResponse =
+        match read_control_frame_timeout(&mut core, CONTROL_FRAME_TIMEOUT).await {
+            Ok(r) => r,
+            Err(_) => {
+                send_edge_error(
+                    &mut edge,
+                    ExternalError::service_unavailable("core RPC read failed"),
+                )
+                .await;
+                return;
+            }
+        };
 
     let mut resp = match core_resp {
         InternalRpcResponse::Call(r) => r,
@@ -218,18 +226,26 @@ async fn handle_edge_connection(state: Arc<AirlockState>, mut edge: UnixStream) 
     };
     let is_stream = matches!(resp, RpcResponse::StreamStart(_));
 
-    if write_control_frame(&mut edge, &resp).await.is_err() {
+    if write_control_frame_timeout(&mut edge, &resp, CONTROL_FRAME_TIMEOUT)
+        .await
+        .is_err()
+    {
         return;
     }
 
     if is_stream {
         let mut chunk_buf = Vec::with_capacity(MAX_STREAM_CHUNK_BYTES);
-        while let Ok(true) = read_stream_chunk_into(&mut core, &mut chunk_buf).await {
-            if write_stream_chunk(&mut edge, &chunk_buf).await.is_err() {
+        while let Ok(true) =
+            read_stream_chunk_into_timeout(&mut core, &mut chunk_buf, STREAM_CHUNK_TIMEOUT).await
+        {
+            if write_stream_chunk_timeout(&mut edge, &chunk_buf, STREAM_CHUNK_TIMEOUT)
+                .await
+                .is_err()
+            {
                 return;
             }
         }
-        let _ = write_stream_eof(&mut edge).await;
+        let _ = write_stream_eof_timeout(&mut edge, CONTROL_FRAME_TIMEOUT).await;
     }
 
     tracing::info!(

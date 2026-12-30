@@ -1,6 +1,6 @@
-//! Shared IPC protocol, length-prefixed framing, safe `SO_PEERCRED` helpers,
-//! sanitized DTOs, and request validators for Vundabar's 3-tier external bridge:
-//! `vundabar-external` <-> `vundabar-internal` <-> `vundabar-server`.
+//! Shared IPC protocol, Musika-standard 8-byte LE framing, safe `SO_PEERCRED`
+//! helpers, sanitized DTOs, and request validators for Vundabar's 3-tier
+//! external bridge: `vundabar-external` <-> `vundabar-internal` <-> `vundabar-server`.
 //!
 //! This crate intentionally forbids `unsafe` code and links zero C libraries.
 
@@ -19,11 +19,16 @@ pub use dto::{
     VerifiedCaller, hex_encode_32, strip_library_root_path,
 };
 pub use framing::{
-    FrameError, MAX_CONTROL_FRAME_BYTES, MAX_STREAM_CHUNK_BYTES, read_control_frame,
-    read_stream_chunk, read_stream_chunk_into, write_control_frame, write_stream_chunk,
-    write_stream_eof,
+    CONTROL_FRAME_TIMEOUT, FRAME_HEADER_BYTES, FrameError, FrameHeader, FrameKind,
+    IPC_PROTOCOL_VERSION, MAX_CONTROL_FRAME_BYTES, MAX_STREAM_CHUNK_BYTES, STREAM_CHUNK_TIMEOUT,
+    read_control_frame, read_control_frame_opt, read_control_frame_timeout, read_frame_header,
+    read_stream_chunk, read_stream_chunk_into, read_stream_chunk_into_timeout, write_control_frame,
+    write_control_frame_timeout, write_protocol_error, write_stream_chunk,
+    write_stream_chunk_timeout, write_stream_eof, write_stream_eof_timeout,
 };
-pub use peercred::{bind_group_socket, serve_unix_listener, verify_peer_uid};
+pub use peercred::{
+    SocketLock, bind_group_socket, bind_group_socket_locked, serve_unix_listener, verify_peer_uid,
+};
 pub use protocol::{ByteRange, ExternalEnvelope, ExternalRequest};
 pub use ratelimit::KeyedRateLimiter;
 pub use validation::{

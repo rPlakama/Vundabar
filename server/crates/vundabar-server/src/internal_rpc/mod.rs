@@ -19,8 +19,9 @@ use std::sync::Arc;
 
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
-    ExternalError, InternalRpcRequest, InternalRpcResponse, RpcResponse, read_control_frame,
-    serve_unix_listener, write_control_frame,
+    CONTROL_FRAME_TIMEOUT, ExternalError, InternalRpcRequest, InternalRpcResponse,
+    read_control_frame_timeout, serve_unix_listener, write_control_frame_timeout,
+    write_protocol_error,
 };
 
 use crate::state::AppState;
@@ -66,23 +67,25 @@ pub async fn serve_internal_rpc(
 }
 
 async fn handle_connection(state: Arc<AppState>, mut stream: UnixStream) {
-    let request: InternalRpcRequest = match read_control_frame(&mut stream).await {
-        Ok(req) => req,
-        Err(err) => {
-            tracing::debug!(error = %err, "internal RPC failed to read request frame");
-            let resp = InternalRpcResponse::Call(RpcResponse::Error(ExternalError::bad_request(
-                "invalid RPC frame",
-            )));
-            let _ = write_control_frame(&mut stream, &resp).await;
-            return;
-        }
-    };
+    let request: InternalRpcRequest =
+        match read_control_frame_timeout(&mut stream, CONTROL_FRAME_TIMEOUT).await {
+            Ok(req) => req,
+            Err(err) => {
+                tracing::debug!(error = %err, "internal RPC failed to read request frame");
+                let _ = write_protocol_error(
+                    &mut stream,
+                    &ExternalError::bad_request(format!("invalid RPC frame: {err}")),
+                )
+                .await;
+                return;
+            }
+        };
 
     match request {
         InternalRpcRequest::AuthCheck(check) => {
             let result = auth_rpc::handle_auth_check(&state, check).await;
             let resp = InternalRpcResponse::AuthCheck(result);
-            let _ = write_control_frame(&mut stream, &resp).await;
+            let _ = write_control_frame_timeout(&mut stream, &resp, CONTROL_FRAME_TIMEOUT).await;
         }
         InternalRpcRequest::Call { caller, request } => {
             dispatch::handle_call(state, caller, *request, &mut stream).await;

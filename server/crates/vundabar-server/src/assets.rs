@@ -15,8 +15,6 @@
 //! * Unknown `/api/*` paths → JSON error envelope (never HTML).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -24,31 +22,20 @@ use include_dir::{Dir, include_dir};
 use vundabar_types::{ApiErrorEnvelope, ErrorCode};
 
 static ASSETS: Dir<'_> = include_dir!("$OUT_DIR/assets");
+/// Sorted `(relative_path, strong_etag)` table generated at build time by `build.rs`.
+static PRECOMPUTED_ETAGS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/asset_etags.rs"));
 
 fn etag_for(bytes: &[u8]) -> String {
     let hex = vundabar_metadata::artwork::sha256_hex(bytes);
     format!("\"{}\"", &hex[..32])
 }
 
-fn collect_etags(dir: &Dir<'_>, map: &mut HashMap<String, String>) {
-    for file in dir.files() {
-        map.insert(
-            file.path().to_string_lossy().into_owned(),
-            etag_for(file.contents()),
-        );
-    }
-    for subdir in dir.dirs() {
-        collect_etags(subdir, map);
-    }
-}
-
-fn cached_etags() -> &'static HashMap<String, String> {
-    static ETAGS: OnceLock<HashMap<String, String>> = OnceLock::new();
-    ETAGS.get_or_init(|| {
-        let mut map = HashMap::new();
-        collect_etags(&ASSETS, &mut map);
-        map
-    })
+fn precomputed_etag(rel: &str) -> Option<&'static str> {
+    PRECOMPUTED_ETAGS
+        .binary_search_by_key(&rel, |(path, _)| *path)
+        .ok()
+        .and_then(|idx| PRECOMPUTED_ETAGS.get(idx))
+        .map(|entry| entry.1)
 }
 
 fn cache_control(rel: &str) -> &'static str {
@@ -154,8 +141,8 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
 }
 
 fn file_response(rel: &str, bytes: &'static [u8], request_headers: &HeaderMap) -> Response {
-    let tag: Cow<'static, str> = match cached_etags().get(rel) {
-        Some(cached) => Cow::Borrowed(cached.as_str()),
+    let tag: Cow<'static, str> = match precomputed_etag(rel) {
+        Some(cached) => Cow::Borrowed(cached),
         None => Cow::Owned(etag_for(bytes)),
     };
     if crate::http::response::etag_matches(request_headers, &tag) {
@@ -263,6 +250,17 @@ mod tests {
         assert_ne!(a, c);
         assert!(a.starts_with('"') && a.ends_with('"'));
         assert_eq!(a.len(), 34);
+    }
+
+    #[test]
+    fn precomputed_etags_match_runtime_sha256() {
+        let Some(index) = ASSETS.get_file("index.html") else {
+            return;
+        };
+        assert_eq!(
+            precomputed_etag("index.html"),
+            Some(etag_for(index.contents()).as_str())
+        );
     }
 
     #[tokio::test]

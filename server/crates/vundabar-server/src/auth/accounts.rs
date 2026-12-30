@@ -123,6 +123,7 @@ pub async fn update_password(db: &Db, account_id: i64, password_hash: &str) -> A
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("account not found"));
     }
+    db.bump_acl_epoch();
     db.bump_write_epoch();
     Ok(())
 }

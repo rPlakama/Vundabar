@@ -124,6 +124,12 @@ pub struct ResolvedByteRange {
     pub content_range: Option<String>,
 }
 
+fn unsatisfiable_range(total: u64, msg: &'static str) -> ExternalError {
+    let mut err = ExternalError::new(416, "range_not_satisfiable", msg);
+    err.content_range = Some(format!("bytes */{total}"));
+    err
+}
+
 /// Resolve an optional [`ByteRange`] against a known `total` byte length.
 /// Returns a `416` [`ExternalError`] carrying `content_range: bytes */{total}`
 /// when unsatisfiable.
@@ -139,17 +145,12 @@ pub fn resolve_byte_range(
             content_range: None,
         });
     };
-    let unsatisfiable = |msg: &'static str| {
-        let mut err = ExternalError::new(416, "range_not_satisfiable", msg);
-        err.content_range = Some(format!("bytes */{total}"));
-        err
-    };
     if total == 0 || r.start >= total {
-        return Err(unsatisfiable("requested range unavailable"));
+        return Err(unsatisfiable_range(total, "requested range unavailable"));
     }
     let end = r.end.map_or(total - 1, |e| e.min(total - 1));
     if end < r.start {
-        return Err(unsatisfiable("invalid range"));
+        return Err(unsatisfiable_range(total, "invalid range"));
     }
     Ok(ResolvedByteRange {
         status: 206,
@@ -157,6 +158,73 @@ pub fn resolve_byte_range(
         length: end - r.start + 1,
         content_range: Some(format!("bytes {}-{end}/{total}", r.start)),
     })
+}
+
+/// Single HTTP byte-range specification supporting both `start-[end]` and suffix `-len`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexibleByteRange {
+    From { start: u64, end: Option<u64> },
+    Suffix { len: u64 },
+}
+
+/// Parse a single HTTP `Range: bytes=...` header leniently: case-insensitive
+/// `bytes=` unit, trimmed whitespace around tokens, `start-`, `start-end`, and
+/// suffix `-len` forms. Returns `None` for multi-range or malformed headers.
+#[must_use]
+pub fn parse_single_byte_range_flexible(header: &str) -> Option<FlexibleByteRange> {
+    let (unit, spec) = header.trim().split_once('=')?;
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (first, last) = spec.split_once('-')?;
+    let first = first.trim();
+    let last = last.trim();
+    if first.is_empty() {
+        let len = last.parse::<u64>().ok()?;
+        return (len > 0).then_some(FlexibleByteRange::Suffix { len });
+    }
+    let start = first.parse::<u64>().ok()?;
+    let end = if last.is_empty() {
+        None
+    } else {
+        let parsed = last.parse::<u64>().ok()?;
+        if parsed < start {
+            return None;
+        }
+        Some(parsed)
+    };
+    Some(FlexibleByteRange::From { start, end })
+}
+
+/// Parse and resolve a single flexible HTTP `Range` header against `total`,
+/// reusing [`resolve_byte_range`] for core bounds checks and `416` envelopes.
+pub fn resolve_flexible_byte_range(
+    header: &str,
+    total: u64,
+) -> Result<ResolvedByteRange, ExternalError> {
+    match parse_single_byte_range_flexible(header) {
+        None => Err(unsatisfiable_range(total, "invalid range")),
+        Some(FlexibleByteRange::From { start, end }) => {
+            resolve_byte_range(Some(ByteRange { start, end }), total)
+        }
+        Some(FlexibleByteRange::Suffix { len }) => {
+            if total == 0 || len == 0 {
+                return Err(unsatisfiable_range(total, "requested range unavailable"));
+            }
+            let start = total.saturating_sub(len);
+            resolve_byte_range(
+                Some(ByteRange {
+                    start,
+                    end: Some(total - 1),
+                }),
+                total,
+            )
+        }
+    }
 }
 
 /// Parse a single HTTP `Range: bytes=start-end` header.
@@ -471,6 +539,53 @@ mod tests {
         assert!(parse_single_byte_range("bytes=100-50").is_err());
         assert!(parse_single_byte_range("items=0-10").is_err());
         assert!(parse_single_byte_range("bytes=-500").is_err());
+    }
+
+    #[test]
+    fn flexible_byte_range_parsing_and_resolution() {
+        assert_eq!(
+            parse_single_byte_range_flexible(" BYTES = 0 - 0 "),
+            Some(FlexibleByteRange::From {
+                start: 0,
+                end: Some(0)
+            })
+        );
+        assert_eq!(
+            parse_single_byte_range_flexible("bytes=-100"),
+            Some(FlexibleByteRange::Suffix { len: 100 })
+        );
+        assert_eq!(
+            resolve_flexible_byte_range("bytes=-100", 1000).ok(),
+            Some(ResolvedByteRange {
+                status: 206,
+                start: 900,
+                length: 100,
+                content_range: Some("bytes 900-999/1000".to_owned()),
+            })
+        );
+        assert_eq!(
+            resolve_flexible_byte_range("bytes=-5000", 1000).ok(),
+            Some(ResolvedByteRange {
+                status: 206,
+                start: 0,
+                length: 1000,
+                content_range: Some("bytes 0-999/1000".to_owned()),
+            })
+        );
+        for bad in [
+            "bytes=1000-",
+            "bytes=500-100",
+            "bytes=abc",
+            "bytes=0-1,2-3",
+            "items=0-1",
+            "bytes=-0",
+        ] {
+            let err = resolve_flexible_byte_range(bad, 1000);
+            assert!(err.is_err(), "{bad}");
+            assert_eq!(err.err().map(|e| e.status), Some(416), "{bad}");
+        }
+        assert!(resolve_flexible_byte_range("bytes=0-", 0).is_err());
+        assert!(resolve_flexible_byte_range("bytes=-10", 0).is_err());
     }
 
     #[test]

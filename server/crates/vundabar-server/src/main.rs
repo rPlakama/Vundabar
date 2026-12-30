@@ -40,7 +40,9 @@ async fn run() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("bind {bind_addr}"))?;
+    vundabar_server::watch::playback::linux_io::apply_listener_fastopen(&listener);
     let local = listener.local_addr().context("read bound address")?;
+    let listener = LowLatencyListener(listener);
     trace.mark("listening");
     eprintln!(
         "vundabar-server {} ({}) listening on http://{}",
@@ -69,16 +71,24 @@ async fn run() -> anyhow::Result<()> {
         })
     });
 
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        shutdown_signal().await;
-        let _ = shutdown_tx.send(true);
-    })
-    .await
-    .context("serve HTTP")?;
+    let make_service = tower::service_fn(
+        move |stream: axum::serve::IncomingStream<'_, LowLatencyListener>| {
+            let svc = app
+                .clone()
+                .layer(axum::Extension(axum::extract::ConnectInfo(
+                    *stream.remote_addr(),
+                )));
+            std::future::ready(Ok::<_, std::convert::Infallible>(svc))
+        },
+    );
+
+    axum::serve(listener, make_service)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
+        .await
+        .context("serve HTTP")?;
     if let Some(task) = rpc_task {
         let _ = task.await;
     }
@@ -113,5 +123,23 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+struct LowLatencyListener(tokio::net::TcpListener);
+
+impl axum::serve::Listener for LowLatencyListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (stream, addr) =
+            <tokio::net::TcpListener as axum::serve::Listener>::accept(&mut self.0).await;
+        vundabar_server::watch::playback::linux_io::apply_tcp_low_latency(&stream);
+        (stream, addr)
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.0.local_addr()
     }
 }

@@ -532,6 +532,7 @@ pub async fn update_library(
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("library not found"));
     }
+    state.db.bump_acl_epoch();
     state.db.bump_meta_counter("library_rev").await?;
     state.db.bump_meta_counter("search_rev").await?;
     log_admin(
@@ -574,6 +575,7 @@ pub async fn delete_library(
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("library not found"));
     }
+    state.db.bump_acl_epoch();
     state.db.bump_meta_counter("library_rev").await?;
     state.db.bump_meta_counter("search_rev").await?;
     // The library row is gone (activity_log.library_id would violate the FK),

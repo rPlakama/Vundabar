@@ -3,7 +3,7 @@
 use sqlx::Row;
 use vundabar_types::{AccountDto, SessionDto};
 
-use crate::auth::accounts::{AccountRow, hash_token};
+use crate::auth::accounts::hash_token;
 use crate::auth::password::random_token;
 use crate::auth::tokens::{SESSION_TTL_SECS, generate_csrf_token};
 use crate::db::{Db, now_ms};
@@ -65,12 +65,12 @@ pub async fn resolve_session(db: &Db, token: &str) -> AppResult<Option<ResolvedS
     let token_hash = hash_token(token);
     let row = sqlx::query(
         "SELECT s.id AS session_id, s.csrf_token, s.expires_at, s.last_seen_at,
-                a.id AS account_id, a.username, a.password_hash, a.role, a.disabled, a.created_at
+                a.id AS account_id, a.username, a.role, a.disabled, a.created_at
          FROM sessions s JOIN accounts a ON a.id = s.account_id
          WHERE s.token_hash = ?1",
     )
     .bind(&token_hash)
-    .fetch_optional(db.library())
+    .fetch_optional(db.library_ro())
     .await?;
     let Some(row) = row else {
         return Ok(None);
@@ -85,33 +85,33 @@ pub async fn resolve_session(db: &Db, token: &str) -> AppResult<Option<ResolvedS
             .await;
         return Ok(None);
     }
-    let account_row = AccountRow {
-        dto: AccountDto {
-            id: row.try_get("account_id")?,
-            username: row.try_get("username")?,
-            role: vundabar_types::AccountRole::parse(&row.try_get::<String, _>("role")?)
-                .ok_or_else(|| AppError::internal("corrupt account role"))?,
-            disabled: row.try_get::<i64, _>("disabled")? != 0,
-            created_at: row.try_get("created_at")?,
-        },
-        password_hash: row.try_get("password_hash")?,
+    let account = AccountDto {
+        id: row.try_get("account_id")?,
+        username: row.try_get("username")?,
+        role: vundabar_types::AccountRole::parse(&row.try_get::<String, _>("role")?)
+            .ok_or_else(|| AppError::internal("corrupt account role"))?,
+        disabled: row.try_get::<i64, _>("disabled")? != 0,
+        created_at: row.try_get("created_at")?,
     };
-    if account_row.dto.disabled {
+    if account.disabled {
         let _ = delete_session(db, session_id).await;
         return Ok(None);
     }
     let last_seen: Option<i64> = row.try_get("last_seen_at")?;
     if last_seen.map(|t| now - t > 60_000).unwrap_or(true) {
-        let _ = sqlx::query("UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2")
-            .bind(now)
-            .bind(session_id)
-            .execute(db.library())
-            .await;
+        let pool = db.library().clone();
+        tokio::spawn(async move {
+            let _ = sqlx::query("UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2")
+                .bind(now)
+                .bind(session_id)
+                .execute(&pool)
+                .await;
+        });
     }
     Ok(Some(ResolvedSession {
         session_id,
         csrf_token: row.try_get("csrf_token")?,
-        account: account_row.dto,
+        account,
     }))
 }
 
@@ -177,10 +177,13 @@ pub async fn list_all_sessions(db: &Db) -> AppResult<Vec<SessionDto>> {
 
 /// Delete one session by id.
 pub async fn delete_session(db: &Db, session_id: i64) -> AppResult<()> {
-    sqlx::query("DELETE FROM sessions WHERE id = ?1")
+    let result = sqlx::query("DELETE FROM sessions WHERE id = ?1")
         .bind(session_id)
         .execute(db.library())
         .await?;
+    if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
+    }
     db.bump_write_epoch();
     Ok(())
 }
@@ -193,6 +196,7 @@ pub async fn delete_own_session(db: &Db, account_id: i64, session_id: i64) -> Ap
         .execute(db.library())
         .await?;
     if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
         db.bump_write_epoch();
     }
     Ok(result.rows_affected() > 0)
@@ -220,6 +224,7 @@ pub async fn delete_sessions_for_account(
         }
     };
     if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
         db.bump_write_epoch();
     }
     Ok(result.rows_affected())

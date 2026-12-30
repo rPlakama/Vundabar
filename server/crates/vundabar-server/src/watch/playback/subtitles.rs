@@ -227,8 +227,9 @@ fn raw_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
 }
 
 fn raw_stream_response(file: tokio::fs::File, len: u64, content_type: &'static str) -> Response {
+    let cap = super::stream_io::DEFAULT_STREAM_CHUNK_BYTES;
     subtitle_response(
-        Body::from_stream(ReaderStream::new(file)),
+        Body::from_stream(ReaderStream::with_capacity(file, cap)),
         content_type,
         Some(len),
     )

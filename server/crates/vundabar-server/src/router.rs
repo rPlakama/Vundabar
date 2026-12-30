@@ -20,6 +20,32 @@ use crate::state::AppState;
 #[derive(Clone, Copy)]
 struct CompressiblePredicate;
 
+const INCOMPRESSIBLE_CONTENT_TYPES: &[&str] = &[
+    "font/woff",
+    "font/woff2",
+    "application/grpc",
+    "application/pdf",
+    "application/octet-stream",
+    "application/zip",
+    "application/gzip",
+    "application/x-gzip",
+    "application/zstd",
+    "application/x-zstd",
+    "application/x-rar-compressed",
+    "application/vnd.rar",
+    "application/x-7z-compressed",
+    "application/x-bzip2",
+    "application/x-xz",
+    "application/epub+zip",
+    "application/vnd.comicbook+zip",
+    "application/vnd.comicbook-rar",
+    vundabar_types::SYNC_LZ4_CONTENT_TYPE,
+];
+
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 impl Predicate for CompressiblePredicate {
     fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool {
         let status = response.status();
@@ -50,39 +76,15 @@ impl Predicate for CompressiblePredicate {
         else {
             return false;
         };
-        let ct = raw_ct
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
+        let ct = raw_ct.split(';').next().unwrap_or_default().trim();
         if ct.is_empty()
-            || ct == "text/event-stream"
-            || ct.starts_with("video/")
-            || ct.starts_with("audio/")
-            || ct.starts_with("image/")
-            || matches!(
-                ct.as_str(),
-                "font/woff"
-                    | "font/woff2"
-                    | "application/grpc"
-                    | "application/pdf"
-                    | "application/octet-stream"
-                    | "application/zip"
-                    | "application/gzip"
-                    | "application/x-gzip"
-                    | "application/zstd"
-                    | "application/x-zstd"
-                    | "application/x-rar-compressed"
-                    | "application/vnd.rar"
-                    | "application/x-7z-compressed"
-                    | "application/x-bzip2"
-                    | "application/x-xz"
-                    | "application/epub+zip"
-                    | "application/vnd.comicbook+zip"
-                    | "application/vnd.comicbook-rar"
-                    | vundabar_types::SYNC_LZ4_CONTENT_TYPE
-            )
+            || ct.eq_ignore_ascii_case("text/event-stream")
+            || starts_with_ignore_ascii_case(ct, "video/")
+            || starts_with_ignore_ascii_case(ct, "audio/")
+            || starts_with_ignore_ascii_case(ct, "image/")
+            || INCOMPRESSIBLE_CONTENT_TYPES
+                .iter()
+                .any(|&mime| ct.eq_ignore_ascii_case(mime))
         {
             return false;
         }

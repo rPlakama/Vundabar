@@ -11,6 +11,7 @@ pub mod fsync_batcher;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -77,6 +78,13 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
             "/../../migrations_library/0008_external_api_keys.sql"
         )),
     ),
+    (
+        "0009_direct_play_indexes",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0009_direct_play_indexes.sql"
+        )),
+    ),
 ];
 
 /// Embedded `media.db` migrations (in order).
@@ -123,10 +131,12 @@ pub enum DbError {
 /// Both SQLite pools plus fsync/epoch bookkeeping.
 pub struct Db {
     library: SqlitePool,
+    library_ro: SqlitePool,
     media: SqlitePool,
     library_path: PathBuf,
     media_path: PathBuf,
     fsync: Arc<FsyncBatcher>,
+    acl_epoch: AtomicU64,
     checkpoint_task: parking_lot::Mutex<Option<fsync_batcher::FsyncTaskHandle>>,
 }
 
@@ -136,6 +146,7 @@ impl std::fmt::Debug for Db {
             .field("library_path", &self.library_path)
             .field("media_path", &self.media_path)
             .field("write_epoch", &self.fsync.write_epoch())
+            .field("acl_epoch", &self.acl_epoch())
             .finish_non_exhaustive()
     }
 }
@@ -178,13 +189,16 @@ impl Db {
         run_migrations(&media, "media.db", MEDIA_MIGRATIONS).await?;
         ensure_wal(&library, "library.db").await?;
         ensure_wal(&media, "media.db").await?;
+        let library_ro = connect_ro(library_path).await?;
         let fsync = Arc::new(FsyncBatcher::new(fsync_interval_secs));
         let db = Arc::new(Self {
             library,
+            library_ro,
             media,
             library_path: library_path.to_path_buf(),
             media_path: media_path.to_path_buf(),
             fsync,
+            acl_epoch: AtomicU64::new(1),
             checkpoint_task: parking_lot::Mutex::new(None),
         });
         let handle = db.fsync.spawn(Arc::clone(&db));
@@ -196,6 +210,26 @@ impl Db {
     #[must_use]
     pub fn library(&self) -> &SqlitePool {
         &self.library
+    }
+
+    /// Read-only pool for `library.db` hot-path lookups.
+    #[must_use]
+    pub fn library_ro(&self) -> &SqlitePool {
+        &self.library_ro
+    }
+
+    /// Current ACL/credential invalidation epoch (starts at 1).
+    #[must_use]
+    pub fn acl_epoch(&self) -> u64 {
+        self.acl_epoch.load(Ordering::Acquire)
+    }
+
+    /// Advance the ACL/credential invalidation epoch so cached direct-play
+    /// tickets are rejected immediately.
+    pub fn bump_acl_epoch(&self) -> u64 {
+        self.acl_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     /// Rebuildable cache database pool.
@@ -308,10 +342,29 @@ impl Db {
         if let Some(handle) = handle {
             handle.shutdown().await;
         }
+        self.library_ro.close().await;
         let _ = self.checkpoint_truncate().await;
         self.library.close().await;
         self.media.close().await;
     }
+}
+
+async fn connect_ro(path: &Path) -> Result<SqlitePool, DbError> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(10))
+        .pragma("query_only", "ON")
+        .pragma("cache_size", "-4000")
+        .pragma("mmap_size", "67108864")
+        .pragma("temp_store", "FILE");
+    SqlitePoolOptions::new()
+        .max_connections(6)
+        .idle_timeout(Duration::from_secs(60))
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(options)
+        .await
+        .map_err(DbError::Sqlx)
 }
 
 async fn connect(path: &Path, disable_autocheckpoint: bool) -> Result<SqlitePool, DbError> {

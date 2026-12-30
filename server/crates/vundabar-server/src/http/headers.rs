@@ -42,25 +42,28 @@ pub fn apply_security_headers(headers: &mut HeaderMap) {
 
 /// Axum middleware: run the inner handler, then stamp every response.
 pub async fn security_headers_middleware(
-    State(state): State<std::sync::Arc<AppState>>,
+    State(_state): State<std::sync::Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let path = request.uri().path().to_owned();
-    let method = request.method().clone();
+    let (is_api, is_streaming) = {
+        let path = request.uri().path();
+        let is_api = path == "/api" || path.starts_with("/api/");
+        let is_streaming = is_api
+            && (path.starts_with("/api/v1/watch/stream/")
+                || path == "/api/v1/metadata/cover-proxy"
+                || path.contains("/artwork/")
+                || path.contains("/pages/")
+                || path.contains("/subtitles/")
+                || path.contains("/fonts/")
+                || path.contains("/trickplay/")
+                || path.contains("/resources/"));
+        (is_api, is_streaming)
+    };
     let mut response = next.run(request).await;
     apply_security_headers(response.headers_mut());
     // API responses must never be cached by shared proxies; media/artwork
     // endpoints set their own validator/caching headers in `assets`/handlers.
-    let is_api = path == "/api" || path.starts_with("/api/");
-    let is_streaming = path.starts_with("/api/v1/watch/stream/")
-        || path == "/api/v1/metadata/cover-proxy"
-        || path.contains("/artwork/")
-        || path.contains("/pages/")
-        || path.contains("/subtitles/")
-        || path.contains("/fonts/")
-        || path.contains("/trickplay/")
-        || path.contains("/resources/");
     // Every JSON API error envelope (including 401/403/404/422 from media and
     // streaming handlers) is uncacheable, even on paths whose *success*
     // responses legitimately carry `private, max-age` / immutable validators.
@@ -70,7 +73,6 @@ pub async fn security_headers_middleware(
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    let _ = (&state, &method);
     response
 }
 

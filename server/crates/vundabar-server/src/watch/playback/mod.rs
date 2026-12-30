@@ -25,12 +25,16 @@ pub mod ffmpeg_caps;
 pub mod ffmpeg_compat;
 pub mod hls;
 pub mod language;
+pub mod linux_io;
 pub mod media;
 pub mod planner;
+pub mod playback_trace;
 pub mod preferences;
 pub mod selection;
 pub mod sessions;
+pub mod stream_io;
 pub mod subtitles;
+pub mod ticket;
 pub mod vod_runner;
 
 use std::sync::Arc;

@@ -685,7 +685,7 @@ pub async fn spawn_library_jobs(state: &Arc<AppState>, library: &LibraryRow) -> 
 
     let job_state = Arc::clone(state);
     tokio::spawn(async move {
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_JOBS));
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_JOBS)); // outer cap; generation_semaphore() caps ffmpeg
         let mut set = tokio::task::JoinSet::new();
         for candidate in candidates {
             let Ok(permit) = semaphore.clone().acquire_owned().await else {

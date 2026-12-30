@@ -166,7 +166,7 @@ pub async fn resolve_api_key_by_hash(
          WHERE k.token_hash = ?1",
     )
     .bind(token_hash_hex)
-    .fetch_optional(db.library())
+    .fetch_optional(db.library_ro())
     .await?;
     let Some(row) = row else {
         return Ok(None);
@@ -184,11 +184,14 @@ pub async fn resolve_api_key_by_hash(
     let last_used: Option<i64> = row.try_get("last_used")?;
     let now = now_ms();
     if last_used.map(|t| now - t > 60_000).unwrap_or(true) {
-        let _ = sqlx::query("UPDATE api_keys SET last_used = ?1 WHERE id = ?2")
-            .bind(now)
-            .bind(key_id)
-            .execute(db.library())
-            .await;
+        let pool = db.library().clone();
+        tokio::spawn(async move {
+            let _ = sqlx::query("UPDATE api_keys SET last_used = ?1 WHERE id = ?2")
+                .bind(now)
+                .bind(key_id)
+                .execute(&pool)
+                .await;
+        });
     }
     Ok(Some(ResolvedApiKey {
         key_id,
@@ -212,6 +215,7 @@ pub async fn delete_api_key(db: &Db, account_id: i64, key_id: i64) -> AppResult<
         .execute(db.library())
         .await?;
     if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
         db.bump_write_epoch();
         return Ok(true);
     }
@@ -227,6 +231,7 @@ pub async fn revoke_all_api_keys(db: &Db, account_id: i64) -> AppResult<u64> {
         .execute(db.library())
         .await?;
     if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
         db.bump_write_epoch();
     }
     Ok(result.rows_affected())
@@ -239,6 +244,7 @@ pub async fn delete_any_api_key(db: &Db, key_id: i64) -> AppResult<bool> {
         .execute(db.library())
         .await?;
     if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
         db.bump_write_epoch();
         return Ok(true);
     }
@@ -260,6 +266,7 @@ pub async fn revoke_external_api_keys(db: &Db) -> AppResult<u64> {
         .execute(db.library())
         .await?;
     if result.rows_affected() > 0 {
+        db.bump_acl_epoch();
         db.bump_write_epoch();
     }
     Ok(result.rows_affected())

@@ -719,7 +719,8 @@ pub async fn restore_backup(
     }
 
     let imported = import_snapshot(state, &file_name, &snapshot).await?;
-    // Catalog visibility changed: bump write epoch + revision counters.
+    // Catalog visibility changed: bump ACL/write epochs + revision counters.
+    state.db.bump_acl_epoch();
     state.db.bump_write_epoch();
     state.db.bump_meta_counter("library_rev").await?;
     state.db.bump_meta_counter("search_rev").await?;

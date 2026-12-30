@@ -196,18 +196,17 @@ struct ManagerInner {
 }
 
 impl TranscodeManager {
-    /// Construct the manager; sessions start on demand when an init/segment
-    /// file is requested (never for playlists).
+    /// Construct the manager sharing an existing `Arc<Config>`.
     #[must_use]
-    pub fn new(
-        config: &Config,
+    pub fn with_shared_config(
+        config: Arc<Config>,
         db: Arc<Db>,
         events: Arc<EventBus>,
         jobs: Arc<JobRegistry>,
     ) -> Self {
         Self {
             inner: Arc::new(ManagerInner {
-                config: Arc::new(config.clone()),
+                config,
                 db,
                 events,
                 jobs,
@@ -218,6 +217,18 @@ impl TranscodeManager {
                 sweeper_started: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Construct the manager; sessions start on demand when an init/segment
+    /// file is requested (never for playlists).
+    #[must_use]
+    pub fn new(
+        config: &Config,
+        db: Arc<Db>,
+        events: Arc<EventBus>,
+        jobs: Arc<JobRegistry>,
+    ) -> Self {
+        Self::with_shared_config(Arc::new(config.clone()), db, events, jobs)
     }
 
     /// Create a session record + isolated directory; ffmpeg is not spawned yet.

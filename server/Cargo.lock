@@ -2924,7 +2924,6 @@ dependencies = [
  "tokio-util",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -3247,7 +3246,6 @@ dependencies = [
  "chardetng",
  "dashmap",
  "encoding_rs",
- "flate2",
  "futures-util",
  "getrandom 0.3.4",
  "globset",
@@ -3291,7 +3289,6 @@ dependencies = [
  "walkdir",
  "zeroize",
  "zip",
- "zstd",
 ]
 
 [[package]]

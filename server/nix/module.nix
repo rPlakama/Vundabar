@@ -589,6 +589,8 @@ in
       environment = {
         VUNDABAR_CONFIG = "${cfg.dataDir}/env.yaml";
         VUNDABAR_LOG = cfg.logLevel;
+        # Cap glibc malloc arenas to limit RSS fragmentation across Tokio/Rayon workers.
+        MALLOC_ARENA_MAX = "2";
       }
       // lib.optionalAttrs (cfg.probeConcurrency != null) {
         VUNDABAR_PROBE_CONCURRENCY = toString cfg.probeConcurrency;

@@ -16,6 +16,7 @@ use crate::jobs::JobRegistry;
 use crate::search::SearchService;
 use crate::startup_trace::StartupTrace;
 use crate::watch::playback::TranscodeManager;
+use crate::watch::playback::ticket::DirectPlayTickets;
 
 /// Build identity version string.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -32,6 +33,7 @@ pub struct AppState {
     pub ao3_governor: SharedGovernor,
     pub search: Arc<SearchService>,
     pub transcode: Arc<TranscodeManager>,
+    pub playback_tickets: Arc<DirectPlayTickets>,
     pub qr_pairings: Arc<QrPairingStore>,
     pub started_at: Instant,
     pub git_rev: String,
@@ -87,13 +89,14 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
     let jobs = Arc::new(JobRegistry::new());
     let http = Arc::new(SafeHttpClient::strict(config.user_agent.clone()));
     let ao3_governor = Arc::new(RateGovernor::new(20));
-    let search = Arc::new(SearchService::new(
-        &config,
+    let config = Arc::new(config);
+    let search = Arc::new(SearchService::with_shared_config(
+        Arc::clone(&config),
         Arc::clone(&db),
         Arc::clone(&events),
     ));
-    let transcode = Arc::new(TranscodeManager::new(
-        &config,
+    let transcode = Arc::new(TranscodeManager::with_shared_config(
+        Arc::clone(&config),
         Arc::clone(&db),
         Arc::clone(&events),
         Arc::clone(&jobs),
@@ -101,7 +104,7 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
     trace.mark("services_built");
 
     Ok(Arc::new(AppState {
-        config: Arc::new(config),
+        config,
         db,
         events,
         jobs,
@@ -109,6 +112,7 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
         ao3_governor,
         search,
         transcode,
+        playback_tickets: Arc::new(DirectPlayTickets::new()),
         qr_pairings: Arc::new(QrPairingStore::new()),
         started_at: Instant::now(),
         git_rev: GIT_REV.to_owned(),
@@ -190,6 +194,7 @@ pub async fn upsert_declarative_libraries(db: &Db, config: &Config) -> anyhow::R
                 .with_context(|| format!("remove stale declarative library '{name}'"))?;
         }
     }
+    db.bump_acl_epoch();
     db.bump_write_epoch();
     Ok(())
 }

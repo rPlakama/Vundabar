@@ -3,29 +3,36 @@
 //! Serves the library file as-is (never copied, never written) with
 //! `Accept-Ranges: bytes`, single-range `206 Partial Content`, `416` with
 //! `Content-Range: bytes */total` for unsatisfiable/invalid ranges and
-//! header-only `HEAD` responses. File I/O is entirely async (`tokio::fs` +
-//! `ReaderStream`) so the Tokio runtime is never blocked.
+//! header-only `HEAD` responses. `GET` opens the file once and extracts
+//! metadata via `fstat` before selecting buffered vs `RWF_DONTCACHE` streaming.
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-use tokio_util::io::ReaderStream;
-use vundabar_types::ApiKeyScope;
+use serde::Deserialize;
+use vundabar_bridge_proto::resolve_flexible_byte_range;
+use vundabar_bridge_proto::validation::ResolvedByteRange;
 
-use crate::auth::extractors::AuthUser;
+use crate::auth::extractors::authenticate_optional;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::watch::access::require_item_access;
+use crate::watch::access::load_authorized_media_file;
 
 use super::codec::direct_content_type;
-use super::media::{self, parse_id_i64};
+use super::media::parse_id_i64;
+use super::playback_trace::PlaybackTrace;
+use super::stream_io::{self, ReadHint};
+
+#[derive(Debug, Default, Deserialize)]
+struct DirectStreamQuery {
+    ticket: Option<String>,
+}
 
 /// Direct stream route (mounted under `/api/v1`). Axum routes `HEAD` to this
 /// `GET` handler; the handler omits the body when the method is `HEAD`.
@@ -36,76 +43,14 @@ pub fn router() -> Router<Arc<AppState>> {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RangeOutcome {
-    Full,
-    Partial { start: u64, end: u64 },
-    Unsatisfiable,
-}
-
-/// Parse a single `Range: bytes=...` spec against a known file size.
-/// `start-`, `-suffix` and `start-end` are accepted; multi-range and malformed
-/// specs are unsatisfiable per this single-range server.
-fn parse_range(raw: &str, total: u64) -> RangeOutcome {
-    let Some((unit, spec)) = raw.trim().split_once('=') else {
-        return RangeOutcome::Unsatisfiable;
-    };
-    if !unit.trim().eq_ignore_ascii_case("bytes") {
-        return RangeOutcome::Unsatisfiable;
-    }
-    let spec = spec.trim();
-    if spec.is_empty() || spec.contains(',') {
-        return RangeOutcome::Unsatisfiable;
-    }
-    let Some((first, last)) = spec.split_once('-') else {
-        return RangeOutcome::Unsatisfiable;
-    };
-    let first = first.trim();
-    let last = last.trim();
-    if first.is_empty() {
-        let Ok(suffix) = last.parse::<u64>() else {
-            return RangeOutcome::Unsatisfiable;
-        };
-        if suffix == 0 || total == 0 {
-            return RangeOutcome::Unsatisfiable;
-        }
-        return RangeOutcome::Partial {
-            start: total.saturating_sub(suffix),
-            end: total - 1,
-        };
-    }
-    let Ok(start) = first.parse::<u64>() else {
-        return RangeOutcome::Unsatisfiable;
-    };
-    if total == 0 || start >= total {
-        return RangeOutcome::Unsatisfiable;
-    }
-    let end = if last.is_empty() {
-        total - 1
-    } else {
-        let Ok(last) = last.parse::<u64>() else {
-            return RangeOutcome::Unsatisfiable;
-        };
-        if last < start {
-            return RangeOutcome::Unsatisfiable;
-        }
-        last.min(total - 1)
-    };
-    RangeOutcome::Partial { start, end }
-}
-
 fn content_length_header(length: u64) -> AppResult<HeaderValue> {
     HeaderValue::from_str(&length.to_string())
         .map_err(|_| AppError::internal("invalid content length"))
 }
 
-fn weak_etag(total: u64, meta: &std::fs::Metadata) -> Option<HeaderValue> {
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis());
-    HeaderValue::from_str(&format!("W/\"{total}-{mtime_ms}\"")).ok()
+pub(crate) fn weak_etag(total: u64, mtime_ms: Option<i64>) -> Option<HeaderValue> {
+    let ms = mtime_ms.unwrap_or(0);
+    HeaderValue::from_str(&format!("W/\"{total}-{ms}\"")).ok()
 }
 
 fn if_range_matches(headers: &HeaderMap, etag: Option<&HeaderValue>) -> bool {
@@ -154,75 +99,147 @@ fn range_not_satisfiable(total: u64) -> Response {
     response
 }
 
-async fn open_media(path: &FsPath) -> AppResult<tokio::fs::File> {
-    match tokio::fs::File::open(path).await {
-        Ok(file) => Ok(file),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Err(AppError::not_found("media file is not available"))
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "open media file");
-            Err(AppError::internal("media file is not readable"))
-        }
+fn build_media_response(
+    body: Body,
+    status: StatusCode,
+    content_type: &'static str,
+    length: u64,
+    disposition: &HeaderValue,
+    etag: Option<&HeaderValue>,
+    content_range: Option<&str>,
+) -> AppResult<Response> {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    apply_media_headers(&mut response, content_type, length, disposition, etag)?;
+    if let Some(cr) = content_range {
+        let value =
+            HeaderValue::from_str(cr).map_err(|_| AppError::internal("invalid content range"))?;
+        response.headers_mut().insert(header::CONTENT_RANGE, value);
+    }
+    Ok(response)
+}
+
+fn resolve_range_headers(
+    headers: &HeaderMap,
+    total: u64,
+    etag: Option<&HeaderValue>,
+) -> Option<Result<ResolvedByteRange, ()>> {
+    let raw = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())?;
+    if !if_range_matches(headers, etag) {
+        return None;
+    }
+    Some(resolve_flexible_byte_range(raw, total).map_err(|_| ()))
+}
+
+fn map_media_io_error(err: std::io::Error, op: &'static str) -> AppError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        AppError::not_found("media file is not available")
+    } else {
+        tracing::error!(error = %err, "{op}");
+        AppError::internal("media file is not readable")
     }
 }
 
-struct ServeMeta<'a> {
-    content_type: &'static str,
-    disposition: &'a HeaderValue,
-    etag: Option<&'a HeaderValue>,
-    head: bool,
-}
-
-async fn full_response(path: &FsPath, total: u64, meta: &ServeMeta<'_>) -> AppResult<Response> {
-    let body = if meta.head {
-        Body::empty()
-    } else {
-        let file = open_media(path).await?;
-        Body::from_stream(ReaderStream::new(file))
-    };
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::OK;
-    apply_media_headers(
-        &mut response,
-        meta.content_type,
-        total,
-        meta.disposition,
-        meta.etag,
-    )?;
-    Ok(response)
-}
-
-async fn partial_response(
+/// Shared resumable byte-range file streamer with weak `ETag` + `If-Range`
+/// and optional playback phase tracing.
+pub(crate) async fn serve_media_file_traced(
     path: &FsPath,
-    total: u64,
-    start: u64,
-    end: u64,
-    meta: &ServeMeta<'_>,
+    content_type: &'static str,
+    disposition: HeaderValue,
+    method: Method,
+    headers: &HeaderMap,
+    trace: Option<&PlaybackTrace>,
 ) -> AppResult<Response> {
-    let length = end - start + 1;
-    let body = if meta.head {
-        Body::empty()
-    } else {
-        let mut file = open_media(path).await?;
-        file.seek(std::io::SeekFrom::Start(start)).await?;
-        Body::from_stream(ReaderStream::new(file.take(length)))
+    if method == Method::HEAD {
+        let meta = match tokio::fs::metadata(path).await {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Err(AppError::not_found("media file is not available")),
+            Err(err) => return Err(map_media_io_error(err, "stat media file")),
+        };
+        let total = meta.len();
+        let etag = weak_etag(total, crate::db::file_mtime_ms(&meta));
+        if let Some(t) = trace {
+            t.mark("open");
+        }
+        let resp = match resolve_range_headers(headers, total, etag.as_ref()) {
+            Some(Err(())) => range_not_satisfiable(total),
+            Some(Ok(resolved)) => build_media_response(
+                Body::empty(),
+                StatusCode::PARTIAL_CONTENT,
+                content_type,
+                resolved.length,
+                &disposition,
+                etag.as_ref(),
+                resolved.content_range.as_deref(),
+            )?,
+            None => build_media_response(
+                Body::empty(),
+                StatusCode::OK,
+                content_type,
+                total,
+                &disposition,
+                etag.as_ref(),
+                None,
+            )?,
+        };
+        if let Some(t) = trace {
+            t.mark("headers");
+        }
+        return Ok(resp);
+    }
+
+    let opened = stream_io::open_media_readonly(
+        path.to_path_buf(),
+        0,
+        0,
+        ReadHint::Sequential { start: 0, len: 0 },
+    )
+    .await
+    .map_err(|err| map_media_io_error(err, "open media file"))?;
+    let total = opened.len;
+    let etag = weak_etag(total, opened.mtime_ms);
+    if let Some(t) = trace {
+        t.mark("open");
+    }
+    let resp = match resolve_range_headers(headers, total, etag.as_ref()) {
+        Some(Err(())) => range_not_satisfiable(total),
+        Some(Ok(resolved)) => {
+            let hint = stream_io::classify_range_hint(resolved.start, resolved.length, total);
+            let body =
+                stream_io::stream_opened_range(opened, resolved.start, resolved.length, hint);
+            build_media_response(
+                body,
+                StatusCode::PARTIAL_CONTENT,
+                content_type,
+                resolved.length,
+                &disposition,
+                etag.as_ref(),
+                resolved.content_range.as_deref(),
+            )?
+        }
+        None => {
+            let hint = ReadHint::Sequential {
+                start: 0,
+                len: total,
+            };
+            let body = stream_io::stream_opened_range(opened, 0, total, hint);
+            build_media_response(
+                body,
+                StatusCode::OK,
+                content_type,
+                total,
+                &disposition,
+                etag.as_ref(),
+                None,
+            )?
+        }
     };
-    let content_range = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
-        .map_err(|_| AppError::internal("invalid content range"))?;
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-    apply_media_headers(
-        &mut response,
-        meta.content_type,
-        length,
-        meta.disposition,
-        meta.etag,
-    )?;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_RANGE, content_range);
-    Ok(response)
+    if let Some(t) = trace {
+        t.mark("headers");
+    }
+    Ok(resp)
 }
 
 /// Shared resumable byte-range file streamer with weak `ETag` + `If-Range`.
@@ -233,64 +250,60 @@ pub(crate) async fn serve_media_file(
     method: Method,
     headers: &HeaderMap,
 ) -> AppResult<Response> {
-    let head = method == Method::HEAD;
-    let meta = match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Err(AppError::not_found("media file is not available")),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(AppError::not_found("media file is not available"));
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "stat media file");
-            return Err(AppError::internal("media file is not readable"));
-        }
-    };
-    let total = meta.len();
-    let etag = weak_etag(total, &meta);
-    let serve_meta = ServeMeta {
-        content_type,
-        disposition: &disposition,
-        etag: etag.as_ref(),
-        head,
-    };
-    let range_raw = headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok());
-    let outcome = match range_raw {
-        Some(raw) if if_range_matches(headers, etag.as_ref()) => parse_range(raw, total),
-        _ => RangeOutcome::Full,
-    };
-    match outcome {
-        RangeOutcome::Unsatisfiable => Ok(range_not_satisfiable(total)),
-        RangeOutcome::Full => full_response(path, total, &serve_meta).await,
-        RangeOutcome::Partial { start, end } => {
-            partial_response(path, total, start, end, &serve_meta).await
-        }
-    }
+    serve_media_file_traced(path, content_type, disposition, method, headers, None).await
 }
 
 /// GET|HEAD `/api/v1/watch/stream/direct/{media_file_id}` — direct byte-range
-/// streaming of the original file after ACL checks.
+/// streaming of the original file.
+///
+/// When a valid short-TTL HMAC `?ticket=...` hits the bounded metadata cache,
+/// streaming bypasses SQLite completely. Missing, expired, revoked, or evicted
+/// tickets fall back fail-closed to full auth + single-JOIN ACL verification.
 async fn stream_direct(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
     method: Method,
     headers: HeaderMap,
     Path(raw_id): Path<String>,
+    Query(query): Query<DirectStreamQuery>,
 ) -> AppResult<Response> {
-    auth.require_scope(ApiKeyScope::ReadWatch)?;
+    let trace = PlaybackTrace::from_env("direct");
     let media_file_id = parse_id_i64(&raw_id, "media file")?;
-    let media = media::load_media_file(&state.db, media_file_id).await?;
-    require_item_access(&state.db, &auth, media.item_id).await?;
-    let content_type = direct_content_type(&media.container);
-    serve_media_file(
-        FsPath::new(&media.fs_path),
+    let ticket_meta = query
+        .ticket
+        .as_deref()
+        .and_then(|token| {
+            state
+                .playback_tickets
+                .verify(&state.db, token, media_file_id)
+        })
+        .and_then(|verified| verified.meta);
+    let (fs_path, container, ticket_hit) = if let Some(meta) = ticket_meta {
+        trace.mark("ticket_hit");
+        (meta.fs_path, meta.container, true)
+    } else {
+        let Some(auth) = authenticate_optional(&headers, &state).await? else {
+            return Err(AppError::unauthorized("authentication required"));
+        };
+        trace.mark("auth");
+        let media = load_authorized_media_file(&state.db, &auth, media_file_id).await?;
+        trace.mark("db");
+        (media.fs_path, media.container, false)
+    };
+    let content_type = direct_content_type(&container);
+    let response = serve_media_file_traced(
+        FsPath::new(&fs_path),
         content_type,
         HeaderValue::from_static("inline"),
         method,
         &headers,
+        Some(&trace),
     )
-    .await
+    .await?;
+    trace.finish(&format!(
+        "media_file_id={media_file_id} ticket_hit={ticket_hit} status={}",
+        response.status().as_u16()
+    ));
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -298,59 +311,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_ranges_parse() {
-        assert_eq!(
-            parse_range("bytes=0-99", 1000),
-            RangeOutcome::Partial { start: 0, end: 99 }
-        );
-        assert_eq!(
-            parse_range("bytes=500-", 1000),
-            RangeOutcome::Partial {
-                start: 500,
-                end: 999
-            }
-        );
-        assert_eq!(
-            parse_range("bytes=-100", 1000),
-            RangeOutcome::Partial {
-                start: 900,
-                end: 999
-            }
-        );
-        assert_eq!(
-            parse_range("bytes=-5000", 1000),
-            RangeOutcome::Partial { start: 0, end: 999 }
-        );
-        assert_eq!(
-            parse_range("bytes=900-5000", 1000),
-            RangeOutcome::Partial {
-                start: 900,
-                end: 999
-            }
-        );
-        assert_eq!(
-            parse_range("BYTES=0-0", 1000),
-            RangeOutcome::Partial { start: 0, end: 0 }
-        );
+    fn single_ranges_resolve() {
+        let ok = |raw: &str, total: u64| {
+            resolve_flexible_byte_range(raw, total)
+                .ok()
+                .map(|r| (r.start, r.start + r.length - 1))
+        };
+        assert_eq!(ok("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(ok("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(ok("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(ok("bytes=-5000", 1000), Some((0, 999)));
+        assert_eq!(ok("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(ok("BYTES=0-0", 1000), Some((0, 0)));
     }
 
     #[test]
     fn invalid_ranges_are_unsatisfiable() {
-        assert_eq!(
-            parse_range("bytes=1000-", 1000),
-            RangeOutcome::Unsatisfiable
-        );
-        assert_eq!(
-            parse_range("bytes=500-100", 1000),
-            RangeOutcome::Unsatisfiable
-        );
-        assert_eq!(parse_range("bytes=abc", 1000), RangeOutcome::Unsatisfiable);
-        assert_eq!(
-            parse_range("bytes=0-1,2-3", 1000),
-            RangeOutcome::Unsatisfiable
-        );
-        assert_eq!(parse_range("items=0-1", 1000), RangeOutcome::Unsatisfiable);
-        assert_eq!(parse_range("bytes=-0", 1000), RangeOutcome::Unsatisfiable);
-        assert_eq!(parse_range("bytes=0-", 0), RangeOutcome::Unsatisfiable);
+        for raw in [
+            "bytes=1000-",
+            "bytes=500-100",
+            "bytes=abc",
+            "bytes=0-1,2-3",
+            "items=0-1",
+            "bytes=-0",
+        ] {
+            assert!(resolve_flexible_byte_range(raw, 1000).is_err(), "{raw}");
+        }
+        assert!(resolve_flexible_byte_range("bytes=0-", 0).is_err());
     }
 }

@@ -293,6 +293,9 @@ pub async fn run_scan(state: &Arc<AppState>, library: &LibraryRow, scan_id: &str
                                 snapshot.items_created = snapshot.items_created.saturating_add(1);
                             } else {
                                 snapshot.items_updated = snapshot.items_updated.saturating_add(1);
+                                if let Some(prev) = existing_row {
+                                    state.playback_tickets.invalidate_media(prev.media_file_id);
+                                }
                             }
                             file_items.insert(file.abs_key.clone(), result.item_id);
                             item_series.insert(result.item_id, result.series_id);
@@ -373,6 +376,9 @@ async fn prune(
             query = query.bind(*id);
         }
         query.execute(pool).await?;
+        for id in &stale_media {
+            state.playback_tickets.invalidate_media(*id);
+        }
     }
     // Items whose media file vanished (or that never got one).
     sqlx::query(

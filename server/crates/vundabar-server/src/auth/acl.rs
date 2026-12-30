@@ -206,7 +206,7 @@ pub async fn accessible_library_ids(
         let rows =
             sqlx::query("SELECT id FROM libraries WHERE space = ?1 ORDER BY name COLLATE NOCASE")
                 .bind(space.as_str())
-                .fetch_all(db.library())
+                .fetch_all(db.library_ro())
                 .await?;
         return rows
             .iter()
@@ -221,7 +221,7 @@ pub async fn accessible_library_ids(
     )
     .bind(auth.account.id)
     .bind(space.as_str())
-    .fetch_all(db.library())
+    .fetch_all(db.library_ro())
     .await?;
     rows.iter()
         .map(|row| row.try_get::<i64, _>("id").map_err(AppError::from))
@@ -281,15 +281,33 @@ impl LibraryRow {
     }
 }
 
-const LIBRARY_COLUMNS: &str =
-    "id, name, space, kind, root_path, options_json, declarative, created_at";
+macro_rules! library_columns {
+    () => {
+        "id, name, space, kind, root_path, options_json, declarative, created_at"
+    };
+}
+
+const SELECT_LIBRARY_BY_ID: &str = concat!(
+    "SELECT ",
+    library_columns!(),
+    " FROM libraries WHERE id = ?1"
+);
+const SELECT_LIBRARIES_BY_SPACE: &str = concat!(
+    "SELECT ",
+    library_columns!(),
+    " FROM libraries WHERE space = ?1 ORDER BY name COLLATE NOCASE"
+);
+const SELECT_LIBRARIES_ALL: &str = concat!(
+    "SELECT ",
+    library_columns!(),
+    " FROM libraries ORDER BY space, name COLLATE NOCASE"
+);
 
 /// Fetch one library row by id.
 pub async fn get_library(db: &Db, library_id: i64) -> AppResult<LibraryRow> {
-    let sql = format!("SELECT {LIBRARY_COLUMNS} FROM libraries WHERE id = ?1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(SELECT_LIBRARY_BY_ID)
         .bind(library_id)
-        .fetch_optional(db.library())
+        .fetch_optional(db.library_ro())
         .await?;
     match row {
         Some(row) => LibraryRow::from_row(&row),
@@ -301,20 +319,14 @@ pub async fn get_library(db: &Db, library_id: i64) -> AppResult<LibraryRow> {
 pub async fn list_library_rows(db: &Db, space: Option<MediaSpace>) -> AppResult<Vec<LibraryRow>> {
     let rows = match space {
         Some(space) => {
-            let sql = format!(
-                "SELECT {LIBRARY_COLUMNS} FROM libraries WHERE space = ?1 ORDER BY name COLLATE NOCASE"
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql))
+            sqlx::query(SELECT_LIBRARIES_BY_SPACE)
                 .bind(space.as_str())
-                .fetch_all(db.library())
+                .fetch_all(db.library_ro())
                 .await?
         }
         None => {
-            let sql = format!(
-                "SELECT {LIBRARY_COLUMNS} FROM libraries ORDER BY space, name COLLATE NOCASE"
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .fetch_all(db.library())
+            sqlx::query(SELECT_LIBRARIES_ALL)
+                .fetch_all(db.library_ro())
                 .await?
         }
     };
@@ -331,14 +343,14 @@ pub async fn entry_counts(
             sqlx::query(
                 "SELECT library_id, count(*) AS c FROM watch_items WHERE kind IN ('film', 'episode') GROUP BY library_id",
             )
-            .fetch_all(db.library())
+            .fetch_all(db.library_ro())
             .await?
         }
         MediaSpace::Read => {
             sqlx::query(
                 "SELECT library_id, count(*) AS c FROM read_works WHERE library_id IS NOT NULL GROUP BY library_id",
             )
-            .fetch_all(db.library())
+            .fetch_all(db.library_ro())
             .await?
         }
     };
@@ -394,7 +406,7 @@ pub async fn require_library_access(
     )
     .bind(auth.account.id)
     .bind(library_id)
-    .fetch_one(db.library())
+    .fetch_one(db.library_ro())
     .await?;
     if granted == 0 {
         return Err(AppError::forbidden(

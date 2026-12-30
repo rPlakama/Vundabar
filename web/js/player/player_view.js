@@ -17,16 +17,18 @@ import {
   showSnackbar,
 } from '../core/components.js';
 import { t } from '../core/i18n.js';
-import { getItem } from '../spaces/watch/api_watch.js';
+import { getItem, getPlaybackInfo, stopSession } from '../spaces/watch/api_watch.js';
 import { createPlayerActions } from './player_actions.js';
 import { PlaybackEngine } from './playback_engine.js';
 import { createAnnouncer } from './player_a11y.js';
+import { probePlaybackCapabilities } from './player_capabilities.js';
 import { buildPlayerChrome } from './player_chrome.js';
 import { bindPlayerControls } from './player_controls.js';
+import { buildPlaybackInfoRequest } from './player_negotiation.js';
 import { createNextUpController } from './player_next_up.js';
 import { createPlaybackPlatform } from './player_platform.js';
 import { createPlayerStage } from './player_stage.js';
-import { loadPlaybackPreferences } from './player_preferences.js';
+import { getCachedPlaybackPreferences, loadPlaybackPreferences } from './player_preferences.js';
 import { bindPlayerShortcuts } from './player_shortcuts.js';
 import { createTimelineController } from './player_timeline.js';
 import { createTrickplay } from './trickplay.js';
@@ -81,6 +83,7 @@ export async function mount(root, ctx = {}) {
   let idleTimer = 0;
   let osdTimer = 0;
   let reducedMotion = false;
+  let trickplayLoadStarted = false;
   let trackState = {
     audioStreams: [],
     subtitleTracks: [],
@@ -95,6 +98,22 @@ export async function mount(root, ctx = {}) {
     reducedMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   } catch {
     reducedMotion = false;
+  }
+
+  function ensureTrickplayLoaded() {
+    if (disposed || !validId || trickplayLoadStarted) return;
+    trickplayLoadStarted = true;
+    void trickplay.load();
+  }
+
+  function discardPrefetchedInfo(promise) {
+    if (!promise) return;
+    promise
+      .then((info) => {
+        const sid = info && ((info.hls && info.hls.session_id) || info.session_id);
+        if (sid) void stopSession(sid, { keepalive: false });
+      })
+      .catch(() => {});
   }
 
   const trickplay = createTrickplay({
@@ -319,6 +338,7 @@ export async function mount(root, ctx = {}) {
         handleTracks(payload);
         break;
       case 'state':
+        if (payload && payload.state === 'playing') ensureTrickplayLoaded();
         if (payload && payload.state === 'ended') actions.closeOverlays();
         presenter.applyState(payload && payload.state, payload && payload.playIntent);
         break;
@@ -379,7 +399,7 @@ export async function mount(root, ctx = {}) {
     void engine.replay();
   }
 
-  function applyDetail() {
+  function applyDetail(prefetchedInfo = null) {
     const item = (detail && detail.item) || {};
     const title = item.title || t('player.untitled');
     refs.heading.textContent = title;
@@ -395,6 +415,7 @@ export async function mount(root, ctx = {}) {
     nextUp.setDetail(detail);
     timeline.renderTicks(detail && detail.chapters);
     if (!detail.playable || !detail.media_file) {
+      discardPrefetchedInfo(prefetchedInfo);
       ctx.setTitle?.(`${t('player.notPlayable')} — ${t('space.watch')}`);
       actions.closeOverlays();
       presenter.showErrorState({
@@ -409,10 +430,10 @@ export async function mount(root, ctx = {}) {
       return;
     }
     platform.applyMediaSession(detail);
-    startEngine();
+    startEngine(prefetchedInfo);
   }
 
-  function startEngine() {
+  function startEngine(prefetchedInfo = null) {
     if (engine) {
       try {
         engine.destroy();
@@ -427,6 +448,7 @@ export async function mount(root, ctx = {}) {
     const device = actions.getDevicePrefs();
     const startMs = computeStartMs();
     engine = new PlaybackEngine({ itemId, video, onEvent: onEngineEvent });
+    if (prefetchedInfo) engine._prefetchedInfo = prefetchedInfo;
     engine.setPreferences(actions.getEnginePreferences());
     engine.setSubtitleOffset(device.subtitleOffsetMs);
     engine.setQualityCap(device.qualityCap);
@@ -436,24 +458,83 @@ export async function mount(root, ctx = {}) {
     void engine.init({ startPositionMs: startMs, play: true });
   }
 
+  let loadSeq = 0;
+  let earlyInfoAbort = null;
+  let earlyInfoTimer = 0;
+
+  function abortEarlyInfo() {
+    if (earlyInfoTimer) {
+      clearTimeout(earlyInfoTimer);
+      earlyInfoTimer = 0;
+    }
+    if (earlyInfoAbort) {
+      try {
+        earlyInfoAbort.abort();
+      } catch {
+        /* ignore */
+      }
+      earlyInfoAbort = null;
+    }
+  }
+
   async function load() {
     if (disposed || !validId) return;
+    const seq = ++loadSeq;
+    abortEarlyInfo();
     actions.closeOverlays();
     presenter.hideError();
     presenter.setLoadingVisual();
     refs.topTitle.textContent = t('player.preparing');
     refs.topSubtitle.hidden = true;
+    const cachedPrefs = getCachedPlaybackPreferences();
+    actions.setAccountPreferences(cachedPrefs);
+    const earlyReq = buildPlaybackInfoRequest(probePlaybackCapabilities(video), {
+      startPositionMs: 0,
+      qualityCap: actions.getDevicePrefs().qualityCap,
+      preferences: actions.getEnginePreferences(),
+    });
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    earlyInfoAbort = controller;
+    if (controller) {
+      earlyInfoTimer = setTimeout(() => controller.abort(), 20000);
+    }
+    const earlyInfoPromise = getPlaybackInfo(
+      itemId,
+      earlyReq,
+      controller ? { signal: controller.signal } : {},
+    );
+    earlyInfoPromise.catch(() => {});
     try {
       const [data, prefs] = await Promise.all([
         getItem(itemId),
         loadPlaybackPreferences({ timeoutMs: 1500 }),
       ]);
-      if (disposed) return;
+      if (earlyInfoTimer && earlyInfoAbort === controller) {
+        clearTimeout(earlyInfoTimer);
+        earlyInfoTimer = 0;
+      }
+      if (disposed || seq !== loadSeq) {
+        if (controller) controller.abort();
+        discardPrefetchedInfo(earlyInfoPromise);
+        return;
+      }
+      if (earlyInfoAbort === controller) earlyInfoAbort = null;
       actions.setAccountPreferences(prefs);
+      const prefsChanged =
+        prefs.audio_language !== cachedPrefs.audio_language ||
+        prefs.subtitle_language !== cachedPrefs.subtitle_language ||
+        prefs.subtitle_mode !== cachedPrefs.subtitle_mode;
+      const reusableInfo = prefsChanged ? null : earlyInfoPromise;
+      if (prefsChanged) {
+        if (controller) controller.abort();
+        discardPrefetchedInfo(earlyInfoPromise);
+      }
       detail = data;
-      applyDetail();
+      applyDetail(reusableInfo);
     } catch (error) {
-      if (disposed) return;
+      if (earlyInfoAbort === controller) abortEarlyInfo();
+      discardPrefetchedInfo(earlyInfoPromise);
+      if (disposed || seq !== loadSeq) return;
       const status = Number(error && error.status) || 0;
       const message = status === 404 || status === 403
         ? t('player.notAvailableMessage')
@@ -595,13 +676,18 @@ export async function mount(root, ctx = {}) {
 
   window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', onPageShow);
+  video.addEventListener('canplay', ensureTrickplayLoaded, { once: true });
+  refs.timelineEl.addEventListener('pointerenter', ensureTrickplayLoaded, { once: true });
 
   function cleanup() {
     if (disposed) return;
     disposed = true;
+    abortEarlyInfo();
     unbindShortcuts();
     window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('pageshow', onPageShow);
+    video.removeEventListener('canplay', ensureTrickplayLoaded);
+    refs.timelineEl.removeEventListener('pointerenter', ensureTrickplayLoaded);
     stopIdle();
     clearTimeout(osdTimer);
     osdTimer = 0;
@@ -673,7 +759,6 @@ export async function mount(root, ctx = {}) {
     return;
   }
 
-  void trickplay.load();
   await load();
 }
 

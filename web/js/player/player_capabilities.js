@@ -107,8 +107,39 @@ export function probeHdrAndDolbyVision(video, videoCodecs) {
   return { hdrFormats, dvProfiles, display };
 }
 
+let cachedCapabilities = null;
+let hdrListenerBound = false;
+
+/** Clear the cached capability snapshot (e.g. when display HDR gamut changes). */
+export function invalidatePlaybackCapabilitiesCache() {
+  cachedCapabilities = null;
+}
+
+function bindHdrInvalidation() {
+  if (hdrListenerBound) return;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  hdrListenerBound = true;
+  const onChange = () => {
+    cachedCapabilities = null;
+  };
+  for (const query of ['(dynamic-range: high)', '(color-gamut: rec2020)', '(color-gamut: p3)']) {
+    try {
+      const mq = window.matchMedia(query);
+      if (mq && typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onChange);
+      } else if (mq && typeof mq.addListener === 'function') {
+        mq.addListener(onChange);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /** Probe every codec/container/HDR signal needed by the request and recovery paths. */
 export function probePlaybackCapabilities(video) {
+  if (video && cachedCapabilities) return cachedCapabilities;
+  if (video) bindHdrInvalidation();
   const videoCodecs = probeSupportedVideoCodecs(video);
   const audioCodecs = probeSupportedAudioCodecs(video);
   const { hdrFormats, dvProfiles } = probeHdrAndDolbyVision(video, videoCodecs);
@@ -119,7 +150,7 @@ export function probePlaybackCapabilities(video) {
     nativeHls = false;
   }
   const maxAudioChannels = audioCodecs.includes('eac3') || audioCodecs.includes('ac3') ? 6 : 2;
-  return {
+  const result = {
     videoCodecs,
     audioCodecs,
     hdrFormats,
@@ -130,6 +161,8 @@ export function probePlaybackCapabilities(video) {
     canNativeHls: nativeHls,
     canUseMse: !!mediaSourceProbe(),
   };
+  if (video) cachedCapabilities = result;
+  return result;
 }
 
 export default probePlaybackCapabilities;

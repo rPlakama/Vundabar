@@ -194,7 +194,7 @@ async fn download_media(
         return Err(AppError::internal("ffmpeg stdout unavailable"));
     };
     let stream = TranscodeDownloadStream {
-        reader: ReaderStream::new(stdout),
+        reader: ReaderStream::with_capacity(stdout, super::stream_io::DEFAULT_STREAM_CHUNK_BYTES),
         _child: child,
         _permit: permit,
     };

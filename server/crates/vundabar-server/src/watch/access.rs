@@ -43,7 +43,17 @@ impl WatchItemRow {
     }
 }
 
-const ITEM_COLUMNS: &str = "id, library_id, series_id, season_id, kind, title, sort_title, year, season_number, episode_number, overview, duration_ms, rating, palette_seed, added_at, updated_at";
+macro_rules! item_columns {
+    () => {
+        "id, library_id, series_id, season_id, kind, title, sort_title, year, season_number, episode_number, overview, duration_ms, rating, palette_seed, added_at, updated_at"
+    };
+}
+
+const SELECT_ITEM_BY_ID: &str = concat!(
+    "SELECT ",
+    item_columns!(),
+    " FROM watch_items WHERE id = ?1"
+);
 
 fn item_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<WatchItemRow> {
     Ok(WatchItemRow {
@@ -83,8 +93,17 @@ pub struct WatchSeriesRow {
     pub updated_at: i64,
 }
 
-const SERIES_COLUMNS: &str =
-    "id, library_id, title, sort_title, year, overview, rating, palette_seed, added_at, updated_at";
+macro_rules! series_columns {
+    () => {
+        "id, library_id, title, sort_title, year, overview, rating, palette_seed, added_at, updated_at"
+    };
+}
+
+const SELECT_SERIES_BY_ID: &str = concat!(
+    "SELECT ",
+    series_columns!(),
+    " FROM watch_series WHERE id = ?1"
+);
 
 fn series_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<WatchSeriesRow> {
     Ok(WatchSeriesRow {
@@ -103,12 +122,72 @@ fn series_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<WatchSeriesRow> {
     })
 }
 
+/// Authorized Watch media file metadata loaded with scope + ACL in one query.
+#[derive(Debug, Clone)]
+pub struct AuthorizedMediaFile {
+    pub id: i64,
+    pub item_id: i64,
+    pub library_id: i64,
+    pub fs_path: String,
+    pub container: String,
+    pub fs_size: i64,
+}
+
+const SELECT_AUTHORIZED_MEDIA_FILE: &str =
+    "SELECT m.id, m.item_id, l.id AS library_id, m.fs_path, m.container, m.fs_size, l.space,
+        EXISTS (
+            SELECT 1 FROM account_library_access a
+            WHERE a.account_id = ?2 AND a.library_id = l.id
+        ) AS has_access
+ FROM watch_media_files m
+ JOIN watch_items i ON i.id = m.item_id
+ JOIN libraries l ON l.id = i.library_id
+ WHERE m.id = ?1";
+
+/// Load a Watch media file and enforce `read:watch` scope + library ACL in a
+/// single JOIN query against `library_ro()`.
+///
+/// Missing file/item/library or non-`watch` space returns `404`; a member
+/// without library access returns `403`.
+pub async fn load_authorized_media_file(
+    db: &Db,
+    auth: &AuthContext,
+    media_file_id: i64,
+) -> AppResult<AuthorizedMediaFile> {
+    auth.require_scope(vundabar_types::ApiKeyScope::ReadWatch)?;
+    let row = sqlx::query(SELECT_AUTHORIZED_MEDIA_FILE)
+        .bind(media_file_id)
+        .bind(auth.account.id)
+        .fetch_optional(db.library_ro())
+        .await?;
+    let Some(row) = row else {
+        return Err(AppError::not_found("media file not found"));
+    };
+    let space: String = row.try_get("space")?;
+    if space != MediaSpace::Watch.as_str() {
+        return Err(AppError::not_found("watch library not found"));
+    }
+    let has_access: i64 = row.try_get("has_access")?;
+    if !auth.bypasses_library_acl() && has_access == 0 {
+        return Err(AppError::forbidden(
+            "you do not have access to this library",
+        ));
+    }
+    Ok(AuthorizedMediaFile {
+        id: row.try_get("id")?,
+        item_id: row.try_get("item_id")?,
+        library_id: row.try_get("library_id")?,
+        fs_path: row.try_get("fs_path")?,
+        container: row.try_get("container")?,
+        fs_size: row.try_get("fs_size")?,
+    })
+}
+
 /// Load one Watch item by id (404 when absent).
 pub async fn load_item(db: &Db, item_id: i64) -> AppResult<WatchItemRow> {
-    let sql = format!("SELECT {ITEM_COLUMNS} FROM watch_items WHERE id = ?1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(SELECT_ITEM_BY_ID)
         .bind(item_id)
-        .fetch_optional(db.library())
+        .fetch_optional(db.library_ro())
         .await?;
     match row {
         Some(row) => item_from_row(&row),
@@ -118,10 +197,9 @@ pub async fn load_item(db: &Db, item_id: i64) -> AppResult<WatchItemRow> {
 
 /// Load one Watch series by id (404 when absent).
 pub async fn load_series(db: &Db, series_id: i64) -> AppResult<WatchSeriesRow> {
-    let sql = format!("SELECT {SERIES_COLUMNS} FROM watch_series WHERE id = ?1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(SELECT_SERIES_BY_ID)
         .bind(series_id)
-        .fetch_optional(db.library())
+        .fetch_optional(db.library_ro())
         .await?;
     match row {
         Some(row) => series_from_row(&row),

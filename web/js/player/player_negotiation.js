@@ -48,6 +48,38 @@ export function chooseHlsMode(capabilities = {}) {
   return 'hls-js';
 }
 
+export function buildPlaybackInfoRequest(capabilities, {
+  startPositionMs = 0,
+  forceTranscode = false,
+  forceSoftware = false,
+  qualityCap = 0,
+  preferences = {},
+  audioIndex = null,
+  subtitleIndex = null,
+} = {}) {
+  const caps = capabilities || {};
+  const prefs = preferences || {};
+  const request = {
+    start_position_ms: Math.max(0, Math.round(Number(startPositionMs) || 0)),
+    device_class: 'web',
+    supported_video_codecs: caps.videoCodecs,
+    supported_audio_codecs: caps.audioCodecs,
+    supported_hdr_formats: caps.hdrFormats || [],
+    supported_dv_profiles: caps.dvProfiles || [],
+    max_audio_channels: caps.maxAudioChannels || 2,
+    supports_dv_hdr10_fallback: true,
+  };
+  if (forceTranscode) request.force_transcode = true;
+  if (forceSoftware) request.force_software_transcode = true;
+  if (qualityCap > 0) request.max_height = qualityCap;
+  if (prefs.audioLanguage) request.preferred_audio_language = prefs.audioLanguage;
+  if (prefs.subtitleLanguage) request.preferred_subtitle_language = prefs.subtitleLanguage;
+  if (prefs.subtitleMode) request.subtitle_mode = prefs.subtitleMode;
+  if (audioIndex !== undefined && audioIndex !== null) request.audio_stream_index = Number(audioIndex);
+  if (subtitleIndex !== undefined && subtitleIndex !== null) request.subtitle_stream_index = Number(subtitleIndex);
+  return request;
+}
+
 export async function negotiateSource(engine, { startPositionMs = 0, audioIndex, subtitleIndex, play = true, reason = 'switch', epoch } = {}) {
   if (engine.destroyed) return;
   engine._clearRecoveryTimer();
@@ -72,26 +104,22 @@ export async function negotiateSource(engine, { startPositionMs = 0, audioIndex,
   engine._emit('tracks', engine._tracksPayload({ switching: true }));
   void engine._session.stop({ keepalive: false });
 
+  const prefetched = reason === 'init' ? engine._prefetchedInfo : null;
+  engine._prefetchedInfo = null;
+
   try {
-    const request = {
-      start_position_ms: targetMs,
-      device_class: 'web',
-      supported_video_codecs: engine.capabilities.videoCodecs,
-      supported_audio_codecs: engine.capabilities.audioCodecs,
-      supported_hdr_formats: engine.capabilities.hdrFormats || [],
-      supported_dv_profiles: engine.capabilities.dvProfiles || [],
-      max_audio_channels: engine.capabilities.maxAudioChannels || 2,
-      supports_dv_hdr10_fallback: true,
-    };
-    if (engine._forceTranscode) request.force_transcode = true;
-    if (engine._forceSoftware) request.force_software_transcode = true;
-    if (engine._qualityCap > 0) request.max_height = engine._qualityCap;
-    if (engine._preferences.audioLanguage) request.preferred_audio_language = engine._preferences.audioLanguage;
-    if (engine._preferences.subtitleLanguage) request.preferred_subtitle_language = engine._preferences.subtitleLanguage;
-    if (engine._preferences.subtitleMode) request.subtitle_mode = engine._preferences.subtitleMode;
-    if (audioIndex !== undefined && audioIndex !== null) request.audio_stream_index = Number(audioIndex);
-    if (subtitleIndex !== undefined && subtitleIndex !== null) request.subtitle_stream_index = Number(subtitleIndex);
-    const info = await engine._session.request(request);
+    const request = buildPlaybackInfoRequest(engine.capabilities, {
+      startPositionMs: targetMs,
+      forceTranscode: engine._forceTranscode,
+      forceSoftware: engine._forceSoftware,
+      qualityCap: engine._qualityCap,
+      preferences: engine._preferences,
+      audioIndex,
+      subtitleIndex,
+    });
+    const info = prefetched
+      ? await prefetched
+      : await engine._session.request(request);
     if (engine._isStale(token) || engine._isSeekStale(activeEpoch)) {
       // A superseded request may still have created a server session. Release
       // it without touching the session the current request adopted.
@@ -141,15 +169,44 @@ export async function applySourceInfo(engine, info, { startPositionMs = 0, token
   engine._lastPositionMs = startMs;
   engine._session.adopt(info);
 
-  engine._tracks.setTracks(engine.subtitleTracks, engine.selectedSubtitle, { fonts: info.fonts });
+  // In DirectPlay mode, let the first video Range request grab the HTTP/1.1
+  // connection slot immediately and attach subtitle/font fetches right after
+  // `loadedmetadata`.
+  let deferredTracksDone = false;
+  let onDeferredMeta = null;
+  const clearDeferredMeta = () => {
+    if (onDeferredMeta && engine.video) {
+      engine.video.removeEventListener('loadedmetadata', onDeferredMeta);
+      onDeferredMeta = null;
+    }
+  };
+  const flushDeferredTracks = () => {
+    if (deferredTracksDone) return;
+    deferredTracksDone = true;
+    clearDeferredMeta();
+    if (engine.destroyed || engine._isStale(token) || engine._isSeekStale(epoch)) return;
+    engine._tracks.setTracks(engine.subtitleTracks, engine.selectedSubtitle, { fonts: info.fonts });
+  };
+  if (mode === 'direct') {
+    onDeferredMeta = flushDeferredTracks;
+    engine.video.addEventListener('loadedmetadata', onDeferredMeta, { once: true });
+  } else {
+    deferredTracksDone = true;
+    engine._tracks.setTracks(engine.subtitleTracks, engine.selectedSubtitle, { fonts: info.fonts });
+  }
   engine._emit('meta', { info, mode });
   engine._emit('tracks', engine._tracksPayload());
   engine._emit('time', engine._timePayload(startMs));
 
   try {
-    if (mode === 'direct') await startDirectSource(engine, startMs, token, epoch);
-    else if (mode === 'hls-native') await startNativeHlsSource(engine, startMs, token, epoch);
-    else await startHlsJsSource(engine, startMs, token, epoch);
+    if (mode === 'direct') {
+      await startDirectSource(engine, startMs, token, epoch);
+      flushDeferredTracks();
+    } else if (mode === 'hls-native') {
+      await startNativeHlsSource(engine, startMs, token, epoch);
+    } else {
+      await startHlsJsSource(engine, startMs, token, epoch);
+    }
     if (engine._isStale(token) || engine._isSeekStale(epoch)) return;
 
     // Position lock: keep it while hls.js is still seeking to the resume target
@@ -199,6 +256,7 @@ export async function applySourceInfo(engine, info, { startPositionMs = 0, token
       engine._setState('paused');
     }
   } catch (error) {
+    clearDeferredMeta();
     if (engine.destroyed || engine._isAborted(token, error) || engine._isSeekStale(epoch)) return;
     engine._loading = false;
     engine._seeking = false;

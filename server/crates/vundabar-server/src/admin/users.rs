@@ -275,6 +275,7 @@ pub async fn update_user(
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("user not found"));
         }
+        state.db.bump_acl_epoch();
         state.db.bump_write_epoch();
         let mut parts: Vec<String> = Vec::new();
         if role_changed {
@@ -294,6 +295,7 @@ pub async fn update_user(
     }
     if let Some(ids) = &validated_library_ids {
         replace_library_grants(&state.db, id, ids).await?;
+        state.db.bump_acl_epoch();
         state.db.bump_write_epoch();
     }
     let mut revoked: Option<(u64, u64)> = None;
@@ -385,6 +387,7 @@ pub async fn delete_user(
         return Err(AppError::not_found("user not found"));
     }
     // Sessions, API keys, ACL grants, collections and progress rows cascade.
+    state.db.bump_acl_epoch();
     state.db.bump_write_epoch();
     log_admin(
         &state.db,

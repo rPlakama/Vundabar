@@ -17,7 +17,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::{Path as PathParam, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
@@ -310,17 +309,29 @@ pub async fn download_backup(
     PathParam(file_name): PathParam<String>,
 ) -> AppResult<Response> {
     let path = resolve_backup_path(&state.config, &file_name)?;
-    let bytes = tokio::fs::read(&path)
+    let file = tokio::fs::File::open(&path)
         .await
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => AppError::not_found("backup not found"),
             _ => {
-                tracing::error!(error = %err, "backup read failed");
+                tracing::error!(error = %err, "backup open failed");
                 AppError::internal("backup download failed")
             }
         })?;
-    let len = bytes.len();
-    let mut response = Response::new(Body::from(bytes));
+    let meta = file.metadata().await.map_err(|err| {
+        tracing::error!(error = %err, "backup metadata failed");
+        AppError::internal("backup download failed")
+    })?;
+    if !meta.is_file() {
+        return Err(AppError::not_found("backup not found"));
+    }
+    let len = meta.len();
+    let body = crate::watch::playback::stream_io::stream_file_body(
+        file,
+        len,
+        crate::watch::playback::stream_io::DEFAULT_STREAM_CHUNK_BYTES,
+    );
+    let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
     headers.insert(

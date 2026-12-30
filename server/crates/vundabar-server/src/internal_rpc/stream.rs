@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use futures_util::StreamExt;
 use sqlx::Row;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use vundabar_bridge_proto::{
     ByteRange, ExternalError, InternalRpcResponse, MAX_STREAM_CHUNK_BYTES, RpcResponse,
@@ -28,7 +28,9 @@ use crate::read::formats::{media as read_media, pdf_djvu, sanitize::sniff_raster
 use crate::state::AppState;
 use crate::watch::access::require_item_access;
 use crate::watch::playback::codec::direct_content_type;
+use crate::watch::playback::direct::weak_etag;
 use crate::watch::playback::media as watch_media;
+use crate::watch::playback::stream_io::{self, ReadHint};
 
 use super::dispatch::app_error_to_external;
 
@@ -95,7 +97,55 @@ pub(crate) async fn send_app_response_or_error(res: AppResult<Response>, out: &m
     let _ = write_stream_eof(out).await;
 }
 
-/// Direct byte-range streaming of a verified media file in 64 KiB chunks.
+async fn stream_cached_file(
+    out: &mut UnixStream,
+    path: &std::path::Path,
+    content_type: &str,
+    cache_control: &str,
+) -> bool {
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return false;
+    };
+    let Ok(meta) = file.metadata().await else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    let hdr = StreamHeader {
+        status: 200,
+        content_type: content_type.to_owned(),
+        content_length: Some(meta.len()),
+        content_range: None,
+        accept_ranges: false,
+        etag: None,
+        cache_control: Some(cache_control.to_owned()),
+    };
+    let start = InternalRpcResponse::Call(RpcResponse::StreamStart(hdr));
+    if write_control_frame(out, &start).await.is_err() {
+        return true;
+    }
+    let mut buf = vec![0u8; MAX_STREAM_CHUNK_BYTES];
+    loop {
+        match file.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if write_stream_chunk(out, &buf[..n]).await.is_err() {
+                    return true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = write_stream_eof(out).await;
+    true
+}
+
+fn etag_string(total: u64, mtime_ms: Option<i64>) -> Option<String> {
+    weak_etag(total, mtime_ms).and_then(|v| v.to_str().ok().map(str::to_owned))
+}
+
+/// Direct byte-range streaming of a verified media file in 64 KiB IPC chunks.
 pub(crate) async fn handle_watch_direct_stream(
     state: &AppState,
     auth: AuthUser,
@@ -120,16 +170,51 @@ pub(crate) async fn handle_watch_direct_stream(
         return;
     }
     let path = PathBuf::from(&media.fs_path);
-    let meta = match tokio::fs::metadata(&path).await {
-        Ok(m) if m.is_file() => m,
-        _ => {
-            send_error(out, ExternalError::not_found("media file is not available")).await;
-            return;
-        }
-    };
-    let total = meta.len();
     let content_type = direct_content_type(&media.container).to_owned();
 
+    if head_only {
+        let meta = match tokio::fs::metadata(&path).await {
+            Ok(m) if m.is_file() => m,
+            _ => {
+                send_error(out, ExternalError::not_found("media file is not available")).await;
+                return;
+            }
+        };
+        let total = meta.len();
+        let resolved = match vundabar_bridge_proto::resolve_byte_range(range, total) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                send_error(out, err).await;
+                return;
+            }
+        };
+        let header_info = StreamHeader {
+            status: resolved.status,
+            content_type,
+            content_length: Some(resolved.length),
+            content_range: resolved.content_range,
+            accept_ranges: true,
+            etag: etag_string(total, crate::db::file_mtime_ms(&meta)),
+            cache_control: Some("private, max-age=60".to_owned()),
+        };
+        let start_frame = InternalRpcResponse::Call(RpcResponse::StreamStart(header_info));
+        if write_control_frame(out, &start_frame).await.is_ok() {
+            let _ = write_stream_eof(out).await;
+        }
+        return;
+    }
+
+    let opened =
+        match stream_io::open_media_readonly(path, 0, 0, ReadHint::Sequential { start: 0, len: 0 })
+            .await
+        {
+            Ok(opened) => opened,
+            Err(_) => {
+                send_error(out, ExternalError::not_found("media file is not available")).await;
+                return;
+            }
+        };
+    let total = opened.len;
     let resolved = match vundabar_bridge_proto::resolve_byte_range(range, total) {
         Ok(resolved) => resolved,
         Err(err) => {
@@ -143,54 +228,33 @@ pub(crate) async fn handle_watch_direct_stream(
         resolved.length,
         resolved.content_range,
     );
-
     let header_info = StreamHeader {
         status,
         content_type,
         content_length: Some(length),
         content_range,
         accept_ranges: true,
-        etag: None,
+        etag: etag_string(total, opened.mtime_ms),
         cache_control: Some("private, max-age=60".to_owned()),
     };
     let start_frame = InternalRpcResponse::Call(RpcResponse::StreamStart(header_info));
     if write_control_frame(out, &start_frame).await.is_err() {
         return;
     }
-    if head_only || length == 0 {
+    if length == 0 {
         let _ = write_stream_eof(out).await;
         return;
     }
 
-    let mut file = match tokio::fs::File::open(&path).await {
-        Ok(f) => f,
-        Err(_) => {
-            let _ = write_stream_eof(out).await;
-            return;
-        }
-    };
-    if start_pos > 0
-        && file
-            .seek(std::io::SeekFrom::Start(start_pos))
-            .await
-            .is_err()
-    {
-        let _ = write_stream_eof(out).await;
-        return;
-    }
-
-    let mut remaining = length;
-    let mut buf = vec![0u8; MAX_STREAM_CHUNK_BYTES];
-    while remaining > 0 {
-        let want = usize::try_from(remaining.min(MAX_STREAM_CHUNK_BYTES as u64))
-            .unwrap_or(MAX_STREAM_CHUNK_BYTES);
-        match file.read(&mut buf[..want]).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if write_stream_chunk(out, &buf[..n]).await.is_err() {
+    let hint = stream_io::classify_range_hint(start_pos, length, total);
+    let mut body_stream =
+        stream_io::stream_opened_range(opened, start_pos, length, hint).into_data_stream();
+    while let Some(chunk_res) = body_stream.next().await {
+        match chunk_res {
+            Ok(bytes) => {
+                if write_stream_chunk(out, &bytes).await.is_err() {
                     return;
                 }
-                remaining = remaining.saturating_sub(n as u64);
             }
             Err(_) => break,
         }
@@ -245,19 +309,14 @@ pub(crate) async fn handle_watch_subtitle(
             media_file_id,
             stream_index,
         );
-        if let Ok(bytes) = tokio::fs::read(&path).await
-            && !bytes.is_empty()
+        if stream_cached_file(
+            out,
+            &path,
+            "text/vtt; charset=utf-8",
+            "private, max-age=300",
+        )
+        .await
         {
-            let hdr = StreamHeader {
-                status: 200,
-                content_type: "text/vtt; charset=utf-8".to_owned(),
-                content_length: Some(bytes.len() as u64),
-                content_range: None,
-                accept_ranges: false,
-                etag: None,
-                cache_control: Some("private, max-age=300".to_owned()),
-            };
-            send_bytes_stream(out, hdr, &bytes).await;
             return;
         }
     } else {
@@ -268,20 +327,8 @@ pub(crate) async fn handle_watch_subtitle(
                 stream_index,
                 ext,
             );
-            if let Ok(bytes) = tokio::fs::read(&path).await
-                && !bytes.is_empty()
-            {
-                let (_, _, mime) = crate::watch::playback::subtitles::raw_subtitle_spec(ext);
-                let hdr = StreamHeader {
-                    status: 200,
-                    content_type: mime.to_owned(),
-                    content_length: Some(bytes.len() as u64),
-                    content_range: None,
-                    accept_ranges: false,
-                    etag: None,
-                    cache_control: Some("private, max-age=300".to_owned()),
-                };
-                send_bytes_stream(out, hdr, &bytes).await;
+            let (_, _, mime) = crate::watch::playback::subtitles::raw_subtitle_spec(ext);
+            if stream_cached_file(out, &path, mime, "private, max-age=300").await {
                 return;
             }
         }
@@ -377,27 +424,13 @@ pub(crate) async fn handle_watch_font(
         .cache_dir
         .join("fonts")
         .join(format!("{media_file_id}-{attachment_index}-{safe_name}"));
-    match tokio::fs::read(&cache_path).await {
-        Ok(bytes) if !bytes.is_empty() => {
-            let mime = crate::watch::playback::subtitles::fonts::normalize_font_mime(&mime_type);
-            let hdr = StreamHeader {
-                status: 200,
-                content_type: mime.to_owned(),
-                content_length: Some(bytes.len() as u64),
-                content_range: None,
-                accept_ranges: false,
-                etag: None,
-                cache_control: Some("private, max-age=86400".to_owned()),
-            };
-            send_bytes_stream(out, hdr, &bytes).await;
-        }
-        _ => {
-            send_error(
-                out,
-                ExternalError::service_unavailable("font not cached and subprocesses are disabled"),
-            )
-            .await;
-        }
+    let mime = crate::watch::playback::subtitles::fonts::normalize_font_mime(&mime_type);
+    if !stream_cached_file(out, &cache_path, mime, "private, max-age=86400").await {
+        send_error(
+            out,
+            ExternalError::service_unavailable("font not cached and subprocesses are disabled"),
+        )
+        .await;
     }
 }
 

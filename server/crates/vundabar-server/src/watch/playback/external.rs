@@ -6,14 +6,119 @@
 //! discovered-only siblings receive deterministic synthetic indices starting at
 //! [`DISCOVERED_INDEX_BASE`], skipping any index already used by a DB row.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use parking_lot::Mutex;
 use vundabar_types::WatchStreamDto;
 
 use super::codec;
 use super::language;
 use super::media::StreamRow;
+
+/// Maximum directories retained in the sibling-subtitle `read_dir` cache.
+const DIR_CACHE_MAX_ENTRIES: usize = 512;
+/// Maximum age of a cached `read_dir` listing before re-scanning.
+const DIR_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct DirCacheEntry {
+    mtime_ns: u128,
+    cached_at: Instant,
+    last_used: u64,
+    entries: Arc<Vec<(String, PathBuf)>>,
+}
+
+#[derive(Default)]
+struct DirCache {
+    clock: u64,
+    entries: HashMap<PathBuf, DirCacheEntry>,
+}
+
+static DIR_CACHE: OnceLock<Mutex<DirCache>> = OnceLock::new();
+
+fn dir_cache() -> &'static Mutex<DirCache> {
+    DIR_CACHE.get_or_init(|| Mutex::new(DirCache::default()))
+}
+
+async fn dir_mtime_ns(dir: &Path) -> Option<u128> {
+    let meta = tokio::fs::metadata(dir).await.ok()?;
+    let modified = meta.modified().ok()?;
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
+}
+
+async fn cached_dir_entries(parent: &Path) -> Option<Arc<Vec<(String, PathBuf)>>> {
+    let mtime_ns = dir_mtime_ns(parent).await;
+    if let Some(mtime) = mtime_ns {
+        let now = Instant::now();
+        let mut cache = dir_cache().lock();
+        let next_clock = cache.clock.wrapping_add(1);
+        if let Some(entry) = cache.entries.get_mut(parent)
+            && entry.mtime_ns == mtime
+            && now.duration_since(entry.cached_at) < DIR_CACHE_TTL
+        {
+            entry.last_used = next_clock;
+            let hit = Arc::clone(&entry.entries);
+            cache.clock = next_clock;
+            return Some(hit);
+        }
+    }
+
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    let mut dir = tokio::fs::read_dir(parent).await.ok()?;
+    while let Ok(Some(entry)) = dir.next_entry().await {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type().await else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        entries.push((name, entry.path()));
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let shared = Arc::new(entries);
+
+    if let Some(mtime) = mtime_ns {
+        let now = Instant::now();
+        let mut cache = dir_cache().lock();
+        cache.clock = cache.clock.wrapping_add(1);
+        let tick = cache.clock;
+        if cache.entries.len() >= DIR_CACHE_MAX_ENTRIES && !cache.entries.contains_key(parent) {
+            cache
+                .entries
+                .retain(|_, value| now.duration_since(value.cached_at) < DIR_CACHE_TTL);
+            if cache.entries.len() >= DIR_CACHE_MAX_ENTRIES
+                && let Some(lru_key) = cache
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, value)| value.last_used)
+                    .map(|(key, _)| key.clone())
+            {
+                let _ = cache.entries.remove(&lru_key);
+            }
+        }
+        let _ = cache.entries.insert(
+            parent.to_path_buf(),
+            DirCacheEntry {
+                mtime_ns: mtime,
+                cached_at: now,
+                last_used: tick,
+                entries: Arc::clone(&shared),
+            },
+        );
+    }
+    Some(shared)
+}
 
 /// First synthetic index for sibling subtitle files discovered at plan time.
 pub const DISCOVERED_INDEX_BASE: i32 = 1000;
@@ -96,7 +201,7 @@ pub async fn collect_subtitle_tracks(
         used_indices.insert(stream.stream_index);
         let path = if stream.is_external {
             let resolved = match stream.ext_path.as_deref() {
-                Some(raw) if !raw.trim().is_empty() => resolve_existing(raw).await,
+                Some(raw) if !raw.trim().is_empty() => Some(resolve_external_path(raw)),
                 _ => None,
             };
             if let Some(path) = &resolved {
@@ -151,14 +256,11 @@ pub async fn collect_subtitle_tracks(
     tracks
 }
 
-/// Canonicalize an external path when it exists; keep the raw path otherwise
-/// so the serving endpoint can report a clean 404.
-async fn resolve_existing(raw: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(raw.trim());
-    match tokio::fs::canonicalize(&path).await {
-        Ok(canonical) => Some(canonical),
-        Err(_) => Some(path),
-    }
+/// Resolve an external DB subtitle path without issuing per-file
+/// `canonicalize` syscalls during planning. Actual reads in `subtitles.rs`
+/// enforce `verify_within_library` with full canonicalization.
+fn resolve_external_path(raw: &str) -> PathBuf {
+    PathBuf::from(raw.trim())
 }
 
 /// Scan the media file's directory for sibling subtitle files whose stem
@@ -173,29 +275,12 @@ async fn discover_external_subtitles(media_path: &Path) -> Vec<DiscoveredSubtitl
     };
     let prefixes = subtitle_prefixes(media_stem);
 
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
-    let Ok(mut dir) = tokio::fs::read_dir(parent).await else {
+    let Some(entries) = cached_dir_entries(parent).await else {
         return Vec::new();
     };
-    while let Ok(Some(entry)) = dir.next_entry().await {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.starts_with('.') {
-            continue;
-        }
-        let Ok(file_type) = entry.file_type().await else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
-        }
-        entries.push((name, entry.path()));
-    }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
 
     let mut out: Vec<DiscoveredSubtitle> = Vec::new();
-    for (name, path) in entries {
+    for (name, path) in entries.iter() {
         let Some((stem, ext)) = name.rsplit_once('.') else {
             continue;
         };
@@ -210,9 +295,8 @@ async fn discover_external_subtitles(media_path: &Path) -> Vec<DiscoveredSubtitl
         let Some((language, is_forced)) = match_subtitle_stem(&stem_lower, &prefixes) else {
             continue;
         };
-        let canonical = tokio::fs::canonicalize(&path).await.unwrap_or(path);
         out.push(DiscoveredSubtitle {
-            path: canonical,
+            path: path.clone(),
             codec,
             language,
             is_forced,

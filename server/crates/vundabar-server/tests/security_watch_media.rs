@@ -144,9 +144,14 @@ async fn watch_media_routes_enforce_acl_and_media_headers() {
         film_plan["tier"], "direct_play",
         "mp4 film should direct-play: {film_plan}"
     );
-    assert_eq!(
-        film_plan["direct_url"],
-        format!("/api/v1/watch/stream/direct/{allowed_film_media}")
+    let direct_url = film_plan["direct_url"].as_str().unwrap_or_default();
+    let expected_prefix = format!("/api/v1/watch/stream/direct/{allowed_film_media}");
+    assert!(
+        direct_url == expected_prefix
+            || direct_url
+                .strip_prefix(&format!("{expected_prefix}?ticket="))
+                .is_some_and(|t| !t.is_empty()),
+        "unexpected direct_url: {direct_url}"
     );
 
     // E01 (mkv, 2 audio, embedded subtitle, chapters, font attachment).

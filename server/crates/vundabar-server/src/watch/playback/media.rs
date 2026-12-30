@@ -3,8 +3,11 @@
 //! backfill, and route-id parsing.
 
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
+use dashmap::DashSet;
 use sqlx::Row;
+use tokio::sync::Semaphore;
 use vundabar_probe::{PROBE_SCHEMA_VERSION, probe_path_fast};
 use vundabar_types::WatchStreamDto;
 
@@ -122,7 +125,22 @@ impl StreamRow {
     }
 }
 
-const MEDIA_COLUMNS: &str = "id, item_id, library_id, fs_path, fs_size, container, duration_ms, width, height, video_codec, audio_codec, label, probe_version, bit_rate";
+macro_rules! media_columns {
+    () => {
+        "id, item_id, library_id, fs_path, fs_size, container, duration_ms, width, height, video_codec, audio_codec, label, probe_version, bit_rate"
+    };
+}
+
+const SELECT_MEDIA_BY_ID_SQL: &str = concat!(
+    "SELECT ",
+    media_columns!(),
+    " FROM watch_media_files WHERE id = ?1"
+);
+const SELECT_PRIMARY_MEDIA_SQL: &str = concat!(
+    "SELECT ",
+    media_columns!(),
+    " FROM watch_media_files WHERE item_id = ?1 ORDER BY id LIMIT 1",
+);
 
 fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<MediaFileRow> {
     Ok(MediaFileRow {
@@ -145,10 +163,9 @@ fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<MediaFileRow> {
 
 /// Load one media file by id (404 when absent).
 pub async fn load_media_file(db: &Db, media_file_id: i64) -> AppResult<MediaFileRow> {
-    let sql = format!("SELECT {MEDIA_COLUMNS} FROM watch_media_files WHERE id = ?1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(SELECT_MEDIA_BY_ID_SQL)
         .bind(media_file_id)
-        .fetch_optional(db.library())
+        .fetch_optional(db.library_ro())
         .await?;
     match row {
         Some(row) => media_from_row(&row),
@@ -158,14 +175,71 @@ pub async fn load_media_file(db: &Db, media_file_id: i64) -> AppResult<MediaFile
 
 /// Load the primary (lowest-id) media file of a Watch item.
 pub async fn load_primary_media_file(db: &Db, item_id: i64) -> AppResult<Option<MediaFileRow>> {
-    let sql = format!(
-        "SELECT {MEDIA_COLUMNS} FROM watch_media_files WHERE item_id = ?1 ORDER BY id LIMIT 1"
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(SELECT_PRIMARY_MEDIA_SQL)
         .bind(item_id)
-        .fetch_optional(db.library())
+        .fetch_optional(db.library_ro())
         .await?;
     row.as_ref().map(media_from_row).transpose()
+}
+
+/// Bounds concurrent background re-probes triggered during playback planning.
+static REPROBE_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+/// Deduplicates in-flight background re-probes per `media_file_id`.
+static REPROBE_IN_FLIGHT: OnceLock<DashSet<i64>> = OnceLock::new();
+
+struct ReprobeInFlightGuard(i64);
+
+impl Drop for ReprobeInFlightGuard {
+    fn drop(&mut self) {
+        if let Some(set) = REPROBE_IN_FLIGHT.get() {
+            let _ = set.remove(&self.0);
+        }
+    }
+}
+
+async fn run_reprobe(db: &Db, media_id: i64, fs_path: String) -> AppResult<Option<Option<i64>>> {
+    let path = PathBuf::from(fs_path);
+    let probed = match tokio::task::spawn_blocking(move || probe_path_fast(&path)).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => {
+            tracing::debug!(media_file_id = media_id, error = %err, "lazy re-probe skipped");
+            return Ok(None);
+        }
+        Err(_) => return Ok(None),
+    };
+
+    let mut tx = db.library().begin().await?;
+    let current_probe: Option<i32> =
+        sqlx::query_scalar("SELECT probe_version FROM watch_media_files WHERE id = ?1")
+            .bind(media_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current_probe.is_none_or(|ver| ver >= PROBE_SCHEMA_VERSION) {
+        return Ok(None);
+    }
+    sqlx::query("DELETE FROM watch_streams WHERE media_file_id = ?1 AND is_external = 0")
+        .bind(media_id)
+        .execute(&mut *tx)
+        .await?;
+    insert_probed_streams(&mut tx, &probed, media_id).await?;
+    sqlx::query("DELETE FROM watch_attachments WHERE media_file_id = ?1")
+        .bind(media_id)
+        .execute(&mut *tx)
+        .await?;
+    write_attachments(&mut tx, &probed, media_id).await?;
+    sqlx::query(
+        "UPDATE watch_media_files SET probe_version = ?1, bit_rate = COALESCE(?2, bit_rate), probed_at = ?3
+         WHERE id = ?4",
+    )
+    .bind(PROBE_SCHEMA_VERSION)
+    .bind(probed.bit_rate)
+    .bind(now_ms())
+    .bind(media_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    db.bump_write_epoch();
+    Ok(Some(probed.bit_rate))
 }
 
 /// Lazily re-probe an existing media file on playback when `probe_version < PROBE_SCHEMA_VERSION`.
@@ -177,48 +251,65 @@ pub async fn ensure_fresh_probe(db: &Db, media: &mut MediaFileRow) -> AppResult<
     if media.probe_version >= PROBE_SCHEMA_VERSION {
         return Ok(false);
     }
-    let path = PathBuf::from(&media.fs_path);
-    let probed = match tokio::task::spawn_blocking(move || probe_path_fast(&path)).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(err)) => {
-            tracing::debug!(media_file_id = media.id, error = %err, "lazy re-probe skipped");
-            return Ok(false);
-        }
-        Err(_) => return Ok(false),
+    let Some(bit_rate) = run_reprobe(db, media.id, media.fs_path.clone()).await? else {
+        return Ok(false);
     };
-
-    let mut tx = db.library().begin().await?;
-    sqlx::query("DELETE FROM watch_streams WHERE media_file_id = ?1 AND is_external = 0")
-        .bind(media.id)
-        .execute(&mut *tx)
-        .await?;
-    insert_probed_streams(&mut tx, &probed, media.id).await?;
-    sqlx::query("DELETE FROM watch_attachments WHERE media_file_id = ?1")
-        .bind(media.id)
-        .execute(&mut *tx)
-        .await?;
-    write_attachments(&mut tx, &probed, media.id).await?;
-    sqlx::query(
-        "UPDATE watch_media_files SET probe_version = ?1, bit_rate = COALESCE(?2, bit_rate), probed_at = ?3
-         WHERE id = ?4",
-    )
-    .bind(PROBE_SCHEMA_VERSION)
-    .bind(probed.bit_rate)
-    .bind(now_ms())
-    .bind(media.id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    db.bump_write_epoch();
-
     media.probe_version = PROBE_SCHEMA_VERSION;
-    if probed.bit_rate.is_some() {
-        media.bit_rate = probed.bit_rate;
+    if bit_rate.is_some() {
+        media.bit_rate = bit_rate;
     }
     Ok(true)
 }
 
-const STREAM_COLUMNS: &str = "stream_index, kind, codec, profile, language, title, width, height, channels, bitrate, level, is_default, is_forced, is_external, hdr_format, ext_path, color_primaries, color_transfer, color_space, color_range, pix_fmt, bit_depth, dv_profile, dv_level, dv_bl_compat_id, dv_rpu_present, dv_el_present, dv_bl_present, hdr_max_cll, hdr_max_fall, frame_rate, channel_layout, sample_rate, audio_bit_depth, audio_profile, spatial_format, is_lossless";
+/// Non-blocking variant of [`ensure_fresh_probe`] for playback planning.
+///
+/// When core stream metadata is missing (`!has_video_stream || duration_ms <= 0`),
+/// re-probing runs synchronously so planning can succeed. Otherwise playback
+/// proceeds immediately and a bounded, deduplicated background task refreshes
+/// `probe_version`.
+pub async fn ensure_fresh_probe_nonblocking(
+    db: Arc<Db>,
+    media: &mut MediaFileRow,
+    has_video_stream: bool,
+) -> AppResult<bool> {
+    if media.probe_version >= PROBE_SCHEMA_VERSION {
+        return Ok(false);
+    }
+    if !has_video_stream || media.duration_ms <= 0 {
+        return ensure_fresh_probe(&db, media).await;
+    }
+    let in_flight = REPROBE_IN_FLIGHT.get_or_init(DashSet::new);
+    if !in_flight.insert(media.id) {
+        return Ok(false);
+    }
+    let sem = Arc::clone(REPROBE_SEM.get_or_init(|| Arc::new(Semaphore::new(2))));
+    let Ok(permit) = sem.try_acquire_owned() else {
+        let _ = in_flight.remove(&media.id);
+        return Ok(false);
+    };
+    let media_id = media.id;
+    let fs_path = media.fs_path.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let _guard = ReprobeInFlightGuard(media_id);
+        if let Err(err) = run_reprobe(&db, media_id, fs_path).await {
+            tracing::debug!(media_file_id = media_id, error = %err.message, "background re-probe failed");
+        }
+    });
+    Ok(false)
+}
+
+macro_rules! stream_columns {
+    () => {
+        "stream_index, kind, codec, profile, language, title, width, height, channels, bitrate, level, is_default, is_forced, is_external, hdr_format, ext_path, color_primaries, color_transfer, color_space, color_range, pix_fmt, bit_depth, dv_profile, dv_level, dv_bl_compat_id, dv_rpu_present, dv_el_present, dv_bl_present, hdr_max_cll, hdr_max_fall, frame_rate, channel_layout, sample_rate, audio_bit_depth, audio_profile, spatial_format, is_lossless"
+    };
+}
+
+const SELECT_STREAMS_SQL: &str = concat!(
+    "SELECT ",
+    stream_columns!(),
+    " FROM watch_streams WHERE media_file_id = ?1 ORDER BY stream_index",
+);
 
 fn opt_bool(row: &sqlx::sqlite::SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
     Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
@@ -226,12 +317,9 @@ fn opt_bool(row: &sqlx::sqlite::SqliteRow, col: &str) -> Result<Option<bool>, sq
 
 /// Load every stream row of a media file, ordered by container index.
 pub async fn load_streams(db: &Db, media_file_id: i64) -> AppResult<Vec<StreamRow>> {
-    let sql = format!(
-        "SELECT {STREAM_COLUMNS} FROM watch_streams WHERE media_file_id = ?1 ORDER BY stream_index"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let rows = sqlx::query(SELECT_STREAMS_SQL)
         .bind(media_file_id)
-        .fetch_all(db.library())
+        .fetch_all(db.library_ro())
         .await?;
     rows.iter()
         .map(|row| {

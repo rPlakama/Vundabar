@@ -2,11 +2,6 @@
 //! the playback planner, the direct stream endpoint and the HLS session
 //! manager.
 
-use std::collections::HashSet;
-use std::time::Duration;
-
-use tokio::sync::OnceCell;
-
 /// Playback-relevant container family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerKind {
@@ -366,49 +361,14 @@ impl HwKind {
     }
 }
 
-static ENCODERS: OnceCell<HashSet<String>> = OnceCell::const_new();
-
-async fn probe_encoders() -> HashSet<String> {
-    let mut names = HashSet::new();
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new(super::ffmpeg::ffmpeg_bin())
-            .args(["-hide_banner", "-encoders"])
-            .output(),
-    )
-    .await;
-    if let Ok(Ok(output)) = result
-        && output.status.success()
-    {
-        let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines() {
-            let mut parts = line.split_whitespace();
-            let Some(flags) = parts.next() else {
-                continue;
-            };
-            // Encoder rows look like ` V....D libx264  description`.
-            if flags.len() != 6 {
-                continue;
-            }
-            if !matches!(flags.as_bytes().first(), Some(b'V' | b'A' | b'S')) {
-                continue;
-            }
-            if let Some(name) = parts.next() {
-                names.insert(name.to_owned());
-            }
-        }
-    }
-    names
-}
-
 /// Whether the hardware encoder for `kind` is listed by the local `ffmpeg`
-/// (and for VAAPI, `/dev/dri/renderD128` is accessible).
+/// (and for VAAPI, the configured DRI render node is accessible).
+/// Reuses the single cached capability probe from [`super::ffmpeg_caps`].
 pub async fn hw_encoder_available(kind: HwKind) -> bool {
     if kind == HwKind::Vaapi && !std::path::Path::new(super::ffmpeg::VAAPI_DEVICE).exists() {
         return false;
     }
-    ENCODERS
-        .get_or_init(probe_encoders)
+    super::ffmpeg_caps::available_encoders()
         .await
         .contains(kind.ffmpeg_encoder())
 }

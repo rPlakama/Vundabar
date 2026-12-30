@@ -109,10 +109,9 @@ async fn playback_info_film_is_direct_play_with_external_subtitle_track() {
     assert_eq!(info["item_id"], FILM_ITEM);
     assert_eq!(info["media_file_id"], FILM_MF);
     assert_eq!(info["tier"], "direct_play");
-    assert_eq!(
-        info["direct_url"],
-        format!("/api/v1/watch/stream/direct/{FILM_MF}")
-    );
+    let direct = info["direct_url"].as_str().unwrap_or_default();
+    let prefix = format!("/api/v1/watch/stream/direct/{FILM_MF}");
+    assert!(direct == prefix || direct.starts_with(&format!("{prefix}?ticket=")));
     assert!(info["hls"].is_null() && info["hls_url"].is_null() && info["session_id"].is_null());
     assert!(info["reason"].as_str().unwrap().contains("mp4"));
     assert_eq!(info["duration_ms"], 1500);

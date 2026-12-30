@@ -257,7 +257,10 @@ async fn stream_file(path: &FsPath, content_type: &'static str) -> AppResult<Res
     let metadata = file.metadata().await?;
     let content_length = HeaderValue::from_str(&metadata.len().to_string())
         .map_err(|_| AppError::internal("invalid content length"))?;
-    let body = Body::from_stream(ReaderStream::new(file));
+    let body = Body::from_stream(ReaderStream::with_capacity(
+        file,
+        super::stream_io::DEFAULT_STREAM_CHUNK_BYTES,
+    ));
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();

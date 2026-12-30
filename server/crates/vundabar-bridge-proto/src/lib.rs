@@ -27,7 +27,8 @@ pub use peercred::{bind_group_socket, serve_unix_listener, verify_peer_uid};
 pub use protocol::{ByteRange, ExternalEnvelope, ExternalRequest};
 pub use ratelimit::KeyedRateLimiter;
 pub use validation::{
-    is_valid_bearer_token_format, parse_env_bool, parse_env_u32, parse_single_byte_range,
-    resolve_byte_range, validate_artwork_kind, validate_cursor, validate_positive_id,
+    FlexibleByteRange, is_valid_bearer_token_format, parse_env_bool, parse_env_u32,
+    parse_single_byte_range, parse_single_byte_range_flexible, resolve_byte_range,
+    resolve_flexible_byte_range, validate_artwork_kind, validate_cursor, validate_positive_id,
     validate_request, validate_resource_path,
 };

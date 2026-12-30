@@ -147,7 +147,10 @@ pub(crate) async fn get_font(
         .map_err(|_| AppError::internal("invalid content length"))?;
     let disposition = HeaderValue::from_str(&format!("inline; filename=\"{safe_name}\""))
         .unwrap_or_else(|_| HeaderValue::from_static("inline"));
-    let mut response = Response::new(Body::from_stream(ReaderStream::new(file)));
+    let mut response = Response::new(Body::from_stream(ReaderStream::with_capacity(
+        file,
+        super::super::stream_io::DEFAULT_STREAM_CHUNK_BYTES,
+    )));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));

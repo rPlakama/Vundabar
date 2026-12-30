@@ -3,28 +3,82 @@
 //! and symlink escapes, and keep every cache/output path outside library roots.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use dashmap::DashMap;
+
+const LIBRARY_ROOT_CACHE_MAX_ENTRIES: usize = 256;
+
+static LIBRARY_ROOT_CACHE: OnceLock<DashMap<i64, (String, PathBuf)>> = OnceLock::new();
+
+fn library_root_cache() -> &'static DashMap<i64, (String, PathBuf)> {
+    LIBRARY_ROOT_CACHE.get_or_init(DashMap::new)
+}
+
+/// Canonicalize `candidate` (relative to `root` or absolute) and ensure it
+/// resolves inside canonicalized `root`, rejecting `..` traversal on relative
+/// inputs and symlink escapes. Returns `None` when the path does not exist or
+/// escapes `root`.
+#[must_use]
+pub fn canonical_within(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let canonical_root = std::fs::canonicalize(root).ok()?;
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        canonical_root.join(candidate)
+    };
+    let canonical = std::fs::canonicalize(&joined).ok()?;
+    if canonical.starts_with(&canonical_root) {
+        Some(canonical)
+    } else {
+        None
+    }
+}
+
+/// Return the canonicalized root path for `library_id`, cached in a bounded
+/// map and refreshed whenever `raw_root` changes.
+#[must_use]
+pub fn canonical_library_root(library_id: i64, raw_root: &str) -> Option<PathBuf> {
+    let cache = library_root_cache();
+    if let Some(entry) = cache.get(&library_id)
+        && entry.0 == raw_root
+    {
+        return Some(entry.1.clone());
+    }
+    let canonical = std::fs::canonicalize(Path::new(raw_root)).ok()?;
+    if cache.len() >= LIBRARY_ROOT_CACHE_MAX_ENTRIES && !cache.contains_key(&library_id) {
+        let evict_key = cache.iter().next().map(|entry| *entry.key());
+        if let Some(first_key) = evict_key {
+            let _ = cache.remove(&first_key);
+        }
+    }
+    let _ = cache.insert(library_id, (raw_root.to_owned(), canonical.clone()));
+    Some(canonical)
+}
+
+/// Invalidate the cached canonical root path for `library_id`.
+pub fn invalidate_library_root(library_id: i64) {
+    if let Some(cache) = LIBRARY_ROOT_CACHE.get() {
+        let _ = cache.remove(&library_id);
+    }
+}
 
 /// Canonicalize `root` and join `relative` under it, rejecting `..`, absolute
 /// components and symlink escapes. Returns `None` when the resolved path would
 /// escape the root or does not exist.
 #[must_use]
 pub fn safe_join_within(root: &Path, relative: &str) -> Option<PathBuf> {
-    let canonical_root = std::fs::canonicalize(root).ok()?;
     let relative_path = Path::new(relative);
-    if relative_path.is_absolute()
-        || relative_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if relative_path.is_absolute() {
         return None;
     }
-    let candidate = canonical_root.join(relative_path);
-    let canonical = std::fs::canonicalize(&candidate).ok()?;
-    if canonical.starts_with(&canonical_root) {
-        Some(canonical)
-    } else {
-        None
-    }
+    canonical_within(root, relative_path)
 }
 
 /// Whether `candidate` (after canonicalization when it exists) is inside
@@ -162,6 +216,14 @@ mod tests {
         let _ = std::fs::create_dir_all(&inner);
         assert!(path_within(&root, &inner));
         assert!(!path_within(&root, Path::new("/etc")));
+        assert!(canonical_within(&root, Path::new("a")).is_some());
+        assert!(canonical_within(&root, &inner).is_some());
+        assert!(canonical_within(&root, Path::new("../outside")).is_none());
+        assert!(canonical_within(&root, Path::new("/etc")).is_none());
+        let raw = root.to_string_lossy().into_owned();
+        let cached = canonical_library_root(9_999_001, &raw);
+        assert!(cached.is_some());
+        invalidate_library_root(9_999_001);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

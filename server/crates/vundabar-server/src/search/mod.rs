@@ -264,17 +264,23 @@ pub struct SearchService {
 }
 
 impl SearchService {
-    /// Construct the service (indexes build lazily on first search).
+    /// Construct the service sharing an existing `Arc<Config>`.
     #[must_use]
-    pub fn new(config: &Config, db: Arc<Db>, events: Arc<EventBus>) -> Self {
+    pub fn with_shared_config(config: Arc<Config>, db: Arc<Db>, events: Arc<EventBus>) -> Self {
         Self {
-            config: Arc::new(config.clone()),
+            config,
             db,
             _events: events,
             watch_slot: SyncMutex::new(None),
             read_slot: SyncMutex::new(None),
             build_lock: AsyncMutex::new(()),
         }
+    }
+
+    /// Construct the service (indexes build lazily on first search).
+    #[must_use]
+    pub fn new(config: &Config, db: Arc<Db>, events: Arc<EventBus>) -> Self {
+        Self::with_shared_config(Arc::new(config.clone()), db, events)
     }
 
     /// Run a space-scoped, ACL-filtered search.

@@ -1,5 +1,100 @@
 # Release artifacts
 
+## 0.1.9
+
+Release `0.1.9` delivers the end-to-end **Direct Play init time** optimization
+sweep (with Linux 6.14+/7.3+ I/O groundwork), drops the retired Linux desktop
+client (`vundabar-desktop`), and tightens Cargo/Nix runtime defaults:
+
+- **Direct Play Streaming & Linux 6.14+/7.3+ I/O Groundwork:**
+  - New `linux_io.rs` (`TCP_NODELAY` + best-effort `TCP_NOTSENT_LOWAT=65536` +
+    `TCP_FASTOPEN=256` via `LowLatencyListener`, targeted `posix_fadvise`, and
+    per-`dev_t` `preadv2(..., RWF_DONTCACHE)` with safe fallback to `pread` for
+    large sequential video bodies while keeping MP4 `moov`/MKV Cues probes warm).
+  - New `stream_io.rs` (`MediaReaderBackend`, open-once `open` + `fstat` +
+    `seek` + `advise_range`, dynamic 64–256 KiB chunking) shared across
+    `direct.rs`, `download.rs`, `hls.rs`, `subtitles.rs`, `subtitles_fonts.rs`,
+    `internal_rpc/stream.rs`, and streaming `admin/backup.rs` downloads (replacing
+    4 KiB `ReaderStream::new` defaults and unbounded `tokio::fs::read`).
+  - Unified flexible HTTP byte-range parsing (suffix `-N`, case-insensitive
+    `BYTES=`, whitespace trim) in `vundabar-bridge-proto`.
+  - Opt-in zero-cost phase tracing (`VUNDABAR_PLAYBACK_TRACE=1`).
+- **Zero-DB Direct Play Tickets & SQLite/HTTP Hot Path:**
+  - Short-TTL (300s) HMAC-SHA256 `DirectPlayTickets` (`Zeroizing` 32-byte key,
+    `openssl::memcmp::eq` constant-time verify, bounded 4 MiB / 4096-entry
+    metadata cache, redacted `Debug`, fail-closed fallback) with instant
+    `acl_epoch` invalidation on account/password/session/API-key/ACL/library/restore
+    changes and `invalidate_media` on scanner updates and prunes.
+  - Added migration `0009_direct_play_indexes.sql` (`idx_watch_files_item_id`),
+    separate read-only `library_ro` SQLite pool (`query_only=ON`, 64 MiB
+    `mmap_size`, closed before `TRUNCATE` checkpoint on shutdown), single-JOIN
+    `load_authorized_media_file`, async `last_seen_at`/`last_used` updates,
+    removed unused `password_hash` fetch from `resolve_session`, and zero-alloc
+    `headers.rs` / `router.rs` hot paths.
+- **Startup Contention, Web Waterfall & Build/Nix Optimizations:**
+  - Merged `codec.rs` encoder probe into `ffmpeg_caps.rs` (parallel
+    `std::thread::scope`, 5s timeout, `VAAPI_DEVICE`), skipped probing for plain
+    SDR Direct Play in `planner.rs`, parallelized metadata loads with
+    `tokio::try_join!`, deferred Direct Play `spawn_media_prewarm` by 3s, made
+    `ensure_fresh_probe_nonblocking` asynchronous with a scanner-race guard, and
+    added a bounded `mtime_ns`-keyed `read_dir` cache in `external.rs`.
+  - Web player parallelizes `getItem` + `playback-info` (with `loadSeq` guard,
+    `AbortController` timeout, and cached preferences), caches
+    `probePlaybackCapabilities`, defers `trickplay.load()`, and prioritizes
+    `startDirectSource` ahead of subtitle/font requests on HTTP/1.1.
+  - Trimmed unused `sqlx/migrate`, `tower-http/{trace,timeout}`, and direct
+    `zstd`/`flate2` deps; added `MALLOC_ARENA_MAX="2"` in `server/nix/module.nix`;
+    precomputed FIPS 180-4 SHA-256 static asset ETags in `build.rs`; cleaned
+    redundant `+avx512f` from local `.cargo/config.toml` (Nix stays portable);
+    added `scripts/bench-direct-play.sh`.
+- **Housekeeping (`4ec4ff9`):** dropped `vundabar-desktop` (WebUI is good enough).
+
+### Android
+
+- `vundabar-0.1.9-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `19`, versionName `0.1.9`, 6,358,745 bytes).
+- `vundabar-0.1.9-mobile-release.apk.sha256` — SHA-256
+  `a868093bb38c027a155ac920b157b83e807a53dbc70ef9e8a5ef50f7dc990b99`.
+
+Built from `a60e752` with `nix build .#mobile-release`
+(`/nix/store/28cnpqbw3b06ndb6fsmcznal5g817r37-vundabar-mobile-release-0.1.9`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.8`–`0.1.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so future
+releases can upgrade `0.1.9` in place.
+
+**Verification (2026-12-30):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='19'`, `versionName='0.1.9'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. Installed in-place and cold-launched on `Smart TV Pro`
+(Android 12, `armeabi-v7a`): `Success`, `LaunchState: COLD`, `TotalTime: 2848ms`,
+zero `AndroidRuntime:E` / `FATAL EXCEPTION` errors in logcat.
+
+Previous `0.1.8` release artifacts remain in Git history at tag `v0.1.8`.
+
+### Server
+
+The server binary is Nix-first (no standalone binary committed):
+
+- `.#server`: `/nix/store/73pyhfwfnnh5dyyrp5490y7fc5hws9q9-vundabar-server-0.1.9`
+- `.#wasm-assets`: `/nix/store/l45hz25nmbqdrka32dgqba6rqwwymscf-vundabar-wasm-assets-0.1.9`
+  (raw `183,516` bytes, gzip `78,832` bytes / 21.9% of 350 KiB gate).
+
+**Smoke test (2026-12-30):** launched `vundabar-server 0.1.9` (`git_rev`
+`a60e752`) with a temp `VUNDABAR_CONFIG` and temp storage dirs: `/api/v1/health`
+returned HTTP 200 with `"version":"0.1.9"`, `"git_rev":"a60e752"`, and persistent
+`"instance_id"`; `/js/player/player_view.js` returned HTTP 200 with build-time
+SHA-256 `ETag: "43fa78e633e92ca6fb67b6e8a124cd81"` and strict CSP (`If-None-Match`
+returned HTTP `304`); `/css/reader_manga.css` returned HTTP 200; `SIGTERM` exited
+cleanly with code `0` and truncated both WALs (no `-wal`/`-shm` left behind).
+
 ## 0.1.8
 
 Release `0.1.8` adds the bidirectional LZ4-compressed progress sync ring,

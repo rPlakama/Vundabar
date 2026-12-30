@@ -21,7 +21,7 @@ Films, Series, and Anime alongside Manga, Novels, Books, AO3, and Translations �
 | **Admin** | Separated `/admin/*` dashboard for Libraries & Scans, Users & ACLs, Scheduled Tasks, Activity & Logs, Settings & Branding, and backups. |
 | **External Bridge** | Optional 3-tier isolated API-only edge (`vundabar-external` ↔ `vundabar-internal` ↔ `vundabar-server`) for remote Bearer-key clients without exposing the Web UI or media parsers. |
 | **Mobile & TV** | Native Android Jetpack Compose / Material 3 client (`mobile/`) with Leanback / Google TV D-pad support. |
-| **Desktop** | Linux desktop client (`desktop/`) built on a headless core daemon and disposable UI window. |
+| **Desktop** | *Dropped — WebUI is good enough.* |
 
 ## Quick Start
 
@@ -85,7 +85,6 @@ services.vundabar.externalBridge = {
 │   └── nix/         # NixOS module, package definitions, hardening checks
 ├── web/             # Zero-bundler Material Design 3 Web Shell (embedded by server)
 ├── mobile/          # Android Compose / Material 3 client (+ Google TV / Waydroid)
-├── desktop/         # Linux desktop client
 ├── tests/           # Integration, security, and web unit tests + fixtures
 ├── scripts/         # Quality gates, WASM build, visual audit, fixtures
 ├── release/         # Signed Android release APK + SHA-256 + release notes

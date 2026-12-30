@@ -65,7 +65,7 @@ Search Vundabar's own codebase before writing. Define shared primitives once and
 | `server/migrations_library`, `server/migrations_media` | SQLite schemas |
 | `web/` | Zero-bundler M3 Web Shell (ES modules + WASM) |
 | `mobile/` | Native Android Compose/M3 client (1:1 parity) |
-| `desktop/` | Native Linux Desktop client (Musika headless-core + disposable GPUI window) |
+| `desktop/` | *Dropped — WebUI is good enough.* |
 | `scripts/` | Quality gates, WASM build, fixture generation, visual audit |
 | `tests/` | Integration tests, security suite, fixtures |
 | `docs/` | Architecture, operator, API and benchmark docs |
@@ -123,9 +123,6 @@ repo-specific contract and the post-0.0.4 hardening rules. Never tag or push a f
    - `mobile/rust-core/Cargo.toml` + `mobile/rust-core/Cargo.lock`.
    - `mobile/app/build.gradle.kts`: `versionCode` +1 (monotonic), `versionName = "<ver>"`.
    - `mobile/package.nix`: `mobileVersion = "<ver>"`.
-   - `desktop/Cargo.toml`, `desktop/Cargo.lock` (`vundabar-desktop`, `vundabar-theme`,
-     `vundabar-types`) and the `client_version` test strings, keeping every client version
-     aligned with the tag.
    - `grep -rn "<old-version>"` may only hit generated/ignored paths
      (`server/crates/vundabar-wasm/pkg/`, `.nix-state/`, `release/`).
 3. **Build gate** (clean tree at the bump commit; both must exit 0 — otherwise stop, no tag/push):

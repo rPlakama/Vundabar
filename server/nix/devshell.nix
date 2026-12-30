@@ -10,7 +10,6 @@
   buildInputs,
   runtimeDeps,
   mobileNix,
-  desktopNix,
   webVendorAssets,
 }:
 pkgs.mkShell {
@@ -18,7 +17,6 @@ pkgs.mkShell {
     nativeBuildInputs
     ++ runtimeDeps
     ++ mobileNix.devShellInputs
-    ++ desktopNix.devShellInputs
     ++ (with pkgs; [
       rustc
       cargo
@@ -40,8 +38,6 @@ pkgs.mkShell {
     ]);
 
   inherit buildInputs;
-
-  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath desktopNix.gpuRuntimeLibs;
 
   RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
   SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";

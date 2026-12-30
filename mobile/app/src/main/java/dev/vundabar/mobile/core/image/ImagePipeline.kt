@@ -91,6 +91,13 @@ class ImagePipeline @Inject constructor(
         return "vundabar:$p"
     }
 
+    /** Clear Coil's memory and disk caches (e.g. when switching servers). */
+    fun clearCache(context: Context) {
+        val loader = SingletonImageLoader.get(context.applicationContext)
+        loader.memoryCache?.clear()
+        loader.diskCache?.clear()
+    }
+
     private companion object {
         const val MEMORY_CACHE_MAX_PERCENT = 0.20
         const val DISK_CACHE_DIR = "image_cache"

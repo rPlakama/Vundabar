@@ -26,7 +26,7 @@ use crate::auth::{api_keys, secret::SecretString};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-fn attach_cookies(response: &mut Response, cookies: &[String]) {
+pub(crate) fn attach_cookies(response: &mut Response, cookies: &[String]) {
     for cookie in cookies {
         if let Ok(value) = header::HeaderValue::from_str(cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
@@ -34,7 +34,7 @@ fn attach_cookies(response: &mut Response, cookies: &[String]) {
     }
 }
 
-fn session_cookies(state: &AppState, token: &str, csrf: &str) -> Vec<String> {
+pub(crate) fn session_cookies(state: &AppState, token: &str, csrf: &str) -> Vec<String> {
     let secure = state.config.secure_cookies;
     vec![
         session_cookie(token, secure, SESSION_TTL_SECS),
@@ -344,11 +344,11 @@ pub async fn list_api_keys_handler(
     Ok(Json(keys))
 }
 
-fn require_browser_session(auth: &crate::auth::acl::AuthContext) -> AppResult<()> {
+pub(crate) fn require_browser_session(auth: &crate::auth::acl::AuthContext) -> AppResult<()> {
     match auth.credential {
         Credential::Session { .. } => Ok(()),
         Credential::ApiKey { .. } => Err(AppError::forbidden(
-            "API key management requires a browser session",
+            "this action requires a browser session",
         )),
     }
 }
@@ -437,4 +437,5 @@ pub fn router() -> Router<Arc<AppState>> {
             get(list_api_keys_handler).post(create_api_key_handler),
         )
         .route("/api/v1/auth/api-keys/{id}", delete(delete_api_key_handler))
+        .merge(crate::auth::qr_auth::router())
 }

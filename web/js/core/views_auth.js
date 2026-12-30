@@ -20,6 +20,7 @@ import {
   createFormField,
   authBrand,
 } from './auth_form.js';
+import { createQrLoginPanel } from './auth_qr.js';
 
 function readAuth(ctx) {
   try {
@@ -40,6 +41,7 @@ async function finishAuth(ctx, state, me) {
   } catch {
     refreshed = null;
   }
+  if (state.disposed) return;
   const authenticated = Boolean(refreshed && refreshed.authenticated === true);
   if (!authenticated && me && me.account && typeof api.setAuthState === 'function') {
     try {
@@ -273,10 +275,22 @@ function buildLoginForm(ctx, state) {
     }
   });
 
-  const node = el(
+  let activeQr = null;
+  const container = el('div', { class: 'auth-body' });
+  const qrTrigger = button({
+    label: 'Sign in with QR code',
+    type: 'button',
+    variant: 'outlined',
+    icon: 'qr',
+    id: 'login-qr-btn',
+    className: 'auth-qr-trigger',
+  });
+  const passwordPanel = el(
     'div',
-    { class: 'auth-body' },
+    {},
     form,
+    el('div', { class: 'auth-qr-divider', 'aria-hidden': 'true' }, 'or'),
+    qrTrigger,
     el(
       'p',
       { class: 'auth-hint muted' },
@@ -288,7 +302,41 @@ function buildLoginForm(ctx, state) {
       'New to this server? Ask an administrator to create an account for you.',
     ),
   );
-  return { node, focusTarget: username.input };
+
+  function showPasswordPanel({ focus = true } = {}) {
+    if (activeQr) {
+      activeQr.cleanup();
+      activeQr = null;
+    }
+    clearChildren(container);
+    container.append(passwordPanel);
+    if (focus) focusElement(qrTrigger);
+  }
+
+  function showQrPanel() {
+    if (state.submitting || state.disposed) return;
+    if (activeQr) activeQr.cleanup();
+    clearChildren(container);
+    activeQr = createQrLoginPanel(state, {
+      onBack: () => showPasswordPanel({ focus: true }),
+      onApproved: (res) => finishAuth(ctx, state, res),
+    });
+    container.append(activeQr.node);
+    focusElement(activeQr.focusTarget);
+  }
+
+  qrTrigger.addEventListener('click', showQrPanel);
+  if (typeof state.addCleanup === 'function') {
+    state.addCleanup(() => {
+      if (activeQr) {
+        activeQr.cleanup();
+        activeQr = null;
+      }
+    });
+  }
+
+  container.append(passwordPanel);
+  return { node: container, focusTarget: username.input };
 }
 
 function authCard(title, subtitle, bodyNode) {
@@ -307,11 +355,25 @@ function authCard(title, subtitle, bodyNode) {
 }
 
 function setupState(ctx) {
-  const state = { disposed: false };
+  const cleanups = [];
+  const state = {
+    disposed: false,
+    addCleanup(fn) {
+      if (typeof fn === 'function') cleanups.push(fn);
+    },
+  };
   try {
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(() => {
         state.disposed = true;
+        while (cleanups.length) {
+          const fn = cleanups.pop();
+          try {
+            fn();
+          } catch {
+            /* disposer cleanup is best effort */
+          }
+        }
       });
     }
   } catch {

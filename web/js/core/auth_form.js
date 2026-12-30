@@ -135,6 +135,122 @@ const AUTH_CSS = `
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
 }
 .auth-loading .spinner { flex: none; }
+.auth-qr-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0 12px;
+  font-size: 0.8125rem;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+}
+.auth-qr-divider::before,
+.auth-qr-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--md-sys-color-outline-variant, #49454f);
+}
+.auth-qr-trigger {
+  width: 100%;
+  min-height: 48px;
+  justify-content: center;
+}
+.qr-login-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+  min-width: 0;
+}
+.qr-login-stage {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.qr-login-instructions {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+}
+.qr-login-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid var(--md-sys-color-outline-variant, #49454f);
+  max-width: 100%;
+}
+.qr-login-svg {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  forced-color-adjust: none;
+}
+.qr-login-code-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+}
+.qr-login-code-label {
+  font-size: 0.75rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+}
+.qr-login-code {
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: var(--md-sys-color-surface-container-high, #2b2930);
+  color: var(--md-sys-color-on-surface, #e6e1e5);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: clamp(1rem, 5vw, 1.375rem);
+  font-weight: 700;
+  letter-spacing: clamp(0.06em, 2vw, 0.16em);
+  white-space: nowrap;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.qr-login-status {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+}
+.qr-login-countdown {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+  font-variant-numeric: tabular-nums;
+}
+.qr-login-alert {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  text-align: left;
+}
+.qr-login-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.qr-login-actions .btn {
+  width: 100%;
+  min-height: 48px;
+  justify-content: center;
+}
 `;
 
 // --- Constructable stylesheet adoption --------------------------------------

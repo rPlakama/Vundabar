@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -77,8 +78,10 @@ import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.ui.components.BusyBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
-import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.components.focusHighlight
 import androidx.compose.ui.res.stringResource
 import dev.vundabar.mobile.R
 import dev.vundabar.mobile.ui.theme.AppLanguage
@@ -152,6 +155,14 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = viewModel::dismissCreatedKey) { Text("Close") }
             },
+        )
+    }
+
+    if (state.qrApprove.open) {
+        QrScanLoginDialog(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = viewModel::dismissQrApprove,
         )
     }
 
@@ -495,23 +506,11 @@ private fun ServerAccountCard(
                 credentials.role?.let { StatusChip(text = it.replaceFirstChar { c -> c.uppercase() }) }
                 StatusChip(text = if (credentials.authMode == AuthMode.ApiKey) "API key" else "Session")
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    credentials.activeBaseUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (credentials.hasSecondary) {
-                    StatusChip(
-                        text = if (credentials.activeSlot == dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary) {
-                            "Secondary"
-                        } else {
-                            "Main"
-                        },
-                    )
-                }
-            }
+            Text(
+                credentials.activeBaseUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (credentials.scopes.isNotEmpty()) {
                 Text(
                     "Scopes: ${credentials.scopes.joinToString(", ")}",
@@ -529,19 +528,46 @@ private fun ServerAccountCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                FilledTonalButton(onClick = viewModel::syncNow, enabled = !busy) {
+                FilledTonalButton(
+                    onClick = viewModel::syncNow,
+                    enabled = !busy,
+                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Sync now")
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onSwitchServer, modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = onSwitchServer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusHighlight(FocusHighlightDefaults.ButtonShape),
+                ) {
                     Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Switch server")
                 }
-                Button(onClick = onSignOut, modifier = Modifier.weight(1f)) { Text("Sign out") }
+                Button(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusHighlight(FocusHighlightDefaults.ButtonShape),
+                ) { Text("Sign out") }
+            }
+            if (credentials.hasCredential && credentials.authMode == AuthMode.Cookie) {
+                FilledTonalButton(
+                    onClick = viewModel::openQrApprove,
+                    enabled = !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusHighlight(FocusHighlightDefaults.ButtonShape),
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan QR code to log in")
+                }
             }
         }
     }

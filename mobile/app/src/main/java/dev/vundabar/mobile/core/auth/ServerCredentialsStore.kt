@@ -121,16 +121,12 @@ class ServerCredentialsStore @Inject constructor(
 
     /** Persist session + CSRF tokens captured from `Set-Cookie` headers. */
     fun updateTokens(sessionToken: String?, csrfToken: String?) {
-        val current = _state.value ?: return
-        val next = current.copy(
-            sessionToken = sessionToken?.takeIf { it.isNotBlank() } ?: current.sessionToken,
-            csrfToken = csrfToken?.takeIf { it.isNotBlank() } ?: current.csrfToken,
-            authMode = if (!sessionToken.isNullOrBlank()) AuthMode.Cookie else current.authMode,
-        )
-        if (next == current) return
-        synchronized(lock) {
-            write(next)
-            _state.value = next
+        update { current ->
+            current.copy(
+                sessionToken = sessionToken?.takeIf { it.isNotBlank() } ?: current.sessionToken,
+                csrfToken = csrfToken?.takeIf { it.isNotBlank() } ?: current.csrfToken,
+                authMode = if (!sessionToken.isNullOrBlank()) AuthMode.Cookie else current.authMode,
+            )
         }
     }
 

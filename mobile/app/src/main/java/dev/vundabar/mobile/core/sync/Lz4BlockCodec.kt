@@ -130,16 +130,19 @@ object Lz4BlockCodec {
                     if (extra != 255) break
                 }
             }
-            require(inPos + litLen <= input.size) { "Truncated LZ4 literal bytes" }
-            require(outPos + litLen <= expectedLen) { "LZ4 literal overflows declared size" }
+            require(litLen <= input.size - inPos) { "Truncated LZ4 literal bytes" }
+            require(litLen <= expectedLen - outPos) { "LZ4 literal overflows declared size" }
             System.arraycopy(input, inPos, output, outPos, litLen)
             inPos += litLen
             outPos += litLen
 
-            if (inPos >= input.size) break
+            if (inPos >= input.size) {
+                require((token and 0x0F) == 0) { "Truncated LZ4 match sequence" }
+                break
+            }
 
             // Match offset (16-bit LE).
-            require(inPos + 2 <= input.size) { "Truncated LZ4 match offset" }
+            require(2 <= input.size - inPos) { "Truncated LZ4 match offset" }
             val offset = (input[inPos].toInt() and 0xFF) or ((input[inPos + 1].toInt() and 0xFF) shl 8)
             inPos += 2
             require(offset in 1..outPos) { "Invalid LZ4 match offset: $offset (outPos=$outPos)" }
@@ -154,7 +157,7 @@ object Lz4BlockCodec {
                     if (extra != 255) break
                 }
             }
-            require(outPos + matchLen <= expectedLen) { "LZ4 match overflows declared size" }
+            require(matchLen <= expectedLen - outPos) { "LZ4 match overflows declared size" }
 
             // Byte-by-byte copy handles overlapping RLE matches correctly.
             var src = outPos - offset

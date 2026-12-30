@@ -66,6 +66,13 @@ class Lz4BlockCodecTest {
         Lz4BlockCodec.decompressSizePrepended(bad)
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsTruncatedTrailingMatch() {
+        // Declared len = 1, token = 0x11 (1 literal + non-zero match nibble), 1 literal byte, EOF
+        val bad = byteArrayOf(1, 0, 0, 0, 0x11, 0x41)
+        Lz4BlockCodec.decompressSizePrepended(bad)
+    }
+
     @Test
     fun decompressesKnownLz4BlockWithSizePrefix() {
         // Hand-verified LZ4 block for "ABCABCABCABCABC" (15 bytes):

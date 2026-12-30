@@ -114,8 +114,29 @@ class ServerEndpointSelector @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val monitorLock = Any()
     private var networkCallbackRegistered = false
     private var debounceJob: Job? = null
+    private var lastNetworkSignature: NetworkSignature? = null
+
+    private data class NetworkSignature(
+        val hasInternet: Boolean,
+        val hasValidated: Boolean,
+        val transports: Int,
+    )
+
+    private fun signatureOf(capabilities: NetworkCapabilities): NetworkSignature {
+        var transports = 0
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transports = transports or (1 shl 0)
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transports = transports or (1 shl 1)
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transports = transports or (1 shl 2)
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) transports = transports or (1 shl 3)
+        return NetworkSignature(
+            hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            hasValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            transports = transports,
+        )
+    }
 
     private val probeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -131,35 +152,65 @@ class ServerEndpointSelector @Inject constructor(
     val health: StateFlow<EndpointHealthSnapshot> = _health.asStateFlow()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = scheduleNetworkReprobe()
-        override fun onLost(network: Network) = scheduleNetworkReprobe()
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = scheduleNetworkReprobe()
+        override fun onAvailable(network: Network) {
+            synchronized(monitorLock) { lastNetworkSignature = null }
+            scheduleNetworkReprobe()
+        }
+
+        override fun onLost(network: Network) {
+            synchronized(monitorLock) { lastNetworkSignature = null }
+            scheduleNetworkReprobe()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val next = signatureOf(capabilities)
+            val changed = synchronized(monitorLock) {
+                if (next == lastNetworkSignature) {
+                    false
+                } else {
+                    lastNetworkSignature = next
+                    true
+                }
+            }
+            if (changed) scheduleNetworkReprobe()
+        }
     }
 
     fun startNetworkMonitoring() {
-        if (networkCallbackRegistered) return
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        runCatching {
-            cm.registerDefaultNetworkCallback(networkCallback)
-            networkCallbackRegistered = true
+        synchronized(monitorLock) {
+            if (networkCallbackRegistered) return
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            runCatching {
+                cm.registerDefaultNetworkCallback(networkCallback)
+                networkCallbackRegistered = true
+            }
         }
     }
 
     fun stopNetworkMonitoring() {
-        if (!networkCallbackRegistered) return
+        val jobToCancel: Job?
+        val shouldUnregister: Boolean
+        synchronized(monitorLock) {
+            shouldUnregister = networkCallbackRegistered
+            networkCallbackRegistered = false
+            lastNetworkSignature = null
+            jobToCancel = debounceJob
+            debounceJob = null
+        }
+        jobToCancel?.cancel()
+        if (!shouldUnregister) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         runCatching { cm.unregisterNetworkCallback(networkCallback) }
-        networkCallbackRegistered = false
-        debounceJob?.cancel()
-        debounceJob = null
     }
 
     private fun scheduleNetworkReprobe() {
-        debounceJob?.cancel()
-        debounceJob = scope.launch {
-            delay(NETWORK_DEBOUNCE_MS)
-            if (credentials.current()?.isConfigured == true) {
-                evaluateAndApply()
+        synchronized(monitorLock) {
+            debounceJob?.cancel()
+            debounceJob = scope.launch {
+                delay(NETWORK_DEBOUNCE_MS)
+                if (credentials.current()?.isConfigured == true) {
+                    evaluateAndApply()
+                }
             }
         }
     }
@@ -307,6 +358,29 @@ class ServerEndpointSelector @Inject constructor(
             mainDeferred.await() to secDeferred?.await()
         }
 
+        applyProbeSnapshotLocked(creds, secondaryUrl, mainProbe, secProbe)
+    }
+
+    /**
+     * Apply already-computed Main/Secondary probe results without issuing
+     * duplicate network probes (used after `SettingsViewModel.saveAndTestUrls`).
+     */
+    suspend fun applyProbeSnapshot(
+        mainProbe: EndpointProbeResult,
+        secProbe: EndpointProbeResult?,
+    ): EndpointHealthSnapshot = mutex.withLock {
+        val creds = credentials.current() ?: return@withLock EndpointHealthSnapshot()
+        if (!creds.isConfigured) return@withLock EndpointHealthSnapshot()
+        val secondaryUrl = creds.secondaryBaseUrl?.takeIf { it.isNotBlank() }
+        applyProbeSnapshotLocked(creds, secondaryUrl, mainProbe, secProbe)
+    }
+
+    private fun applyProbeSnapshotLocked(
+        creds: ServerCredentials,
+        secondaryUrl: String?,
+        mainProbe: EndpointProbeResult,
+        secProbe: EndpointProbeResult?,
+    ): EndpointHealthSnapshot {
         if (mainProbe.reachable && !mainProbe.instanceId.isNullOrBlank()) {
             credentials.updateServerInstanceId(mainProbe.instanceId)
         }
@@ -346,7 +420,7 @@ class ServerEndpointSelector @Inject constructor(
             lastCheckedAtMs = System.currentTimeMillis(),
         )
         _health.value = snapshot
-        snapshot
+        return snapshot
     }
 
     /** True when currently running on the non-preferred fallback slot. */

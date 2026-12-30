@@ -95,12 +95,19 @@ class OfflineDatabase @Inject constructor(
                     cachedEnqueueStmt = it
                 }
             }
-            stmt.clearBindings()
-            stmt.bindString(1, space.wire)
-            stmt.bindLong(2, entryId)
-            stmt.bindString(3, payloadJson)
-            stmt.bindLong(4, queuedAt)
-            stmt.executeUpdateDelete()
+            try {
+                stmt.clearBindings()
+                stmt.bindString(1, space.wire)
+                stmt.bindLong(2, entryId)
+                stmt.bindString(3, payloadJson)
+                stmt.bindLong(4, queuedAt)
+                stmt.executeUpdateDelete()
+            } catch (t: Throwable) {
+                runCatching { stmt.close() }
+                cachedEnqueueStmt = null
+                cachedEnqueueDb = null
+                throw t
+            }
         }
         if (changed > 0) bumpWriteEpoch()
     }
@@ -207,8 +214,26 @@ class OfflineDatabase @Inject constructor(
         if (cursorMs > 0L) putPayload(KEY_SYNC_CURSOR, cursorMs.toString(), cursorMs)
     }
 
+    fun clearSyncCursor() {
+        deletePayload(KEY_SYNC_CURSOR)
+    }
+
     fun clearPending() {
         val deleted = db.delete(TABLE_PROGRESS, null, null)
+        if (deleted > 0) bumpWriteEpoch()
+    }
+
+    fun clearPendingAndCursor() {
+        val database = db
+        var deleted = 0
+        database.beginTransaction()
+        try {
+            deleted = database.delete(TABLE_PROGRESS, null, null)
+            database.delete(TABLE_PAYLOAD, "cache_key = ?", arrayOf(KEY_SYNC_CURSOR))
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
         if (deleted > 0) bumpWriteEpoch()
     }
 

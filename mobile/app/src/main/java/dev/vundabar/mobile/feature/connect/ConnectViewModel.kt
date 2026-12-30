@@ -1,25 +1,34 @@
 package dev.vundabar.mobile.feature.connect
 
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.vundabar.mobile.core.auth.AuthMode
+import dev.vundabar.mobile.core.auth.QrPairingCodec
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
 import dev.vundabar.mobile.core.auth.ServerOrigin
+import dev.vundabar.mobile.core.auth.ServerUrlPreference
 import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.AuthMeResponse
 import dev.vundabar.mobile.core.network.dto.LoginRequest
+import dev.vundabar.mobile.core.network.dto.QrClientKind
+import dev.vundabar.mobile.core.network.dto.QrRedeemRequest
+import dev.vundabar.mobile.core.network.dto.QrStartRequest
 import dev.vundabar.mobile.core.network.dto.ServerMetaResponse
 import dev.vundabar.mobile.core.network.dto.SetupRequest
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-enum class ConnectStep { SERVER, SETUP, LOGIN, API_KEY, READY }
+enum class ConnectStep { SERVER, SETUP, LOGIN, API_KEY, QR_LOGIN, READY }
 
 data class ConnectUiState(
     val serverUrl: String = "",
@@ -33,6 +42,12 @@ data class ConnectUiState(
     val confirmPassword: String = "",
     val apiKey: String = "",
     val showPassword: Boolean = false,
+    val qrPairId: String? = null,
+    val qrUserCode: String = "",
+    val qrUri: String = "",
+    val qrRemainingSecs: Int = 0,
+    val qrExpired: Boolean = false,
+    val qrLoading: Boolean = false,
 )
 
 /**
@@ -55,23 +70,40 @@ class ConnectViewModel @Inject constructor(
     )
     val state: StateFlow<ConnectUiState> = _state.asStateFlow()
 
+    private var qrPollJob: Job? = null
+    private var qrTimerJob: Job? = null
+
     fun onServerUrlChange(value: String) = update { it.copy(serverUrl = value, error = null) }
     fun onUsernameChange(value: String) = update { it.copy(username = value, error = null) }
     fun onPasswordChange(value: String) = update { it.copy(password = value, error = null) }
     fun onConfirmPasswordChange(value: String) = update { it.copy(confirmPassword = value, error = null) }
     fun onApiKeyChange(value: String) = update { it.copy(apiKey = value, error = null) }
     fun toggleShowPassword() = update { it.copy(showPassword = !it.showPassword) }
-    fun backToServer() = update {
-        it.copy(
-            step = ConnectStep.SERVER,
-            externalLogin = false,
-            error = null,
-            password = "",
-            confirmPassword = "",
-            apiKey = "",
-        )
+    fun backToServer() {
+        cancelQrJobs()
+        update {
+            it.copy(
+                step = ConnectStep.SERVER,
+                externalLogin = false,
+                error = null,
+                password = "",
+                confirmPassword = "",
+                apiKey = "",
+                qrLoading = false,
+                qrExpired = false,
+                qrPairId = null,
+                qrUserCode = "",
+                qrUri = "",
+                qrRemainingSecs = 0,
+            )
+        }
     }
     fun clearError() = update { it.copy(error = null) }
+
+    override fun onCleared() {
+        cancelQrJobs()
+        super.onCleared()
+    }
 
     /**
      * Probe `/meta` + `/auth/status` for the entered origin and pick the next step.
@@ -79,6 +111,7 @@ class ConnectViewModel @Inject constructor(
      * external API-key login (matching `vundabar-external`).
      */
     fun checkServer() {
+        cancelQrJobs()
         val normalized = normalizeServerUrl() ?: return
         update { it.copy(busy = true, error = null, serverUrl = normalized, externalLogin = false) }
         viewModelScope.launch {
@@ -131,6 +164,7 @@ class ConnectViewModel @Inject constructor(
      * straight to Bearer API-key login (skips `/meta` and `/auth/status`).
      */
     fun useExternalLogin() {
+        cancelQrJobs()
         val normalized = normalizeServerUrl() ?: return
         update { it.copy(busy = true, error = null, serverUrl = normalized, meta = null, externalLogin = true) }
         viewModelScope.launch {
@@ -202,9 +236,194 @@ class ConnectViewModel @Inject constructor(
         }
     }
 
-    fun switchToApiKey() = update { it.copy(step = ConnectStep.API_KEY, externalLogin = false, error = null, password = "") }
+    fun switchToApiKey() {
+        cancelQrJobs()
+        update { it.copy(step = ConnectStep.API_KEY, externalLogin = false, error = null, password = "") }
+    }
 
-    fun switchToLogin() = update { it.copy(step = ConnectStep.LOGIN, externalLogin = false, error = null, apiKey = "") }
+    fun switchToLogin() {
+        cancelQrJobs()
+        update {
+            it.copy(
+                step = ConnectStep.LOGIN,
+                externalLogin = false,
+                error = null,
+                apiKey = "",
+                qrLoading = false,
+                qrExpired = false,
+                qrRemainingSecs = 0,
+            )
+        }
+    }
+
+    /** Start a QR Quick Connect pairing session for the currently entered server URL. */
+    fun startQrLogin() {
+        val normalized = normalizeServerUrl() ?: return
+        cancelQrJobs()
+        update {
+            it.copy(
+                step = ConnectStep.QR_LOGIN,
+                serverUrl = normalized,
+                externalLogin = false,
+                busy = false,
+                error = null,
+                qrLoading = true,
+                qrExpired = false,
+                qrPairId = null,
+                qrUserCode = "",
+                qrUri = "",
+                qrRemainingSecs = 0,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                saveOriginIfChanged(normalized)
+                val deviceLabel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+                val start = api.qrStart(QrStartRequest(clientKind = QrClientKind.Native, deviceLabel = deviceLabel))
+                val uri = QrPairingCodec.buildUri(
+                    serverUrl = normalized,
+                    pairId = start.pairId,
+                    userCode = start.userCode,
+                )
+                val ttl = start.ttlSecs.coerceAtLeast(1L).toInt()
+                update {
+                    it.copy(
+                        qrLoading = false,
+                        qrPairId = start.pairId,
+                        qrUserCode = start.userCode,
+                        qrUri = uri,
+                        qrRemainingSecs = ttl,
+                        qrExpired = false,
+                        error = null,
+                    )
+                }
+                startQrCountdown(ttl)
+                startQrPolling(pairId = start.pairId, pollSecret = start.pollSecret)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                update {
+                    it.copy(
+                        qrLoading = false,
+                        qrExpired = true,
+                        error = friendly(e, checkingServer = true),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startQrCountdown(initialSecs: Int) {
+        qrTimerJob?.cancel()
+        qrTimerJob = viewModelScope.launch {
+            var remaining = initialSecs
+            while (remaining > 0) {
+                delay(1_000L)
+                remaining -= 1
+                update { it.copy(qrRemainingSecs = remaining) }
+            }
+            qrPollJob?.cancel()
+            update { it.copy(qrExpired = true, qrRemainingSecs = 0) }
+        }
+    }
+
+    private fun startQrPolling(pairId: String, pollSecret: String) {
+        qrPollJob?.cancel()
+        qrPollJob = viewModelScope.launch {
+            while (true) {
+                delay(QR_POLL_INTERVAL_MS)
+                try {
+                    val res = api.qrRedeem(QrRedeemRequest(pairId = pairId, pollSecret = pollSecret))
+                    when (res.status.lowercase()) {
+                        "approved" -> {
+                            val apiKey = res.apiKey?.takeIf { it.isNotBlank() }
+                            if (apiKey == null) {
+                                cancelQrJobs()
+                                update {
+                                    it.copy(
+                                        qrExpired = true,
+                                        qrRemainingSecs = 0,
+                                        error = "The server approved sign-in, but did not return an API key.",
+                                    )
+                                }
+                                return@launch
+                            }
+                            cancelQrJobs()
+                            if (!res.mainUrl.isNullOrBlank()) {
+                                credentials.updateServerUrls(
+                                    mainUrl = res.mainUrl,
+                                    secondaryUrl = res.secondaryUrl,
+                                    preference = res.urlPreference ?: ServerUrlPreference.PreferMain,
+                                    serverInstanceId = res.serverInstanceId,
+                                )
+                            } else if (!res.serverInstanceId.isNullOrBlank()) {
+                                credentials.updateServerInstanceId(res.serverInstanceId)
+                            }
+                            credentials.update { existing ->
+                                val account = res.account
+                                if (account != null) {
+                                    existing.copy(
+                                        username = account.username,
+                                        role = account.role.name.lowercase(),
+                                        accountId = account.id,
+                                        scopes = res.scopes,
+                                    )
+                                } else {
+                                    existing.copy(scopes = res.scopes)
+                                }
+                            }
+                            credentials.useApiKey(apiKey)
+                            update {
+                                it.copy(
+                                    step = ConnectStep.READY,
+                                    error = null,
+                                    qrExpired = false,
+                                    qrRemainingSecs = 0,
+                                )
+                            }
+                            return@launch
+                        }
+                        "expired", "consumed", "denied", "cancelled" -> {
+                            cancelQrJobs()
+                            update {
+                                it.copy(
+                                    qrExpired = true,
+                                    qrRemainingSecs = 0,
+                                    error = if (res.status.equals("denied", ignoreCase = true)) {
+                                        "That pairing request was denied."
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                            return@launch
+                        }
+                        else -> Unit
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiException) {
+                    if (e.isNotFound || e.status == 410 || e.code == "expired") {
+                        cancelQrJobs()
+                        update { it.copy(qrExpired = true, qrRemainingSecs = 0) }
+                        return@launch
+                    }
+                    if (e.isUnauthorized || e.isForbidden) {
+                        cancelQrJobs()
+                        update { it.copy(qrExpired = true, qrRemainingSecs = 0, error = e.userMessage()) }
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelQrJobs() {
+        qrPollJob?.cancel()
+        qrPollJob = null
+        qrTimerJob?.cancel()
+        qrTimerJob = null
+    }
 
     fun submitApiKey() {
         val s = _state.value
@@ -327,5 +546,9 @@ class ConnectViewModel @Inject constructor(
 
     private fun update(transform: (ConnectUiState) -> ConnectUiState) {
         _state.value = transform(_state.value)
+    }
+
+    private companion object {
+        const val QR_POLL_INTERVAL_MS = 2_000L
     }
 }

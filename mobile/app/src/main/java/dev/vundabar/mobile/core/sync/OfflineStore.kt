@@ -76,9 +76,19 @@ class OfflineStore @Inject constructor(
 
     suspend fun setSyncCursorMs(cursorMs: Long) = withContext(Dispatchers.IO) { db.setSyncCursorMs(cursorMs) }
 
+    suspend fun clearSyncCursor() = withContext(Dispatchers.IO) { db.clearSyncCursor() }
+
+    suspend fun clearPendingAndCursor() = withContext(Dispatchers.IO) { db.clearPendingAndCursor() }
+
     suspend fun applyReadProgressUpdatesBatch(updates: List<Pair<Long, ReadProgressDto>>) =
         withContext(Dispatchers.IO) {
             for ((workId, progress) in updates) {
+                val pending = db.latestPending(SyncSpace.Read, workId)
+                if (pending != null) {
+                    val pendingPayload = QueuedProgressCodec.decodeRead(pending.payloadJson)
+                    val localTs = ProgressReconciler.effectiveClientTimestamp(pendingPayload?.clientUpdatedAt, pending.queuedAt)
+                    if (localTs >= progress.updatedAt) continue
+                }
                 val detail = decode<ReadWorkDetail>(db.getPayload(keyDetail(workId))) ?: continue
                 val existingAt = detail.work.progress?.updatedAt ?: 0L
                 if (progress.updatedAt < existingAt) continue

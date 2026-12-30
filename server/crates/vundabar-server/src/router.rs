@@ -81,7 +81,7 @@ impl Predicate for CompressiblePredicate {
                     | "application/epub+zip"
                     | "application/vnd.comicbook+zip"
                     | "application/vnd.comicbook-rar"
-                    | "application/vnd.vundabar.lz4"
+                    | vundabar_types::SYNC_LZ4_CONTENT_TYPE
             )
         {
             return false;

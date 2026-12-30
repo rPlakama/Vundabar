@@ -88,7 +88,7 @@ class WatchDownloadManager @Inject constructor(
             append("/api/v1/watch/download/$mediaFileId")
             quality.maxHeight?.let { append("?max_height=$it") }
         }
-        val url = ServerOrigin.resolve(creds.baseUrl, path)
+        val url = ServerOrigin.resolve(creds.activeBaseUrl, path)
         val (authName, authVal) = when (creds.authMode) {
             AuthMode.ApiKey -> "Authorization" to "Bearer ${creds.apiKey.orEmpty()}"
             AuthMode.Cookie -> "Cookie" to "${AuthHeaders.COOKIE_SESSION}=${creds.sessionToken.orEmpty()}"

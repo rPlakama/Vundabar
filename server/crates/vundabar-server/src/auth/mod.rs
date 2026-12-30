@@ -6,6 +6,7 @@ pub mod api_keys;
 pub mod extractors;
 pub mod handlers;
 pub mod password;
+pub mod qr_auth;
 pub mod secret;
 pub mod session;
 pub mod tokens;

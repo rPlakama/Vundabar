@@ -8,6 +8,7 @@ use anyhow::Context;
 use vundabar_ao3::{RateGovernor, SharedGovernor};
 use vundabar_metadata::SafeHttpClient;
 
+use crate::auth::qr_auth::QrPairingStore;
 use crate::config::Config;
 use crate::db::{Db, now_ms};
 use crate::events::{EVENT_CHANNEL_CAPACITY, EventBus};
@@ -31,6 +32,7 @@ pub struct AppState {
     pub ao3_governor: SharedGovernor,
     pub search: Arc<SearchService>,
     pub transcode: Arc<TranscodeManager>,
+    pub qr_pairings: Arc<QrPairingStore>,
     pub started_at: Instant,
     pub git_rev: String,
     pub version: String,
@@ -107,6 +109,7 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
         ao3_governor,
         search,
         transcode,
+        qr_pairings: Arc::new(QrPairingStore::new()),
         started_at: Instant::now(),
         git_rev: GIT_REV.to_owned(),
         version: VERSION.to_owned(),

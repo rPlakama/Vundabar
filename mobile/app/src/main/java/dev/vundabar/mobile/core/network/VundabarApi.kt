@@ -37,9 +37,16 @@ import dev.vundabar.mobile.core.network.dto.LikeRequest
 import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.LoginRequest
 import dev.vundabar.mobile.core.network.dto.NeighborsDto
+import dev.vundabar.mobile.core.network.dto.OkResponse
 import dev.vundabar.mobile.core.network.dto.PageManifestDto
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
 import dev.vundabar.mobile.core.network.dto.PlaybackInfoRequest
+import dev.vundabar.mobile.core.network.dto.QrApproveRequest
+import dev.vundabar.mobile.core.network.dto.QrLookupResponse
+import dev.vundabar.mobile.core.network.dto.QrRedeemRequest
+import dev.vundabar.mobile.core.network.dto.QrRedeemResponse
+import dev.vundabar.mobile.core.network.dto.QrStartRequest
+import dev.vundabar.mobile.core.network.dto.QrStartResponse
 import dev.vundabar.mobile.core.network.dto.ReadChapterContent
 import dev.vundabar.mobile.core.network.dto.ReadFacetsDto
 import dev.vundabar.mobile.core.network.dto.ReadHomeDto
@@ -143,6 +150,21 @@ interface VundabarApi {
 
     @DELETE("api/v1/auth/api-keys/{id}")
     suspend fun deleteApiKey(@Path("id") id: Long): JsonElement
+
+    @POST("api/v1/auth/qr/start")
+    suspend fun qrStart(@Body body: QrStartRequest): QrStartResponse
+
+    @GET("api/v1/auth/qr/lookup")
+    suspend fun qrLookup(
+        @Query("code") code: String,
+        @Query("pair_id") pairId: String? = null,
+    ): QrLookupResponse
+
+    @POST("api/v1/auth/qr/approve")
+    suspend fun qrApprove(@Body body: QrApproveRequest): OkResponse
+
+    @POST("api/v1/auth/qr/redeem")
+    suspend fun qrRedeem(@Body body: QrRedeemRequest): QrRedeemResponse
 
     // ---- Collections (shared across spaces) -------------------------------
     @GET("api/v1/collections")

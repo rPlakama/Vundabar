@@ -74,6 +74,7 @@ class EventStreamClient @Inject constructor(
     val state: StateFlow<EventStreamState> = _state.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleLock = Any()
     private var loopJob: Job? = null
     private val started = AtomicBoolean(false)
 
@@ -90,19 +91,25 @@ class EventStreamClient @Inject constructor(
     }
 
     fun start() {
-        if (!started.compareAndSet(false, true)) return
-        loopJob = scope.launch { runLoop() }
+        synchronized(lifecycleLock) {
+            if (!started.compareAndSet(false, true)) return
+            loopJob = scope.launch { runLoop() }
+        }
     }
 
     fun stop() {
-        started.set(false)
-        reconnectRequested = false
-        activeCall?.cancel()
-        activeCall = null
-        loopJob?.cancel()
-        loopJob = null
-        _connected.value = false
-        _state.value = EventStreamState.Idle
+        synchronized(lifecycleLock) {
+            started.set(false)
+            reconnectRequested = false
+            val call = activeCall
+            activeCall = null
+            val job = loopJob
+            loopJob = null
+            call?.cancel()
+            job?.cancel()
+            _connected.value = false
+            _state.value = EventStreamState.Idle
+        }
     }
 
     /** Force an immediate reconnect (used after the health probe succeeds). */
@@ -114,8 +121,10 @@ class EventStreamClient @Inject constructor(
 
     /** Restart the loop after signing in / switching server. */
     fun restart() {
-        stop()
-        start()
+        synchronized(lifecycleLock) {
+            stop()
+            start()
+        }
     }
 
     private suspend fun runLoop() {

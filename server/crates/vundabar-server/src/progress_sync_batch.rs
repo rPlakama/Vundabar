@@ -41,10 +41,15 @@ use crate::state::AppState;
 /// Offload LZ4 compression/decompression to `spawn_blocking` above this size
 /// so Tokio async workers stay responsive under load.
 const BLOCKING_CODEC_THRESHOLD: usize = 16 * 1024;
+/// Offload combined JSON serialization + LZ4 compression to `spawn_blocking`
+/// once the response reaches this entry count.
+const BLOCKING_ENTRIES_THRESHOLD: usize = 64;
 
 /// Mount `POST /api/v1/sync/progress`.
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new().route("/api/v1/sync/progress", post(sync_progress))
+    Router::new()
+        .route("/api/v1/sync/progress", post(sync_progress))
+        .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
 fn header_contains_lz4(headers: &HeaderMap, name: header::HeaderName) -> bool {
@@ -95,17 +100,19 @@ async fn decode_request(headers: &HeaderMap, body: Bytes) -> AppResult<SyncProgr
                 "compressed sync payload exceeds limit",
             ));
         }
-        let raw_json = if body.len() >= BLOCKING_CODEC_THRESHOLD {
+        if body.len() >= BLOCKING_CODEC_THRESHOLD {
             tokio::task::spawn_blocking(move || {
-                decompress_lz4_capped(&body, SYNC_MAX_DECOMPRESSED_BYTES)
+                let raw_json = decompress_lz4_capped(&body, SYNC_MAX_DECOMPRESSED_BYTES)?;
+                serde_json::from_slice(&raw_json)
+                    .map_err(|e| AppError::validation(format!("invalid sync request JSON: {e}")))
             })
             .await
-            .map_err(|_| AppError::internal("sync decompression task failed"))??
+            .map_err(|_| AppError::internal("sync decompression task failed"))?
         } else {
-            decompress_lz4_capped(&body, SYNC_MAX_DECOMPRESSED_BYTES)?
-        };
-        serde_json::from_slice(&raw_json)
-            .map_err(|e| AppError::validation(format!("invalid sync request JSON: {e}")))
+            let raw_json = decompress_lz4_capped(&body, SYNC_MAX_DECOMPRESSED_BYTES)?;
+            serde_json::from_slice(&raw_json)
+                .map_err(|e| AppError::validation(format!("invalid sync request JSON: {e}")))
+        }
     } else if content_type_is_json_or_empty(headers) {
         if body.len() > SYNC_MAX_DECOMPRESSED_BYTES {
             return Err(AppError::new(
@@ -113,8 +120,17 @@ async fn decode_request(headers: &HeaderMap, body: Bytes) -> AppResult<SyncProgr
                 "sync payload exceeds limit",
             ));
         }
-        serde_json::from_slice(&body)
-            .map_err(|e| AppError::validation(format!("invalid sync request JSON: {e}")))
+        if body.len() >= BLOCKING_CODEC_THRESHOLD {
+            tokio::task::spawn_blocking(move || {
+                serde_json::from_slice(&body)
+                    .map_err(|e| AppError::validation(format!("invalid sync request JSON: {e}")))
+            })
+            .await
+            .map_err(|_| AppError::internal("sync request decode task failed"))?
+        } else {
+            serde_json::from_slice(&body)
+                .map_err(|e| AppError::validation(format!("invalid sync request JSON: {e}")))
+        }
     } else {
         Err(AppError::new(
             ErrorCode::UnsupportedMedia,
@@ -123,32 +139,53 @@ async fn decode_request(headers: &HeaderMap, body: Bytes) -> AppResult<SyncProgr
     }
 }
 
-async fn encode_response(
-    headers: &HeaderMap,
+fn encode_payload_sync(
     payload: &SyncProgressResponse,
-) -> AppResult<Response> {
-    let want_lz4 = header_contains_lz4(headers, header::ACCEPT);
+    want_lz4: bool,
+) -> AppResult<(&'static str, Vec<u8>)> {
     let json_bytes = serde_json::to_vec(payload)?;
     if want_lz4 {
-        let compressed = if json_bytes.len() >= BLOCKING_CODEC_THRESHOLD {
-            tokio::task::spawn_blocking(move || lz4_flex::compress_prepend_size(&json_bytes))
-                .await
-                .map_err(|_| AppError::internal("sync compression task failed"))?
-        } else {
-            lz4_flex::compress_prepend_size(&json_bytes)
-        };
-        let mut response = (StatusCode::OK, compressed).into_response();
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(SYNC_LZ4_CONTENT_TYPE),
-        );
-        return Ok(response);
+        Ok((
+            SYNC_LZ4_CONTENT_TYPE,
+            lz4_flex::compress_prepend_size(&json_bytes),
+        ))
+    } else {
+        Ok(("application/json; charset=utf-8", json_bytes))
     }
-    let mut response = (StatusCode::OK, json_bytes).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
+}
+
+async fn encode_response(
+    headers: &HeaderMap,
+    payload: SyncProgressResponse,
+) -> AppResult<Response> {
+    let want_lz4 = header_contains_lz4(headers, header::ACCEPT);
+    let total_entries = payload.watch.len()
+        + payload.read.len()
+        + payload.pulled_watch.len()
+        + payload.pulled_read.len();
+    let (content_type, body) = if total_entries >= BLOCKING_ENTRIES_THRESHOLD {
+        tokio::task::spawn_blocking(move || encode_payload_sync(&payload, want_lz4))
+            .await
+            .map_err(|_| AppError::internal("sync encode task failed"))??
+    } else {
+        let json_bytes = serde_json::to_vec(&payload)?;
+        if want_lz4 {
+            let compressed = if json_bytes.len() >= BLOCKING_CODEC_THRESHOLD {
+                tokio::task::spawn_blocking(move || lz4_flex::compress_prepend_size(&json_bytes))
+                    .await
+                    .map_err(|_| AppError::internal("sync compression task failed"))?
+            } else {
+                lz4_flex::compress_prepend_size(&json_bytes)
+            };
+            (SYNC_LZ4_CONTENT_TYPE, compressed)
+        } else {
+            ("application/json; charset=utf-8", json_bytes)
+        }
+    };
+    let mut response = (StatusCode::OK, body).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     Ok(response)
 }
 
@@ -183,7 +220,12 @@ pub async fn sync_progress(
     };
 
     let server_now = now_ms();
-    let mut tx = state.db.library().begin().await?;
+    let has_writes = !req.watch.is_empty() || !req.read.is_empty();
+    let mut tx = if has_writes {
+        state.db.library().begin_with("BEGIN IMMEDIATE").await?
+    } else {
+        state.db.library().begin().await?
+    };
     let mut wrote_any = false;
 
     let (watch_outcomes, watch_wrote) = if req.watch.is_empty() {
@@ -242,7 +284,7 @@ pub async fn sync_progress(
         pulled_watch,
         pulled_read,
     };
-    encode_response(&headers, &response).await
+    encode_response(&headers, response).await
 }
 
 fn unique_ids<I: IntoIterator<Item = i64>>(ids: I) -> Vec<i64> {
@@ -713,38 +755,5 @@ async fn pull_read_since(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lz4_round_trip_and_caps() {
-        let sample = serde_json::json!({
-            "watch": (0..20).map(|i| serde_json::json!({
-                "item_id": i,
-                "position_ms": i * 15000,
-                "duration_ms": 1_800_000,
-                "watched": false,
-                "client_updated_at": 1_700_000_000_000i64 + i,
-            })).collect::<Vec<_>>()
-        });
-        let raw = serde_json::to_vec(&sample).unwrap_or_default();
-        let compressed = lz4_flex::compress_prepend_size(&raw);
-        assert!(compressed.len() < raw.len());
-        let restored = decompress_lz4_capped(&compressed, SYNC_MAX_DECOMPRESSED_BYTES);
-        assert_eq!(restored.ok(), Some(raw));
-
-        // Truncated input rejected.
-        assert!(decompress_lz4_capped(&[1, 2], SYNC_MAX_DECOMPRESSED_BYTES).is_err());
-
-        // Bomb-size prefix rejected before allocation.
-        let mut bomb = (SYNC_MAX_DECOMPRESSED_BYTES as u32 + 1)
-            .to_le_bytes()
-            .to_vec();
-        bomb.extend_from_slice(&[0, 0, 0, 0]);
-        let err = decompress_lz4_capped(&bomb, SYNC_MAX_DECOMPRESSED_BYTES);
-        assert!(err.is_err());
-        if let Err(e) = err {
-            assert_eq!(e.code, ErrorCode::PayloadTooLarge);
-        }
-    }
-}
+#[path = "progress_sync_batch_tests.rs"]
+mod tests;

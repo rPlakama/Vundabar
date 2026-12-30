@@ -1,10 +1,13 @@
 package dev.vundabar.mobile.ui.shell
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
+import dev.vundabar.mobile.core.image.ImagePipeline
 import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.ActiveScan
 import dev.vundabar.mobile.core.network.ConnectivityMonitor
@@ -14,12 +17,14 @@ import dev.vundabar.mobile.core.network.dto.BrandingDto
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.ui.theme.AppearanceStore
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * App-level state holder: credentials gate, server branding, SSE/offline
@@ -32,11 +37,13 @@ import kotlinx.coroutines.launch
  */
 @HiltViewModel
 class AppViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val credentials: ServerCredentialsStore,
     private val api: VundabarApi,
     private val connectivity: ConnectivityMonitor,
     private val endpointSelector: ServerEndpointSelector,
     private val sync: ProgressSyncManager,
+    private val imagePipeline: ImagePipeline,
     val appearance: AppearanceStore,
 ) : ViewModel() {
 
@@ -132,35 +139,43 @@ class AppViewModel @Inject constructor(
     /** Manually replay offline progress (Settings → Sync now). */
     fun syncNow(onDone: (String) -> Unit = {}) {
         viewModelScope.launch {
-            val result = runCatching { sync.flush() }.getOrNull()
-            onDone(
+            val message = try {
+                val result = sync.flush()
                 when {
-                    result == null -> "Sync failed — try again when online."
                     result.remaining == 0 && result.replayed + result.droppedStale == 0 -> "Nothing to sync."
                     else -> "Synced ${result.replayed} item(s)" +
                         (if (result.droppedStale > 0) ", kept ${result.droppedStale} newer server value(s)" else "") +
                         (if (result.remaining > 0) ", ${result.remaining} still queued" else "") + "."
-                },
-            )
+                }
+            } catch (e: ApiException) {
+                if (e.isNetwork) "Sync failed — try again when online." else e.userMessage()
+            } catch (_: Exception) {
+                "Sync failed — try again when online."
+            }
+            onDone(message)
         }
     }
 
-    /** Sign out: best-effort server logout (revokes session) then clear local tokens. */
+    /** Sign out: best-effort server logout (revokes session) then clear local tokens and cursor. */
     fun signOut() {
         viewModelScope.launch {
             runCatching { api.logout() }
             credentials.clearTokens()
             connectivity.stop()
-            sync.cancelBackgroundSync()
+            runCatching { sync.clearCursorOnSignOut() }
         }
     }
 
-    /** Forget the configured server entirely and return to the Connect screen. */
+    /** Forget the configured server entirely, clear queued sync state & image cache, and return to Connect. */
     fun switchServer() {
         viewModelScope.launch {
             credentials.clear()
             connectivity.stop()
-            sync.cancelBackgroundSync()
+            _branding.value = BrandingDto()
+            runCatching { sync.clearForAccountSwitch() }
+            withContext(Dispatchers.IO) {
+                runCatching { imagePipeline.clearCache(appContext) }
+            }
         }
     }
 }

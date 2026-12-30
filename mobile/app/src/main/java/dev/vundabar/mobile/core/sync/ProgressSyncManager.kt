@@ -28,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,11 +38,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Fsync-backed local-first `TRACK_POOL` + atomic timestamp progress sync.
  *
- * - Every mutation is written ahead to SQLite (`PRAGMA synchronous = FULL`)
+ * - Every mutation is written ahead to SQLite (`PRAGMA synchronous = NORMAL`)
  *   before any network call so progress survives crashes, exit, and offline
  *   sessions.
  * - Online mutations and [flush] replay POST atomically with
@@ -176,7 +178,7 @@ class ProgressSyncManager @Inject constructor(
         send: suspend () -> Unit,
     ): Boolean {
         enqueue()
-        _pendingCount.value = _pendingCount.value + 1
+        refreshPendingCount()
         if (!connectivity.online.value) {
             scheduleBackgroundSync()
             return false
@@ -283,35 +285,69 @@ class ProgressSyncManager @Inject constructor(
     }
 
     /**
+     * Cancel background sync and wipe pending queue + sync cursor when
+     * switching servers so another server's IDs never collide.
+     */
+    suspend fun clearForAccountSwitch() {
+        cancelBackgroundSync()
+        scope.coroutineContext.cancelChildren()
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                store.clearPendingAndCursor()
+                _pendingCount.value = 0
+                _lastResult.value = null
+                _lastStats.value = null
+            }
+        }
+    }
+
+    /**
+     * Cancel background sync and clear the sync cursor on sign-out so the next
+     * signed-in account performs a full initial pull.
+     */
+    suspend fun clearCursorOnSignOut() {
+        cancelBackgroundSync()
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                store.clearSyncCursor()
+                _lastResult.value = null
+                _lastStats.value = null
+            }
+        }
+    }
+
+    /**
      * Synchronize the offline `TRACK_POOL` with the server in a single
      * LZ4-compressed bidirectional round-trip (`POST /api/v1/sync/progress`).
      * Falls back cleanly to serial atomic POSTs if the server returns 404/405.
      */
-    suspend fun flush(pull: Boolean = true): SyncFlushResult = mutex.withLock {
-        val queued = store.pendingProgress()
-        val pullSince = if (pull) store.syncCursorMs() ?: 0L else null
-        if (queued.isEmpty() && pullSince == null) {
-            _pendingCount.value = 0
-            return@withLock SyncFlushResult()
-        }
-        val ringResult = try {
-            syncViaRing(queued, pullSince)
-        } catch (e: ApiException) {
-            if (e.status == 404 || e.status == 405) {
-                if (queued.isEmpty()) SyncFlushResult() else flushSerialFallback(queued)
-            } else {
-                val remaining = store.pendingCount()
-                _pendingCount.value = remaining
-                val res = SyncFlushResult(failed = queued.size.coerceAtLeast(1), remaining = remaining)
-                _lastResult.value = res
-                throw e
+    suspend fun flush(pull: Boolean = true): SyncFlushResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val queued = store.pendingProgress()
+            val pullSince = if (pull) store.syncCursorMs() ?: 0L else null
+            if (queued.isEmpty() && pullSince == null) {
+                _pendingCount.value = 0
+                return@withLock SyncFlushResult()
             }
+            val ringResult = try {
+                syncViaRing(queued, pullSince)
+            } catch (e: ApiException) {
+                if (e.status == 404 || e.status == 405) {
+                    if (queued.isEmpty()) SyncFlushResult() else flushSerialFallback(queued)
+                } else {
+                    val remaining = store.pendingCount()
+                    _pendingCount.value = remaining
+                    val res = SyncFlushResult(failed = queued.size.coerceAtLeast(1), remaining = remaining)
+                    _lastResult.value = res
+                    throw e
+                }
+            }
+            _lastResult.value = ringResult
+            if (ringResult.remaining == 0 && ringResult.didWork) {
+                cancelBackgroundSync()
+            }
+            ringResult
         }
-        _lastResult.value = ringResult
-        if (ringResult.remaining == 0 && ringResult.didWork) {
-            cancelBackgroundSync()
-        }
-        ringResult
     }
 
     private suspend fun syncViaRing(
@@ -319,7 +355,7 @@ class ProgressSyncManager @Inject constructor(
         pullSinceMs: Long?,
     ): SyncFlushResult {
         val startNs = System.nanoTime()
-        val toDelete = mutableListOf<OfflineDatabase.PendingKey>()
+        val invalidToDelete = mutableListOf<OfflineDatabase.PendingKey>()
         val watchEntries = mutableListOf<SyncWatchEntry>()
         val watchMeta = mutableMapOf<Long, Pair<Long, Long>>() // itemId -> (queuedAt, sentAt)
         val readEntries = mutableListOf<SyncReadEntry>()
@@ -330,7 +366,7 @@ class ProgressSyncManager @Inject constructor(
 
         for (entry in queued) {
             if (entry.queuedAt <= 0L) {
-                toDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
+                invalidToDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
                 droppedStale += 1
                 continue
             }
@@ -338,7 +374,7 @@ class ProgressSyncManager @Inject constructor(
                 SyncSpace.Watch -> {
                     val payload = QueuedProgressCodec.decodeWatch(entry.payloadJson)
                     if (payload == null) {
-                        toDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
+                        invalidToDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
                         droppedStale += 1
                     } else {
                         val sentAt = payload.clientUpdatedAt?.takeIf { it > 0L } ?: entry.queuedAt
@@ -356,7 +392,7 @@ class ProgressSyncManager @Inject constructor(
                 SyncSpace.Read -> {
                     val payload = QueuedProgressCodec.decodeRead(entry.payloadJson)
                     if (payload == null) {
-                        toDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
+                        invalidToDelete += OfflineDatabase.PendingKey(entry.space, entry.entryId, entry.queuedAt)
                         droppedStale += 1
                     } else {
                         val sentAt = payload.clientUpdatedAt?.takeIf { it > 0L } ?: entry.queuedAt
@@ -376,98 +412,160 @@ class ProgressSyncManager @Inject constructor(
             }
         }
 
-        val requestDto = SyncProgressRequest(
-            watch = watchEntries,
-            read = readEntries,
-            pullSinceMs = pullSinceMs,
-        )
-        val rawReqBytes = VundabarJson.encodeToString(SyncProgressRequest.serializer(), requestDto)
-            .toByteArray(Charsets.UTF_8)
-        val compressedReq = Lz4BlockCodec.compressPrependSize(rawReqBytes)
-        val body = compressedReq.toRequestBody(Lz4BlockCodec.CONTENT_TYPE.toMediaType())
+        if (invalidToDelete.isNotEmpty()) {
+            store.removePendingBatch(invalidToDelete)
+        }
 
-        val compressedResp = api.syncProgressRaw(body = body).use { it.bytes() }
-        val rawRespBytes = Lz4BlockCodec.decompressSizePrepended(compressedResp)
-        val response = VundabarJson.decodeFromString(
-            SyncProgressResponse.serializer(),
-            String(rawRespBytes, Charsets.UTF_8),
-        )
+        val watchChunks = watchEntries.chunked(MAX_SYNC_ENTRIES_PER_SPACE)
+        val readChunks = readEntries.chunked(MAX_SYNC_ENTRIES_PER_SPACE)
+        val chunkCount = maxOf(watchChunks.size, readChunks.size, if (pullSinceMs != null) 1 else 0)
 
-        val readCacheUpdates = mutableListOf<Pair<Long, ReadProgressDto>>()
         val queuedWatchIds = watchMeta.keys
         val queuedReadIds = readMeta.keys
+        var totalRawBytes = 0
+        var totalCompressedBytes = 0
+        var lastServerTimeMs = 0L
+        var pullComplete = false
 
-        for (outcome in response.watch) {
-            val (queuedAt, _) = watchMeta[outcome.itemId] ?: continue
-            when (outcome.status) {
-                SyncEntryStatus.Accepted -> {
-                    toDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
-                    replayed += 1
-                }
-                SyncEntryStatus.KeptServer -> {
-                    toDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
-                    outcome.progress?.let { _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(outcome.itemId, it)) }
-                    droppedStale += 1
-                }
-                SyncEntryStatus.NotFound -> {
-                    toDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
-                    droppedStale += 1
-                }
-                SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
+        for (chunkIdx in 0 until chunkCount) {
+            val isLastChunk = chunkIdx == chunkCount - 1
+            val chunkPullSince = if (isLastChunk) pullSinceMs else null
+            val chunkPullLimit = if (chunkPullSince != null) DEFAULT_PULL_LIMIT else null
+            val requestDto = SyncProgressRequest(
+                watch = watchChunks.getOrElse(chunkIdx) { emptyList() },
+                read = readChunks.getOrElse(chunkIdx) { emptyList() },
+                pullSinceMs = chunkPullSince,
+                pullLimit = chunkPullLimit,
+            )
+            val rawReqBytes = VundabarJson.encodeToString(SyncProgressRequest.serializer(), requestDto)
+                .toByteArray(Charsets.UTF_8)
+            val compressedReq = Lz4BlockCodec.compressPrependSize(rawReqBytes)
+            if (compressedReq.size > MAX_COMPRESSED_REQUEST_BYTES) {
+                throw ApiException(
+                    code = "payload_too_large",
+                    message = "Sync payload exceeds ${MAX_COMPRESSED_REQUEST_BYTES / (1024 * 1024)} MiB limit.",
+                    status = 413,
+                )
             }
-        }
+            val body = compressedReq.toRequestBody(Lz4BlockCodec.CONTENT_TYPE.toMediaType())
 
-        for (outcome in response.read) {
-            val (queuedAt, _) = readMeta[outcome.workId] ?: continue
-            when (outcome.status) {
-                SyncEntryStatus.Accepted -> {
-                    toDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
-                    replayed += 1
+            val compressedResp = api.syncProgressRaw(body = body).use { it.bytes() }
+            val rawRespBytes = Lz4BlockCodec.decompressSizePrepended(compressedResp)
+            val response = VundabarJson.decodeFromString(
+                SyncProgressResponse.serializer(),
+                String(rawRespBytes, Charsets.UTF_8),
+            )
+            totalRawBytes += rawReqBytes.size + rawRespBytes.size
+            totalCompressedBytes += compressedReq.size + compressedResp.size
+
+            // Re-read current pending entries once per chunk so newer in-flight
+            // writes are never clobbered by _resolutions or read cache updates.
+            val currentPending = store.pendingProgress()
+            val latestQueuedAt = HashMap<Pair<SyncSpace, Long>, Long>(currentPending.size)
+            val latestLocalTs = HashMap<Pair<SyncSpace, Long>, Long>(currentPending.size)
+            for (p in currentPending) {
+                val key = p.space to p.entryId
+                latestQueuedAt[key] = p.queuedAt
+                val clientTs = when (p.space) {
+                    SyncSpace.Watch -> QueuedProgressCodec.decodeWatch(p.payloadJson)?.clientUpdatedAt
+                    SyncSpace.Read -> QueuedProgressCodec.decodeRead(p.payloadJson)?.clientUpdatedAt
                 }
-                SyncEntryStatus.KeptServer -> {
-                    toDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
-                    outcome.progress?.let {
-                        readCacheUpdates += outcome.workId to it
-                        _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(outcome.workId, it))
+                latestLocalTs[key] = ProgressReconciler.effectiveClientTimestamp(clientTs, p.queuedAt)
+            }
+
+            val chunkToDelete = mutableListOf<OfflineDatabase.PendingKey>()
+            val readCacheUpdates = mutableListOf<Pair<Long, ReadProgressDto>>()
+
+            for (outcome in response.watch) {
+                val (queuedAt, _) = watchMeta[outcome.itemId] ?: continue
+                val currentQueued = latestQueuedAt[SyncSpace.Watch to outcome.itemId]
+                val hasNewerInFlight = currentQueued != null && currentQueued > queuedAt
+                when (outcome.status) {
+                    SyncEntryStatus.Accepted -> {
+                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
+                        replayed += 1
                     }
-                    droppedStale += 1
+                    SyncEntryStatus.KeptServer -> {
+                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
+                        if (!hasNewerInFlight) {
+                            outcome.progress?.let {
+                                _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(outcome.itemId, it))
+                            }
+                        }
+                        droppedStale += 1
+                    }
+                    SyncEntryStatus.NotFound -> {
+                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Watch, outcome.itemId, queuedAt)
+                        droppedStale += 1
+                    }
+                    SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
                 }
-                SyncEntryStatus.NotFound -> {
-                    toDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
-                    droppedStale += 1
-                }
-                SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
             }
-        }
 
-        for (item in response.pulledWatch) {
-            if (item.itemId !in queuedWatchIds) {
+            for (outcome in response.read) {
+                val (queuedAt, _) = readMeta[outcome.workId] ?: continue
+                val currentQueued = latestQueuedAt[SyncSpace.Read to outcome.workId]
+                val hasNewerInFlight = currentQueued != null && currentQueued > queuedAt
+                when (outcome.status) {
+                    SyncEntryStatus.Accepted -> {
+                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
+                        replayed += 1
+                    }
+                    SyncEntryStatus.KeptServer -> {
+                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
+                        if (!hasNewerInFlight) {
+                            outcome.progress?.let {
+                                readCacheUpdates += outcome.workId to it
+                                _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(outcome.workId, it))
+                            }
+                        }
+                        droppedStale += 1
+                    }
+                    SyncEntryStatus.NotFound -> {
+                        chunkToDelete += OfflineDatabase.PendingKey(SyncSpace.Read, outcome.workId, queuedAt)
+                        droppedStale += 1
+                    }
+                    SyncEntryStatus.Forbidden, SyncEntryStatus.Invalid -> failed += 1
+                }
+            }
+
+            for (item in response.pulledWatch) {
+                if (item.itemId in queuedWatchIds) continue
+                val localTs = latestLocalTs[SyncSpace.Watch to item.itemId]
+                if (localTs != null && localTs >= item.progress.updatedAt) continue
                 _resolutions.tryEmit(ProgressResolution.WatchServerOverwrote(item.itemId, item.progress))
             }
-        }
-        for (item in response.pulledRead) {
-            if (item.workId !in queuedReadIds) {
+            for (item in response.pulledRead) {
+                if (item.workId in queuedReadIds) continue
+                val localTs = latestLocalTs[SyncSpace.Read to item.workId]
+                if (localTs != null && localTs >= item.progress.updatedAt) continue
                 readCacheUpdates += item.workId to item.progress
                 _resolutions.tryEmit(ProgressResolution.ReadServerOverwrote(item.workId, item.progress))
             }
+
+            if (readCacheUpdates.isNotEmpty()) {
+                store.applyReadProgressUpdatesBatch(readCacheUpdates)
+            }
+            if (chunkToDelete.isNotEmpty()) {
+                store.removePendingBatch(chunkToDelete)
+            }
+            if (chunkPullSince != null) {
+                lastServerTimeMs = response.serverTimeMs
+                pullComplete = response.pulledWatch.size < DEFAULT_PULL_LIMIT &&
+                    response.pulledRead.size < DEFAULT_PULL_LIMIT
+            }
         }
 
-        if (readCacheUpdates.isNotEmpty()) {
-            store.applyReadProgressUpdatesBatch(readCacheUpdates)
-        }
-        if (toDelete.isNotEmpty()) {
-            store.removePendingBatch(toDelete)
-        }
-        if (failed == 0 && response.serverTimeMs > 0L) {
-            store.setSyncCursorMs(response.serverTimeMs)
+        if (failed == 0 && pullComplete && lastServerTimeMs > 0L) {
+            store.setSyncCursorMs(lastServerTimeMs)
         }
         val remaining = store.pendingCount()
         _pendingCount.value = remaining
         store.checkpointIfDirty()
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         _lastStats.value = SyncStats(
-            compressedBytes = compressedReq.size + compressedResp.size,
-            rawBytes = rawReqBytes.size + rawRespBytes.size,
+            compressedBytes = totalCompressedBytes,
+            rawBytes = totalRawBytes,
             durationMs = elapsedMs,
             usedLz4Ring = true,
         )
@@ -608,5 +706,8 @@ class ProgressSyncManager @Inject constructor(
 
     companion object {
         const val JOB_ID = 4201
+        const val MAX_SYNC_ENTRIES_PER_SPACE = 500
+        const val DEFAULT_PULL_LIMIT = 500
+        const val MAX_COMPRESSED_REQUEST_BYTES = 2 * 1024 * 1024
     }
 }

@@ -3,6 +3,7 @@ package dev.vundabar.mobile.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.vundabar.mobile.core.auth.QrPairingCodec
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
 import dev.vundabar.mobile.core.auth.ServerOrigin
@@ -16,6 +17,8 @@ import dev.vundabar.mobile.core.network.dto.ApiKeyDto
 import dev.vundabar.mobile.core.network.dto.ApiKeyScope
 import dev.vundabar.mobile.core.network.dto.ChangePasswordRequest
 import dev.vundabar.mobile.core.network.dto.CreateApiKeyRequest
+import dev.vundabar.mobile.core.network.dto.QrApproveRequest
+import dev.vundabar.mobile.core.network.dto.QrLookupResponse
 import dev.vundabar.mobile.core.network.dto.SessionDto
 import dev.vundabar.mobile.core.network.dto.SyncStats
 import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
@@ -36,6 +39,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+enum class QrApproveStage { SCAN, LOOKUP, CONFIRM, APPROVING, DONE }
+
+data class QrApproveUiState(
+    val open: Boolean = false,
+    val stage: QrApproveStage = QrApproveStage.SCAN,
+    val manualCode: String = "",
+    val lookup: QrLookupResponse? = null,
+    val includeAdmin: Boolean = false,
+    val error: String? = null,
+    val scanResetToken: Int = 0,
+)
 
 data class SettingsUiState(
     val credentials: ServerCredentials? = null,
@@ -66,6 +81,7 @@ data class SettingsUiState(
     val newKeyAllowExternal: Boolean = false,
     val currentPassword: String = "",
     val newPassword: String = "",
+    val qrApprove: QrApproveUiState = QrApproveUiState(),
 )
 
 /**
@@ -190,6 +206,146 @@ class SettingsViewModel @Inject constructor(
     fun dismissCreatedKey() = update { it.copy(createdKeyToken = null, createdKeyName = "") }
     fun clearMessage() = update { it.copy(message = null, error = null) }
 
+    // ---- QR Code Quick Connect approver -----------------------------------
+
+    fun openQrApprove() = update { it.copy(qrApprove = QrApproveUiState(open = true)) }
+
+    fun dismissQrApprove() = update { it.copy(qrApprove = QrApproveUiState(open = false)) }
+
+    fun resetQrToScan() = update {
+        it.copy(qrApprove = QrApproveUiState(open = true, stage = QrApproveStage.SCAN))
+    }
+
+    fun onQrManualCodeChange(value: String) = update {
+        it.copy(qrApprove = it.qrApprove.copy(manualCode = value, error = null))
+    }
+
+    fun setQrIncludeAdmin(enabled: Boolean) = update {
+        it.copy(qrApprove = it.qrApprove.copy(includeAdmin = enabled))
+    }
+
+    fun submitManualQrCode() {
+        val raw = _state.value.qrApprove.manualCode.trim()
+        if (raw.isEmpty()) {
+            update { it.copy(qrApprove = it.qrApprove.copy(error = "Enter the 6-character code shown on the other device.")) }
+            return
+        }
+        lookupQr(raw)
+    }
+
+    fun lookupQr(raw: String) {
+        val creds = credentials.current() ?: return
+        val payload = QrPairingCodec.parse(raw)
+        if (payload == null) {
+            update {
+                it.copy(
+                    qrApprove = it.qrApprove.copy(
+                        stage = QrApproveStage.SCAN,
+                        error = "That isn't a valid Vundabar QR code or 6-character pairing code.",
+                        scanResetToken = it.qrApprove.scanResetToken + 1,
+                    ),
+                )
+            }
+            return
+        }
+        if (payload.serverUrl != null && !QrPairingCodec.isSameServerOrigin(payload.serverUrl, creds)) {
+            update {
+                it.copy(
+                    qrApprove = it.qrApprove.copy(
+                        stage = QrApproveStage.SCAN,
+                        error = "This QR code belongs to a different server (${payload.serverUrl}). Switch to that server first.",
+                        scanResetToken = it.qrApprove.scanResetToken + 1,
+                    ),
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            update {
+                it.copy(
+                    qrApprove = it.qrApprove.copy(
+                        stage = QrApproveStage.LOOKUP,
+                        error = null,
+                        lookup = null,
+                    ),
+                )
+            }
+            try {
+                val info = api.qrLookup(code = payload.userCode, pairId = payload.pairId)
+                if (!info.status.equals("pending", ignoreCase = true)) {
+                    update {
+                        it.copy(
+                            qrApprove = it.qrApprove.copy(
+                                stage = QrApproveStage.SCAN,
+                                error = "This pairing request is no longer pending (${info.status}).",
+                                scanResetToken = it.qrApprove.scanResetToken + 1,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                update {
+                    it.copy(
+                        qrApprove = it.qrApprove.copy(
+                            stage = QrApproveStage.CONFIRM,
+                            lookup = info,
+                            includeAdmin = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: ApiException) {
+                update {
+                    it.copy(
+                        qrApprove = it.qrApprove.copy(
+                            stage = QrApproveStage.SCAN,
+                            error = e.userMessage(),
+                            scanResetToken = it.qrApprove.scanResetToken + 1,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun approveQrLogin() {
+        val creds = credentials.current() ?: return
+        val qr = _state.value.qrApprove
+        val lookup = qr.lookup ?: return
+        if (qr.stage == QrApproveStage.APPROVING) return
+        val includeAdmin = qr.includeAdmin && creds.role.equals("admin", ignoreCase = true)
+        viewModelScope.launch {
+            update { it.copy(qrApprove = it.qrApprove.copy(stage = QrApproveStage.APPROVING, error = null)) }
+            try {
+                api.qrApprove(
+                    QrApproveRequest(
+                        pairId = lookup.pairId,
+                        userCode = lookup.userCode,
+                        includeAdmin = includeAdmin,
+                        mainUrl = creds.baseUrl,
+                        secondaryUrl = creds.secondaryBaseUrl?.takeIf { it.isNotBlank() },
+                        urlPreference = creds.urlPreference,
+                    ),
+                )
+                update {
+                    it.copy(
+                        qrApprove = it.qrApprove.copy(stage = QrApproveStage.DONE, error = null),
+                        message = "Device sign-in approved.",
+                    )
+                }
+            } catch (e: ApiException) {
+                update {
+                    it.copy(
+                        qrApprove = it.qrApprove.copy(
+                            stage = QrApproveStage.CONFIRM,
+                            error = e.userMessage(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     // ---- Actions -----------------------------------------------------------
 
     fun saveAndTestUrls() {
@@ -230,6 +386,7 @@ class SettingsViewModel @Inject constructor(
             }
 
             var secondaryNotice: String? = null
+            var secProbe: dev.vundabar.mobile.core.network.EndpointProbeResult? = null
             if (normalizedSec != null) {
                 when (val check = endpointSelector.verifySecondaryCandidate(mainInstanceId, normalizedSec, current)) {
                     is SecondaryVerifyResult.DifferentServer -> {
@@ -241,10 +398,12 @@ class SettingsViewModel @Inject constructor(
                         return@launch
                     }
                     is SecondaryVerifyResult.Unreachable -> {
+                        secProbe = check.probe
                         val reason = check.probe.error?.let { " ($it)" }.orEmpty()
                         secondaryNotice = "Saved Secondary URL as unverified — unreachable right now$reason"
                     }
                     is SecondaryVerifyResult.Verified -> {
+                        secProbe = check.probe
                         secondaryNotice = check.probe.latencyMs?.let { "Secondary verified (${it} ms)." } ?: "Secondary verified."
                     }
                 }
@@ -256,7 +415,7 @@ class SettingsViewModel @Inject constructor(
                 preference = s.urlPreference,
                 serverInstanceId = mainProbe.instanceId ?: current.serverInstanceId,
             )
-            val snap = endpointSelector.evaluateAndApply()
+            val snap = endpointSelector.applyProbeSnapshot(mainProbe, secProbe)
             val slotLabel = if (snap.activeSlot == dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary) "Secondary" else "Main"
             val summary = buildString {
                 append("Active: ").append(slotLabel).append(". ")
@@ -279,7 +438,16 @@ class SettingsViewModel @Inject constructor(
     fun syncNow() {
         viewModelScope.launch {
             update { it.copy(busy = true, error = null, message = null) }
-            val result = runCatching { sync.flush(pull = true) }.getOrNull()
+            var syncError: String? = null
+            val result = try {
+                sync.flush(pull = true)
+            } catch (e: ApiException) {
+                syncError = if (e.isNetwork) "Sync failed — try again when online." else e.userMessage()
+                null
+            } catch (_: Exception) {
+                syncError = "Sync failed — try again when online."
+                null
+            }
             val pending = runCatching { sync.refreshPendingCount() }.getOrDefault(0)
             val stats = sync.lastStats.value
             val perfSuffix = if (stats != null && stats.usedLz4Ring) {
@@ -292,8 +460,9 @@ class SettingsViewModel @Inject constructor(
                     busy = false,
                     pendingCount = pending,
                     syncStats = stats,
+                    error = syncError,
                     message = when {
-                        result == null -> "Sync failed — try again when online."
+                        result == null -> null
                         result.remaining == 0 && result.replayed + result.droppedStale == 0 -> "All caught up$perfSuffix."
                         else -> "Synced ${result.replayed} change(s)" +
                             (if (result.droppedStale > 0) ", kept ${result.droppedStale} newer server value(s)" else "") +

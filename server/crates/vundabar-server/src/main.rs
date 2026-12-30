@@ -69,13 +69,16 @@ async fn run() -> anyhow::Result<()> {
         })
     });
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            let _ = shutdown_tx.send(true);
-        })
-        .await
-        .context("serve HTTP")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    })
+    .await
+    .context("serve HTTP")?;
     if let Some(task) = rpc_task {
         let _ = task.await;
     }

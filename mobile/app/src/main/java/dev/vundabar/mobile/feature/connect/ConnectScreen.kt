@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -99,6 +100,7 @@ fun ConnectScreen(viewModel: ConnectViewModel = hiltViewModel()) {
                     ConnectStep.SETUP -> SetupStep(state, viewModel)
                     ConnectStep.LOGIN -> LoginStep(state, viewModel)
                     ConnectStep.API_KEY -> ApiKeyStep(state, viewModel)
+                    ConnectStep.QR_LOGIN -> QrLoginStep(state, viewModel)
                 }
             }
         }
@@ -147,6 +149,17 @@ private fun ConnectServerStep(state: ConnectUiState, viewModel: ConnectViewModel
             }
         }
         if (state.step == ConnectStep.SERVER) {
+            OutlinedButton(
+                onClick = viewModel::startQrLogin,
+                enabled = !state.busy && state.serverUrl.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusHighlight(FocusHighlightDefaults.ButtonShape),
+            ) {
+                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Sign in with QR code")
+            }
             OutlinedButton(
                 onClick = viewModel::useExternalLogin,
                 enabled = !state.busy && state.serverUrl.isNotBlank(),
@@ -278,6 +291,17 @@ private fun LoginStep(state: ConnectUiState, viewModel: ConnectViewModel) {
             enabled = !state.busy,
             onClick = viewModel::submitLogin,
         )
+        OutlinedButton(
+            onClick = viewModel::startQrLogin,
+            enabled = !state.busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusHighlight(FocusHighlightDefaults.ButtonShape),
+        ) {
+            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Sign in with QR code")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = viewModel::backToServer, enabled = !state.busy) { Text("Change server") }
             FilterChip(

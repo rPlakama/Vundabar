@@ -20,12 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,10 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEvent
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,16 +51,19 @@ import dev.vundabar.mobile.feature.reader.shared.ChapterEdgeNestedScroll
 import dev.vundabar.mobile.feature.reader.shared.EdgePullLabels
 import dev.vundabar.mobile.feature.reader.shared.PullAxis
 import dev.vundabar.mobile.feature.reader.shared.PullTarget
+import dev.vundabar.mobile.feature.reader.shared.ReaderFocusRefs
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudBottomBar
+import dev.vundabar.mobile.feature.reader.shared.ReaderTopBackButton
+import dev.vundabar.mobile.feature.reader.shared.ReaderTvScrubber
 import dev.vundabar.mobile.feature.reader.shared.StretchyChapterEdgeOverlay
+import dev.vundabar.mobile.feature.reader.shared.handleReaderRemoteKey
 import dev.vundabar.mobile.feature.reader.shared.rememberChapterEdgePullController
 import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
+import dev.vundabar.mobile.feature.reader.shared.requestReaderHudFocus
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LocalServerBaseUrl
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
-import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
-import dev.vundabar.mobile.ui.tv.TvKeyMapper
-import dev.vundabar.mobile.ui.tv.toRemoteKey
+import dev.vundabar.mobile.ui.tv.ReaderFocusTier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -93,9 +88,9 @@ fun MangaReaderScreen(
     onNextEdge: () -> Unit,
     onRetry: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     val pages = state.manifest?.pages.orEmpty()
     if (pages.isEmpty()) {
+        BackHandler(onBack = onBack)
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -119,7 +114,8 @@ fun MangaReaderScreen(
     var spreadOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var coverSingle by rememberSaveable { mutableStateOf(true) }
     var tapScheme by rememberSaveable { mutableStateOf(MangaTapZoneScheme.Standard) }
-    var chromeVisible by remember { mutableStateOf(true) }
+    val tv = LocalIsTelevision.current
+    var chromeVisible by remember(tv) { mutableStateOf(!tv) }
     var showLayout by remember { mutableStateOf(false) }
 
     val twoPageSpread = !webtoon && (spreadOverride ?: wideScreen)
@@ -134,10 +130,33 @@ fun MangaReaderScreen(
     var currentPage by remember { mutableIntStateOf(0) }
     val baseUrl = LocalServerBaseUrl.current
 
-    val tv = LocalIsTelevision.current
     val rootFocus = remember { FocusRequester() }
+    val focusRefs = remember { ReaderFocusRefs() }
     var rootFocused by remember { mutableStateOf(false) }
+    var pendingHudFocus by remember { mutableStateOf<ReaderFocusTier?>(null) }
+    var wasLayoutOpen by remember { mutableStateOf(false) }
+    val hasScrubber = tv && pages.size > 1
+    val defaultHudTier = if (hasScrubber) ReaderFocusTier.SCRUBBER else ReaderFocusTier.BOTTOM_ACTIONS
     val scope = rememberCoroutineScope()
+
+    fun dismissHud() {
+        pendingHudFocus = null
+        chromeVisible = false
+        runCatching { rootFocus.requestFocus() }
+    }
+
+    fun revealHud(tier: ReaderFocusTier = defaultHudTier) {
+        pendingHudFocus = tier
+        chromeVisible = true
+    }
+
+    BackHandler {
+        when {
+            showLayout -> showLayout = false
+            tv && chromeVisible -> dismissHud()
+            else -> onBack()
+        }
+    }
 
     val prevAvailable by rememberUpdatedState(state.canPrev)
     val nextAvailable by rememberUpdatedState(state.canNext)
@@ -188,20 +207,25 @@ fun MangaReaderScreen(
         }
     }
 
-    // While the layout sheet is open (or a HUD control holds focus) the root
-    // ignores remote keys so D-pad focus navigation and activation keep working.
+    // Shared TV D-pad state machine: retracted HUD pages/scrolls and CENTER
+    // extends menus; extended HUD moves focus through menus and CENTER on the
+    // viewport or scrubber retracts back to reading controls.
     val onRemoteKey: (KeyEvent) -> Boolean = { event ->
-        if (!tv || !rootFocused || showLayout || event.type != KeyEventType.KeyDown) {
-            false
-        } else {
-            when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = webtoon, rtl = rtl)) {
-                ReaderRemoteAction.PAGE_NEXT -> { goToNext(); true }
-                ReaderRemoteAction.PAGE_PREVIOUS -> { goToPrev(); true }
-                ReaderRemoteAction.SCROLL_DOWN -> { goToNext(); true }
-                ReaderRemoteAction.SCROLL_UP -> { goToPrev(); true }
-                null -> false
-            }
-        }
+        handleReaderRemoteKey(
+            event = event,
+            tv = tv,
+            sheetOpen = showLayout,
+            hudVisible = chromeVisible,
+            rootFocused = rootFocused,
+            scrollMode = webtoon,
+            rtl = rtl,
+            defaultHudTier = defaultHudTier,
+            onRevealHud = ::revealHud,
+            onDismissHud = ::dismissHud,
+            onFocusTier = { tier -> scope.launch { requestReaderHudFocus(focusRefs, tier, rootFocus) } },
+            onPrev = ::goToPrev,
+            onNext = ::goToNext,
+        )
     }
 
     val nestedScroll = remember(edgeController, webtoon, rtl) {
@@ -259,11 +283,33 @@ fun MangaReaderScreen(
         }
     }
 
-    // On TV, restore root focus when the layout sheet closes (and on first load).
-    LaunchedEffect(tv, showLayout, pages.size) {
-        if (!tv || showLayout) return@LaunchedEffect
-        delay(150)
-        runCatching { rootFocus.requestFocus() }
+    // On TV, move focus between the reader viewport and the extended HUD tiers.
+    LaunchedEffect(tv, chromeVisible, pendingHudFocus) {
+        if (!tv) return@LaunchedEffect
+        if (!chromeVisible) {
+            delay(80)
+            runCatching { rootFocus.requestFocus() }
+        } else {
+            val tier = pendingHudFocus ?: return@LaunchedEffect
+            requestReaderHudFocus(focusRefs, tier, rootFocus)
+            pendingHudFocus = null
+        }
+    }
+
+    // Restore focus to the layout trigger (or viewport) when the layout sheet closes.
+    LaunchedEffect(tv, showLayout) {
+        if (!tv) return@LaunchedEffect
+        if (showLayout) {
+            wasLayoutOpen = true
+        } else if (wasLayoutOpen) {
+            wasLayoutOpen = false
+            delay(120)
+            if (chromeVisible) {
+                requestReaderHudFocus(focusRefs, ReaderFocusTier.BOTTOM_ACTIONS, rootFocus)
+            } else {
+                runCatching { rootFocus.requestFocus() }
+            }
+        }
     }
 
     val labels = EdgePullLabels(
@@ -312,6 +358,7 @@ fun MangaReaderScreen(
                     nestedScroll = nestedScroll,
                     onToggleChrome = { chromeVisible = !chromeVisible },
                     contentBottomPadding = webtoonEndReserve,
+                    disableFocus = tv,
                 )
             } else {
                 MangaPagerViewer(
@@ -326,6 +373,7 @@ fun MangaReaderScreen(
                     onTapPrev = ::goToPrev,
                     onTapNext = ::goToNext,
                     onToggleChrome = { chromeVisible = !chromeVisible },
+                    disableFocus = tv,
                 )
             }
 
@@ -337,8 +385,9 @@ fun MangaReaderScreen(
 
             // Top chrome: back + title pill. The page counter lives in the HUD
             // pill below so the same number is never shown twice on screen.
+            val topBackDownTarget = if (hasScrubber) focusRefs.scrubber else focusRefs.bottomDefault
             AnimatedVisibility(
-                visible = chromeVisible || tv,
+                visible = chromeVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -351,15 +400,11 @@ fun MangaReaderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                        }
-                    }
+                    ReaderTopBackButton(
+                        onBack = onBack,
+                        focusRequester = focusRefs.topBack,
+                        downTarget = topBackDownTarget,
+                    )
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -383,13 +428,34 @@ fun MangaReaderScreen(
             // page counter and the "Reading layout" sheet trigger. The offline
             // notice stacks directly above it, inside the same visibility.
             AnimatedVisibility(
-                visible = chromeVisible || tv,
+                visible = chromeVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
+                val scrubTo: (Int) -> Unit = { target ->
+                    currentPage = target
+                    scope.launch {
+                        if (webtoon) listState.scrollToItem(target)
+                        else pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, target))
+                    }
+                }
                 ReaderHudBottomBar(spacing = MangaHudMetrics.NOTICE_GAP_DP.dp) {
                     MangaOfflineNotice(offline = state.offline, downloaded = state.downloaded)
+                    if (hasScrubber) {
+                        ReaderTvScrubber(
+                            currentIndex = currentPage,
+                            itemCount = pages.size,
+                            rtl = MangaHudLogic.transportRtl(rtl, webtoon),
+                            contentDescription = "Page progress",
+                            focusRequester = focusRefs.scrubber,
+                            upTarget = focusRefs.topBack,
+                            downTarget = focusRefs.bottomDefault,
+                            onScrub = scrubTo,
+                            onDismissHud = ::dismissHud,
+                            maxWidth = MangaHudMetrics.PILL_MAX_WIDTH_DP.dp,
+                        )
+                    }
                     MangaHudPill(
                         currentPage = currentPage,
                         pageCount = pages.size,
@@ -399,14 +465,12 @@ fun MangaReaderScreen(
                         nextEnabled = hudNextEnabled,
                         onPrev = ::goToPrev,
                         onNext = ::goToNext,
-                        onScrub = { target ->
-                            currentPage = target
-                            scope.launch {
-                                if (webtoon) listState.scrollToItem(target)
-                                else pagerState.scrollToPage(MangaPageLayout.slotIndexForPage(slots, target))
-                            }
-                        },
+                        onScrub = scrubTo,
                         onOpenLayout = { showLayout = true },
+                        tvMode = tv,
+                        hasScrubber = hasScrubber,
+                        focusRefs = focusRefs,
+                        onDismissHud = ::dismissHud,
                     )
                 }
             }

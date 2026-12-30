@@ -125,6 +125,7 @@ internal fun ShellNavHost(
         composable(Routes.WATCH_LIBRARY_PATTERN, arguments = longArg) {
             WatchLibraryScreen(
                 onOpenItem = { navController.navigate(Routes.watchItem(it)) },
+                onOpenSeries = { navController.navigate(Routes.watchSeries(it)) },
                 onBack = { navController.popBackStack() },
             )
         }

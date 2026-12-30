@@ -232,4 +232,145 @@ class TvSupportTest {
             TvKeyMapper.readerAction(RemoteKey.DOWN, scrollMode = true, rtl = true),
         )
     }
+
+    // ---- Reader surface & HUD tiered D-pad mapping ------------------------
+
+    @Test
+    fun readerRetractedCenterExtendsHudAndBackExits() {
+        assertEquals(
+            ReaderSurfaceAction.TOGGLE_HUD,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.CENTER, hudVisible = false, scrollMode = false, rtl = false),
+        )
+        assertEquals(
+            ReaderSurfaceAction.TOGGLE_HUD,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.CENTER, hudVisible = false, scrollMode = false, rtl = true),
+        )
+        assertEquals(
+            ReaderSurfaceAction.TOGGLE_HUD,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.CENTER, hudVisible = false, scrollMode = true, rtl = false),
+        )
+        assertNull(
+            TvKeyMapper.readerSurfaceAction(RemoteKey.BACK, hudVisible = false, scrollMode = false, rtl = false),
+        )
+        assertNull(
+            TvKeyMapper.readerSurfaceAction(RemoteKey.BACK, hudVisible = false, scrollMode = true, rtl = false),
+        )
+    }
+
+    @Test
+    fun readerRetractedDirectionalKeysPageOrScrollAndHonourRtl() {
+        assertEquals(
+            ReaderSurfaceAction.PAGE_PREVIOUS,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.LEFT, hudVisible = false, scrollMode = false, rtl = false),
+        )
+        assertEquals(
+            ReaderSurfaceAction.PAGE_NEXT,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.RIGHT, hudVisible = false, scrollMode = false, rtl = false),
+        )
+        assertEquals(
+            ReaderSurfaceAction.PAGE_NEXT,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.LEFT, hudVisible = false, scrollMode = false, rtl = true),
+        )
+        assertEquals(
+            ReaderSurfaceAction.PAGE_PREVIOUS,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.RIGHT, hudVisible = false, scrollMode = false, rtl = true),
+        )
+        assertNull(
+            TvKeyMapper.readerSurfaceAction(RemoteKey.UP, hudVisible = false, scrollMode = false, rtl = false),
+        )
+        assertNull(
+            TvKeyMapper.readerSurfaceAction(RemoteKey.DOWN, hudVisible = false, scrollMode = false, rtl = false),
+        )
+
+        assertEquals(
+            ReaderSurfaceAction.SCROLL_UP,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.UP, hudVisible = false, scrollMode = true, rtl = false),
+        )
+        assertEquals(
+            ReaderSurfaceAction.SCROLL_DOWN,
+            TvKeyMapper.readerSurfaceAction(RemoteKey.DOWN, hudVisible = false, scrollMode = true, rtl = false),
+        )
+        assertNull(
+            TvKeyMapper.readerSurfaceAction(RemoteKey.LEFT, hudVisible = false, scrollMode = true, rtl = false),
+        )
+        assertNull(
+            TvKeyMapper.readerSurfaceAction(RemoteKey.RIGHT, hudVisible = false, scrollMode = true, rtl = false),
+        )
+    }
+
+    @Test
+    fun readerExtendedHudRetractsOnCenterOrBackAndLeavesDirectionsForMenus() {
+        for (scroll in listOf(false, true)) {
+            for (rtl in listOf(false, true)) {
+                assertEquals(
+                    ReaderSurfaceAction.DISMISS_HUD,
+                    TvKeyMapper.readerSurfaceAction(RemoteKey.CENTER, hudVisible = true, scrollMode = scroll, rtl = rtl),
+                )
+                assertEquals(
+                    ReaderSurfaceAction.DISMISS_HUD,
+                    TvKeyMapper.readerSurfaceAction(RemoteKey.BACK, hudVisible = true, scrollMode = scroll, rtl = rtl),
+                )
+                assertNull(TvKeyMapper.readerSurfaceAction(RemoteKey.LEFT, hudVisible = true, scrollMode = scroll, rtl = rtl))
+                assertNull(TvKeyMapper.readerSurfaceAction(RemoteKey.RIGHT, hudVisible = true, scrollMode = scroll, rtl = rtl))
+                assertNull(TvKeyMapper.readerSurfaceAction(RemoteKey.UP, hudVisible = true, scrollMode = scroll, rtl = rtl))
+                assertNull(TvKeyMapper.readerSurfaceAction(RemoteKey.DOWN, hudVisible = true, scrollMode = scroll, rtl = rtl))
+            }
+        }
+    }
+
+    @Test
+    fun readerVerticalTiersPassThroughScrubberAndDismissOnDownFromBottom() {
+        assertEquals(
+            ReaderFocusTier.SCRUBBER,
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.TOP_BAR, RemoteKey.DOWN, hasScrubber = true),
+        )
+        assertEquals(
+            ReaderFocusTier.BOTTOM_ACTIONS,
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.SCRUBBER, RemoteKey.DOWN, hasScrubber = true),
+        )
+        assertNull(
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.BOTTOM_ACTIONS, RemoteKey.DOWN, hasScrubber = true),
+        )
+        assertEquals(
+            ReaderFocusTier.SCRUBBER,
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.BOTTOM_ACTIONS, RemoteKey.UP, hasScrubber = true),
+        )
+        assertEquals(
+            ReaderFocusTier.TOP_BAR,
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.SCRUBBER, RemoteKey.UP, hasScrubber = true),
+        )
+        assertEquals(
+            ReaderFocusTier.BOTTOM_ACTIONS,
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.TOP_BAR, RemoteKey.DOWN, hasScrubber = false),
+        )
+        assertEquals(
+            ReaderFocusTier.TOP_BAR,
+            TvKeyMapper.nextReaderTier(ReaderFocusTier.BOTTOM_ACTIONS, RemoteKey.UP, hasScrubber = false),
+        )
+
+        assertTrue(TvKeyMapper.shouldDismissReaderHudOnKey(ReaderFocusTier.BOTTOM_ACTIONS, RemoteKey.DOWN))
+        assertFalse(TvKeyMapper.shouldDismissReaderHudOnKey(ReaderFocusTier.BOTTOM_ACTIONS, RemoteKey.UP))
+        assertFalse(TvKeyMapper.shouldDismissReaderHudOnKey(ReaderFocusTier.SCRUBBER, RemoteKey.DOWN))
+        assertFalse(TvKeyMapper.shouldDismissReaderHudOnKey(ReaderFocusTier.TOP_BAR, RemoteKey.DOWN))
+    }
+
+    @Test
+    fun readerScrubberStepsWithRtlMirroringAndDismissesOnCenter() {
+        assertEquals(ReaderScrubberAction.STEP_PREV, TvKeyMapper.readerScrubberAction(RemoteKey.LEFT, rtl = false))
+        assertEquals(ReaderScrubberAction.STEP_NEXT, TvKeyMapper.readerScrubberAction(RemoteKey.RIGHT, rtl = false))
+        assertEquals(ReaderScrubberAction.STEP_NEXT, TvKeyMapper.readerScrubberAction(RemoteKey.LEFT, rtl = true))
+        assertEquals(ReaderScrubberAction.STEP_PREV, TvKeyMapper.readerScrubberAction(RemoteKey.RIGHT, rtl = true))
+        assertEquals(ReaderScrubberAction.DISMISS_HUD, TvKeyMapper.readerScrubberAction(RemoteKey.CENTER, rtl = false))
+        assertEquals(ReaderScrubberAction.DISMISS_HUD, TvKeyMapper.readerScrubberAction(RemoteKey.CENTER, rtl = true))
+        assertNull(TvKeyMapper.readerScrubberAction(RemoteKey.UP, rtl = false))
+        assertNull(TvKeyMapper.readerScrubberAction(RemoteKey.DOWN, rtl = false))
+        assertNull(TvKeyMapper.readerScrubberAction(RemoteKey.BACK, rtl = false))
+
+        assertEquals(0, TvKeyMapper.readerScrubTarget(currentIndex = 0, itemCount = 5, action = ReaderScrubberAction.STEP_PREV))
+        assertEquals(2, TvKeyMapper.readerScrubTarget(currentIndex = 3, itemCount = 5, action = ReaderScrubberAction.STEP_PREV))
+        assertEquals(4, TvKeyMapper.readerScrubTarget(currentIndex = 3, itemCount = 5, action = ReaderScrubberAction.STEP_NEXT))
+        assertEquals(4, TvKeyMapper.readerScrubTarget(currentIndex = 4, itemCount = 5, action = ReaderScrubberAction.STEP_NEXT))
+        assertEquals(2, TvKeyMapper.readerScrubTarget(currentIndex = 2, itemCount = 5, action = ReaderScrubberAction.DISMISS_HUD))
+        assertEquals(0, TvKeyMapper.readerScrubTarget(currentIndex = 0, itemCount = 1, action = ReaderScrubberAction.STEP_NEXT))
+    }
 }

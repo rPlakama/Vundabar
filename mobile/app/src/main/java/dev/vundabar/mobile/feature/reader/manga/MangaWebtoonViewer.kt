@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -54,6 +55,7 @@ fun MangaWebtoonViewer(
     nestedScroll: NestedScrollConnection,
     onToggleChrome: () -> Unit,
     contentBottomPadding: Dp = 24.dp,
+    disableFocus: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -114,6 +116,7 @@ fun MangaWebtoonViewer(
             userScrollEnabled = scale <= 1.02f,
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (disableFocus) Modifier.focusProperties { canFocus = false } else Modifier)
                 .nestedScroll(nestedScroll)
                 .graphicsLayer {
                     scaleX = scale

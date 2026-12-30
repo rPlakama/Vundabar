@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
@@ -52,9 +53,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import dev.vundabar.mobile.feature.reader.shared.ReaderFocusRefs
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudIconButton
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudPill
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudTokens
+import dev.vundabar.mobile.feature.reader.shared.dismissReaderHudOnDown
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 import kotlinx.coroutines.delay
@@ -90,11 +93,23 @@ internal fun MangaHudPill(
     onScrub: (Int) -> Unit,
     onOpenLayout: () -> Unit,
     scrollMode: Boolean = false,
+    tvMode: Boolean = false,
+    hasScrubber: Boolean = false,
+    focusRefs: ReaderFocusRefs? = null,
+    layoutFocusRequester: FocusRequester? = null,
+    onDismissHud: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val leftIsNext = MangaHudLogic.leftButtonIsNext(rtl)
     val prevLabel = if (scrollMode) "Previous screen" else "Previous page"
     val nextLabel = if (scrollMode) "Next screen" else "Next page"
+    val leftEnabled = if (leftIsNext) nextEnabled else prevEnabled
+    val rightEnabled = if (leftIsNext) prevEnabled else nextEnabled
+    val leftBtnFocus = remember { FocusRequester() }
+    val rightBtnFocus = remember { FocusRequester() }
+    val fallbackLayoutFocus = remember { FocusRequester() }
+    val effectiveLayoutFocus = layoutFocusRequester ?: focusRefs?.bottomDefault ?: fallbackLayoutFocus
+    val upTarget = if (hasScrubber) focusRefs?.scrubber else focusRefs?.topBack
     ReaderHudPill(
         modifier = modifier
             .widthIn(max = MangaHudMetrics.PILL_MAX_WIDTH_DP.dp)
@@ -107,6 +122,7 @@ internal fun MangaHudPill(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (tvMode && onDismissHud != null) Modifier.dismissReaderHudOnDown(onDismissHud) else Modifier)
                     .padding(
                         horizontal = MangaHudMetrics.PILL_HORIZONTAL_PADDING_DP.dp,
                         vertical = ReaderHudTokens.PillVerticalPadding,
@@ -117,10 +133,22 @@ internal fun MangaHudPill(
                 ReaderHudIconButton(
                     icon = Icons.Rounded.ChevronLeft,
                     contentDescription = if (leftIsNext) nextLabel else prevLabel,
-                    enabled = if (leftIsNext) nextEnabled else prevEnabled,
+                    enabled = leftEnabled,
                     onClick = if (leftIsNext) onNext else onPrev,
+                    modifier = if (tvMode) {
+                        Modifier
+                            .focusRequester(leftBtnFocus)
+                            .focusProperties {
+                                if (upTarget != null) up = upTarget
+                                down = FocusRequester.Cancel
+                                left = FocusRequester.Cancel
+                                right = if (rightEnabled) rightBtnFocus else effectiveLayoutFocus
+                            }
+                    } else {
+                        Modifier
+                    },
                 )
-                if (pageCount > 1) {
+                if (!tvMode && pageCount > 1) {
                     val sliderDirection = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                     CompositionLocalProvider(LocalLayoutDirection provides sliderDirection) {
                         // M3 expressive Slider defaults: primary active track/thumb/
@@ -156,19 +184,47 @@ internal fun MangaHudPill(
                         }
                         .padding(horizontal = MangaHudMetrics.COUNTER_HORIZONTAL_PADDING_DP.dp),
                 )
-                // A single-page work has no scrubber; center the counter between
-                // the transport buttons instead of leaving it pinned to the right.
-                if (pageCount <= 1) Spacer(Modifier.weight(1f))
+                // In TV mode (dedicated scrubber pill above) or single-page works,
+                // center the counter between the transport buttons.
+                if (tvMode || pageCount <= 1) Spacer(Modifier.weight(1f))
                 ReaderHudIconButton(
                     icon = Icons.Rounded.ChevronRight,
                     contentDescription = if (leftIsNext) prevLabel else nextLabel,
-                    enabled = if (leftIsNext) prevEnabled else nextEnabled,
+                    enabled = rightEnabled,
                     onClick = if (leftIsNext) onPrev else onNext,
+                    modifier = if (tvMode) {
+                        Modifier
+                            .focusRequester(rightBtnFocus)
+                            .focusProperties {
+                                if (upTarget != null) up = upTarget
+                                down = FocusRequester.Cancel
+                                left = if (leftEnabled) leftBtnFocus else FocusRequester.Cancel
+                                right = effectiveLayoutFocus
+                            }
+                    } else {
+                        Modifier
+                    },
                 )
                 ReaderHudIconButton(
                     icon = Icons.Rounded.Tune,
                     contentDescription = "Reading layout",
                     onClick = onOpenLayout,
+                    modifier = if (tvMode) {
+                        Modifier
+                            .focusRequester(effectiveLayoutFocus)
+                            .focusProperties {
+                                if (upTarget != null) up = upTarget
+                                down = FocusRequester.Cancel
+                                left = when {
+                                    rightEnabled -> rightBtnFocus
+                                    leftEnabled -> leftBtnFocus
+                                    else -> FocusRequester.Cancel
+                                }
+                                right = FocusRequester.Cancel
+                            }
+                    } else {
+                        Modifier
+                    },
                 )
             }
         }

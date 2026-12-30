@@ -74,6 +74,7 @@ import dev.vundabar.mobile.core.network.dto.WatchListDto
 import dev.vundabar.mobile.core.network.dto.WatchProgressDto
 import dev.vundabar.mobile.core.network.dto.WatchProgressUpdate
 import dev.vundabar.mobile.core.network.dto.WatchSeriesDetail
+import dev.vundabar.mobile.core.network.dto.WatchSeriesPage
 import dev.vundabar.mobile.core.network.dto.WatchItemsPage
 import dev.vundabar.mobile.core.network.dto.WatchFacetsDto
 import kotlinx.serialization.json.JsonElement
@@ -205,6 +206,12 @@ interface VundabarApi {
         @Path("id") id: Long,
         @QueryMap params: Map<String, String>,
     ): WatchItemsPage
+
+    @GET("api/v1/watch/libraries/{id}/series")
+    suspend fun watchLibrarySeries(
+        @Path("id") id: Long,
+        @QueryMap params: Map<String, String> = emptyMap(),
+    ): WatchSeriesPage
 
     @GET("api/v1/watch/libraries/{id}/facets")
     suspend fun watchFacets(@Path("id") id: Long): WatchFacetsDto

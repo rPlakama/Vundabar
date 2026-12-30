@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -27,13 +29,27 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
+import dev.vundabar.mobile.ui.components.focusHighlight
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
+import dev.vundabar.mobile.ui.tv.RemoteKey
+import dev.vundabar.mobile.ui.tv.toRemoteKey
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /**
  * Reader settings bottom sheet: background preset, typeface (including
@@ -47,6 +63,14 @@ internal fun NovelSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tv = LocalIsTelevision.current
+    val firstFocus = remember { FocusRequester() }
+    val chipShape = FilterChipDefaults.shape
+    LaunchedEffect(tv) {
+        if (!tv) return@LaunchedEffect
+        delay(200)
+        runCatching { firstFocus.requestFocus() }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
@@ -71,12 +95,15 @@ internal fun NovelSettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ReadingPreset.entries.forEach { preset ->
+                ReadingPreset.entries.forEachIndexed { index, preset ->
                     val selected = prefs.preset == preset
                     FilterChip(
                         selected = selected,
                         onClick = { onChange(prefs.copy(preset = preset)) },
                         label = { Text(preset.label) },
+                        shape = chipShape,
+                        modifier = (if (index == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                            .focusHighlight(chipShape),
                         leadingIcon = {
                             if (preset.backgroundArgb != null) {
                                 Box(
@@ -109,6 +136,8 @@ internal fun NovelSettingsSheet(
                         selected = selected,
                         onClick = { onChange(prefs.copy(font = font)) },
                         label = { Text(font.label, fontFamily = fontFamilyFor(font)) },
+                        shape = chipShape,
+                        modifier = Modifier.focusHighlight(chipShape),
                         leadingIcon = if (selected) {
                             { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         } else {
@@ -138,6 +167,20 @@ internal fun NovelSettingsSheet(
                 onValueChange = { onChange(prefs.copy(fontSizeSp = it.roundToInt().toFloat())) },
                 valueRange = NovelReaderPrefs.MIN_FONT_SIZE_SP..NovelReaderPrefs.MAX_FONT_SIZE_SP,
                 steps = (NovelReaderPrefs.MAX_FONT_SIZE_SP - NovelReaderPrefs.MIN_FONT_SIZE_SP).toInt() - 1,
+                modifier = Modifier
+                    .stepSliderKeys(
+                        onStepBackward = {
+                            val next = (prefs.fontSizeSp - 1f)
+                                .coerceIn(NovelReaderPrefs.MIN_FONT_SIZE_SP, NovelReaderPrefs.MAX_FONT_SIZE_SP)
+                            onChange(prefs.copy(fontSizeSp = next))
+                        },
+                        onStepForward = {
+                            val next = (prefs.fontSizeSp + 1f)
+                                .coerceIn(NovelReaderPrefs.MIN_FONT_SIZE_SP, NovelReaderPrefs.MAX_FONT_SIZE_SP)
+                            onChange(prefs.copy(fontSizeSp = next))
+                        },
+                    )
+                    .focusHighlight(RoundedCornerShape(12.dp), matchDescendants = true),
             )
 
             Row(
@@ -163,6 +206,32 @@ internal fun NovelSettingsSheet(
                 },
                 valueRange = NovelReaderPrefs.MIN_LINE_HEIGHT..NovelReaderPrefs.MAX_LINE_HEIGHT,
                 steps = 12,
+                modifier = Modifier
+                    .stepSliderKeys(
+                        onStepBackward = {
+                            val stepped = ((prefs.lineHeightMultiplier - 0.05f) * 20f).roundToInt() / 20f
+                            onChange(
+                                prefs.copy(
+                                    lineHeightMultiplier = stepped.coerceIn(
+                                        NovelReaderPrefs.MIN_LINE_HEIGHT,
+                                        NovelReaderPrefs.MAX_LINE_HEIGHT,
+                                    ),
+                                ),
+                            )
+                        },
+                        onStepForward = {
+                            val stepped = ((prefs.lineHeightMultiplier + 0.05f) * 20f).roundToInt() / 20f
+                            onChange(
+                                prefs.copy(
+                                    lineHeightMultiplier = stepped.coerceIn(
+                                        NovelReaderPrefs.MIN_LINE_HEIGHT,
+                                        NovelReaderPrefs.MAX_LINE_HEIGHT,
+                                    ),
+                                ),
+                            )
+                        },
+                    )
+                    .focusHighlight(RoundedCornerShape(12.dp), matchDescendants = true),
             )
 
             Text(
@@ -177,6 +246,8 @@ internal fun NovelSettingsSheet(
                         selected = selected,
                         onClick = { onChange(prefs.copy(margin = margin)) },
                         label = { Text(margin.label) },
+                        shape = chipShape,
+                        modifier = Modifier.focusHighlight(chipShape),
                         leadingIcon = if (selected) {
                             { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         } else {
@@ -196,6 +267,8 @@ internal fun NovelSettingsSheet(
                     selected = !prefs.scrollMode,
                     onClick = { onChange(prefs.copy(scrollMode = false)) },
                     label = { Text("Paged") },
+                    shape = chipShape,
+                    modifier = Modifier.focusHighlight(chipShape),
                     leadingIcon = if (!prefs.scrollMode) {
                         { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     } else {
@@ -206,6 +279,8 @@ internal fun NovelSettingsSheet(
                     selected = prefs.scrollMode,
                     onClick = { onChange(prefs.copy(scrollMode = true)) },
                     label = { Text("Continuous scroll") },
+                    shape = chipShape,
+                    modifier = Modifier.focusHighlight(chipShape),
                     leadingIcon = if (prefs.scrollMode) {
                         { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     } else {
@@ -217,10 +292,24 @@ internal fun NovelSettingsSheet(
             Spacer(Modifier.height(4.dp))
             OutlinedButton(
                 onClick = { onChange(NovelReaderPrefs()) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusHighlight(FocusHighlightDefaults.ButtonShape),
             ) {
                 Text("Reset to defaults")
             }
         }
+    }
+}
+
+private fun Modifier.stepSliderKeys(
+    onStepBackward: () -> Unit,
+    onStepForward: () -> Unit,
+): Modifier = onPreviewKeyEvent { event ->
+    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+    when (event.key.toRemoteKey()) {
+        RemoteKey.LEFT -> { onStepBackward(); true }
+        RemoteKey.RIGHT -> { onStepForward(); true }
+        else -> false
     }
 }

@@ -33,7 +33,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Delete
@@ -55,14 +54,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -75,16 +72,20 @@ import dev.vundabar.mobile.feature.reader.shared.ChapterEdgeNestedScroll
 import dev.vundabar.mobile.feature.reader.shared.EdgePullLabels
 import dev.vundabar.mobile.feature.reader.shared.PullAxis
 import dev.vundabar.mobile.feature.reader.shared.PullTarget
+import dev.vundabar.mobile.feature.reader.shared.ReaderFocusRefs
 import dev.vundabar.mobile.feature.reader.shared.ReaderHudBottomBar
+import dev.vundabar.mobile.feature.reader.shared.ReaderTopBackButton
+import dev.vundabar.mobile.feature.reader.shared.ReaderTvScrubber
 import dev.vundabar.mobile.feature.reader.shared.StretchyChapterEdgeOverlay
+import dev.vundabar.mobile.feature.reader.shared.handleReaderRemoteKey
 import dev.vundabar.mobile.feature.reader.shared.rememberChapterEdgePullController
 import dev.vundabar.mobile.feature.reader.shared.rememberReducedMotion
+import dev.vundabar.mobile.feature.reader.shared.requestReaderHudFocus
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
-import dev.vundabar.mobile.ui.tv.ReaderRemoteAction
-import dev.vundabar.mobile.ui.tv.TvKeyMapper
-import dev.vundabar.mobile.ui.tv.toRemoteKey
+import dev.vundabar.mobile.ui.tv.ReaderFocusTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -115,7 +116,6 @@ fun NovelReaderScreen(
     onSelectChapter: (Long) -> Unit,
     onRetry: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     val context = LocalContext.current
     var readerPrefs by remember { mutableStateOf(NovelReaderPrefsStore.load(context)) }
     fun updateReaderPrefs(next: NovelReaderPrefs) {
@@ -137,14 +137,17 @@ fun NovelReaderScreen(
         val bookmarks = state.bookmarks
 
         if (state.chapterLoading && blocks.isEmpty()) {
+            BackHandler(onBack = onBack)
             LoadingState("Loading chapter…")
             return@Surface
         }
         if (state.chapterError != null && blocks.isEmpty()) {
+            BackHandler(onBack = onBack)
             ErrorState(title = "Couldn't open this chapter", message = state.chapterError, onRetry = onRetry)
             return@Surface
         }
         if (blocks.isEmpty()) {
+            BackHandler(onBack = onBack)
             Column(modifier = Modifier.fillMaxSize()) {
                 ErrorState(
                     title = "This chapter is empty",
@@ -211,9 +214,40 @@ fun NovelReaderScreen(
             val pagerState = rememberPagerState(pageCount = { activePages.size })
 
             val tv = LocalIsTelevision.current
+            var chromeVisible by remember(tv) { mutableStateOf(!tv) }
             val rootFocus = remember { FocusRequester() }
+            val focusRefs = remember { ReaderFocusRefs() }
+            val bookmarksFocus = remember { FocusRequester() }
+            val settingsFocus = remember { FocusRequester() }
             var rootFocused by remember { mutableStateOf(false) }
+            var pendingHudFocus by remember { mutableStateOf<ReaderFocusTier?>(null) }
+            var lastSheetTarget by remember { mutableStateOf<FocusRequester?>(null) }
+            val totalScrubCount = if (scrollMode) blocks.size else activePages.size
+            val currentScrubIndex = if (scrollMode) listState.firstVisibleItemIndex else pagerState.currentPage
+            val hasScrubber = tv && totalScrubCount > 1
+            val defaultHudTier = if (hasScrubber) ReaderFocusTier.SCRUBBER else ReaderFocusTier.BOTTOM_ACTIONS
             val scope = rememberCoroutineScope()
+
+            fun dismissHud() {
+                pendingHudFocus = null
+                chromeVisible = false
+                runCatching { rootFocus.requestFocus() }
+            }
+
+            fun revealHud(tier: ReaderFocusTier = defaultHudTier) {
+                pendingHudFocus = tier
+                chromeVisible = true
+            }
+
+            BackHandler {
+                when {
+                    showToc -> showToc = false
+                    showBookmarks -> showBookmarks = false
+                    showSettings -> showSettings = false
+                    tv && chromeVisible -> dismissHud()
+                    else -> onBack()
+                }
+            }
 
             // Paged: previous/next page, chaining to the adjacent chapter/work at
             // the ends. Scroll: scroll one step, chaining at the ends. Reduced
@@ -270,31 +304,55 @@ fun NovelReaderScreen(
                 }
             }
 
-            // Remote/keyboard paging: LEFT/RIGHT turn pages in paged mode (CENTER
-            // advances too); UP/DOWN scroll the viewport in continuous scroll mode.
-            // At a page/scroll boundary the pull chains to the previous/next
-            // chapter or work. While a sheet is open, or while a HUD control holds
-            // focus (rootFocused is false), the root ignores keys so D-pad focus
-            // navigation and activation keep working.
+            // Shared TV D-pad state machine: retracted HUD pages/scrolls and
+            // CENTER extends menus; extended HUD moves focus through menus and
+            // CENTER on the viewport or scrubber retracts back to reading.
             val onRemoteKey: (KeyEvent) -> Boolean = { event ->
-                if (!tv || !rootFocused || showToc || showBookmarks || showSettings || event.type != KeyEventType.KeyDown) {
-                    false
+                handleReaderRemoteKey(
+                    event = event,
+                    tv = tv,
+                    sheetOpen = showToc || showBookmarks || showSettings,
+                    hudVisible = chromeVisible,
+                    rootFocused = rootFocused,
+                    scrollMode = scrollMode,
+                    rtl = false,
+                    defaultHudTier = defaultHudTier,
+                    onRevealHud = ::revealHud,
+                    onDismissHud = ::dismissHud,
+                    onFocusTier = { tier -> scope.launch { requestReaderHudFocus(focusRefs, tier, rootFocus) } },
+                    onPrev = ::goToPrev,
+                    onNext = ::goToNext,
+                )
+            }
+
+            LaunchedEffect(tv, chromeVisible, pendingHudFocus) {
+                if (!tv) return@LaunchedEffect
+                if (!chromeVisible) {
+                    delay(80)
+                    runCatching { rootFocus.requestFocus() }
                 } else {
-                    when (TvKeyMapper.readerAction(event.key.toRemoteKey(), scrollMode = scrollMode, rtl = false)) {
-                        ReaderRemoteAction.PAGE_NEXT, ReaderRemoteAction.SCROLL_DOWN -> { goToNext(); true }
-                        ReaderRemoteAction.PAGE_PREVIOUS, ReaderRemoteAction.SCROLL_UP -> { goToPrev(); true }
-                        null -> false
-                    }
+                    val tier = pendingHudFocus ?: return@LaunchedEffect
+                    requestReaderHudFocus(focusRefs, tier, rootFocus)
+                    pendingHudFocus = null
                 }
             }
 
-            LaunchedEffect(tv, showToc, showBookmarks, activePages.size) {
+            LaunchedEffect(tv, showToc, showBookmarks, showSettings) {
                 if (!tv) return@LaunchedEffect
-                delay(200)
                 if (showToc || showBookmarks) {
+                    delay(200)
                     runCatching { sheetFocus.requestFocus() }
-                } else {
-                    runCatching { rootFocus.requestFocus() }
+                } else if (!showSettings && lastSheetTarget != null) {
+                    val returnTarget = lastSheetTarget
+                    lastSheetTarget = null
+                    delay(120)
+                    if (chromeVisible) {
+                        if (runCatching { returnTarget?.requestFocus() }.isFailure) {
+                            requestReaderHudFocus(focusRefs, ReaderFocusTier.BOTTOM_ACTIONS, rootFocus)
+                        }
+                    } else {
+                        runCatching { rootFocus.requestFocus() }
+                    }
                 }
             }
 
@@ -363,8 +421,6 @@ fun NovelReaderScreen(
                 canNext = state.canNext,
             )
 
-            var chromeVisible by remember { mutableStateOf(true) }
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -375,6 +431,7 @@ fun NovelReaderScreen(
             ) {
             val scrollableModifier = Modifier
                 .fillMaxSize()
+                .then(if (tv) Modifier.focusProperties { canFocus = false } else Modifier)
                 .nestedScroll(nestedScroll)
                 .pointerInput(scrollMode) {
                     detectTapGestures(
@@ -419,8 +476,9 @@ fun NovelReaderScreen(
             StretchyChapterEdgeOverlay(controller = edgeController, labels = labels, modifier = Modifier.fillMaxSize())
 
             // Top chrome: back + title/chapter pill (retracts on center tap).
+            val topBackDownTarget = if (hasScrubber) focusRefs.scrubber else focusRefs.bottomDefault
             AnimatedVisibility(
-                visible = chromeVisible || tv,
+                visible = chromeVisible,
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -433,15 +491,11 @@ fun NovelReaderScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                }
+                ReaderTopBackButton(
+                    onBack = onBack,
+                    focusRequester = focusRefs.topBack,
+                    downTarget = topBackDownTarget,
+                )
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -517,12 +571,34 @@ fun NovelReaderScreen(
             // in the top subtitle, so the bottom band is exactly the 64dp pill:
             // 12dp margin + 64dp pill + 48dp nav bar = NovelLayout.CONTENT_BOTTOM_DP.
             AnimatedVisibility(
-                visible = chromeVisible || tv,
+                visible = chromeVisible,
                 enter = fadeIn() + slideInVertically { it },
                 exit = fadeOut() + slideOutVertically { it },
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
             ReaderHudBottomBar {
+                if (hasScrubber) {
+                    ReaderTvScrubber(
+                        currentIndex = currentScrubIndex,
+                        itemCount = totalScrubCount,
+                        rtl = false,
+                        contentDescription = if (scrollMode) "Block progress" else "Page progress",
+                        focusRequester = focusRefs.scrubber,
+                        upTarget = focusRefs.topBack,
+                        downTarget = focusRefs.bottomDefault,
+                        onScrub = { target ->
+                            scope.launch {
+                                if (scrollMode) {
+                                    if (blocks.isNotEmpty()) listState.scrollToItem(target.coerceIn(0, blocks.lastIndex))
+                                } else if (activePages.isNotEmpty()) {
+                                    pagerState.scrollToPage(target.coerceIn(0, activePages.lastIndex))
+                                }
+                            }
+                        },
+                        onDismissHud = ::dismissHud,
+                        maxWidth = NovelHudMetrics.PILL_MAX_WIDTH_DP.dp,
+                    )
+                }
                 NovelHudPill(
                     scrollMode = scrollMode,
                     prevEnabled = hudPrevEnabled,
@@ -532,10 +608,17 @@ fun NovelReaderScreen(
                     onPrev = ::goToPrev,
                     onNext = ::goToNext,
                     onToggleMode = { updateReaderPrefs(readerPrefs.copy(scrollMode = !scrollMode)) },
-                    onOpenToc = { showToc = true },
-                    onOpenBookmarks = { showBookmarks = true },
-                    onOpenSettings = { showSettings = true },
+                    onOpenToc = { lastSheetTarget = focusRefs.bottomDefault; showToc = true },
+                    onOpenBookmarks = { lastSheetTarget = bookmarksFocus; showBookmarks = true },
+                    onOpenSettings = { lastSheetTarget = settingsFocus; showSettings = true },
                     onToggleTranslation = onToggleTranslation,
+                    tvMode = tv,
+                    hasScrubber = hasScrubber,
+                    focusRefs = focusRefs,
+                    tocFocusRequester = focusRefs.bottomDefault,
+                    bookmarksFocusRequester = bookmarksFocus,
+                    settingsFocusRequester = settingsFocus,
+                    onDismissHud = ::dismissHud,
                 )
             }
             }
@@ -570,7 +653,8 @@ fun NovelReaderScreen(
                                     showToc = false
                                     if (chapter.index != state.chapterIdx) onSelectChapter(chapter.index)
                                 },
-                                modifier = if (index == 0) Modifier.focusRequester(sheetFocus) else Modifier,
+                                modifier = (if (index == 0) Modifier.focusRequester(sheetFocus) else Modifier)
+                                    .focusHighlight(RoundedCornerShape(12.dp)),
                             )
                         }
                     }
@@ -603,23 +687,22 @@ fun NovelReaderScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Surface(
+                                    onClick = { onAddBookmark(currentAnchor, currentPageIdx, activePages) },
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .focusRequester(sheetFocus)
+                                        .focusHighlight(RoundedCornerShape(12.dp)),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        IconButton(
-                                            onClick = {
-                                                onAddBookmark(currentAnchor, currentPageIdx, activePages)
-                                            },
-                                            modifier = Modifier.focusRequester(sheetFocus).size(48.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.Add, contentDescription = null)
-                                        }
+                                        Icon(Icons.Rounded.Add, contentDescription = null)
                                         Text("Add bookmark at ${if (scrollMode) "this block" else "page ${currentPageIdx + 1}"}", style = MaterialTheme.typography.bodyMedium)
                                     }
                                 }
@@ -654,11 +737,17 @@ fun NovelReaderScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    IconButton(onClick = {
-                                        showBookmarks = false
-                                        onJumpBookmark(bookmark)
-                                    }) { Icon(Icons.Rounded.Bookmark, contentDescription = "Jump to bookmark") }
-                                    IconButton(onClick = { onDeleteBookmark(bookmark.id) }) {
+                                    IconButton(
+                                        onClick = {
+                                            showBookmarks = false
+                                            onJumpBookmark(bookmark)
+                                        },
+                                        modifier = Modifier.focusHighlight(CircleShape),
+                                    ) { Icon(Icons.Rounded.Bookmark, contentDescription = "Jump to bookmark") }
+                                    IconButton(
+                                        onClick = { onDeleteBookmark(bookmark.id) },
+                                        modifier = Modifier.focusHighlight(CircleShape),
+                                    ) {
                                         Icon(Icons.Rounded.Delete, contentDescription = "Delete bookmark")
                                     }
                                 }

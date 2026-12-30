@@ -303,6 +303,54 @@ data class WatchHomeDto(
 )
 
 @Serializable
+data class WatchSeriesListItem(
+    val id: Long,
+    @SerialName("library_id")
+    val libraryId: Long = 0,
+    val title: String = "",
+    @SerialName("sort_title")
+    val sortTitle: String = "",
+    val year: Int? = null,
+    val overview: String? = null,
+    val rating: Float? = null,
+    @SerialName("poster_url")
+    val posterUrl: String? = null,
+    @SerialName("backdrop_url")
+    val backdropUrl: String? = null,
+    @SerialName("palette_seed")
+    val paletteSeed: Long? = null,
+    @SerialName("season_count")
+    val seasonCount: Long = 0,
+    @SerialName("episode_count")
+    val episodeCount: Long = 0,
+    @SerialName("added_at")
+    val addedAt: Long = 0,
+    @SerialName("updated_at")
+    val updatedAt: Long = 0,
+    @SerialName("watched_count")
+    val watchedCount: Long = 0,
+    @SerialName("progress_pct")
+    val progressPct: Double = 0.0,
+) {
+    /** Web-parity count label: `"3 seasons · 60 episodes"`. */
+    val countSubtitle: String
+        get() = formatWatchSeriesMeta(seasonCount, episodeCount)
+}
+
+fun formatWatchSeriesMeta(seasonCount: Long, episodeCount: Long): String =
+    "$seasonCount ${if (seasonCount == 1L) "season" else "seasons"} · " +
+        "$episodeCount ${if (episodeCount == 1L) "episode" else "episodes"}"
+
+@Serializable
+data class WatchSeriesPage(
+    val library: LibraryDto? = null,
+    val items: List<WatchSeriesListItem> = emptyList(),
+    val page: PageInfo = PageInfo(),
+    @SerialName("next_cursor")
+    val nextCursor: String? = null,
+)
+
+@Serializable
 data class WatchItemsPage(
     val library: LibraryDto? = null,
     val items: List<WatchItemCard> = emptyList(),

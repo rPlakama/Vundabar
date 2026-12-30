@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -56,6 +57,7 @@ fun MangaPagerViewer(
     onTapPrev: () -> Unit,
     onTapNext: () -> Unit,
     onToggleChrome: () -> Unit,
+    disableFocus: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -81,7 +83,10 @@ fun MangaPagerViewer(
         reverseLayout = rtl,
         userScrollEnabled = !activeZoomed,
         beyondViewportPageCount = 1,
-        modifier = modifier.fillMaxSize().nestedScroll(nestedScroll),
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (disableFocus) Modifier.focusProperties { canFocus = false } else Modifier)
+            .nestedScroll(nestedScroll),
         verticalAlignment = Alignment.CenterVertically,
     ) { slotIndex ->
         val slot = slots.getOrNull(slotIndex) ?: return@HorizontalPager

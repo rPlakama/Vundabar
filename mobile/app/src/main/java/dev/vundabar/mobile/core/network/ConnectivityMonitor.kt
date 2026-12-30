@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -31,6 +33,7 @@ class ConnectivityMonitor @Inject constructor(
     private val api: VundabarApi,
     private val stream: EventStreamClient,
     private val credentials: ServerCredentialsStore,
+    private val endpointSelector: ServerEndpointSelector,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -46,11 +49,27 @@ class ConnectivityMonitor @Inject constructor(
     val events: SharedFlow<SseEvent> get() = stream.events
 
     private var started = false
+    private var lastObservedActiveUrl: String? = null
+    private var fallbackProbeElapsedMs = 0L
 
     fun start() {
         if (started) return
         started = true
+        lastObservedActiveUrl = credentials.current()?.activeBaseUrl
+        endpointSelector.startNetworkMonitoring()
         stream.start()
+        scope.launch {
+            credentials.state
+                .map { it?.activeBaseUrl }
+                .distinctUntilChanged()
+                .collect { nextUrl ->
+                    val prevUrl = lastObservedActiveUrl
+                    lastObservedActiveUrl = nextUrl
+                    if (started && prevUrl != null && nextUrl != null && prevUrl != nextUrl) {
+                        stream.restart()
+                    }
+                }
+        }
         scope.launch {
             stream.connected.collect { connected ->
                 if (connected) {
@@ -66,14 +85,29 @@ class ConnectivityMonitor @Inject constructor(
         scope.launch {
             while (isActive) {
                 delay(HEALTH_PROBE_INTERVAL_MS)
-                if (!_online.value && credentials.current()?.isConfigured == true) {
-                    val healthy = runCatching { api.health() }.isSuccess
-                    if (healthy) {
+                val creds = credentials.current()
+                if (creds == null || !creds.isConfigured) continue
+                if (!_online.value) {
+                    fallbackProbeElapsedMs = 0L
+                    val snapshot = endpointSelector.evaluateAndApply()
+                    val activeProbe = when (snapshot.activeSlot) {
+                        dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary -> snapshot.secondary ?: snapshot.main
+                        dev.vundabar.mobile.core.auth.ActiveServerSlot.Main -> snapshot.main
+                    }
+                    if (activeProbe.reachable) {
                         _online.value = true
                         if (!stream.state.value.isTerminal) {
                             stream.reconnect()
                         }
                     }
+                } else if (endpointSelector.isOnFallbackSlot()) {
+                    fallbackProbeElapsedMs += HEALTH_PROBE_INTERVAL_MS
+                    if (fallbackProbeElapsedMs >= FALLBACK_REPROBE_INTERVAL_MS) {
+                        fallbackProbeElapsedMs = 0L
+                        endpointSelector.evaluateAndApply()
+                    }
+                } else {
+                    fallbackProbeElapsedMs = 0L
                 }
             }
         }
@@ -108,15 +142,22 @@ class ConnectivityMonitor @Inject constructor(
 
     fun stop() {
         started = false
+        lastObservedActiveUrl = null
+        fallbackProbeElapsedMs = 0L
+        endpointSelector.stopNetworkMonitoring()
         stream.stop()
         _scanEvents.value = null
     }
 
-    /** Force an immediate health probe + SSE reconnect (e.g. after reconnect button). */
+    /** Force an immediate endpoint probe + SSE reconnect (e.g. after reconnect button). */
     fun probeNow() {
         scope.launch {
-            val healthy = runCatching { api.health() }.isSuccess
-            if (healthy) {
+            val snapshot = endpointSelector.evaluateAndApply()
+            val activeProbe = when (snapshot.activeSlot) {
+                dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary -> snapshot.secondary ?: snapshot.main
+                dev.vundabar.mobile.core.auth.ActiveServerSlot.Main -> snapshot.main
+            }
+            if (activeProbe.reachable) {
                 _online.value = true
                 if (!stream.state.value.isTerminal) {
                     stream.reconnect()
@@ -129,6 +170,7 @@ class ConnectivityMonitor @Inject constructor(
 
     companion object {
         const val HEALTH_PROBE_INTERVAL_MS: Long = 5_000L
+        const val FALLBACK_REPROBE_INTERVAL_MS: Long = 30_000L
     }
 }
 

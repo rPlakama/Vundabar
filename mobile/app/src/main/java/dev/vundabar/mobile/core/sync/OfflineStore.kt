@@ -67,6 +67,29 @@ class OfflineStore @Inject constructor(
             db.removePendingIfNotNewer(space, entryId, maxQueuedAt)
         }
 
+    suspend fun removePendingBatch(entries: List<OfflineDatabase.PendingKey>): Int =
+        withContext(Dispatchers.IO) {
+            db.removePendingBatch(entries)
+        }
+
+    suspend fun syncCursorMs(): Long? = withContext(Dispatchers.IO) { db.syncCursorMs() }
+
+    suspend fun setSyncCursorMs(cursorMs: Long) = withContext(Dispatchers.IO) { db.setSyncCursorMs(cursorMs) }
+
+    suspend fun applyReadProgressUpdatesBatch(updates: List<Pair<Long, ReadProgressDto>>) =
+        withContext(Dispatchers.IO) {
+            for ((workId, progress) in updates) {
+                val detail = decode<ReadWorkDetail>(db.getPayload(keyDetail(workId))) ?: continue
+                val existingAt = detail.work.progress?.updatedAt ?: 0L
+                if (progress.updatedAt < existingAt) continue
+                val updatedWork = applyReadProgressToCard(detail.work, progress)
+                db.putPayload(
+                    keyDetail(workId),
+                    VundabarJson.encodeToString(ReadWorkDetail.serializer(), detail.copy(work = updatedWork)),
+                )
+            }
+        }
+
     suspend fun checkpointIfDirty() = withContext(Dispatchers.IO) {
         db.checkpointIfDirty()
     }

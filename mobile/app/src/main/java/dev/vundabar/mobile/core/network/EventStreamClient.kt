@@ -174,7 +174,7 @@ class EventStreamClient @Inject constructor(
     }
 
     private fun connectOnce(creds: ServerCredentials) {
-        val url = ServerOrigin.resolve(creds.baseUrl, "/api/v1/events")
+        val url = ServerOrigin.resolve(creds.activeBaseUrl, "/api/v1/events")
         val request = AuthHeaders.apply(
             Request.Builder().url(url),
             creds,
@@ -224,7 +224,7 @@ class EventStreamClient @Inject constructor(
 
     private fun sameStreamTarget(a: ServerCredentials?, b: ServerCredentials?): Boolean {
         if (a == null || b == null) return false
-        return a.baseUrl == b.baseUrl &&
+        return a.activeBaseUrl == b.activeBaseUrl &&
             a.authMode == b.authMode &&
             a.sessionToken == b.sessionToken &&
             a.apiKey == b.apiKey

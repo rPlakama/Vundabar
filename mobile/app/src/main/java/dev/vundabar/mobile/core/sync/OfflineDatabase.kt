@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.database.sqlite.SQLiteStatement
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.vundabar.mobile.core.network.dto.VundabarJson
 import java.io.File
@@ -32,6 +33,9 @@ class OfflineDatabase @Inject constructor(
     private val writeEpoch = AtomicLong(0L)
     private val lastCheckpointEpoch = AtomicLong(0L)
     private val checkpointLock = Any()
+    private val enqueueLock = Any()
+    private var cachedEnqueueDb: SQLiteDatabase? = null
+    private var cachedEnqueueStmt: SQLiteStatement? = null
 
     init {
         // Touching the helper on first use is enough; WAL keeps readers unblocked.
@@ -72,15 +76,26 @@ class OfflineDatabase @Inject constructor(
      * concurrent async submissions cannot regress local durability.
      */
     fun enqueueProgress(space: SyncSpace, entryId: Long, payloadJson: String, queuedAt: Long) {
-        val sql = """
-            INSERT INTO $TABLE_PROGRESS (space, entry_id, payload_json, queued_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(space, entry_id) DO UPDATE SET
-                payload_json = excluded.payload_json,
-                queued_at = excluded.queued_at
-            WHERE excluded.queued_at >= $TABLE_PROGRESS.queued_at
-        """.trimIndent()
-        val changed = db.compileStatement(sql).use { stmt ->
+        val changed = synchronized(enqueueLock) {
+            val database = db
+            val stmt = if (cachedEnqueueDb === database && cachedEnqueueStmt != null) {
+                cachedEnqueueStmt!!
+            } else {
+                runCatching { cachedEnqueueStmt?.close() }
+                val sql = """
+                    INSERT INTO $TABLE_PROGRESS (space, entry_id, payload_json, queued_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(space, entry_id) DO UPDATE SET
+                        payload_json = excluded.payload_json,
+                        queued_at = excluded.queued_at
+                    WHERE excluded.queued_at >= $TABLE_PROGRESS.queued_at
+                """.trimIndent()
+                database.compileStatement(sql).also {
+                    cachedEnqueueDb = database
+                    cachedEnqueueStmt = it
+                }
+            }
+            stmt.clearBindings()
             stmt.bindString(1, space.wire)
             stmt.bindLong(2, entryId)
             stmt.bindString(3, payloadJson)
@@ -155,6 +170,41 @@ class OfflineDatabase @Inject constructor(
         )
         if (deleted > 0) bumpWriteEpoch()
         return deleted
+    }
+
+    /** Key for batched conditional removal from `pending_progress`. */
+    data class PendingKey(val space: SyncSpace, val entryId: Long, val maxQueuedAt: Long)
+
+    /**
+     * Remove multiple synced entries in a single SQLite transaction so a batch
+     * sync pass incurs one WAL commit instead of N separate fsyncs.
+     */
+    fun removePendingBatch(entries: List<PendingKey>): Int {
+        if (entries.isEmpty()) return 0
+        var total = 0
+        val database = db
+        database.beginTransaction()
+        try {
+            for (entry in entries) {
+                total += database.delete(
+                    TABLE_PROGRESS,
+                    "space = ? AND entry_id = ? AND queued_at <= ?",
+                    arrayOf(entry.space.wire, entry.entryId.toString(), entry.maxQueuedAt.toString()),
+                )
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        if (total > 0) bumpWriteEpoch()
+        return total
+    }
+
+    /** Persist/read the last bidirectional sync ring cursor (Unix ms). */
+    fun syncCursorMs(): Long? = getPayload(KEY_SYNC_CURSOR)?.toLongOrNull()
+
+    fun setSyncCursorMs(cursorMs: Long) {
+        if (cursorMs > 0L) putPayload(KEY_SYNC_CURSOR, cursorMs.toString(), cursorMs)
     }
 
     fun clearPending() {
@@ -333,7 +383,7 @@ class OfflineDatabase @Inject constructor(
             super.onOpen(db)
             if (!db.isReadOnly) {
                 db.rawQuery("PRAGMA cache_size = -8192", null).use { it.moveToFirst() }
-                db.rawQuery("PRAGMA synchronous = FULL", null).use { it.moveToFirst() }
+                db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() }
                 db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
             }
         }
@@ -396,6 +446,7 @@ class OfflineDatabase @Inject constructor(
         const val TABLE_PAYLOAD = "payload_cache"
         const val TABLE_DOWNLOADS = "offline_downloads"
         const val TABLE_PAGE_FILES = "offline_page_files"
+        const val KEY_SYNC_CURSOR = "sync_cursor_v1"
         const val STREAM_BUFFER_BYTES = 16 * 1024
     }
 }

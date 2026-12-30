@@ -383,7 +383,10 @@ fun SettingsScreen(
 
                         SettingsTab.Account -> {
                             item { SettingsSectionTitle("Server & account") }
-                            item { ServerAccountCard(state.credentials, state.pendingCount, viewModel, onSignOut, onSwitchServer) }
+                            item { ServerAccountCard(state.credentials, state.pendingCount, state.busy, viewModel, onSignOut, onSwitchServer) }
+
+                            item { SettingsSectionTitle("Server URLs") }
+                            item { ServerUrlsCard(state, viewModel) }
 
                             item { SettingsSectionTitle("Change password") }
                             item { ChangePasswordCard(state, viewModel) }
@@ -468,6 +471,7 @@ private fun SwitchRow(
 private fun ServerAccountCard(
     credentials: ServerCredentials?,
     pendingCount: Int,
+    busy: Boolean,
     viewModel: SettingsViewModel,
     onSignOut: () -> Unit,
     onSwitchServer: () -> Unit,
@@ -491,7 +495,23 @@ private fun ServerAccountCard(
                 credentials.role?.let { StatusChip(text = it.replaceFirstChar { c -> c.uppercase() }) }
                 StatusChip(text = if (credentials.authMode == AuthMode.ApiKey) "API key" else "Session")
             }
-            Text(credentials.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    credentials.activeBaseUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (credentials.hasSecondary) {
+                    StatusChip(
+                        text = if (credentials.activeSlot == dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary) {
+                            "Secondary"
+                        } else {
+                            "Main"
+                        },
+                    )
+                }
+            }
             if (credentials.scopes.isNotEmpty()) {
                 Text(
                     "Scopes: ${credentials.scopes.joinToString(", ")}",
@@ -509,7 +529,7 @@ private fun ServerAccountCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                FilledTonalButton(onClick = viewModel::syncNow, enabled = pendingCount > 0) {
+                FilledTonalButton(onClick = viewModel::syncNow, enabled = !busy) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Sync now")

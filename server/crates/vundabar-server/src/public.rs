@@ -28,6 +28,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> 
         git_rev: state.git_rev.clone(),
         server_time_ms: now_ms(),
         capabilities: default_capabilities(),
+        instance_id: Some(state.instance_id.clone()),
     })
 }
 

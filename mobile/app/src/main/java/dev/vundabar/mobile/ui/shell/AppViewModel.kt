@@ -8,6 +8,7 @@ import dev.vundabar.mobile.core.auth.ServerCredentialsStore
 import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.ActiveScan
 import dev.vundabar.mobile.core.network.ConnectivityMonitor
+import dev.vundabar.mobile.core.network.ServerEndpointSelector
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.BrandingDto
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
@@ -16,6 +17,8 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -32,6 +35,7 @@ class AppViewModel @Inject constructor(
     private val credentials: ServerCredentialsStore,
     private val api: VundabarApi,
     private val connectivity: ConnectivityMonitor,
+    private val endpointSelector: ServerEndpointSelector,
     private val sync: ProgressSyncManager,
     val appearance: AppearanceStore,
 ) : ViewModel() {
@@ -47,24 +51,35 @@ class AppViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            credentials.state.collect { creds ->
-                if (creds != null && creds.isConfigured) {
-                    // Branding is public; fetch whenever the origin is known.
+            credentials.state
+                .map { creds ->
+                    if (creds == null || !creds.isConfigured) {
+                        null
+                    } else {
+                        Triple(creds.baseUrl, creds.secondaryBaseUrl, creds.hasCredential)
+                    }
+                }
+                .distinctUntilChanged()
+                .collect { identity ->
+                    if (identity == null) {
+                        connectivity.stop()
+                        return@collect
+                    }
+                    endpointSelector.evaluateAndApply()
                     runCatching { api.meta().branding }.onSuccess { _branding.value = it }
+                    if (identity.third) {
+                        connectivity.start()
+                        validateSession()
+                    } else {
+                        connectivity.stop()
+                    }
                 }
-                if (creds != null && creds.isConfigured && creds.hasCredential) {
-                    connectivity.start()
-                    validateSession()
-                } else {
-                    connectivity.stop()
-                }
-            }
         }
         viewModelScope.launch {
             connectivity.online.collect { isOnline ->
                 if (isOnline) {
-                    // Reconnect edge: replay queued offline progress silently.
-                    runCatching { sync.flush() }
+                    // Reconnect edge: replay queued offline progress & pull delta in one LZ4 RTT.
+                    runCatching { sync.flush(pull = true) }
                 } else {
                     runCatching { sync.refreshPendingCount() }
                 }

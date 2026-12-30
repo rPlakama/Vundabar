@@ -34,6 +34,7 @@ pub struct AppState {
     pub started_at: Instant,
     pub git_rev: String,
     pub version: String,
+    pub instance_id: String,
 }
 
 impl std::fmt::Debug for AppState {
@@ -74,6 +75,9 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
     crate::settings::ensure_defaults(&db, &config)
         .await
         .map_err(|e| anyhow::anyhow!("seed default settings: {e}"))?;
+    let instance_id = ensure_instance_id(&db)
+        .await
+        .context("ensure server instance_id")?;
     upsert_declarative_libraries(&db, &config).await?;
     trace.mark("settings_libraries");
 
@@ -106,7 +110,34 @@ pub async fn build_state(config: Config, trace: &StartupTrace) -> anyhow::Result
         started_at: Instant::now(),
         git_rev: GIT_REV.to_owned(),
         version: VERSION.to_owned(),
+        instance_id,
     }))
+}
+
+/// Persist and return a stable server UUID v7 in `library.db`'s `meta` table
+/// so clients can strictly verify that mirror/secondary URLs point to the exact
+/// same Vundabar instance before sharing credentials.
+async fn ensure_instance_id(db: &Db) -> anyhow::Result<String> {
+    let generated = uuid::Uuid::now_v7().to_string();
+    sqlx::query("INSERT OR IGNORE INTO meta (key, value) VALUES ('instance_id', ?1)")
+        .bind(&generated)
+        .execute(db.library())
+        .await?;
+    let stored: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'instance_id'")
+        .fetch_one(db.library())
+        .await?;
+    if stored.trim().is_empty() {
+        sqlx::query("UPDATE meta SET value = ?1 WHERE key = 'instance_id'")
+            .bind(&generated)
+            .execute(db.library())
+            .await?;
+        db.bump_write_epoch();
+        return Ok(generated);
+    }
+    if stored == generated {
+        db.bump_write_epoch();
+    }
+    Ok(stored)
 }
 
 /// Upsert declarative libraries from config without ever auto-scanning them;

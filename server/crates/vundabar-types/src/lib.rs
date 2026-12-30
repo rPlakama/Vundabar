@@ -14,6 +14,7 @@ pub mod library;
 pub mod palette;
 pub mod read;
 pub mod search;
+pub mod sync;
 pub mod watch;
 pub mod watch_playback;
 
@@ -26,5 +27,6 @@ pub use library::*;
 pub use palette::*;
 pub use read::*;
 pub use search::*;
+pub use sync::*;
 pub use watch::*;
 pub use watch_playback::*;

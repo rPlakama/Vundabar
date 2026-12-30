@@ -222,4 +222,27 @@ class CredentialStoreTest {
         assertFalse(ServerOrigin.isSameOriginPath(base, okhttp3.HttpUrl.Companion.run { "https://example.com:444/vb/api".toHttpUrl() }))
         assertFalse(ServerOrigin.isSameOriginPath("", okhttp3.HttpUrl.Companion.run { "https://example.com/api".toHttpUrl() }))
     }
+
+    @Test
+    fun secondaryUrlAndActiveBaseUrlStayBackwardsCompatible() {
+        val legacyJson = """{"base_url":"http://192.168.1.10:8097","session_token":"$rawSession"}"""
+        val legacy = CredentialCodec.decode(legacyJson)!!
+        assertNull(legacy.secondaryBaseUrl)
+        assertEquals(ServerUrlPreference.PreferMain, legacy.urlPreference)
+        assertEquals(ActiveServerSlot.Main, legacy.activeSlot)
+        assertEquals("http://192.168.1.10:8097", legacy.activeBaseUrl)
+        assertFalse(legacy.hasSecondary)
+
+        val dual = legacy.copy(
+            secondaryBaseUrl = "https://media.example.com",
+            activeSlot = ActiveServerSlot.Secondary,
+            serverInstanceId = "uuid-abc",
+        )
+        assertTrue(dual.hasSecondary)
+        assertEquals("https://media.example.com", dual.activeBaseUrl)
+        val roundTripped = CredentialCodec.decode(CredentialCodec.encode(dual))
+        assertEquals(dual, roundTripped)
+        assertFalse(dual.toString().contains(rawSession))
+        assertTrue(dual.toString().contains("secondary=https://media.example.com"))
+    }
 }

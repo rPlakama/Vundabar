@@ -320,6 +320,8 @@ data class HealthResponse(
     @SerialName("server_time_ms")
     val serverTimeMs: Long = 0,
     val capabilities: List<String> = emptyList(),
+    @SerialName("instance_id")
+    val instanceId: String? = null,
 )
 
 /** Standard error envelope: `{ "error": { "code", "message", "details"? } }`. */

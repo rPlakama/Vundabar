@@ -131,6 +131,10 @@ pub struct HealthResponse {
     pub git_rev: String,
     pub server_time_ms: i64,
     pub capabilities: Vec<String>,
+    /// Persistent server instance UUID used by clients to confirm mirror/secondary
+    /// URLs target the exact same Vundabar instance before sharing credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 /// Public bootstrap metadata (`GET /api/v1/meta`): identity, capabilities and

@@ -68,7 +68,7 @@ class ImagePipeline @Inject constructor(
         val p = path?.trim().orEmpty()
         if (p.isEmpty()) return null
         if (p.startsWith("http://") || p.startsWith("https://")) return p
-        val base = credentials.current()?.baseUrl?.takeIf { it.isNotBlank() }
+        val base = credentials.current()?.activeBaseUrl?.takeIf { it.isNotBlank() }
             ?: return p.takeIf { it.startsWith("http") }
         return ServerOrigin.resolve(base, p)
     }
@@ -76,8 +76,19 @@ class ImagePipeline @Inject constructor(
     /** Resolve any same-origin URL (e.g. a page manifest entry) to an absolute URL. */
     fun resolveUrl(path: String): String {
         if (path.startsWith("http://") || path.startsWith("https://")) return path
-        val base = credentials.current()?.baseUrl?.takeIf { it.isNotBlank() } ?: return path
+        val base = credentials.current()?.activeBaseUrl?.takeIf { it.isNotBlank() } ?: return path
         return ServerOrigin.resolve(base, path)
+    }
+
+    /**
+     * Origin-independent cache key for same-server artwork/pages so switching
+     * Main ↔ Secondary reuses Coil's memory and disk cache without redownloading.
+     */
+    fun cacheKeyFor(path: String?): String? {
+        val p = path?.trim().orEmpty()
+        if (p.isEmpty()) return null
+        if (p.startsWith("http://") || p.startsWith("https://")) return p
+        return "vundabar:$p"
     }
 
     private companion object {

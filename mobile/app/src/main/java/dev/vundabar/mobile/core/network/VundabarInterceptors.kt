@@ -86,7 +86,7 @@ object CookieCapture {
 class BaseUrlInterceptor(private val credentials: ServerCredentialsStore) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val base = credentials.current()?.baseUrl?.toHttpUrlOrNull()
+        val base = credentials.current()?.activeBaseUrl?.toHttpUrlOrNull()
             ?: return chain.proceed(request)
         val target = resolveApiUrl(base, request.url) ?: return chain.proceed(request)
         return chain.proceed(request.newBuilder().url(target).build())
@@ -117,7 +117,7 @@ class AuthInterceptor(private val credentials: ServerCredentialsStore) : Interce
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val current = credentials.current()
-        val sameOrigin = current != null && current.isConfigured && ServerOrigin.isSameOriginPath(current.baseUrl, original.url)
+        val sameOrigin = current != null && current.isConfigured && ServerOrigin.isSameOriginPath(current.activeBaseUrl, original.url)
         val request = if (sameOrigin && current != null) {
             AuthHeaders.apply(original.newBuilder(), current, original.method).build()
         } else {

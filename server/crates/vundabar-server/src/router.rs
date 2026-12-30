@@ -81,6 +81,7 @@ impl Predicate for CompressiblePredicate {
                     | "application/epub+zip"
                     | "application/vnd.comicbook+zip"
                     | "application/vnd.comicbook-rar"
+                    | "application/vnd.vundabar.lz4"
             )
         {
             return false;
@@ -106,6 +107,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .merge(crate::public::router())
         .merge(auth::router())
         .merge(crate::collections::router())
+        .merge(crate::progress_sync_batch::router())
         .merge(crate::search::router())
         .merge(crate::watch::router())
         .merge(crate::read::router())

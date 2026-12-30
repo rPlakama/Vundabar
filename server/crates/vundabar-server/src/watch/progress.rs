@@ -23,7 +23,9 @@ use crate::auth::extractors::AuthUser;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{ApiJson, ApiQuery};
-use crate::progress_sync::{ProgressSyncDecision, resolve_progress_timestamp};
+use crate::progress_sync::{
+    ProgressSyncDecision, normalize_watch_position, resolve_progress_timestamp,
+};
 use crate::state::AppState;
 use crate::watch::access::{require_item_access, require_series_access};
 use crate::watch::cards::{self, CARD_COLUMNS, CardSource, card_source_from_row};
@@ -159,20 +161,12 @@ pub async fn update_progress(
         }
         ProgressSyncDecision::Accept { updated_at } => updated_at,
     };
-    let duration = update
-        .duration_ms
-        .filter(|d| *d > 0)
-        .unwrap_or(item.duration_ms)
-        .max(0);
-    let mut position = update.position_ms.max(0);
-    if duration > 0 {
-        position = position.min(duration);
-    }
-    let auto_watched = duration > 0 && position.saturating_mul(10) >= duration.saturating_mul(9);
-    let watched = update.watched.unwrap_or(auto_watched);
-    if watched && duration > 0 && position == 0 {
-        position = duration;
-    }
+    let (position, duration, watched) = normalize_watch_position(
+        update.position_ms,
+        update.duration_ms,
+        item.duration_ms,
+        update.watched,
+    );
     let dto = upsert_progress(
         &state,
         auth.account.id,

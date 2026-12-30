@@ -5,13 +5,19 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
+import dev.vundabar.mobile.core.auth.ServerOrigin
+import dev.vundabar.mobile.core.auth.ServerUrlPreference
 import dev.vundabar.mobile.core.network.ApiException
+import dev.vundabar.mobile.core.network.EndpointHealthSnapshot
+import dev.vundabar.mobile.core.network.SecondaryVerifyResult
+import dev.vundabar.mobile.core.network.ServerEndpointSelector
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.ApiKeyDto
 import dev.vundabar.mobile.core.network.dto.ApiKeyScope
 import dev.vundabar.mobile.core.network.dto.ChangePasswordRequest
 import dev.vundabar.mobile.core.network.dto.CreateApiKeyRequest
 import dev.vundabar.mobile.core.network.dto.SessionDto
+import dev.vundabar.mobile.core.network.dto.SyncStats
 import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
 import dev.vundabar.mobile.core.sync.DownloadedWork
 import dev.vundabar.mobile.core.sync.OfflineStore
@@ -40,6 +46,14 @@ data class SettingsUiState(
     val downloads: List<DownloadedWork> = emptyList(),
     val watchDownloads: List<RustWatchDownloadRecord> = emptyList(),
     val pendingCount: Int = 0,
+    val syncStats: SyncStats? = null,
+    val mainUrlInput: String = "",
+    val secondaryUrlInput: String = "",
+    val urlPreference: ServerUrlPreference = ServerUrlPreference.PreferMain,
+    val endpointHealth: EndpointHealthSnapshot = EndpointHealthSnapshot(),
+    val urlsBusy: Boolean = false,
+    val urlsError: String? = null,
+    val urlsMessage: String? = null,
     val loading: Boolean = false,
     val busy: Boolean = false,
     val message: String? = null,
@@ -70,14 +84,36 @@ class SettingsViewModel @Inject constructor(
     private val sync: ProgressSyncManager,
     private val offlineStore: OfflineStore,
     private val watchDownloads: WatchDownloadManager,
+    private val endpointSelector: ServerEndpointSelector,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+    private var urlInputsInitialized = false
 
     init {
         viewModelScope.launch {
-            credentials.state.collect { creds -> update { it.copy(credentials = creds) } }
+            credentials.state.collect { creds ->
+                update { cur ->
+                    if (!urlInputsInitialized && creds != null && creds.isConfigured) {
+                        urlInputsInitialized = true
+                        cur.copy(
+                            credentials = creds,
+                            mainUrlInput = creds.baseUrl,
+                            secondaryUrlInput = creds.secondaryBaseUrl.orEmpty(),
+                            urlPreference = creds.urlPreference,
+                        )
+                    } else {
+                        cur.copy(credentials = creds)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            endpointSelector.health.collect { snap -> update { it.copy(endpointHealth = snap) } }
+        }
+        viewModelScope.launch {
+            sync.lastStats.collect { stats -> update { it.copy(syncStats = stats) } }
         }
         viewModelScope.launch {
             appearance.state.collect { prefs -> update { it.copy(appearance = prefs) } }
@@ -147,26 +183,122 @@ class SettingsViewModel @Inject constructor(
     fun setNewKeyAllowExternal(enabled: Boolean) = update { it.copy(newKeyAllowExternal = enabled, error = null) }
     fun onCurrentPasswordChange(value: String) = update { it.copy(currentPassword = value, error = null) }
     fun onNewPasswordChange(value: String) = update { it.copy(newPassword = value, error = null) }
+    fun onMainUrlChange(value: String) = update { it.copy(mainUrlInput = value, urlsError = null, urlsMessage = null) }
+    fun onSecondaryUrlChange(value: String) = update { it.copy(secondaryUrlInput = value, urlsError = null, urlsMessage = null) }
+    fun clearSecondaryUrl() = update { it.copy(secondaryUrlInput = "", urlsError = null, urlsMessage = null) }
+    fun onUrlPreferenceChange(pref: ServerUrlPreference) = update { it.copy(urlPreference = pref, urlsError = null, urlsMessage = null) }
     fun dismissCreatedKey() = update { it.copy(createdKeyToken = null, createdKeyName = "") }
     fun clearMessage() = update { it.copy(message = null, error = null) }
 
     // ---- Actions -----------------------------------------------------------
 
+    fun saveAndTestUrls() {
+        val s = _state.value
+        val current = credentials.current() ?: return
+        val normalizedMain = ServerOrigin.normalize(s.mainUrlInput)
+        if (normalizedMain == null) {
+            update { it.copy(urlsError = "Enter a valid Main server URL (e.g. http://192.168.1.10:8097).") }
+            return
+        }
+        val rawSec = s.secondaryUrlInput.trim()
+        val normalizedSec = if (rawSec.isEmpty()) {
+            null
+        } else {
+            ServerOrigin.normalize(rawSec) ?: run {
+                update { it.copy(urlsError = "Enter a valid Secondary server URL or leave it blank.") }
+                return
+            }
+        }
+        if (normalizedSec != null && normalizedSec == normalizedMain) {
+            update { it.copy(urlsError = "Secondary URL must differ from Main URL.") }
+            return
+        }
+        if (s.urlsBusy) return
+
+        viewModelScope.launch {
+            update { it.copy(urlsBusy = true, urlsError = null, urlsMessage = null) }
+            val mainProbe = endpointSelector.probe(normalizedMain)
+            val mainInstanceId = mainProbe.instanceId ?: current.serverInstanceId
+            if (mainProbe.reachable && mainInstanceId != null && current.serverInstanceId != null && mainInstanceId != current.serverInstanceId) {
+                update {
+                    it.copy(
+                        urlsBusy = false,
+                        urlsError = "Main URL points to a different Vundabar server instance. Use Switch server instead.",
+                    )
+                }
+                return@launch
+            }
+
+            var secondaryNotice: String? = null
+            if (normalizedSec != null) {
+                when (val check = endpointSelector.verifySecondaryCandidate(mainInstanceId, normalizedSec, current)) {
+                    is SecondaryVerifyResult.DifferentServer -> {
+                        update { it.copy(urlsBusy = false, urlsError = check.message) }
+                        return@launch
+                    }
+                    is SecondaryVerifyResult.AuthMismatch -> {
+                        update { it.copy(urlsBusy = false, urlsError = check.message) }
+                        return@launch
+                    }
+                    is SecondaryVerifyResult.Unreachable -> {
+                        val reason = check.probe.error?.let { " ($it)" }.orEmpty()
+                        secondaryNotice = "Saved Secondary URL as unverified — unreachable right now$reason"
+                    }
+                    is SecondaryVerifyResult.Verified -> {
+                        secondaryNotice = check.probe.latencyMs?.let { "Secondary verified (${it} ms)." } ?: "Secondary verified."
+                    }
+                }
+            }
+
+            credentials.updateServerUrls(
+                mainUrl = normalizedMain,
+                secondaryUrl = normalizedSec,
+                preference = s.urlPreference,
+                serverInstanceId = mainProbe.instanceId ?: current.serverInstanceId,
+            )
+            val snap = endpointSelector.evaluateAndApply()
+            val slotLabel = if (snap.activeSlot == dev.vundabar.mobile.core.auth.ActiveServerSlot.Secondary) "Secondary" else "Main"
+            val summary = buildString {
+                append("Active: ").append(slotLabel).append(". ")
+                if (secondaryNotice != null) append(secondaryNotice)
+                else if (mainProbe.reachable) append("Main reachable").append(mainProbe.latencyMs?.let { " (${it} ms)." } ?: ".")
+                else append(mainProbe.error ?: "Main unreachable.")
+            }
+            update {
+                it.copy(
+                    urlsBusy = false,
+                    mainUrlInput = normalizedMain,
+                    secondaryUrlInput = normalizedSec.orEmpty(),
+                    endpointHealth = snap,
+                    urlsMessage = summary,
+                )
+            }
+        }
+    }
+
     fun syncNow() {
         viewModelScope.launch {
             update { it.copy(busy = true, error = null, message = null) }
-            val result = runCatching { sync.flush() }.getOrNull()
+            val result = runCatching { sync.flush(pull = true) }.getOrNull()
             val pending = runCatching { sync.refreshPendingCount() }.getOrDefault(0)
+            val stats = sync.lastStats.value
+            val perfSuffix = if (stats != null && stats.usedLz4Ring) {
+                " (${stats.compressedBytes} B LZ4 / ${stats.durationMs} ms)"
+            } else {
+                ""
+            }
             update {
                 it.copy(
                     busy = false,
                     pendingCount = pending,
+                    syncStats = stats,
                     message = when {
                         result == null -> "Sync failed — try again when online."
-                        result.remaining == 0 && result.replayed + result.droppedStale == 0 -> "Nothing to sync."
+                        result.remaining == 0 && result.replayed + result.droppedStale == 0 -> "All caught up$perfSuffix."
                         else -> "Synced ${result.replayed} change(s)" +
                             (if (result.droppedStale > 0) ", kept ${result.droppedStale} newer server value(s)" else "") +
-                            (if (result.remaining > 0) ", ${result.remaining} still queued" else "") + "."
+                            (if (result.remaining > 0) ", ${result.remaining} still queued" else "") +
+                            "$perfSuffix."
                     },
                 )
             }

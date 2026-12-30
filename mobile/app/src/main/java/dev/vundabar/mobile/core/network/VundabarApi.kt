@@ -73,12 +73,15 @@ import kotlinx.serialization.json.JsonElement
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.QueryMap
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
 
 /**
  * Typed Retrofit surface for the Vundabar `/api/v1/...` HTTP API + SSE bootstrap.
@@ -96,6 +99,13 @@ interface VundabarApi {
 
     @GET("api/v1/meta")
     suspend fun meta(): ServerMetaResponse
+
+    @POST("api/v1/sync/progress")
+    suspend fun syncProgressRaw(
+        @Header("Content-Type") contentType: String = dev.vundabar.mobile.core.sync.Lz4BlockCodec.CONTENT_TYPE,
+        @Header("Accept") accept: String = dev.vundabar.mobile.core.sync.Lz4BlockCodec.CONTENT_TYPE,
+        @Body body: RequestBody,
+    ): ResponseBody
 
     // ---- Auth & account ----------------------------------------------------
     @GET("api/v1/auth/status")

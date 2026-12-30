@@ -125,7 +125,7 @@ fun VundabarRoot() {
             if (active == null || !active.isConfigured || !active.hasCredential) {
                 ConnectScreen()
             } else {
-                CompositionLocalProvider(LocalServerBaseUrl provides active.baseUrl) {
+                CompositionLocalProvider(LocalServerBaseUrl provides active.activeBaseUrl) {
                     MainShell(
                         app = app,
                         credentials = active,

@@ -46,6 +46,31 @@ pub fn resolve_progress_timestamp(
     ProgressSyncDecision::Accept { updated_at }
 }
 
+/// Normalize a Watch progress update against the item's probed duration.
+/// Returns `(position_ms, duration_ms, watched)`.
+#[must_use]
+pub fn normalize_watch_position(
+    position_ms: i64,
+    update_duration_ms: Option<i64>,
+    item_duration_ms: i64,
+    update_watched: Option<bool>,
+) -> (i64, i64, bool) {
+    let duration = update_duration_ms
+        .filter(|d| *d > 0)
+        .unwrap_or(item_duration_ms)
+        .max(0);
+    let mut position = position_ms.max(0);
+    if duration > 0 {
+        position = position.min(duration);
+    }
+    let auto_watched = duration > 0 && position.saturating_mul(10) >= duration.saturating_mul(9);
+    let watched = update_watched.unwrap_or(auto_watched);
+    if watched && duration > 0 && position == 0 {
+        position = duration;
+    }
+    (position, duration, watched)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ProgressSyncDecision, resolve_progress_timestamp};

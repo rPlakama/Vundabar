@@ -119,7 +119,7 @@ class WatchDownloadManager @Inject constructor(
         runCatching {
             val prev = loadFallbackList().firstOrNull { it.itemId == itemId }
             var resumeOffset = if (destFile.isFile) destFile.length() else 0L
-            val reqBuilder = Request.Builder().url(url).header(authName, authVal)
+            val reqBuilder = Request.Builder().url(url)
             val prevEtag = prev?.etag
             if (resumeOffset > 0L && !prevEtag.isNullOrBlank()) {
                 reqBuilder.header("Range", "bytes=$resumeOffset-")

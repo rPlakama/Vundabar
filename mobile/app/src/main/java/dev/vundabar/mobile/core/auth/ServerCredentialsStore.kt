@@ -42,12 +42,67 @@ class ServerCredentialsStore @Inject constructor(
     fun isConfigured(): Boolean = _state.value?.isConfigured == true
 
     fun save(credentials: ServerCredentials) {
+        val normalizedSecondary = credentials.secondaryBaseUrl
+            ?.takeIf { it.isNotBlank() }
+            ?.let { ServerOrigin.normalize(it) ?: it.trim().trimEnd('/') }
         val normalized = credentials.copy(
             baseUrl = ServerOrigin.normalize(credentials.baseUrl) ?: credentials.baseUrl.trim().trimEnd('/'),
+            secondaryBaseUrl = normalizedSecondary,
+            activeSlot = if (normalizedSecondary == null) ActiveServerSlot.Main else credentials.activeSlot,
         )
         synchronized(lock) {
             write(normalized)
             _state.value = normalized
+        }
+    }
+
+    /**
+     * Update Main/Secondary URLs and failover preference while keeping existing
+     * auth tokens, cookies, API keys and account identity intact.
+     */
+    fun updateServerUrls(
+        mainUrl: String,
+        secondaryUrl: String?,
+        preference: ServerUrlPreference,
+        serverInstanceId: String? = null,
+    ): ServerCredentials? {
+        val normalizedMain = ServerOrigin.normalize(mainUrl) ?: mainUrl.trim().trimEnd('/')
+        val normalizedSecondary = secondaryUrl
+            ?.takeIf { it.isNotBlank() }
+            ?.let { ServerOrigin.normalize(it) ?: it.trim().trimEnd('/') }
+        return update { existing ->
+            val nextSlot = if (normalizedSecondary == null) ActiveServerSlot.Main else existing.activeSlot
+            existing.copy(
+                baseUrl = normalizedMain,
+                secondaryBaseUrl = normalizedSecondary,
+                urlPreference = preference,
+                activeSlot = nextSlot,
+                serverInstanceId = serverInstanceId ?: existing.serverInstanceId,
+            )
+        }
+    }
+
+    /** Switch the live endpoint slot; returns `true` only if `activeBaseUrl` changed. */
+    fun setActiveSlot(slot: ActiveServerSlot): Boolean {
+        var changed = false
+        update { existing ->
+            val targetSlot = if (slot == ActiveServerSlot.Secondary && !existing.hasSecondary) {
+                ActiveServerSlot.Main
+            } else {
+                slot
+            }
+            val next = existing.copy(activeSlot = targetSlot)
+            changed = next.activeBaseUrl != existing.activeBaseUrl
+            next
+        }
+        return changed
+    }
+
+    /** Cache the server's persistent `instance_id` observed from Main `/api/v1/health`. */
+    fun updateServerInstanceId(instanceId: String?) {
+        val clean = instanceId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        update { existing ->
+            if (existing.serverInstanceId == clean) existing else existing.copy(serverInstanceId = clean)
         }
     }
 

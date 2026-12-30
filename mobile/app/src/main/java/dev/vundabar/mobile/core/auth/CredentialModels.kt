@@ -16,6 +16,28 @@ enum class AuthMode {
     ApiKey,
 }
 
+/** Which endpoint URL to try first when both Main and Secondary are configured. */
+@Serializable
+enum class ServerUrlPreference {
+    /** Try Main first; automatically fall back to Secondary if Main does not ping. */
+    @SerialName("prefer_main")
+    PreferMain,
+
+    /** Try Secondary first; automatically fall back to Main if Secondary does not ping. */
+    @SerialName("prefer_secondary")
+    PreferSecondary,
+}
+
+/** Which configured endpoint slot currently carries live app traffic. */
+@Serializable
+enum class ActiveServerSlot {
+    @SerialName("main")
+    Main,
+
+    @SerialName("secondary")
+    Secondary,
+}
+
 /**
  * Everything the client needs to reach one Vundabar server. Persisted encrypted
  * (Android Keystore AES-256-GCM) by [ServerCredentialsStore].
@@ -30,6 +52,14 @@ data class ServerCredentials(
     val schemaVersion: Int = SCHEMA_VERSION,
     @SerialName("base_url")
     val baseUrl: String = "",
+    @SerialName("secondary_base_url")
+    val secondaryBaseUrl: String? = null,
+    @SerialName("url_preference")
+    val urlPreference: ServerUrlPreference = ServerUrlPreference.PreferMain,
+    @SerialName("active_slot")
+    val activeSlot: ActiveServerSlot = ActiveServerSlot.Main,
+    @SerialName("server_instance_id")
+    val serverInstanceId: String? = null,
     @SerialName("auth_mode")
     val authMode: AuthMode = AuthMode.Cookie,
     @SerialName("session_token")
@@ -47,6 +77,17 @@ data class ServerCredentials(
     val isConfigured: Boolean
         get() = baseUrl.isNotBlank()
 
+    /** Currently active origin URL (falls back safely to Main [baseUrl]). */
+    val activeBaseUrl: String
+        get() = if (activeSlot == ActiveServerSlot.Secondary && !secondaryBaseUrl.isNullOrBlank()) {
+            secondaryBaseUrl
+        } else {
+            baseUrl
+        }
+
+    val hasSecondary: Boolean
+        get() = !secondaryBaseUrl.isNullOrBlank()
+
     val hasCredential: Boolean
         get() = when (authMode) {
             AuthMode.Cookie -> !sessionToken.isNullOrBlank()
@@ -63,6 +104,9 @@ data class ServerCredentials(
     /** Log-safe one-line summary: never includes secret material. */
     fun redactedSummary(): String = buildString {
         append("baseUrl=").append(baseUrl)
+        append(", secondary=").append(secondaryBaseUrl ?: "-")
+        append(", pref=").append(urlPreference.name)
+        append(", activeSlot=").append(activeSlot.name)
         append(", mode=").append(if (authMode == AuthMode.ApiKey) "api_key" else "cookie")
         append(", session=").append(if (sessionToken.isNullOrBlank()) "-" else REDACTED)
         append(", csrf=").append(if (csrfToken.isNullOrBlank()) "-" else REDACTED)

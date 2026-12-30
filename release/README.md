@@ -58,6 +58,14 @@ server-brokered QR Code Quick Connect login across server, Web Shell, and Androi
     both Manga and Novel readers: TV defaults to retracted HUD, `CENTER` toggles
     HUD retract/extend, D-pad drives HUD/scrubber when extended and page/scroll
     (with RTL inversion) when retracted, and `BACK` closes sheet → retracts HUD → exits.
+- **Watch/Read Switcher & Home Continue Refresh (`f15b2b4`):**
+  - Fixed stale `::onSpaceSelected` / `::navigateTop` closures in `AppShell` by
+    extracting pure `planSpaceSwitch(...)`, reading live `navController` route and
+    `MutableState` holders, and wrapping callbacks with `rememberUpdatedState`.
+  - Added silent background refresh on `ON_RESUME`, matching `SseEvent.LibraryUpdated`,
+    and offline→online transitions in `WatchHomeViewModel` and `ReadHomeViewModel`
+    so `Continue Watching`, `Next Up`, and `Continue Reading` stay current without
+    blanking existing shelves.
 
 ### Android
 
@@ -65,11 +73,11 @@ server-brokered QR Code Quick Connect login across server, Web Shell, and Androi
   resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
   `18`, versionName `0.1.8`, 6,358,745 bytes).
 - `vundabar-0.1.8-mobile-release.apk.sha256` — SHA-256
-  `5b2850573797c7e6e3c3e4b8c544bf92d1bdb658490f9b48fc9f8540c7d3a43a`.
+  `29741fbc2fe3ae116b48e82267a5de57c3f4d16040461c369d9ad17364703300`.
 
-Built from `b0f4ad0` (rebuilt `0.1.8` artifact; `v0.1.8` tag moved per tag-move
+Built from `f15b2b4` (rebuilt `0.1.8` artifact; `v0.1.8` tag moved per tag-move
 policy) with `nix build .#mobile-release`
-(`/nix/store/b7pbp67rmd5pph9r6sqwra5y9x1xqnj7-vundabar-mobile-release-0.1.8`),
+(`/nix/store/kqfxhh2f05l5q5fdwfqnlfpdqgxw5d8d-vundabar-mobile-release-0.1.8`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26). JVM unit tests passed via
 `nix build .#mobile-tests --no-link`. Note: CameraX adds

@@ -1,5 +1,92 @@
 # Release artifacts
 
+## 0.1.8
+
+Release `0.1.8` adds the bidirectional LZ4-compressed progress sync ring,
+Main/Secondary server URL failover with strict `instance_id` verification, and
+server-brokered QR Code Quick Connect login across server, Web Shell, and Android:
+
+- **LZ4 Sync Ring (`POST /api/v1/sync/progress`):**
+  - Replaced serial N-RTT `TRACK_POOL` replay with a single bidirectional
+    `application/vnd.vundabar.lz4` round-trip (`lz4_flex` on server, pure-Kotlin
+    `Lz4BlockCodec` on Android — wire-compatible with `compress_prepend_size`),
+    with optional `pull_since_ms` delta pull, `BEGIN IMMEDIATE` write
+    transactions, batched `IN (...)` ACL/row loads, `DefaultBodyLimit::disable()`
+    with capped JSON (8 MiB) / LZ4 (2 MiB) envelopes, 500-entry chunking, and
+    404/405 serial fallback.
+  - Switched Android `OfflineDatabase` to `PRAGMA synchronous = NORMAL` with
+    cached `SQLiteStatement` enqueue and single-transaction `removePendingBatch`;
+    moved `ProgressSyncManager.flush()` onto `Dispatchers.IO`.
+- **Main / Secondary Server URL Failover:**
+  - Persistent UUID v7 `instance_id` in server `library.db` `meta`, returned on
+    `GET /api/v1/health`.
+  - Android `ServerUrlsCard` under Settings → Account with `Main` / `Secondary`
+    URLs and 2-option `Main` / `Secondary` preference toggle, short-timeout
+    unauthenticated health probes, `ConnectivityManager.NetworkCallback`
+    auto-failover/failback, hard-error `instance_id` + `/auth/me` verification
+    before saving or ever sending credentials to a Secondary URL, live SSE
+    restart on origin change, and `WatchDownloadManager` using `activeBaseUrl`.
+- **QR Code Quick Connect Login:**
+  - Server `QrPairingStore` (`/api/v1/auth/qr/{start,lookup,approve,redeem}`):
+    300s TTL, hashed `poll_secret` with constant-time compare, `require_browser_session`
+    enforcement on approve (rejects API keys and admin `web` pairing without
+    `include_admin`), redacted `Debug` DTOs, safe reverse-proxy path prefixes,
+    and single-use atomic redeem (mints revocable `vnd_...` API key + inherited
+    `main_url`/`secondary_url`/`url_preference`/`server_instance_id` for `native`,
+    or `HttpOnly` cookie session for `web`).
+  - Web Shell `/login`: zero-dependency pure-JS ISO/IEC 18004 SVG QR encoder
+    (`qr_svg.js`), `auth_qr.js` panel with `AbortController`, countdown, `429`
+    backoff, `forced-color-adjust: none` on SVG, and `#icon-qr` sprite.
+  - Android: CameraX `1.4.2` + ZXing `3.5.3` pinned offline in `mobile/deps.json`,
+    `QrLoginStep` on `ConnectScreen`, and `QrScanLoginDialog` under
+    Settings → Account (with 6-char manual fallback, merged `Role.Checkbox`
+    `toggleable` row, 2-button M3 `AlertDialog`, and scrollable layout).
+
+### Android
+
+- `vundabar-0.1.8-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `18`, versionName `0.1.8`, 6,325,977 bytes).
+- `vundabar-0.1.8-mobile-release.apk.sha256` — SHA-256
+  `ad38dde4d9f070ab1b54ad2ed3d72425c5df0acf4c723c054a70a283c0ec1b47`.
+
+Built with `nix build .#mobile-release`
+(`/nix/store/6nqn7vpcpclvjrx3cprw8nfb81g74753-vundabar-mobile-release-0.1.8`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26). JVM unit tests passed via
+`nix build .#mobile-tests --no-link`. Note: CameraX adds
+`libimage_processing_util_jni.so` and `libsurface_util_jni.so` alongside
+`libandroidx.graphics.path.so` across all four ABIs.
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.7`–`0.1.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so future
+releases can upgrade `0.1.8` in place.
+
+**Verification (2026-12-30):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='18'`, `versionName='0.1.8'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. No `adb` device was attached during verification.
+
+Previous `0.1.7` release artifacts remain in Git history at tag `v0.1.7`.
+
+### Server
+
+The server binary is Nix-first (no standalone binary committed):
+
+- `.#server`: `/nix/store/580l99yxz55xgpig1q5587bn2iq96qhk-vundabar-server-0.1.8`
+- `.#wasm-assets`: `/nix/store/j2nn9ldhh2sv6jlp8xcsf2iy9ccqhh56-vundabar-wasm-assets-0.1.8`
+  (raw `183,516` bytes, gzip `78,833` bytes / 21.9% of 350 KiB gate).
+
+**Smoke test (2026-12-30):** launched `vundabar-server 0.1.8` (`git_rev`
+`dbbad1f`) with a temp `VUNDABAR_CONFIG` and temp storage dirs: `/api/v1/health`
+returned HTTP 200 with `"version":"0.1.8"`, `"git_rev":"dbbad1f"`, and persistent
+`"instance_id"`; `/js/core/qr_svg.js` returned HTTP 200 with cached ETag + strict
+CSP; `SIGTERM` exited cleanly with code `0`.
+
 ## 0.1.7
 
 Release `0.1.7` overhauls Watch and Read progress tracking end-to-end with an

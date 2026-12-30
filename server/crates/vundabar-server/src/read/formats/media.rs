@@ -495,10 +495,7 @@ pub async fn archive_entry_counts(db: &Db) -> AppResult<HashMap<i64, i64>> {
 fn remove_artwork_files(cache_dir: &Path, cache_paths: &[String]) {
     let root = cache_dir.join("artwork");
     for raw in cache_paths {
-        let path = Path::new(raw);
-        if path.starts_with(&root) {
-            let _ = std::fs::remove_file(path);
-        }
+        let _ = crate::paths::remove_file_within(&root, Path::new(raw));
     }
 }
 

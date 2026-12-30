@@ -136,13 +136,18 @@ async fn collection_remove_item(
     State(state): State<Arc<EdgeState>>,
     headers: HeaderMap,
     Path((collection_id, entry_id)): Path<(i64, i64)>,
+    Query(params): Query<SpaceParam>,
 ) -> Response {
+    let space = match parse_space(params.space.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return error_response(&e),
+    };
     watch_simple(
         state,
         headers,
         ExternalRequest::CollectionRemoveItem {
             collection_id,
-            space: MediaSpace::Watch,
+            space,
             entry_id,
         },
     )

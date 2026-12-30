@@ -9,7 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use vundabar_bridge_proto::{
     ExternalError, ExternalRequest, KeyedRateLimiter, VerifiedCaller, validate_request,
 };
-use vundabar_types::{AccountRole, ApiKeyScope};
+use vundabar_types::{AccountRole, ApiKeyScope, MAX_SEARCH_LIMIT};
 
 use crate::config::InternalConfig;
 
@@ -123,7 +123,7 @@ impl PolicyEngine {
         // Request normalization (defense-in-depth).
         match req {
             ExternalRequest::Search { limit, .. } => {
-                let clamped = limit.unwrap_or(20).clamp(1, 50);
+                let clamped = limit.unwrap_or(20).clamp(1, MAX_SEARCH_LIMIT);
                 *limit = Some(clamped);
             }
             ExternalRequest::WatchPlaybackInfo { req: playback, .. }

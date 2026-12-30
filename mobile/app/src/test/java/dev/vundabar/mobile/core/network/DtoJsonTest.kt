@@ -2,11 +2,20 @@ package dev.vundabar.mobile.core.network
 
 import dev.vundabar.mobile.core.network.dto.Ao3WorkCard
 import dev.vundabar.mobile.core.network.dto.ApiErrorEnvelope
+import dev.vundabar.mobile.core.network.dto.ApplyIdentifyRequest
 import dev.vundabar.mobile.core.network.dto.AuthStatusResponse
+import dev.vundabar.mobile.core.network.dto.IdentifySearchResponse
 import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.MediaSpace
+import dev.vundabar.mobile.core.network.dto.MetadataProviderId
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
+import dev.vundabar.mobile.core.network.dto.PlaybackInfoRequest
+import dev.vundabar.mobile.core.network.dto.PlaybackPipelineHintsDto
 import dev.vundabar.mobile.core.network.dto.PlaybackTier
+import dev.vundabar.mobile.core.network.dto.QrClientKind
+import dev.vundabar.mobile.core.network.dto.QrLookupResponse
+import dev.vundabar.mobile.core.network.dto.QrPairingStatus
+import dev.vundabar.mobile.core.network.dto.QrStartResponse
 import dev.vundabar.mobile.core.network.dto.ReadChapterContent
 import dev.vundabar.mobile.core.network.dto.ReadFormat
 import dev.vundabar.mobile.core.network.dto.ReadProgressDto
@@ -15,6 +24,7 @@ import dev.vundabar.mobile.core.network.dto.ReadWorkKind
 import dev.vundabar.mobile.core.network.dto.ReaderKind
 import dev.vundabar.mobile.core.network.dto.SearchResponse
 import dev.vundabar.mobile.core.network.dto.SseEvent
+import dev.vundabar.mobile.core.network.dto.SubtitleMode
 import dev.vundabar.mobile.core.network.dto.TranslationJobDto
 import dev.vundabar.mobile.core.network.dto.TranslationJobStatus
 import dev.vundabar.mobile.core.network.dto.TranslationProvider
@@ -25,6 +35,7 @@ import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.network.dto.WatchItemKind
 import dev.vundabar.mobile.core.network.dto.WatchListDto
+import dev.vundabar.mobile.core.network.dto.WatchStreamDto
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -404,5 +415,111 @@ class DtoJsonTest {
         // Cleared cookies (empty value) are ignored so a logout response never
         // overwrites tokens before the store explicitly clears them.
         assertNull(CookieCapture.parse(listOf("vundabar_session=; Path=/; Max-Age=0")))
+    }
+
+    @Test
+    fun qrAuthContractsMatchServer() {
+        assertEquals(listOf(QrClientKind.Web, QrClientKind.Native), QrClientKind.entries)
+        assertEquals(listOf("web", "native"), QrClientKind.entries.map { it.wire })
+        assertEquals(
+            listOf("pending", "approved", "redeemed", "expired"),
+            QrPairingStatus.entries.map { it.wire },
+        )
+
+        val start = VundabarJson.decodeFromString<QrStartResponse>(
+            """{"pair_id":"p1","user_code":"AB23CD","poll_secret":"sec"}""",
+        )
+        assertEquals(300L, start.ttlSecs)
+
+        val lookup = VundabarJson.decodeFromString<QrLookupResponse>(
+            """{"pair_id":"p1","user_code":"AB23CD","device_label":"Phone","client_kind":"native","status":"approved","expires_at":999}""",
+        )
+        assertEquals(QrClientKind.Native, lookup.clientKind)
+        assertEquals(QrPairingStatus.Approved, lookup.status)
+        assertEquals("Mobile", lookup.clientKindLabel)
+    }
+
+    @Test
+    fun readIdentifyContractsDecodeAllProvidersAndFields() {
+        assertEquals(11, MetadataProviderId.entries.size)
+        assertEquals(
+            listOf(
+                "anilist", "mangadex", "mangaupdates", "ranobedb", "openlibrary",
+                "hardcover", "tmdb", "imdb", "tvmaze", "omdb", "jikan",
+            ),
+            MetadataProviderId.entries.map { it.wire },
+        )
+        assertTrue(MetadataProviderId.Hardcover.requiresApiKey)
+        assertTrue(MetadataProviderId.Tmdb.requiresApiKey)
+        assertTrue(MetadataProviderId.Omdb.requiresApiKey)
+        assertFalse(MetadataProviderId.Jikan.requiresApiKey)
+
+        val resp = VundabarJson.decodeFromString<IdentifySearchResponse>(
+            """{"work_id":7,"query":"spice","providers_enabled":true,
+                "candidates":[{"provider":"jikan","provider_id":"99","title":"Spice",
+                    "authors":["Isuna"],"score":0.9,"format_hint":"novel","media_fallback":true}],
+                "failed_providers":["tmdb"],
+                "provider_status":[{"provider":"jikan","candidates":1,"ok":true},
+                    {"provider":"tmdb","candidates":0,"ok":false,"error":"missing_api_key"}]}""",
+        )
+        assertEquals("novel", resp.candidates.first().formatHint)
+        assertTrue(resp.candidates.first().mediaFallback)
+        assertEquals(listOf(MetadataProviderId.Tmdb), resp.failedProviders)
+        assertEquals("missing_api_key", resp.providerStatus.last().error)
+
+        val reqJson = VundabarJson.encodeToString(
+            ApplyIdentifyRequest.serializer(),
+            ApplyIdentifyRequest(
+                provider = MetadataProviderId.Tmdb,
+                providerId = "42",
+                authors = listOf("Author"),
+                applyImmediately = true,
+            ),
+        )
+        assertTrue(reqJson.contains("\"authors\":[\"Author\"]"))
+        assertTrue(reqJson.contains("\"apply_immediately\":true"))
+    }
+
+    @Test
+    fun watchPlaybackContractsDecodeExtendedFields() {
+        assertEquals(
+            listOf("auto", "smart", "always", "forced", "off"),
+            SubtitleMode.entries.map { it.wire },
+        )
+
+        val stream = VundabarJson.decodeFromString<WatchStreamDto>(
+            """{"index":0,"kind":"video","codec":"hevc","dv_profile":8,"dv_level":6,
+                "dv_bl_compat_id":1,"color_primaries":"bt2020","color_transfer":"smpte2084",
+                "color_space":"bt2020nc","frame_rate":"24000/1001"}""",
+        )
+        assertEquals(6, stream.dvLevel)
+        assertEquals(1, stream.dvBlCompatId)
+        assertEquals("bt2020", stream.colorPrimaries)
+        assertEquals("smpte2084", stream.colorTransfer)
+        assertEquals("bt2020nc", stream.colorSpace)
+        assertEquals("24000/1001", stream.frameRate)
+
+        val hints = VundabarJson.decodeFromString<PlaybackPipelineHintsDto>(
+            """{"dv_profile":7,"dv_bl_compat_id":6,"dv_fallback_format":"hdr10","preferred_decoder":"hw"}""",
+        )
+        assertEquals(6, hints.dvBlCompatId)
+        assertEquals("hdr10", hints.dvFallbackFormat)
+        assertEquals("hw", hints.preferredDecoder)
+
+        val reqJson = VundabarJson.encodeToString(
+            PlaybackInfoRequest.serializer(),
+            PlaybackInfoRequest(
+                preferredAudioLanguage = "ja",
+                preferredSubtitleLanguage = "en",
+                subtitleMode = SubtitleMode.Smart,
+                supportedAudioProfiles = listOf("truehd_atmos"),
+                supportsHdrTonemapping = true,
+            ),
+        )
+        assertTrue(reqJson.contains("\"preferred_audio_language\":\"ja\""))
+        assertTrue(reqJson.contains("\"preferred_subtitle_language\":\"en\""))
+        assertTrue(reqJson.contains("\"subtitle_mode\":\"smart\""))
+        assertTrue(reqJson.contains("\"supported_audio_profiles\":[\"truehd_atmos\"]"))
+        assertTrue(reqJson.contains("\"supports_hdr_tonemapping\":true"))
     }
 }

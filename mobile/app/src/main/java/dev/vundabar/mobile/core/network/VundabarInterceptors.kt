@@ -18,6 +18,21 @@ object AuthHeaders {
     const val COOKIE_CSRF = "vundabar_csrf"
 
     /**
+     * Build the single auth header `(name, value)` for direct HTTP/native callers
+     * (player, offline downloader). Returns `null` when credentials are missing,
+     * unconfigured, or carry a blank token — never emits empty auth headers.
+     */
+    fun authHeaderPair(credentials: ServerCredentials?): Pair<String, String>? {
+        if (credentials == null || !credentials.isConfigured) return null
+        return when (credentials.authMode) {
+            dev.vundabar.mobile.core.auth.AuthMode.ApiKey ->
+                credentials.apiKey?.takeIf { it.isNotBlank() }?.let { "Authorization" to "Bearer $it" }
+            dev.vundabar.mobile.core.auth.AuthMode.Cookie ->
+                credentials.sessionToken?.takeIf { it.isNotBlank() }?.let { "Cookie" to "$COOKIE_SESSION=$it" }
+        }
+    }
+
+    /**
      * Attach credentials to [builder] for a request against the configured origin.
      * Cookie sessions send `Cookie: vundabar_session=...` plus the CSRF header on
      * mutations; API-key mode sends `Authorization: Bearer ...` and never CSRF.
@@ -30,19 +45,10 @@ object AuthHeaders {
     ): Request.Builder {
         builder.header("User-Agent", USER_AGENT)
         if (accept != null) builder.header("Accept", accept)
+        authHeaderPair(credentials)?.let { (name, value) -> builder.header(name, value) }
         val mutating = method != "GET" && method != "HEAD" && method != "OPTIONS"
-        when (credentials.authMode) {
-            dev.vundabar.mobile.core.auth.AuthMode.ApiKey -> {
-                credentials.apiKey?.takeIf { it.isNotBlank() }?.let { builder.header("Authorization", "Bearer $it") }
-            }
-            dev.vundabar.mobile.core.auth.AuthMode.Cookie -> {
-                credentials.sessionToken?.takeIf { it.isNotBlank() }?.let {
-                    builder.header("Cookie", "$COOKIE_SESSION=$it")
-                }
-                if (mutating) {
-                    credentials.csrfToken?.takeIf { it.isNotBlank() }?.let { builder.header(HEADER_CSRF, it) }
-                }
-            }
+        if (credentials.authMode == dev.vundabar.mobile.core.auth.AuthMode.Cookie && mutating) {
+            credentials.csrfToken?.takeIf { it.isNotBlank() }?.let { builder.header(HEADER_CSRF, it) }
         }
         return builder
     }

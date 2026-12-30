@@ -89,8 +89,8 @@ function sourceNewestMtime() {
     join(serverDir, 'crates', 'vundabar-server', 'Cargo.toml'),
     join(serverDir, 'migrations_library'),
     join(serverDir, 'migrations_media'),
-    join(ROOT, 'Cargo.toml'),
-    join(ROOT, 'Cargo.lock'),
+    join(serverDir, 'Cargo.toml'),
+    join(serverDir, 'Cargo.lock'),
   ];
   try {
     for (const entry of readdirSync(join(serverDir, 'crates'), { withFileTypes: true })) {

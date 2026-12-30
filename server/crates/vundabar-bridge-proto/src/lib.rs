@@ -32,8 +32,9 @@ pub use peercred::{
 pub use protocol::{ByteRange, ExternalEnvelope, ExternalRequest};
 pub use ratelimit::KeyedRateLimiter;
 pub use validation::{
-    FlexibleByteRange, is_valid_bearer_token_format, parse_env_bool, parse_env_u32,
-    parse_single_byte_range, parse_single_byte_range_flexible, resolve_byte_range,
-    resolve_flexible_byte_range, validate_artwork_kind, validate_cursor, validate_positive_id,
+    ByteRangeParseMode, FlexibleByteRange, MAX_BACKUP_FILE_NAME_LEN, is_valid_bearer_token_format,
+    parse_env_bool, parse_env_u32, parse_single_byte_range, parse_single_byte_range_flexible,
+    parse_single_byte_range_with_mode, resolve_byte_range, resolve_flexible_byte_range,
+    validate_artwork_kind, validate_backup_file_name, validate_cursor, validate_positive_id,
     validate_request, validate_resource_path,
 };

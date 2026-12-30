@@ -41,6 +41,18 @@ pub fn canonical_within(root: &Path, candidate: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Canonicalize `candidate` inside `root` via [`canonical_within`] and remove
+/// the resolved file. Returns `true` only when the resolved file existed inside
+/// `root` and was removed; missing paths, `..` traversal, and symlink escapes
+/// return `false` without touching files outside `root`.
+#[must_use]
+pub fn remove_file_within(root: &Path, candidate: &Path) -> bool {
+    let Some(resolved) = canonical_within(root, candidate) else {
+        return false;
+    };
+    std::fs::remove_file(&resolved).is_ok()
+}
+
 /// Return the canonicalized root path for `library_id`, cached in a bounded
 /// map and refreshed whenever `raw_root` changes.
 #[must_use]
@@ -225,5 +237,40 @@ mod tests {
         assert!(cached.is_some());
         invalidate_library_root(9_999_001);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_file_within_blocks_traversal_and_symlink_escape() {
+        let base = temp_dir("rm-within");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        assert!(std::fs::create_dir_all(&root).is_ok());
+        assert!(std::fs::create_dir_all(&outside).is_ok());
+
+        let inside_file = root.join("stale.png");
+        let outside_file = outside.join("keep.png");
+        assert!(std::fs::write(&inside_file, b"stale").is_ok());
+        assert!(std::fs::write(&outside_file, b"keep").is_ok());
+
+        // Legitimate file inside root is removed.
+        assert!(remove_file_within(&root, &inside_file));
+        assert!(!inside_file.exists());
+        assert!(!remove_file_within(&root, &inside_file));
+
+        // Relative and absolute `..` traversal cannot remove outside file.
+        assert!(!remove_file_within(&root, Path::new("../outside/keep.png")));
+        assert!(!remove_file_within(
+            &root,
+            &root.join("../outside/keep.png")
+        ));
+        assert!(outside_file.exists());
+
+        // Symlink inside root pointing outside root cannot delete target.
+        let escape_link = root.join("escape.png");
+        assert!(std::os::unix::fs::symlink(&outside_file, &escape_link).is_ok());
+        assert!(!remove_file_within(&root, &escape_link));
+        assert!(outside_file.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

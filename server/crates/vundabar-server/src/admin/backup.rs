@@ -49,18 +49,10 @@ pub(crate) fn backups_dir(config: &Config) -> PathBuf {
     config.data_dir.join(BACKUP_DIR_NAME)
 }
 
-/// Strict backup file-name policy: non-empty, <= 128 chars, a `.db` file,
-/// no leading dot and only ASCII alphanumerics plus `.`, `_`, `-`.
+/// Strict backup file-name policy (shared with `vundabar-bridge-proto`).
 #[must_use]
 pub(crate) fn valid_backup_file_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 128 || name.starts_with('.') {
-        return false;
-    }
-    if !name.ends_with(BACKUP_SUFFIX) {
-        return false;
-    }
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    vundabar_bridge_proto::validate_backup_file_name(name).is_ok()
 }
 
 /// Create the backups directory with mode `0700`.

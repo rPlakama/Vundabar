@@ -24,7 +24,6 @@ PROFILE="release"
 CRATE="vundabar-wasm"
 WASM_NAME="vundabar_wasm"
 SIZE_LIMIT=$((350 * 1024))
-EXPECTED_WASM_BINDGEN="0.2.127"
 
 log() { printf 'build-wasm: %s\n' "$*" >&2; }
 fail() {
@@ -48,6 +47,8 @@ if ! command -v wasm-ld >/dev/null 2>&1 && ! command -v lld >/dev/null 2>&1; the
   fail "wasm linker not found: rustc needs 'wasm-ld'/'lld' to link $TARGET (nix develop provides llvmPackages.lld)"
 fi
 
+EXPECTED_WASM_BINDGEN="$(sed -n 's/^wasm-bindgen = "=\([^"]*\)"$/\1/p' "$WORKSPACE/crates/$CRATE/Cargo.toml" | head -n1)"
+[[ -n "$EXPECTED_WASM_BINDGEN" ]] || fail "could not parse wasm-bindgen pin from $WORKSPACE/crates/$CRATE/Cargo.toml"
 ACTUAL_BINDGEN="$(wasm-bindgen --version | awk '{print $2}')"
 if [[ "$ACTUAL_BINDGEN" != "$EXPECTED_WASM_BINDGEN" ]]; then
   fail "wasm-bindgen CLI $ACTUAL_BINDGEN does not match the crate pin =$EXPECTED_WASM_BINDGEN"

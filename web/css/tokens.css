@@ -227,8 +227,10 @@ html[data-theme="light"],
   --md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
   --md-sys-motion-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
 
-  /* --- Elevation: tonal surfaces only. Levels are intentionally flat (no drop
-     shadows); hierarchy comes from surface-container roles + outline borders. --- */
+  /* --- Elevation: tonal surfaces only. Standard surfaces are intentionally flat
+     (no drop shadows); hierarchy comes from surface-container roles + outline
+     borders. Exception: immersive floating reader HUD chrome may opt into
+     `--md-sys-elevation-level2` over full-bleed page/artwork content. --- */
   --md-sys-elevation-level0: none;
   --md-sys-elevation-level1: none;
   --md-sys-elevation-level2: none;

@@ -678,3 +678,78 @@ async fn artwork_is_served_with_etag_and_missing_artwork_is_not_advertised() {
         .json();
     assert!(detail.palette.is_some(), "backdrop still yields a palette");
 }
+
+#[tokio::test]
+async fn admin_read_watch_key_and_cross_space_library_404() {
+    let app = TestApp::new().await;
+    let admin = app.setup_admin("admin", "password123").await;
+    let (watch_lib, _) = scan_fixture(&app, json!({})).await;
+    let all = listing(&admin, watch_lib, "limit=50").await;
+    let film = all
+        .items
+        .iter()
+        .find(|c| c.kind == WatchItemKind::Film)
+        .expect("film")
+        .clone();
+    let e01 = episode_of(&all.items, 1, 1);
+
+    // Seed admin like + in-progress watch state via cookie session.
+    assert_eq!(
+        admin
+            .post(
+                &format!("/api/v1/watch/items/{}/favorite", film.id),
+                Some(json!({"favorite": true})),
+            )
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        admin
+            .post(
+                &format!("/api/v1/watch/items/{}/progress", e01.id),
+                Some(json!({"position_ms": 500, "watched": false})),
+            )
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    // R-P0-1: Admin API key scoped strictly to `read:watch` (no `admin` scope)
+    // must still bypass per-library ACL in likes, history, and continue.
+    let key_resp = admin
+        .post(
+            "/api/v1/auth/api-keys",
+            Some(json!({"name": "admin-watch-only", "scopes": ["read:watch"]})),
+        )
+        .await;
+    assert_eq!(key_resp.status, StatusCode::OK, "{}", key_resp.text());
+    let token = key_resp.json_value()["token"]
+        .as_str()
+        .expect("api key token")
+        .to_owned();
+    let scoped_admin = app.client().with_bearer(&token);
+
+    let likes: WatchListDto = scoped_admin.get("/api/v1/watch/likes").await.json();
+    assert_eq!(ids(&likes.items), vec![film.id]);
+    let history: WatchListDto = scoped_admin.get("/api/v1/watch/history").await.json();
+    assert_eq!(ids(&history.items), vec![e01.id]);
+    let cont: WatchListDto = scoped_admin.get("/api/v1/watch/continue").await.json();
+    assert_eq!(ids(&cont.items), vec![e01.id]);
+
+    // R-P0-4: Cross-space library id must return 404 (not 403) even when the
+    // caller lacks ACL access to that foreign-space library.
+    let (read_lib, _) = app
+        .insert_library_with_dir("Private Read", "read", "books")
+        .await;
+    let (_, bob) = app.create_member(&admin, "bob", "memberpass1").await;
+    for path in [
+        format!("/api/v1/watch/libraries/{read_lib}/items"),
+        format!("/api/v1/watch/libraries/{read_lib}/series"),
+        format!("/api/v1/watch/libraries/{read_lib}/facets"),
+    ] {
+        let resp = bob.get(&path).await;
+        assert_eq!(resp.status, StatusCode::NOT_FOUND, "GET {path}");
+        assert_eq!(resp.error_code().as_deref(), Some("not_found"));
+    }
+}

@@ -5,8 +5,8 @@ services:
       dockerfile: Dockerfile
       args:
         # "server" (default, ffmpeg-headless) or "server-compat" (ffmpeg-full for HDR/DV tone-mapping)
-        VUNDABAR_PACKAGE: ${VUNDABAR_PACKAGE:-server}
-    image: vundabar-server:${VUNDABAR_PACKAGE:-server}
+        VUNDABAR_SERVER_PACKAGE: ${VUNDABAR_SERVER_PACKAGE:-server}
+    image: vundabar-server:${VUNDABAR_SERVER_PACKAGE:-server}
     container_name: vundabar
     user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
@@ -18,10 +18,6 @@ services:
       - "${VUNDABAR_BIND_HOST:-127.0.0.1}:${VUNDABAR_PORT:-8097}:8097"
 
     environment:
-      VUNDABAR_BIND_ADDR: "0.0.0.0:8097"
-      VUNDABAR_DATA_DIR: "/data"
-      VUNDABAR_CACHE_DIR: "/cache"
-      VUNDABAR_TRANSCODE_DIR: "/transcode"
       VUNDABAR_FSYNC_INTERVAL_SECS: ${VUNDABAR_FSYNC_INTERVAL_SECS:-20}
       VUNDABAR_SECURE_COOKIES: ${VUNDABAR_SECURE_COOKIES:-false}
       VUNDABAR_HW_TRANSCODE: ${VUNDABAR_HW_TRANSCODE:-none}
@@ -50,10 +46,3 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/curl", "-fsS", "http://127.0.0.1:8097/api/v1/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s

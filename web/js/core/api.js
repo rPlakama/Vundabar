@@ -2,9 +2,9 @@
 // SSE live events with exponential reconnect, silent health probe and offline
 // connectivity state. Browser ESM, no dependencies, no inline/unsafe DOM.
 
-import { encodeSeg, errorMessage, toQuery } from './api_helpers.js';
+import { CSRF_COOKIE, CSRF_HEADER, encodeSeg, errorMessage, isAdminAuth, toQuery } from './api_helpers.js';
 
-export { encodeSeg, errorMessage, toQuery };
+export { CSRF_COOKIE, CSRF_HEADER, encodeSeg, errorMessage, isAdminAuth, toQuery };
 
 const AUTH_PATH_PREFIX = '/api/v1/auth/';
 const EVENTS_URL = '/api/v1/events';
@@ -12,8 +12,6 @@ const HEALTH_URL = '/api/v1/health';
 const META_URL = '/api/v1/meta';
 const STATUS_URL = '/api/v1/auth/status';
 const ME_URL = '/api/v1/auth/me';
-const CSRF_COOKIE = 'vundabar_csrf';
-const CSRF_HEADER = 'X-CSRF-Token';
 const HEALTH_INTERVAL_MS = 5000;
 const HEALTH_TIMEOUT_MS = 3500;
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];

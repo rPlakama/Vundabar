@@ -362,7 +362,7 @@ private fun quoteStyle(prefs: NovelReaderPrefs): TextStyle = bodyStyle(prefs).co
 
 @Composable
 private fun monospaceStyle(): TextStyle = MaterialTheme.typography.bodyMedium.copy(
-    fontFamily = FontFamily.Monospace,
+    fontFamily = MonoFontFamily,
     fontSize = 14.sp,
     lineHeight = 22.sp,
 )

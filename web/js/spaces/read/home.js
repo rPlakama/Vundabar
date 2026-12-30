@@ -9,11 +9,11 @@ import {
   emptyState,
   errorState,
   formatPct,
-  icon,
   renderSkeleton,
   shelf,
   showSnackbar,
 } from '../../core/components.js';
+import { isAdminAuth } from '../../core/api.js';
 import { ledger } from '../../core/offline_ledger.js';
 import * as read from './api_read.js';
 
@@ -39,26 +39,17 @@ export async function mount(root, ctx) {
   let refreshTimer = 0;
   const unsubscribers = [];
 
-  function revertFavoriteButton(event, title, liked) {
-    const node = event && (event.currentTarget || event.target);
-    const btn = node && typeof node.closest === 'function' ? node.closest('.media-card-favorite') : null;
-    if (!btn) return;
-    const on = Boolean(liked);
-    const name = title || 'Untitled';
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.setAttribute('aria-label', on ? `Remove ${name} from favourites` : `Add ${name} to favourites`);
-    btn.setAttribute('title', on ? 'Remove from favourites' : 'Add to favourites');
-    btn.replaceChildren(icon(on ? 'heart-filled' : 'heart', { size: 20 }));
-  }
-
-  function handleCardLike(work, next, event) {
+  function handleCardLike(work, next) {
     const previous = Boolean(work.liked);
     work.liked = Boolean(next);
-    read.likeWork(work, next).catch((err) => {
-      work.liked = previous;
-      revertFavoriteButton(event, work.title, previous);
-      showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
-    });
+    return read.likeWork(work, next).then(
+      () => true,
+      (err) => {
+        work.liked = previous;
+        showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
+        return false;
+      },
+    );
   }
 
   function render(data, { offline = false } = {}) {
@@ -71,7 +62,7 @@ export async function mount(root, ctx) {
 
     if (offline) content.appendChild(read.offlineNote('Offline — showing the last cached Read home.'));
 
-    const isAdmin = ctx.auth && ctx.auth.role === 'admin';
+    const isAdmin = isAdminAuth(ctx);
 
     if (!libraries.length && !continueReading.length && !recentlyAdded.length) {
       content.appendChild(
@@ -101,7 +92,7 @@ export async function mount(root, ctx) {
             return read.workCard(work, {
               badge: 'Resume',
               subtitle: subtitleParts.join(' · '),
-              onFavorite: (next, event) => handleCardLike(work, next, event),
+              onFavorite: (next) => handleCardLike(work, next),
             });
           },
         }),
@@ -120,7 +111,7 @@ export async function mount(root, ctx) {
           href: read.libraryRoute(lib.id),
           items: works,
           id: `read-home-lib-${lib.id}`,
-          renderItem: (work) => read.workCard(work, { onFavorite: (next, event) => handleCardLike(work, next, event) }),
+          renderItem: (work) => read.workCard(work, { onFavorite: (next) => handleCardLike(work, next) }),
         }),
       );
     }
@@ -132,7 +123,7 @@ export async function mount(root, ctx) {
           href: '/read/libraries',
           items: recentlyAdded,
           id: 'read-home-recent',
-          renderItem: (work) => read.workCard(work, { onFavorite: (next, event) => handleCardLike(work, next, event) }),
+          renderItem: (work) => read.workCard(work, { onFavorite: (next) => handleCardLike(work, next) }),
         }),
       );
     }

@@ -8,7 +8,7 @@
 #   docker compose up -d --build
 #
 # HDR/DV tone-mapping compatibility pack (ffmpeg-full):
-#   VUNDABAR_PACKAGE=server-compat docker compose up -d --build
+#   VUNDABAR_SERVER_PACKAGE=server-compat docker compose up -d --build
 
 FROM nixos/nix:2.28.5 AS builder
 
@@ -19,13 +19,13 @@ WORKDIR /src
 COPY . /src
 
 # Build target from flake.nix: "server" (default) or "server-compat" (HDR tone-map).
-ARG VUNDABAR_PACKAGE=server
+ARG VUNDABAR_SERVER_PACKAGE=server
 
 # Build the server plus minimal runtime TLS certs + curl for healthchecks
 # (all pinned via the repo's flake.lock via --inputs-from), then copy the exact
 # Nix closure into /rootfs.
 RUN set -eux; \
-    SERVER_OUT="$(nix build --no-link --print-out-paths "path:/src#${VUNDABAR_PACKAGE}")"; \
+    SERVER_OUT="$(nix build --no-link --print-out-paths "path:/src#${VUNDABAR_SERVER_PACKAGE}")"; \
     CACERT_OUT="$(nix build --inputs-from path:/src --no-link --print-out-paths nixpkgs#cacert)"; \
     CURL_OUT="$(nix build --inputs-from path:/src --no-link --print-out-paths nixpkgs#curlMinimal)"; \
     mkdir -p /rootfs/nix/store /rootfs/usr/local/bin /rootfs/etc/ssl/certs \

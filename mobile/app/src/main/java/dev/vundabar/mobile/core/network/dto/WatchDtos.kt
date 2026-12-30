@@ -157,8 +157,20 @@ data class WatchStreamDto(
     val hdrKind: String? = null,
     @SerialName("dv_profile")
     val dvProfile: Int? = null,
+    @SerialName("dv_level")
+    val dvLevel: Int? = null,
+    @SerialName("dv_bl_compat_id")
+    val dvBlCompatId: Int? = null,
+    @SerialName("color_primaries")
+    val colorPrimaries: String? = null,
+    @SerialName("color_transfer")
+    val colorTransfer: String? = null,
+    @SerialName("color_space")
+    val colorSpace: String? = null,
     @SerialName("bit_depth")
     val bitDepth: Int? = null,
+    @SerialName("frame_rate")
+    val frameRate: String? = null,
     @SerialName("channel_layout")
     val channelLayout: String? = null,
     @SerialName("sample_rate")
@@ -426,6 +438,25 @@ enum class PlaybackTier(val wire: String) {
         }
 }
 
+/** How the playback planner auto-selects a subtitle track. */
+@Serializable
+enum class SubtitleMode(val wire: String) {
+    @SerialName("auto")
+    Auto("auto"),
+
+    @SerialName("smart")
+    Smart("smart"),
+
+    @SerialName("always")
+    Always("always"),
+
+    @SerialName("forced")
+    Forced("forced"),
+
+    @SerialName("off")
+    Off("off"),
+}
+
 @Serializable
 data class PlaybackInfoRequest(
     @SerialName("audio_stream_index")
@@ -440,6 +471,12 @@ data class PlaybackInfoRequest(
     val supportedVideoCodecs: List<String>? = null,
     @SerialName("supported_audio_codecs")
     val supportedAudioCodecs: List<String>? = null,
+    @SerialName("preferred_audio_language")
+    val preferredAudioLanguage: String? = null,
+    @SerialName("preferred_subtitle_language")
+    val preferredSubtitleLanguage: String? = null,
+    @SerialName("subtitle_mode")
+    val subtitleMode: SubtitleMode? = null,
     @SerialName("supported_containers")
     val supportedContainers: List<String>? = null,
     @SerialName("supports_multi_audio_direct")
@@ -448,12 +485,16 @@ data class PlaybackInfoRequest(
     val supportedHdrFormats: List<String>? = null,
     @SerialName("supported_dv_profiles")
     val supportedDvProfiles: List<Int>? = null,
+    @SerialName("supported_audio_profiles")
+    val supportedAudioProfiles: List<String>? = null,
     @SerialName("audio_passthrough_codecs")
     val audioPassthroughCodecs: List<String>? = null,
     @SerialName("max_audio_channels")
     val maxAudioChannels: Int? = null,
     @SerialName("supports_dv_hdr10_fallback")
     val supportsDvHdr10Fallback: Boolean? = null,
+    @SerialName("supports_hdr_tonemapping")
+    val supportsHdrTonemapping: Boolean? = null,
     @SerialName("device_class")
     val deviceClass: String? = null,
     @SerialName("audio_decode_preference")
@@ -476,6 +517,10 @@ data class PlaybackPipelineHintsDto(
     val sourceHdrFormat: String? = null,
     @SerialName("dv_profile")
     val dvProfile: Int? = null,
+    @SerialName("dv_bl_compat_id")
+    val dvBlCompatId: Int? = null,
+    @SerialName("dv_fallback_format")
+    val dvFallbackFormat: String? = null,
     @SerialName("requires_tone_mapping")
     val requiresToneMapping: Boolean = false,
     @SerialName("video_delivery")
@@ -486,6 +531,8 @@ data class PlaybackPipelineHintsDto(
     val audioOutputChannels: Int? = null,
     @SerialName("recommended_audio_index")
     val recommendedAudioIndex: Int? = null,
+    @SerialName("preferred_decoder")
+    val preferredDecoder: String? = null,
     val badges: List<String> = emptyList(),
     @SerialName("decision_codes")
     val decisionCodes: List<String> = emptyList(),

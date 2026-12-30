@@ -2,7 +2,6 @@ package dev.vundabar.mobile.core.sync
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
-import dev.vundabar.mobile.core.auth.AuthMode
 import dev.vundabar.mobile.core.auth.ServerCredentialsStore
 import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.network.AuthHeaders
@@ -89,10 +88,9 @@ class WatchDownloadManager @Inject constructor(
             quality.maxHeight?.let { append("?max_height=$it") }
         }
         val url = ServerOrigin.resolve(creds.activeBaseUrl, path)
-        val (authName, authVal) = when (creds.authMode) {
-            AuthMode.ApiKey -> "Authorization" to "Bearer ${creds.apiKey.orEmpty()}"
-            AuthMode.Cookie -> "Cookie" to "${AuthHeaders.COOKIE_SESSION}=${creds.sessionToken.orEmpty()}"
-        }
+        val authPair = AuthHeaders.authHeaderPair(creds)
+        val authName = authPair?.first
+        val authVal = authPair?.second
 
         ensureRustStore()
         if (RustBackendBridge.isNativeLoaded) {

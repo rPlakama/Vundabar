@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,10 +44,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,10 +59,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.core.network.dto.ReadSeriesSummary
 import dev.vundabar.mobile.ui.components.ArtworkImage
+import dev.vundabar.mobile.ui.components.AutoLoadMoreEffect
 import dev.vundabar.mobile.ui.components.CardProgressBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
 import dev.vundabar.mobile.ui.components.LibraryTile
+import dev.vundabar.mobile.ui.components.PaginationFooter
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
@@ -222,18 +220,12 @@ fun ReadLibraryScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val page = state.page
-    val shouldLoadMore by remember(gridState) {
-        derivedStateOf {
-            val total = gridState.layoutInfo.totalItemsCount
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 8
-        }
-    }
-    LaunchedEffect(state.tab, shouldLoadMore, page.loadingMore, page.loading, page.nextCursor) {
-        if ((state.tab == ReadLibraryTab.Works || state.tab == ReadLibraryTab.Unread) && shouldLoadMore && page.canLoadMore) {
-            viewModel.loadMore()
-        }
-    }
+    AutoLoadMoreEffect(
+        gridState = gridState,
+        page = page,
+        enabled = state.tab == ReadLibraryTab.Works || state.tab == ReadLibraryTab.Unread,
+        onLoadMore = viewModel::loadMore,
+    )
 
     Column(modifier = Modifier.fillMaxSize()) {
         PageHeading(
@@ -333,29 +325,11 @@ fun ReadLibraryScreen(
                             )
                         }
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                when {
-                                    page.loadingMore -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Loading more…", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    page.error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = page.error.orEmpty(),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        TextButton(onClick = viewModel::loadMore) { Text("Retry") }
-                                    }
-                                    page.endReached && page.items.isNotEmpty() -> Text(
-                                        text = "End of library",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                            PaginationFooter(
+                                page = page,
+                                endLabel = "End of library",
+                                onLoadMore = viewModel::loadMore,
+                            )
                         }
                     }
                 }

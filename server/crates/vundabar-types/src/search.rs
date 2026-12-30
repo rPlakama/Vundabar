@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::MediaSpace;
 
+/// Maximum search result limit shared by HTTP search, external bridge validation,
+/// and airlock normalization.
+pub const MAX_SEARCH_LIMIT: u32 = 50;
+
 /// Search engine actually used for this response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -29,6 +29,7 @@ import {
   showSnackbar,
   splitLinkButton,
 } from '../../core/components.js';
+import { isAdminAuth } from '../../core/api.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import * as read from './api_read.js';
@@ -163,7 +164,7 @@ function buildHero(series, works, resumeWork, ctx, { onReload, onMarkAll }) {
     title,
     onApplied: () => { if (typeof onReload === 'function') onReload(); },
   });
-  const isAdmin = Boolean(ctx && ctx.user && ctx.user.role === 'admin');
+  const isAdmin = isAdminAuth(ctx);
   if (resumeWork && resumeWork.id !== undefined && resumeWork.id !== null) {
     const resumeTitle = resumeWork.title || title;
     const label = resumeWork.progress ? 'Resume' : 'Start reading';
@@ -180,18 +181,17 @@ function buildHero(series, works, resumeWork, ctx, { onReload, onMarkAll }) {
         { label: 'Reset all progress', icon: 'refresh', onSelect: () => onMarkAll(false) },
         { separator: true },
         {
-          label: 'Review / match metadata',
-          icon: 'search',
-          onSelect: () => {
-            if (isAdmin && typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata');
-            else openManualIdentify();
-          },
-        },
-        {
-          label: 'Manual identify / lock…',
-          icon: 'settings',
+          label: 'Identify / match metadata…',
+          icon: 'edit',
           onSelect: openManualIdentify,
         },
+        ...(isAdmin
+          ? [{
+              label: 'Metadata review queue',
+              icon: 'search',
+              onSelect: () => { if (typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata'); },
+            }]
+          : []),
       ],
     });
     actions.append(

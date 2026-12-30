@@ -36,10 +36,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,8 +48,6 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.vundabar.mobile.core.network.PagedUiState
 import dev.vundabar.mobile.core.network.dto.WatchSeriesListItem
 import dev.vundabar.mobile.ui.components.ArtworkImage
+import dev.vundabar.mobile.ui.components.AutoLoadMoreEffect
 import dev.vundabar.mobile.ui.components.CardProgressBar
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorState
@@ -76,6 +73,7 @@ import dev.vundabar.mobile.ui.components.InlineLoading
 import dev.vundabar.mobile.ui.components.LibraryTile
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
+import dev.vundabar.mobile.ui.components.PaginationFooter
 import dev.vundabar.mobile.ui.components.WatchCard
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
@@ -146,33 +144,20 @@ fun WatchLibraryScreen(
     val page = state.page
     val seriesPage = state.seriesPage
 
-    val shouldLoadMoreItems by remember(itemsGridState) {
-        derivedStateOf {
-            val total = itemsGridState.layoutInfo.totalItemsCount
-            val lastVisible = itemsGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 8
-        }
-    }
-    LaunchedEffect(state.tab, shouldLoadMoreItems, page.loadingMore, page.loading, page.nextCursor, page.error) {
-        if ((state.tab == WatchLibraryTab.Items || state.tab == WatchLibraryTab.Unwatched) &&
-            shouldLoadMoreItems && page.canLoadMore && page.error == null
-        ) {
-            viewModel.loadMore()
-        }
-    }
-
-    val shouldLoadMoreSeries by remember(seriesGridState) {
-        derivedStateOf {
-            val total = seriesGridState.layoutInfo.totalItemsCount
-            val lastVisible = seriesGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 6
-        }
-    }
-    LaunchedEffect(state.tab, shouldLoadMoreSeries, seriesPage.loadingMore, seriesPage.loading, seriesPage.nextCursor, seriesPage.error) {
-        if (state.tab == WatchLibraryTab.Series && shouldLoadMoreSeries && seriesPage.canLoadMore && seriesPage.error == null) {
-            viewModel.loadMoreSeries()
-        }
-    }
+    AutoLoadMoreEffect(
+        gridState = itemsGridState,
+        page = page,
+        enabled = state.tab == WatchLibraryTab.Items || state.tab == WatchLibraryTab.Unwatched,
+        prefetchThreshold = 8,
+        onLoadMore = viewModel::loadMore,
+    )
+    AutoLoadMoreEffect(
+        gridState = seriesGridState,
+        page = seriesPage,
+        enabled = state.tab == WatchLibraryTab.Series,
+        prefetchThreshold = 6,
+        onLoadMore = viewModel::loadMoreSeries,
+    )
 
     val subtitle = watchLibrarySubtitle(state.library, state.itemsTotal)
     if (state.resolvingTab) {
@@ -731,51 +716,6 @@ private fun FacetChipGroup(
                     },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun <T> PaginationFooter(
-    page: PagedUiState<T>,
-    endLabel: String,
-    onLoadMore: () -> Unit,
-) {
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            page.loadingMore -> Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text("Loading more…", style = MaterialTheme.typography.bodySmall)
-            }
-            page.error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = page.error.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Spacer(Modifier.width(8.dp))
-                TextButton(
-                    onClick = onLoadMore,
-                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
-                ) { Text("Retry") }
-            }
-            page.canLoadMore -> FilledTonalButton(
-                onClick = onLoadMore,
-                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
-            ) {
-                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Load more")
-            }
-            page.endReached && page.items.isNotEmpty() -> Text(
-                text = endLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

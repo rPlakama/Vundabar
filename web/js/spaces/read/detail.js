@@ -22,6 +22,7 @@ import {
   splitButton,
   splitLinkButton,
 } from '../../core/components.js';
+import { isAdminAuth } from '../../core/api.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { ledger } from '../../core/offline_ledger.js';
 import * as theme from '../../core/theme.js';
@@ -237,15 +238,14 @@ export async function mount(root, ctx) {
           ? [{ label: 'Reset Progress', icon: 'refresh', onSelect: () => { void runProgressAction(() => markWorkUnread(work), 'Reading progress cleared.'); } }]
           : []),
         { separator: true },
-        {
-          label: 'Review / match metadata',
-          icon: 'search',
-          onSelect: () => {
-            if (ctx.auth && ctx.auth.role === 'admin' && typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata');
-            else openManualIdentify();
-          },
-        },
-        { label: 'Manual identify / lock…', icon: 'edit', onSelect: openManualIdentify },
+        { label: 'Identify / match metadata…', icon: 'edit', onSelect: openManualIdentify },
+        ...(isAdminAuth(ctx)
+          ? [{
+              label: 'Metadata review queue',
+              icon: 'search',
+              onSelect: () => { if (typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata'); },
+            }]
+          : []),
       ],
     });
     actions.appendChild(resumeBtn);

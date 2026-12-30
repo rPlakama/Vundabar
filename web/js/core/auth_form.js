@@ -653,51 +653,24 @@ export function createFormField(opts) {
     placeholder: placeholder || undefined,
     autocomplete: autocomplete || undefined,
     id,
+    errorClass,
   });
-  const wrapper = made.wrapper;
-  const input = made.input;
-  input.id = id;
-  input.name = name;
-  input.type = type;
-  input.required = Boolean(required);
-  if (autocomplete) input.setAttribute('autocomplete', autocomplete);
-  if (placeholder) input.setAttribute('placeholder', placeholder);
+  const { wrapper, input, errorEl, setError, clear } = made;
   if (maxlength) input.setAttribute('maxlength', String(maxlength));
   input.setAttribute('autocapitalize', 'none');
   if (name === 'username') {
     input.setAttribute('spellcheck', 'false');
     input.setAttribute('autocorrect', 'off');
   }
-  const errorId = `${id}-error`;
-  const baseDescribedBy = (input.getAttribute('aria-describedby') || '').trim();
-  const errorNode = el('p', { class: errorClass, id: errorId, role: 'alert', hidden: true });
-  errorNode.hidden = true;
-  wrapper.append(errorNode);
-  const control = {
+  return {
     id,
     wrapper,
     input,
-    errorNode,
-    setError(message) {
-      if (message) {
-        errorNode.textContent = message;
-        errorNode.hidden = false;
-        input.setAttribute('aria-invalid', 'true');
-        input.setAttribute('aria-describedby', [baseDescribedBy, errorId].filter(Boolean).join(' '));
-      } else {
-        errorNode.textContent = '';
-        errorNode.hidden = true;
-        input.removeAttribute('aria-invalid');
-        if (baseDescribedBy) input.setAttribute('aria-describedby', baseDescribedBy);
-        else input.removeAttribute('aria-describedby');
-      }
-    },
-    clear() {
-      control.setError('');
-    },
+    errorNode: errorEl,
+    setError,
+    clear,
     focus() {
       focusElement(input);
     },
   };
-  return control;
 }

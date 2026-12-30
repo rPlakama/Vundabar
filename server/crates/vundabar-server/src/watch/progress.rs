@@ -324,7 +324,7 @@ pub async fn list_likes(
 ) -> AppResult<Json<WatchListDto>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     Ok(Json(
-        likes_page(&state, auth.account.id, auth.is_admin(), &query).await?,
+        likes_page(&state, auth.account.id, auth.bypasses_library_acl(), &query).await?,
     ))
 }
 
@@ -337,7 +337,7 @@ pub async fn list_history(
 ) -> AppResult<Json<WatchListDto>> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
     Ok(Json(
-        history_page(&state, auth.account.id, auth.is_admin(), &query).await?,
+        history_page(&state, auth.account.id, auth.bypasses_library_acl(), &query).await?,
     ))
 }
 
@@ -360,7 +360,7 @@ pub async fn list_continue(
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(auth.account.id)
-        .bind(i64::from(auth.is_admin()))
+        .bind(i64::from(auth.bypasses_library_acl()))
         .bind(i64::from(limit))
         .fetch_all(state.db.library())
         .await?;

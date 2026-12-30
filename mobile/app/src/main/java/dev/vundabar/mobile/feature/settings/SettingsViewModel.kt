@@ -22,7 +22,9 @@ import dev.vundabar.mobile.core.network.dto.ChangePasswordRequest
 import dev.vundabar.mobile.core.network.dto.CreateApiKeyRequest
 import dev.vundabar.mobile.core.network.dto.DirectHandoffPayload
 import dev.vundabar.mobile.core.network.dto.QrApproveRequest
+import dev.vundabar.mobile.core.network.dto.QrClientKind
 import dev.vundabar.mobile.core.network.dto.QrLookupResponse
+import dev.vundabar.mobile.core.network.dto.QrPairingStatus
 import dev.vundabar.mobile.core.network.dto.SessionDto
 import dev.vundabar.mobile.core.network.dto.SyncStats
 import dev.vundabar.mobile.core.network.dto.VundabarJson
@@ -260,8 +262,8 @@ class SettingsViewModel @Inject constructor(
                             pairId = "",
                             userCode = "",
                             deviceLabel = "${handoff.deviceLabel} (${handoff.host})",
-                            clientKind = "native",
-                            status = "pending",
+                            clientKind = QrClientKind.Native,
+                            status = QrPairingStatus.Pending,
                         ),
                         includeAdmin = false,
                         error = null,
@@ -307,12 +309,12 @@ class SettingsViewModel @Inject constructor(
             }
             try {
                 val info = api.qrLookup(code = payload.userCode, pairId = payload.pairId)
-                if (!info.status.equals("pending", ignoreCase = true)) {
+                if (info.status != QrPairingStatus.Pending) {
                     update {
                         it.copy(
                             qrApprove = it.qrApprove.copy(
                                 stage = QrApproveStage.SCAN,
-                                error = "This pairing request is no longer pending (${info.status}).",
+                                error = "This pairing request is no longer pending (${info.status.wire}).",
                                 scanResetToken = it.qrApprove.scanResetToken + 1,
                             ),
                         )
@@ -582,18 +584,20 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun revokeSession(sessionId: Long) {
-        runAction("Session revoked.") {
+        runAction {
             api.deleteSession(sessionId)
             update { it.copy(sessions = it.sessions.filterNot { s -> s.id == sessionId }) }
+            "Session revoked."
         }
     }
 
     fun signOutAll() {
-        runAction("Signed out of all other sessions.") {
+        runAction {
             val result = api.signOutAll()
-            update { it.copy(sessions = it.sessions.filter { s -> s.current }, message = "Revoked ${result.revoked} other session(s).") }
+            update { it.copy(sessions = it.sessions.filter { s -> s.current }) }
             // The current session cookie may also have been cleared by the
             // server; the shell's next /auth/me validation will reconnect if so.
+            "Revoked ${result.revoked} other session(s)."
         }
     }
 
@@ -609,39 +613,33 @@ class SettingsViewModel @Inject constructor(
                 update { it.copy(error = "Select at least one scope for the key.") }
                 return
             }
-            s.busy -> return
         }
-        viewModelScope.launch {
-            update { it.copy(busy = true, error = null, message = null) }
-            try {
-                val created = api.createApiKey(
-                    CreateApiKeyRequest(
-                        name = name,
-                        scopes = s.newKeyScopes.toList(),
-                        allowExternal = s.newKeyAllowExternal,
-                    ),
+        runAction {
+            val created = api.createApiKey(
+                CreateApiKeyRequest(
+                    name = name,
+                    scopes = s.newKeyScopes.toList(),
+                    allowExternal = s.newKeyAllowExternal,
+                ),
+            )
+            update {
+                it.copy(
+                    apiKeys = (it.apiKeys.filterNot { k -> k.id == created.key.id } + created.key).sortedBy { k -> k.id },
+                    newKeyName = "",
+                    newKeyAllowExternal = false,
+                    createdKeyToken = created.token,
+                    createdKeyName = created.key.name,
                 )
-                update {
-                    it.copy(
-                        busy = false,
-                        apiKeys = (it.apiKeys.filterNot { k -> k.id == created.key.id } + created.key).sortedBy { k -> k.id },
-                        newKeyName = "",
-                        newKeyAllowExternal = false,
-                        createdKeyToken = created.token,
-                        createdKeyName = created.key.name,
-                        message = "API key created. Copy the token now — it won't be shown again.",
-                    )
-                }
-            } catch (e: ApiException) {
-                update { it.copy(busy = false, error = e.userMessage()) }
             }
+            "API key created. Copy the token now — it won't be shown again."
         }
     }
 
     fun revokeApiKey(keyId: Long) {
-        runAction("API key revoked.") {
+        runAction {
             api.deleteApiKey(keyId)
             update { it.copy(apiKeys = it.apiKeys.filterNot { k -> k.id == keyId }) }
+            "API key revoked."
         }
     }
 
@@ -656,23 +654,11 @@ class SettingsViewModel @Inject constructor(
                 update { it.copy(error = "New password must be at least 8 characters.") }
                 return
             }
-            s.busy -> return
         }
-        viewModelScope.launch {
-            update { it.copy(busy = true, error = null, message = null) }
-            try {
-                api.changePassword(ChangePasswordRequest(currentPassword = s.currentPassword, newPassword = s.newPassword))
-                update {
-                    it.copy(
-                        busy = false,
-                        currentPassword = "",
-                        newPassword = "",
-                        message = "Password changed.",
-                    )
-                }
-            } catch (e: ApiException) {
-                update { it.copy(busy = false, error = e.userMessage()) }
-            }
+        runAction {
+            api.changePassword(ChangePasswordRequest(currentPassword = s.currentPassword, newPassword = s.newPassword))
+            update { it.copy(currentPassword = "", newPassword = "") }
+            "Password changed."
         }
     }
 
@@ -692,12 +678,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    private fun runAction(successMessage: String, block: suspend () -> Unit) {
+    private fun runAction(block: suspend () -> String) {
         if (_state.value.busy) return
         viewModelScope.launch {
             update { it.copy(busy = true, error = null, message = null) }
             try {
-                block()
+                val successMessage = block()
                 update { it.copy(busy = false, message = successMessage) }
             } catch (e: ApiException) {
                 update { it.copy(busy = false, error = e.userMessage()) }

@@ -11,9 +11,11 @@
   lib,
 }:
 let
+  buildToolsVersion = "37.0.0";
+
   androidPackages = pkgs.androidenv.composeAndroidPackages {
     platformVersions = [ "37.0" ];
-    buildToolsVersions = [ "36.0.0" "37.0.0" ];
+    buildToolsVersions = [ "36.0.0" buildToolsVersion ];
     includeCmake = false;
     includeNDK = false;
   };
@@ -54,15 +56,32 @@ let
     data = lib.importJSON ./deps.json;
   };
 
-  mobileVersion = "0.1.9";
+  mobileVersion = (lib.importTOML ./rust-core/Cargo.toml).package.version;
 
   mkMobilePackage =
     {
       pname,
       gradleBuildTask,
-      apkRelPath,
-      apkOutName,
+      apkRelPath ? null,
+      apkOutName ? null,
       extraGradleFlags ? [ ],
+      installPhase ? ''
+        runHook preInstall
+        mkdir -p "$out"
+        cp "${apkRelPath}" "$out/${apkOutName}"
+        # Sanity check: the Kotlin sources must actually reach the APK DEX,
+        # and the manifest must declare the launcher activity.
+        python3 -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    dex = [n for n in z.namelist() if n.endswith(".dex")]
+    assert dex, "APK contains no DEX!"
+    blob = b"".join(z.read(d) for d in dex)
+    assert b"MainActivity" in blob, "APK missing MainActivity in DEX!"
+    assert b"dev/vundabar/mobile" in blob, "APK missing dev.vundabar.mobile classes!"
+' "$out/${apkOutName}"
+        runHook postInstall
+      '',
       description,
     }:
     pkgs.stdenv.mkDerivation {
@@ -75,7 +94,9 @@ let
         pkgs.gradle_9
         pkgs.jdk17
         pkgs.kotlin
-        pkgs.python3
+      ]
+      ++ lib.optionals (apkRelPath != null) [ pkgs.python3 ]
+      ++ [
         androidPackages.platform-tools
       ];
 
@@ -97,27 +118,9 @@ let
 
       gradleFlags = [
         "-Dorg.gradle.java.home=${pkgs.jdk17}"
-        "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/37.0.0/aapt2"
+        "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/${buildToolsVersion}/aapt2"
       ] ++ extraGradleFlags;
-      inherit gradleBuildTask;
-
-      installPhase = ''
-        runHook preInstall
-        mkdir -p "$out"
-        cp "${apkRelPath}" "$out/${apkOutName}"
-        # Sanity check: the Kotlin sources must actually reach the APK DEX,
-        # and the manifest must declare the launcher activity.
-        python3 -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as z:
-    dex = [n for n in z.namelist() if n.endswith(".dex")]
-    assert dex, "APK contains no DEX!"
-    blob = b"".join(z.read(d) for d in dex)
-    assert b"MainActivity" in blob, "APK missing MainActivity in DEX!"
-    assert b"dev/vundabar/mobile" in blob, "APK missing dev.vundabar.mobile classes!"
-' "$out/${apkOutName}"
-        runHook postInstall
-      '';
+      inherit gradleBuildTask installPhase;
 
       meta = {
         inherit description;
@@ -154,31 +157,8 @@ in
   };
 
   # Reproducible offline JVM unit test suite (`nix build .#mobile-tests`).
-  mobile-tests = pkgs.stdenv.mkDerivation {
+  mobile-tests = mkMobilePackage {
     pname = "vundabar-mobile-tests";
-    version = mobileVersion;
-    src = mobileSrc;
-    nativeBuildInputs = [
-      pkgs.gradle_9
-      pkgs.jdk17
-      pkgs.kotlin
-      androidPackages.platform-tools
-    ];
-    mitmCache = mobileMitmCache;
-    preConfigure = ''
-      export HOME="$TMPDIR/home"
-      export ANDROID_HOME="${androidHome}"
-      export ANDROID_SDK_ROOT="$ANDROID_HOME"
-      export ANDROID_USER_HOME="$TMPDIR/.android"
-      export GRADLE_USER_HOME="$TMPDIR/gradle"
-      mkdir -p "$HOME" "$ANDROID_USER_HOME" "$GRADLE_USER_HOME"
-      printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-      sed -i 's/-Xmx4096m/-Xmx2g/' gradle.properties
-    '';
-    gradleFlags = [
-      "-Dorg.gradle.java.home=${pkgs.jdk17}"
-      "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/37.0.0/aapt2"
-    ];
     gradleBuildTask = ":app:testDebugUnitTest";
     installPhase = ''
       runHook preInstall
@@ -186,10 +166,7 @@ in
       cp -r app/build/test-results/testDebugUnitTest "$out/test-results"
       runHook postInstall
     '';
-    meta = {
-      description = "Vundabar Android client JVM unit tests";
-      platforms = [ "x86_64-linux" ];
-    };
+    description = "Vundabar Android client JVM unit tests";
   };
 
   # R8-minified, resource-shrunk release universal APK (`nix build .#mobile-release`).
@@ -235,7 +212,7 @@ in
         : "''${VUNDABAR_RELEASE_STORE_PASSWORD:?set VUNDABAR_RELEASE_STORE_PASSWORD}"
         : "''${VUNDABAR_RELEASE_KEY_ALIAS:?set VUNDABAR_RELEASE_KEY_ALIAS}"
         export JAVA_HOME="''${JAVA_HOME:-${pkgs.jdk17}}"
-        export PATH="${androidHome}/build-tools/37.0.0:${pkgs.jdk17}/bin:$PATH"
+        export PATH="${androidHome}/build-tools/${buildToolsVersion}:${pkgs.jdk17}/bin:$PATH"
         apksigner sign \
           --ks "$VUNDABAR_RELEASE_STORE_FILE" \
           --ks-pass "env:VUNDABAR_RELEASE_STORE_PASSWORD" \

@@ -390,16 +390,9 @@ pub async fn library_dtos(db: &Db, rows: Vec<LibraryRow>) -> AppResult<Vec<Libra
     Ok(out)
 }
 
-/// Require that `auth` may access `library_id`; returns the library row.
-/// Missing library => 404; ungranted library for a member => 403.
-pub async fn require_library_access(
-    db: &Db,
-    auth: &AuthContext,
-    library_id: i64,
-) -> AppResult<LibraryRow> {
-    let library = get_library(db, library_id).await?;
+async fn check_library_acl(db: &Db, auth: &AuthContext, library_id: i64) -> AppResult<()> {
     if auth.bypasses_library_acl() {
-        return Ok(library);
+        return Ok(());
     }
     let granted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM account_library_access WHERE account_id = ?1 AND library_id = ?2",
@@ -413,11 +406,25 @@ pub async fn require_library_access(
             "you do not have access to this library",
         ));
     }
+    Ok(())
+}
+
+/// Require that `auth` may access `library_id`; returns the library row.
+/// Missing library => 404; ungranted library for a member => 403.
+pub async fn require_library_access(
+    db: &Db,
+    auth: &AuthContext,
+    library_id: i64,
+) -> AppResult<LibraryRow> {
+    let library = get_library(db, library_id).await?;
+    check_library_acl(db, auth, library_id).await?;
     Ok(library)
 }
 
 /// Require access by space as well (prevents a Watch key reading Read
-/// libraries of the same account when scopes are split).
+/// libraries of the same account when scopes are split). Checks `space`
+/// before per-library ACL so cross-space IDs always return `404` instead of
+/// leaking existence via `403`.
 pub async fn require_space_library_access(
     db: &Db,
     auth: &AuthContext,
@@ -428,10 +435,14 @@ pub async fn require_space_library_access(
         MediaSpace::Watch => ApiKeyScope::ReadWatch,
         MediaSpace::Read => ApiKeyScope::ReadRead,
     })?;
-    let library = require_library_access(db, auth, library_id).await?;
+    let library = get_library(db, library_id).await?;
     if library.space != space {
-        return Err(AppError::not_found("library not found"));
+        return Err(AppError::not_found(match space {
+            MediaSpace::Watch => "watch library not found",
+            MediaSpace::Read => "read library not found",
+        }));
     }
+    check_library_acl(db, auth, library_id).await?;
     Ok(library)
 }
 

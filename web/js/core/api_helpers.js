@@ -1,4 +1,15 @@
-// Pure URL/query/error helpers shared across core, Watch, Read, and Admin API modules.
+// Pure URL/query/error/auth helpers shared across core, Watch, Read, and Admin modules.
+
+export const CSRF_COOKIE = 'vundabar_csrf';
+export const CSRF_HEADER = 'X-CSRF-Token';
+
+/** Return true if a router context (`{ auth }`) or auth state object has the admin role. */
+export function isAdminAuth(ctxOrAuth) {
+  if (!ctxOrAuth || typeof ctxOrAuth !== 'object') return false;
+  const auth = Object.prototype.hasOwnProperty.call(ctxOrAuth, 'auth') ? ctxOrAuth.auth : ctxOrAuth;
+  if (!auth || typeof auth !== 'object') return false;
+  return auth.role === 'admin' || Boolean(auth.account && auth.account.role === 'admin');
+}
 
 export function encodeSeg(value) {
   return encodeURIComponent(String(value));

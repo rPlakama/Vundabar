@@ -6,7 +6,7 @@
 use sqlx::Row;
 use vundabar_types::{MediaSpace, WatchItemKind};
 
-use crate::auth::acl::{AuthContext, LibraryRow, get_library, require_library_access};
+use crate::auth::acl::{AuthContext, LibraryRow, require_space_library_access};
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 
@@ -213,12 +213,7 @@ pub async fn require_watch_library_access(
     auth: &AuthContext,
     library_id: i64,
 ) -> AppResult<LibraryRow> {
-    auth.require_scope(vundabar_types::ApiKeyScope::ReadWatch)?;
-    let library = require_library_access(db, auth, library_id).await?;
-    if library.space != MediaSpace::Watch {
-        return Err(AppError::not_found("watch library not found"));
-    }
-    Ok(library)
+    require_space_library_access(db, auth, MediaSpace::Watch, library_id).await
 }
 
 /// Resolve an item + its library and enforce scope + ACL.
@@ -249,10 +244,5 @@ pub async fn require_library_row(
     auth: &AuthContext,
     library_id: i64,
 ) -> AppResult<LibraryRow> {
-    auth.require_scope(vundabar_types::ApiKeyScope::ReadWatch)?;
-    let library = get_library(db, library_id).await?;
-    if library.space != MediaSpace::Watch {
-        return Err(AppError::not_found("watch library not found"));
-    }
-    require_library_access(db, auth, library_id).await
+    require_watch_library_access(db, auth, library_id).await
 }

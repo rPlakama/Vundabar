@@ -12,9 +12,22 @@ enum class QrClientKind(val wire: String) {
 
     @SerialName("native")
     Native("native"),
+}
 
-    @SerialName("desktop")
-    Desktop("desktop"),
+/** Lifecycle state of a QR pairing request. */
+@Serializable
+enum class QrPairingStatus(val wire: String) {
+    @SerialName("pending")
+    Pending("pending"),
+
+    @SerialName("approved")
+    Approved("approved"),
+
+    @SerialName("redeemed")
+    Redeemed("redeemed"),
+
+    @SerialName("expired")
+    Expired("expired"),
 }
 
 @Serializable
@@ -36,7 +49,7 @@ data class QrStartResponse(
     @SerialName("expires_at")
     val expiresAt: Long = 0,
     @SerialName("ttl_secs")
-    val ttlSecs: Long = 180,
+    val ttlSecs: Long = 300,
 ) {
     override fun toString(): String =
         "QrStartResponse(pairId=$pairId, userCode=$userCode, pollSecret=[redacted], expiresAt=$expiresAt, ttlSecs=$ttlSecs)"
@@ -51,17 +64,15 @@ data class QrLookupResponse(
     @SerialName("device_label")
     val deviceLabel: String = "",
     @SerialName("client_kind")
-    val clientKind: String = "web",
-    val status: String = "pending",
+    val clientKind: QrClientKind = QrClientKind.Web,
+    val status: QrPairingStatus = QrPairingStatus.Pending,
     @SerialName("expires_at")
     val expiresAt: Long = 0,
 ) {
     val clientKindLabel: String
-        get() = when (clientKind.lowercase()) {
-            "web" -> "Web"
-            "native", "mobile" -> "Mobile"
-            "desktop" -> "Desktop"
-            else -> clientKind.replaceFirstChar { it.uppercase() }.ifBlank { "Client" }
+        get() = when (clientKind) {
+            QrClientKind.Web -> "Web"
+            QrClientKind.Native -> "Mobile"
         }
 }
 

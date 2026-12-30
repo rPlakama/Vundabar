@@ -182,29 +182,18 @@ record_skip() {
   skipped=$((skipped + 1))
 }
 
-rust() {
-  if command -v cargo >/dev/null 2>&1; then
-    "$@"
+run_in_env() {
+  local tool=$1
+  shift
+  if command -v "$tool" >/dev/null 2>&1; then
+    "$tool" "$@"
     return $?
   fi
   if command -v nix >/dev/null 2>&1; then
-    XDG_CACHE_HOME="$root/.nix-cache" nix develop -c "$@"
+    XDG_CACHE_HOME="$root/.nix-cache" nix develop -c "$tool" "$@"
     return $?
   fi
-  printf '%s: neither cargo nor nix found in PATH; run inside `nix develop`\n' "$SCRIPT_NAME" >&2
-  return 127
-}
-
-node_run() {
-  if command -v node >/dev/null 2>&1; then
-    node "$@"
-    return $?
-  fi
-  if command -v nix >/dev/null 2>&1; then
-    XDG_CACHE_HOME="$root/.nix-cache" nix develop -c node "$@"
-    return $?
-  fi
-  printf '%s: node not found in PATH; run inside `nix develop`\n' "$SCRIPT_NAME" >&2
+  printf '%s: neither %s nor nix found in PATH; run inside `nix develop`\n' "$SCRIPT_NAME" "$tool" >&2
   return 127
 }
 
@@ -235,8 +224,8 @@ wasm_args=()
 [ "$force_build_wasm" -eq 1 ] && wasm_args+=(--build)
 run_gate wasm bash scripts/check-wasm-size.sh "${wasm_args[@]}"
 
-run_gate fmt rust cargo fmt --manifest-path server/Cargo.toml --all --check
-run_gate clippy rust cargo clippy --manifest-path server/Cargo.toml --all-targets -- -D warnings
+run_gate fmt run_in_env cargo fmt --manifest-path server/Cargo.toml --all --check
+run_gate clippy run_in_env cargo clippy --manifest-path server/Cargo.toml --all-targets -- -D warnings
 
 if in_only js; then
   if command -v node >/dev/null 2>&1; then
@@ -270,7 +259,7 @@ fi
 if [ "$skip_tests" -eq 1 ]; then
   record_skip test "disabled by --no-tests"
 else
-  run_gate test rust cargo test --manifest-path server/Cargo.toml --workspace
+  run_gate test run_in_env cargo test --manifest-path server/Cargo.toml --workspace
 fi
 
 modularity_args=()
@@ -294,7 +283,7 @@ else
   # from the pinned dev shell use node directly; otherwise transparently wrap
   # through `nix develop` so the browser gate still runs.
   if [ -n "${CHROME_BIN:-}" ] || command -v chromium >/dev/null 2>&1; then
-    run_gate visual node_run scripts/visual-audit.mjs "${visual_args[@]}"
+    run_gate visual run_in_env node scripts/visual-audit.mjs "${visual_args[@]}"
   elif command -v nix >/dev/null 2>&1; then
     run_gate visual env XDG_CACHE_HOME="$root/.nix-cache" XDG_STATE_HOME="$root/.nix-state" \
       NIX_CONFIG='eval-cache = false' nix develop "$root" -c node scripts/visual-audit.mjs "${visual_args[@]}"

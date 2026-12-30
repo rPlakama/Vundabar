@@ -1,5 +1,7 @@
 //! Pre-IPC and airlock input validation helpers.
 
+use vundabar_types::MAX_SEARCH_LIMIT;
+
 use crate::dto::ExternalError;
 use crate::protocol::{ByteRange, ExternalRequest};
 
@@ -16,6 +18,25 @@ pub const MAX_RESOURCE_PATH_LEN: usize = 256;
 
 /// Maximum search query length.
 pub const MAX_SEARCH_QUERY_LEN: usize = 256;
+
+/// Maximum backup file name length.
+pub const MAX_BACKUP_FILE_NAME_LEN: usize = 128;
+
+/// Strict backup file-name policy: non-empty, <= 128 chars, ends with `.db`,
+/// no leading dot, and only ASCII alphanumerics plus `.`, `_`, `-`.
+pub fn validate_backup_file_name(name: &str) -> Result<(), ExternalError> {
+    if name.is_empty()
+        || name.len() > MAX_BACKUP_FILE_NAME_LEN
+        || name.starts_with('.')
+        || !name.ends_with(".db")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(ExternalError::bad_request("invalid backup file name"));
+    }
+    Ok(())
+}
 
 /// Validate a Bearer token format locally before sending any IPC frame.
 #[must_use]
@@ -167,37 +188,91 @@ pub enum FlexibleByteRange {
     Suffix { len: u64 },
 }
 
+/// Parsing strictness policy for single HTTP `Range: bytes=...` headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRangeParseMode {
+    /// Edge/IPC strict mode: exact lowercase `bytes=`, no inner whitespace,
+    /// no suffix ranges, descriptive `400` errors.
+    Strict,
+    /// Direct-streaming flexible mode: case-insensitive `bytes=`, trims inner
+    /// whitespace, accepts suffix `-len` ranges.
+    Flexible,
+}
+
+/// Parse a single HTTP `Range: bytes=...` header under the requested policy.
+pub fn parse_single_byte_range_with_mode(
+    header: &str,
+    mode: ByteRangeParseMode,
+) -> Result<FlexibleByteRange, ExternalError> {
+    let trimmed = header.trim();
+    if trimmed.contains(',') {
+        return Err(ExternalError::bad_request(
+            "multi-range requests not supported",
+        ));
+    }
+    let (unit, spec) = trimmed
+        .split_once('=')
+        .ok_or_else(|| ExternalError::bad_request("unsupported range unit"))?;
+    let valid_unit = match mode {
+        ByteRangeParseMode::Strict => unit == "bytes",
+        ByteRangeParseMode::Flexible => unit.trim().eq_ignore_ascii_case("bytes"),
+    };
+    if !valid_unit {
+        return Err(ExternalError::bad_request("unsupported range unit"));
+    }
+    let spec = match mode {
+        ByteRangeParseMode::Strict => spec,
+        ByteRangeParseMode::Flexible => spec.trim(),
+    };
+    if spec.is_empty() {
+        return Err(ExternalError::bad_request("malformed byte range"));
+    }
+    let (first, last) = spec
+        .split_once('-')
+        .ok_or_else(|| ExternalError::bad_request("malformed byte range"))?;
+    let (first, last) = match mode {
+        ByteRangeParseMode::Strict => (first, last),
+        ByteRangeParseMode::Flexible => (first.trim(), last.trim()),
+    };
+    if first.is_empty() {
+        return match mode {
+            ByteRangeParseMode::Strict => Err(ExternalError::bad_request(
+                "suffix byte ranges not supported",
+            )),
+            ByteRangeParseMode::Flexible => {
+                let len = last
+                    .parse::<u64>()
+                    .map_err(|_| ExternalError::bad_request("invalid range suffix"))?;
+                if len == 0 {
+                    return Err(ExternalError::bad_request("invalid range suffix"));
+                }
+                Ok(FlexibleByteRange::Suffix { len })
+            }
+        };
+    }
+    let start = first
+        .parse::<u64>()
+        .map_err(|_| ExternalError::bad_request("invalid range start"))?;
+    let end = if last.is_empty() {
+        None
+    } else {
+        let parsed = last
+            .parse::<u64>()
+            .map_err(|_| ExternalError::bad_request("invalid range end"))?;
+        if parsed < start {
+            return Err(ExternalError::bad_request("range end precedes start"));
+        }
+        Some(parsed)
+    };
+    Ok(FlexibleByteRange::From { start, end })
+}
+
 /// Parse a single HTTP `Range: bytes=...` header leniently: case-insensitive
 /// `bytes=` unit, trimmed whitespace around tokens, `start-`, `start-end`, and
 /// suffix `-len` forms. Returns `None` for multi-range or malformed headers.
 #[must_use]
 pub fn parse_single_byte_range_flexible(header: &str) -> Option<FlexibleByteRange> {
-    let (unit, spec) = header.trim().split_once('=')?;
-    if !unit.trim().eq_ignore_ascii_case("bytes") {
-        return None;
-    }
-    let spec = spec.trim();
-    if spec.is_empty() || spec.contains(',') {
-        return None;
-    }
-    let (first, last) = spec.split_once('-')?;
-    let first = first.trim();
-    let last = last.trim();
-    if first.is_empty() {
-        let len = last.parse::<u64>().ok()?;
-        return (len > 0).then_some(FlexibleByteRange::Suffix { len });
-    }
-    let start = first.parse::<u64>().ok()?;
-    let end = if last.is_empty() {
-        None
-    } else {
-        let parsed = last.parse::<u64>().ok()?;
-        if parsed < start {
-            return None;
-        }
-        Some(parsed)
-    };
-    Some(FlexibleByteRange::From { start, end })
+    parse_single_byte_range_with_mode(header, ByteRangeParseMode::Flexible).ok()
 }
 
 /// Parse and resolve a single flexible HTTP `Range` header against `total`,
@@ -230,38 +305,12 @@ pub fn resolve_flexible_byte_range(
 /// Parse a single HTTP `Range: bytes=start-end` header.
 /// Multi-range requests, suffix ranges, and inverted windows are rejected.
 pub fn parse_single_byte_range(header: &str) -> Result<ByteRange, ExternalError> {
-    let trimmed = header.trim();
-    if trimmed.contains(',') {
-        return Err(ExternalError::bad_request(
-            "multi-range requests not supported",
-        ));
-    }
-    let Some(spec) = trimmed.strip_prefix("bytes=") else {
-        return Err(ExternalError::bad_request("unsupported range unit"));
-    };
-    let Some((start_s, end_s)) = spec.split_once('-') else {
-        return Err(ExternalError::bad_request("malformed byte range"));
-    };
-    if start_s.is_empty() {
-        return Err(ExternalError::bad_request(
+    match parse_single_byte_range_with_mode(header, ByteRangeParseMode::Strict)? {
+        FlexibleByteRange::From { start, end } => Ok(ByteRange { start, end }),
+        FlexibleByteRange::Suffix { .. } => Err(ExternalError::bad_request(
             "suffix byte ranges not supported",
-        ));
+        )),
     }
-    let start: u64 = start_s
-        .parse()
-        .map_err(|_| ExternalError::bad_request("invalid range start"))?;
-    let end = if end_s.is_empty() {
-        None
-    } else {
-        let parsed: u64 = end_s
-            .parse()
-            .map_err(|_| ExternalError::bad_request("invalid range end"))?;
-        if parsed < start {
-            return Err(ExternalError::bad_request("range end precedes start"));
-        }
-        Some(parsed)
-    };
-    Ok(ByteRange { start, end })
 }
 
 /// Validate an HLS session identifier shape (`[A-Za-z0-9_-]`, 1..=64 bytes).
@@ -313,9 +362,11 @@ pub fn validate_request(req: &ExternalRequest) -> Result<(), ExternalError> {
                 return Err(ExternalError::bad_request("search query too long"));
             }
             if let Some(l) = limit
-                && *l > 100
+                && *l > MAX_SEARCH_LIMIT
             {
-                return Err(ExternalError::bad_request("search limit exceeds 100"));
+                return Err(ExternalError::bad_request(format!(
+                    "search limit exceeds {MAX_SEARCH_LIMIT}"
+                )));
             }
             Ok(())
         }
@@ -473,20 +524,8 @@ pub fn validate_request(req: &ExternalRequest) -> Result<(), ExternalError> {
             Ok(())
         }
         ExternalRequest::AdminListActivity { cursor, .. } => validate_cursor(cursor.as_deref()),
-        ExternalRequest::AdminDownloadBackup { file_name } => {
-            validate_resource_path(file_name)?;
-            if file_name.contains('/') {
-                return Err(ExternalError::bad_request("invalid backup file name"));
-            }
-            Ok(())
-        }
-        ExternalRequest::AdminRestoreBackup { req } => {
-            validate_resource_path(&req.file_name)?;
-            if req.file_name.contains('/') {
-                return Err(ExternalError::bad_request("invalid backup file name"));
-            }
-            Ok(())
-        }
+        ExternalRequest::AdminDownloadBackup { file_name } => validate_backup_file_name(file_name),
+        ExternalRequest::AdminRestoreBackup { req } => validate_backup_file_name(&req.file_name),
     }
 }
 
@@ -608,5 +647,81 @@ mod tests {
         ] {
             assert!(validate_hls_file(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn backup_file_name_validation_and_search_limit() {
+        assert!(validate_backup_file_name("library-20261230-120000.db").is_ok());
+        assert!(validate_backup_file_name("a_1-2.db").is_ok());
+        let too_long = format!("{}.db", "a".repeat(MAX_BACKUP_FILE_NAME_LEN));
+        for bad in [
+            "",
+            ".hidden.db",
+            "..db",
+            "../library.db",
+            "sub/library.db",
+            "sub\\library.db",
+            "library.txt",
+            "library.db.bak",
+            "lib rary.db",
+            "lib%2e.db",
+            too_long.as_str(),
+        ] {
+            assert!(validate_backup_file_name(bad).is_err(), "{bad}");
+            assert!(
+                validate_request(&ExternalRequest::AdminDownloadBackup {
+                    file_name: bad.to_owned(),
+                })
+                .is_err(),
+                "download {bad}"
+            );
+            assert!(
+                validate_request(&ExternalRequest::AdminRestoreBackup {
+                    req: vundabar_types::BackupRestoreRequest {
+                        file_name: bad.to_owned(),
+                        confirm: false,
+                    },
+                })
+                .is_err(),
+                "restore {bad}"
+            );
+        }
+        assert!(
+            validate_request(&ExternalRequest::Search {
+                space: vundabar_types::MediaSpace::Watch,
+                q: "test".to_owned(),
+                limit: Some(MAX_SEARCH_LIMIT),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_request(&ExternalRequest::Search {
+                space: vundabar_types::MediaSpace::Watch,
+                q: "test".to_owned(),
+                limit: Some(MAX_SEARCH_LIMIT + 1),
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn byte_range_mode_distinguishes_strict_and_flexible() {
+        assert!(
+            parse_single_byte_range_with_mode("BYTES=0-5", ByteRangeParseMode::Strict).is_err()
+        );
+        assert_eq!(
+            parse_single_byte_range_with_mode("BYTES=0-5", ByteRangeParseMode::Flexible).ok(),
+            Some(FlexibleByteRange::From {
+                start: 0,
+                end: Some(5)
+            })
+        );
+        assert!(
+            parse_single_byte_range_with_mode("bytes=-10", ByteRangeParseMode::Strict).is_err()
+        );
+        assert_eq!(
+            parse_single_byte_range_with_mode("bytes=-10", ByteRangeParseMode::Flexible).ok(),
+            Some(FlexibleByteRange::Suffix { len: 10 })
+        );
     }
 }

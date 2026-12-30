@@ -6,7 +6,7 @@
 // Implementation is split for modularity: dom.js (el/icon/buttons), overlays.js
 // (dialog/menu/snackbar), virtual_grid.js (virtualGrid); this file re-exports
 // them and defines cards, shelves, chips, tabs, fields, states and formatters.
-import { el, icon, button, linkButton, setButtonBusy, invokeCallback, runAction, nextId, warn } from './dom.js';
+import { el, icon, button, linkButton, setButtonBusy, runAction, nextId, warn } from './dom.js';
 import { openDialog, closeOpenDialogs, confirmDialog, openMenu, closeOpenMenu, showSnackbar } from './overlays.js';
 import { virtualGrid } from './virtual_grid.js';
 
@@ -315,6 +315,30 @@ function monogram(title, fallbackLabel, kind) {
   return initials(title, kind === 'read' ? 'Read' : 'Watch');
 }
 
+/** Synchronize aria/title/class/icon state on a favorite toggle button (American spelling). */
+export function setFavoriteButtonState(btn, fav, title = '') {
+  if (!btn || typeof btn.setAttribute !== 'function') return;
+  const on = Boolean(fav);
+  const name = title ? String(title).trim() : '';
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.setAttribute(
+    'aria-label',
+    name
+      ? (on ? `Remove ${name} from favorites` : `Add ${name} to favorites`)
+      : (on ? 'Remove from favorites' : 'Add to favorites'),
+  );
+  btn.setAttribute('title', on ? 'Remove from favorites' : 'Add to favorites');
+  if (btn.classList && typeof btn.classList.toggle === 'function') {
+    btn.classList.toggle('is-favorite', on);
+  }
+  const use = typeof btn.querySelector === 'function' ? btn.querySelector('use') : null;
+  if (use && typeof use.setAttribute === 'function') {
+    use.setAttribute('href', on ? '#icon-heart-filled' : '#icon-heart');
+  } else if (typeof btn.replaceChildren === 'function') {
+    btn.replaceChildren(icon(on ? 'heart-filled' : 'heart', { size: 20 }));
+  }
+}
+
 /**
  * Media card: `<a class="media-card" href>` with a fixed 2:3 poster area.
  * Never requests artwork when `posterUrl` is falsy; a failing image hides and
@@ -387,21 +411,39 @@ export function mediaCard({
   let favBtn = null;
   if (typeof onFavorite === 'function') {
     const isFav = Boolean(favorite);
-    favBtn = el('button', {
-      class: 'media-card-favorite',
-      type: 'button',
-      'aria-pressed': isFav ? 'true' : 'false',
-      'aria-label': isFav ? `Remove ${titleText} from favourites` : `Add ${titleText} to favourites`,
-      title: isFav ? 'Remove from favourites' : 'Add to favourites',
-    }, icon(isFav ? 'heart-filled' : 'heart', { size: 20 }));
+    favBtn = el('button', { class: 'media-card-favorite', type: 'button' }, icon(isFav ? 'heart-filled' : 'heart', { size: 20 }));
+    setFavoriteButtonState(favBtn, isFav, titleText);
+    let favInFlight = false;
     favBtn.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const next = favBtn.getAttribute('aria-pressed') !== 'true';
-      favBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
-      favBtn.setAttribute('aria-label', next ? `Remove ${titleText} from favourites` : `Add ${titleText} to favourites`);
-      favBtn.replaceChildren(icon(next ? 'heart-filled' : 'heart', { size: 20 }));
-      invokeCallback(onFavorite, next, event);
+      if (favInFlight) return;
+      const previous = favBtn.getAttribute('aria-pressed') === 'true';
+      const next = !previous;
+      setFavoriteButtonState(favBtn, next, titleText);
+      const revert = () => setFavoriteButtonState(favBtn, previous, titleText);
+      let result;
+      try {
+        result = onFavorite(next, event);
+      } catch (err) {
+        revert();
+        warn('favorite action failed', err);
+        return;
+      }
+      if (result && typeof result.then === 'function') {
+        favInFlight = true;
+        result.then(
+          (val) => {
+            if (val === false) revert();
+          },
+          (err) => {
+            revert();
+            warn('favorite action failed', err);
+          },
+        ).finally(() => {
+          favInFlight = false;
+        });
+      }
     });
   }
 
@@ -499,15 +541,16 @@ function normalizeOptions(options) {
 /**
  * Accessible labelled field (`text`, `password`, `email`, `search`, `url`,
  * `number`, `textarea`, `select`, `checkbox`, `toggle`, ...).
- * Returns `{ wrapper, input, error, hint, label }`; label is bound via for/id;
- * hint/error are wired through aria-describedby and error is role=alert.
+ * Returns `{ wrapper, input, error, errorEl, hint, label, setError, clear }`;
+ * label is bound via for/id; hint/error are wired through aria-describedby and
+ * error is role=alert.
  */
-export function formField({ label, name, type = 'text', value = '', required = false, hint, error, options, placeholder, autocomplete, id } = {}) {
+export function formField({ label, name, type = 'text', value = '', required = false, hint, error, errorClass = 'field-error', options, placeholder, autocomplete, id } = {}) {
   const fallbackId = `field-${String(name || nextId('f')).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
   const inputId = id || fallbackId;
   const hintId = hint ? `${inputId}-hint` : null;
-  const errorId = error ? `${inputId}-error` : null;
-  const describedBy = [hintId, errorId].filter(Boolean).join(' ');
+  const errorId = `${inputId}-error`;
+  const describedBy = [hintId, error ? errorId : null].filter(Boolean).join(' ');
   const isCheck = type === 'checkbox' || type === 'toggle';
   const attrs = { id: inputId, class: isCheck ? 'field-check' : 'field-control' };
   if (name) attrs.name = name;
@@ -553,19 +596,35 @@ export function formField({ label, name, type = 'text', value = '', required = f
   const labelNode = el('label', { class: 'field-label', htmlFor: inputId }, label === undefined || label === null ? (name || 'Field') : String(label));
   if (required) labelNode.appendChild(el('span', { class: 'field-required', 'aria-hidden': 'true' }, ' *'));
   const hintNode = hint ? el('p', { class: 'field-hint', id: hintId }, String(hint)) : null;
-  const errorNode = error ? el('p', { class: 'field-error', id: errorId, role: 'alert' }, String(error)) : null;
+  const errorNode = el('p', { class: errorClass, id: errorId, role: 'alert', hidden: !error }, error ? String(error) : '');
+  if (!error) errorNode.hidden = true;
+
+  function setError(message) {
+    if (message) {
+      errorNode.textContent = String(message);
+      errorNode.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', [hintId, errorId].filter(Boolean).join(' '));
+    } else {
+      errorNode.textContent = '';
+      errorNode.hidden = true;
+      input.removeAttribute('aria-invalid');
+      if (hintId) input.setAttribute('aria-describedby', hintId);
+      else input.removeAttribute('aria-describedby');
+    }
+  }
+  const clear = () => setError('');
 
   const wrapper = el('div', { class: 'field' });
   if (isCheck && type === 'toggle') {
     wrapper.classList.add('field--toggle');
-    wrapper.append(el('div', { class: 'toggle-row' }, el('div', { class: 'toggle-row-label' }, labelNode, hintNode), input));
-    if (errorNode) wrapper.append(errorNode);
+    wrapper.append(el('div', { class: 'toggle-row' }, el('div', { class: 'toggle-row-label' }, labelNode, hintNode), input), errorNode);
   } else {
     wrapper.append(labelNode, input);
     if (hintNode) wrapper.append(hintNode);
-    if (errorNode) wrapper.append(errorNode);
+    wrapper.append(errorNode);
   }
-  return { wrapper, input, error: errorNode, hint: hintNode, label: labelNode };
+  return { wrapper, input, error: errorNode, errorEl: errorNode, hint: hintNode, label: labelNode, setError, clear };
 }
 
 /* ------------------------------------------------------------------ */
@@ -700,6 +759,7 @@ export default {
   errorState,
   chip,
   tabs,
+  setFavoriteButtonState,
   mediaCard,
   shelf,
   virtualGrid,

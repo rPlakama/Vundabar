@@ -16,6 +16,7 @@ import {
 import { api } from './api.js';
 import { formatTagToken, normalizeQuery, stripTagToken } from './search_query.js';
 import {
+  createSearchRunner,
   searchErrorMessage as sharedSearchErrorMessage,
   searchHitBadge as hitBadge,
   searchHitHref as hitHref,
@@ -111,10 +112,7 @@ export async function mount(root, ctx = {}) {
     initialQuery = '';
   }
 
-  let disposed = false;
-  let debounceTimer = 0;
-  let activeController = null;
-  let requestSeq = 0;
+  const runner = createSearchRunner({ debounceMs: DEBOUNCE_MS });
   let currentQuery = '';
 
   const input = el('input', {
@@ -222,34 +220,25 @@ export async function mount(root, ctx = {}) {
   }
 
   async function runSearch(raw, { syncInput = false } = {}) {
-    if (disposed) return;
+    if (runner.isDisposed()) return;
     const q = normalizeQuery(raw);
     if (syncInput) input.value = q;
     updateClear();
     currentQuery = q;
     syncUrl(q);
-    if (activeController) {
-      try {
-        activeController.abort();
-      } catch {
-        /* ignore */
-      }
-      activeController = null;
-    }
     if (!q) {
+      runner.cancelPending();
       renderIdle();
       return;
     }
-    const seq = ++requestSeq;
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    activeController = controller;
+    const req = runner.nextRequest();
     renderLoading();
     try {
       const qs = new URLSearchParams({ space: 'all', q, limit: String(SEARCH_LIMIT) });
       const response = await api.get(`/api/v1/search?${qs.toString()}`, {
-        signal: controller ? controller.signal : undefined,
+        signal: req.signal,
       });
-      if (disposed || seq !== requestSeq) return;
+      if (!req.isCurrent()) return;
       resultsHost.removeAttribute('aria-busy');
       renderChips(response);
       if (response && response.warning) {
@@ -279,7 +268,7 @@ export async function mount(root, ctx = {}) {
       const list = el('div', { class: 'search-results-list', role: 'list' }, ...hits.map(searchRow));
       resultsHost.append(list);
     } catch (err) {
-      if (disposed || seq !== requestSeq || (err && err.name === 'AbortError')) return;
+      if (!req.isCurrent() || (err && err.name === 'AbortError')) return;
       resultsHost.removeAttribute('aria-busy');
       clearChildren(resultsHost);
       resultsHost.append(
@@ -291,39 +280,28 @@ export async function mount(root, ctx = {}) {
           },
         }),
       );
+    } finally {
+      req.finish();
     }
   }
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    clearTimeout(debounceTimer);
     void runSearch(input.value);
   });
   input.addEventListener('input', () => {
     updateClear();
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
+    runner.schedule(() => {
       void runSearch(input.value);
-    }, DEBOUNCE_MS);
+    });
   });
   clearBtn.addEventListener('click', () => {
-    clearTimeout(debounceTimer);
     void runSearch('', { syncInput: true });
     input.focus();
   });
 
   if (typeof ctx.onDispose === 'function') {
-    ctx.onDispose(() => {
-      disposed = true;
-      clearTimeout(debounceTimer);
-      if (activeController) {
-        try {
-          activeController.abort();
-        } catch {
-          /* ignore */
-        }
-      }
-    });
+    ctx.onDispose(() => runner.dispose());
   }
 
   root.append(

@@ -14,7 +14,7 @@
 //   kindLabel, libraryKindLabel, initials, episodeLabel, cardSubtitle,
 //   watchCard, libraryTile, toggleFavorite, setFavoriteUi, favoriteButtonFromEvent.
 
-import { api } from '../../core/api.js';
+import { api, isAdminAuth } from '../../core/api.js';
 import {
   button,
   chip,
@@ -25,6 +25,7 @@ import {
   formatDuration,
   mediaCard,
   renderSkeleton,
+  setFavoriteButtonState,
   shelf,
   showSnackbar,
 } from '../../core/components.js';
@@ -163,35 +164,29 @@ export function favoriteButtonFromEvent(event) {
 }
 
 /** Reflect favorite state on a `.media-card-favorite` button (icon + aria). */
-export function setFavoriteUi(button, favorite) {
-  if (!button || typeof button.setAttribute !== 'function') return;
-  const on = !!favorite;
-  button.setAttribute('aria-pressed', on ? 'true' : 'false');
-  button.setAttribute('aria-label', on ? 'Remove from favorites' : 'Add to favorites');
-  button.setAttribute('title', on ? 'Remove from favorites' : 'Add to favorites');
-  const use = typeof button.querySelector === 'function' ? button.querySelector('use') : null;
-  if (use) use.setAttribute('href', on ? '#icon-heart-filled' : '#icon-heart');
+export function setFavoriteUi(button, favorite, title) {
+  setFavoriteButtonState(button, favorite, title);
 }
 
 /**
  * Toggle an item favorite optimistically. `mediaCard` invokes `onFavorite(next,
- * event)` after it has already flipped its own heart; `next` is the desired
- * state and `event` locates the `.media-card-favorite` button for rollback.
- * Calls with only `(card)` fall back to flipping `card.favorite`. Failures
- * revert both the data and the button and show an error snackbar.
+ * event)` after it has already flipped its own heart and rolls back if the
+ * returned promise resolves to `false` or rejects.
  */
 export async function toggleFavorite(card, next, event) {
-  if (!card || card.id === undefined || card.id === null) return;
+  if (!card || card.id === undefined || card.id === null) return false;
   const desired = typeof next === 'boolean' ? next : !card.favorite;
   const button = favoriteButtonFromEvent(event);
   card.favorite = desired;
-  setFavoriteUi(button, desired);
+  setFavoriteButtonState(button, desired, card.title);
   try {
     await setFavorite(card.id, desired);
+    return true;
   } catch {
     card.favorite = !desired;
-    setFavoriteUi(button, !desired);
+    setFavoriteButtonState(button, !desired, card.title);
     showSnackbar('Could not update favorite. Please try again.', { variant: 'error' });
+    return false;
   }
 }
 
@@ -208,8 +203,7 @@ export const FILTER_GROUPS = [
 export const EMPTY_FILTERS = { genre: '', year: '', studio: '', person: '', tag: '' };
 
 export function isAdminContext(ctx) {
-  const auth = (ctx && ctx.auth) || (typeof api.getAuthState === 'function' ? api.getAuthState() : null);
-  return !!(auth && auth.role === 'admin');
+  return isAdminAuth((ctx && ctx.auth) || (typeof api.getAuthState === 'function' ? api.getAuthState() : null));
 }
 
 export function openAdminLibraries(ctx) {

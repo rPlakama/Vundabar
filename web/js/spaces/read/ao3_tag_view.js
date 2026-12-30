@@ -13,6 +13,7 @@ import {
   renderSkeleton,
   setButtonBusy,
 } from '../../core/components.js';
+import { createSearchRunner } from '../../core/search_view_shared.js';
 import * as read from './api_read.js';
 import { AO3_RATINGS, AO3_SORTS, createAo3TagField } from './ao3_filters.js';
 import { joinAo3Tags } from './ao3_tag_list.js';
@@ -25,8 +26,7 @@ import {
 } from './ao3_tags_shared.js';
 
 export async function mount(root, ctx) {
-  let disposed = false;
-  let loadSeq = 0;
+  const runner = createSearchRunner();
   const importCard = createAo3Importer(ctx);
   const qParam = (name) => (ctx.query && typeof ctx.query.get === 'function' ? String(ctx.query.get(name) || '') : '');
   const tag = String(qParam('name') || (ctx.params && ctx.params.tag) || '').trim();
@@ -37,11 +37,7 @@ export async function mount(root, ctx) {
     { class: 'ao3-back-row' },
     linkButton({ href: '/read/ao3', label: 'Back to AO3', icon: 'back', variant: 'text', id: 'ao3-tag-back' }),
   );
-  const tabsHost = el(
-    'div',
-    { class: 'read-extended-tabs' },
-    read.readExtendedTabs({ active: 'ao3', navigate: (to) => ctx.navigate(to) }),
-  );
+  const tabsHost = read.readExtendedTabs({ active: 'ao3', navigate: (to) => ctx.navigate(to) });
   const titleEl = el('h1', { class: 'page-title', id: 'ao3-tag-heading' }, tag || 'AO3 Tag');
   const subtitleEl = el('p', { class: 'page-subtitle', id: 'ao3-tag-subtitle' }, 'Loading AO3 works for this tag…');
   const refreshBtn = button({
@@ -146,7 +142,7 @@ export async function mount(root, ctx) {
       }),
     );
     ctx.onDispose(() => {
-      disposed = true;
+      runner.dispose();
       extraTagField.destroy();
     });
     return;
@@ -244,7 +240,7 @@ export async function mount(root, ctx) {
 
   async function load({ refresh = false } = {}) {
     syncUrl();
-    const token = ++loadSeq;
+    const req = runner.nextRequest();
     resultsHost.setAttribute('aria-busy', 'true');
     resultsHost.replaceChildren(renderSkeleton({ kind: 'grid', count: 6 }));
     setButtonBusy(applyBtn, true, 'Loading…');
@@ -256,11 +252,11 @@ export async function mount(root, ctx) {
       if (state.rating) params.rating = state.rating;
       if (state.sort) params.sort = state.sort;
       if (refresh) params.refresh = 'true';
-      const data = await getAo3TagWorks(tag, params);
-      if (disposed || token !== loadSeq) return;
+      const data = await getAo3TagWorks(tag, params, { signal: req.signal });
+      if (!req.isCurrent()) return;
       renderResults(data);
     } catch (err) {
-      if (disposed || token !== loadSeq) return;
+      if (!req.isCurrent() || (err && (err.name === 'AbortError' || err.code === 'aborted'))) return;
       resultsHost.setAttribute('aria-busy', 'false');
       resultsHost.replaceChildren(
         el(
@@ -282,7 +278,8 @@ export async function mount(root, ctx) {
         ),
       );
     } finally {
-      if (!disposed && token === loadSeq) {
+      req.finish();
+      if (req.isCurrent()) {
         setButtonBusy(applyBtn, false);
         setButtonBusy(refreshBtn, false);
       }
@@ -303,8 +300,7 @@ export async function mount(root, ctx) {
   await load();
 
   ctx.onDispose(() => {
-    disposed = true;
-    loadSeq += 1;
+    runner.dispose();
     extraTagField.destroy();
   });
 }

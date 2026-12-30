@@ -31,6 +31,7 @@ import {
   splitLinkButton,
   tabs,
 } from '../../core/components.js';
+import { isAdminAuth } from '../../core/api.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
 import { getSeries, setPlayed, setSeriesFavorite } from './api_watch.js';
@@ -613,15 +614,17 @@ export async function mount(root, ctx = {}) {
             { label: 'Reset all progress', icon: 'refresh', onSelect: () => { void markEpisodes(allSeriesEpisodes(), false); } },
             { separator: true },
             {
-              label: 'Review / match metadata',
-              icon: 'search',
-              onSelect: () => openIdentifyDialog({ kind: 'watch_series', id: seriesId, title, onApplied: () => load() }),
-            },
-            {
-              label: 'Manual identify / lock…',
+              label: 'Identify / match metadata…',
               icon: 'edit',
               onSelect: () => openIdentifyDialog({ kind: 'watch_series', id: seriesId, title, onApplied: () => load() }),
             },
+            ...(isAdminAuth(ctx)
+              ? [{
+                  label: 'Metadata review queue',
+                  icon: 'search',
+                  onSelect: () => { if (typeof ctx.navigate === 'function') ctx.navigate('/admin/metadata'); },
+                }]
+              : []),
           );
           return items;
         },

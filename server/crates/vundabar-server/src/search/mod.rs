@@ -58,7 +58,9 @@ use parking_lot::Mutex as SyncMutex;
 use serde::Deserialize;
 use sqlx::Row;
 use tokio::sync::Mutex as AsyncMutex;
-use vundabar_types::{ApiKeyScope, MediaSpace, ParsedQuery, SearchMode, SearchResponse};
+use vundabar_types::{
+    ApiKeyScope, MAX_SEARCH_LIMIT, MediaSpace, ParsedQuery, SearchMode, SearchResponse,
+};
 
 use crate::auth::acl::{AuthContext, accessible_library_ids};
 use crate::auth::extractors::AuthUser;
@@ -78,8 +80,6 @@ pub(crate) const AO3_LIBRARY_NAME: &str = "AO3";
 pub(crate) const OVER_BUDGET_WARNING: &str = "search index over memory budget; using FTS5";
 /// Default page size for `GET /api/v1/search`.
 const DEFAULT_SEARCH_LIMIT: u32 = 24;
-/// Upper bound for `limit` (also enforced by `SearchService::search`).
-const MAX_SEARCH_LIMIT: u32 = 50;
 
 /// Query string parameters for `GET /api/v1/search`.
 #[derive(Debug, Clone, Default, Deserialize)]

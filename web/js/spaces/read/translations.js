@@ -107,7 +107,7 @@ export async function mount(root, ctx) {
       el('p', { class: 'page-subtitle' }, 'Choose a translation provider, queue jobs for your Read works, and review provider activity.'),
     ),
   );
-  const tabsHost = el('div', { class: 'read-extended-tabs' }, read.readExtendedTabs({ active: 'translations', navigate: (to) => ctx.navigate(to) }));
+  const tabsHost = read.readExtendedTabs({ active: 'translations', navigate: (to) => ctx.navigate(to) });
   page.append(header, tabsHost);
   root.appendChild(page);
   ctx.setTitle('Translations');

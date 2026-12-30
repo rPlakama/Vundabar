@@ -11,7 +11,7 @@
 // the six tab views (views are dynamically imported, so there is no import
 // cycle and each section is only loaded when opened).
 
-import { api } from '../core/api.js';
+import { api, isAdminAuth } from '../core/api.js';
 import {
   button,
   el,
@@ -76,9 +76,8 @@ function tabIdFromPath(pathname) {
   return id && TAB_BY_ID.has(id) ? id : '';
 }
 
-function roleOf(auth) {
-  if (!auth || typeof auth !== 'object') return '';
-  return auth.role || (auth.account && auth.account.role) || '';
+function hasRole(auth) {
+  return Boolean(auth && typeof auth === 'object' && (auth.role || (auth.account && auth.account.role)));
 }
 
 async function resolveAdminAuth(ctx) {
@@ -90,10 +89,10 @@ async function resolveAdminAuth(ctx) {
       auth = null;
     }
   }
-  if (roleOf(auth) === 'admin') return auth;
+  if (isAdminAuth(auth)) return auth;
   // Router normally supplies ctx.auth. If it is missing/empty, verify once
   // against /auth/me (never for an explicit non-admin session).
-  if (!roleOf(auth)) {
+  if (!hasRole(auth)) {
     try {
       if (typeof api.get === 'function') {
         const me = await api.get('/api/v1/auth/me');
@@ -133,7 +132,7 @@ function redirectHome(ctx) {
  */
 export async function mountAdmin(root, ctx = {}) {
   const auth = await resolveAdminAuth(ctx);
-  if (roleOf(auth) !== 'admin') {
+  if (!isAdminAuth(auth)) {
     redirectHome(ctx);
     return undefined;
   }

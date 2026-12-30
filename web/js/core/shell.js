@@ -4,7 +4,7 @@
 // offline chip, drawer overlay focus management, and branding from /meta.
 // Admin routes keep the global chrome (last media space nav, nothing active).
 
-import { api } from './api.js';
+import { api, isAdminAuth } from './api.js';
 import { onLocaleChange, t } from './i18n.js';
 import { SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
 import { el, icon, clearChildren, openMenu, closeOpenMenu } from './components.js';
@@ -44,11 +44,6 @@ function isEditableTarget(node) {
   } catch {
     return false;
   }
-}
-
-function authIsAdmin(auth) {
-  if (!auth) return false;
-  return auth.role === 'admin' || Boolean(auth.account && auth.account.role === 'admin');
 }
 
 /**
@@ -231,7 +226,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
     const footer = el('div', { class: 'nav-drawer-footer' });
     footer.appendChild(el('a', { class: 'nav-footer-link', href: '/settings' }, icon('settings', { size: 20 }), el('span', { class: 'nav-label' }, t('shell.settings'))));
     footer.appendChild(el('a', { class: 'nav-footer-link', href: '/account' }, icon('account', { size: 20 }), el('span', { class: 'nav-label' }, t('shell.account'))));
-    if (authIsAdmin(auth)) {
+    if (isAdminAuth(auth)) {
       footer.appendChild(el('a', { class: 'nav-footer-link nav-footer-link--admin', href: '/admin/overview' }, icon('admin', { size: 20 }), el('span', { class: 'nav-label' }, t('shell.admin'))));
     }
     const note = el('p', { class: 'nav-drawer-note', id: 'nav-drawer-note' }, '');
@@ -373,7 +368,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
       items.push({ label: t('shell.account'), icon: 'account', href: '/account' });
       items.push({ label: t('shell.settings'), icon: 'settings', href: '/settings' });
       items.push({ label: 'API keys', icon: 'key', href: '/settings/api-keys' });
-      if (authIsAdmin(auth)) items.push({ label: t('shell.admin'), icon: 'admin', href: '/admin/overview' });
+      if (isAdminAuth(auth)) items.push({ label: t('shell.admin'), icon: 'admin', href: '/admin/overview' });
       items.push({ separator: true });
       items.push({ label: t('shell.signOut'), icon: 'logout', danger: true, onSelect: () => { void signOut(); } });
     } else {

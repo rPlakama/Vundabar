@@ -1,5 +1,5 @@
-// Vundabar Web Shell — shared search-query helpers for the Read and Watch
-// search views (`web/js/spaces/read/search.js`, `web/js/spaces/watch/search.js`).
+// Vundabar Web Shell — shared search-query helpers for the universal search
+// view (`web/js/core/views_search.js`).
 //
 // Mirrors the server's `parse_query` directive rules: `@tag` / `@Library`
 // includes, `!@tag` / `!@Library` excludes and double-quoted multi-word names

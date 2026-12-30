@@ -220,7 +220,7 @@ class PlayerViewModel @Inject constructor(
                     hlsStartMs = 0L,
                     authHeaders = PlayerMediaFactory.authHeaders(creds),
                     credentials = creds,
-                    baseUrl = creds?.baseUrl.orEmpty(),
+                    baseUrl = creds?.activeBaseUrl.orEmpty(),
                     tierLabel = "Offline · Direct Play",
                     fallbackRung = PlaybackFallbackRung.DirectPlayHw,
                     ended = false,
@@ -248,7 +248,7 @@ class PlayerViewModel @Inject constructor(
                     error = e.userMessage(),
                     authHeaders = PlayerMediaFactory.authHeaders(creds),
                     credentials = creds,
-                    baseUrl = creds?.baseUrl.orEmpty(),
+                    baseUrl = creds?.activeBaseUrl.orEmpty(),
                 )
             }
         }
@@ -595,7 +595,7 @@ class PlayerViewModel @Inject constructor(
             hlsStartMs = plan.hlsStartMs ?: 0L,
             authHeaders = PlayerMediaFactory.authHeaders(creds),
             credentials = creds,
-            baseUrl = creds?.baseUrl.orEmpty(),
+            baseUrl = creds?.activeBaseUrl.orEmpty(),
             tierLabel = plan.tier.label,
             fallbackRung = rung,
             ended = false,

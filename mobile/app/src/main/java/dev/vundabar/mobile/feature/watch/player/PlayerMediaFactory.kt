@@ -6,7 +6,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
-import dev.vundabar.mobile.core.auth.AuthMode
 import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.network.AuthHeaders
@@ -139,7 +138,7 @@ object PlayerMediaFactory {
         }
         val plan = playback ?: return null
         val rawUrl = plan.streamUrl ?: return null
-        val baseUrl = credentials?.baseUrl.orEmpty()
+        val baseUrl = credentials?.activeBaseUrl.orEmpty()
         val absolute = ServerOrigin.resolve(baseUrl, rawUrl)
         val (authName, authVal) = authHeaderPair(credentials)
         return RustOpenMediaRequest(
@@ -207,13 +206,8 @@ object PlayerMediaFactory {
         return if (name != null && value != null) mapOf(name to value) else emptyMap()
     }
 
-    fun authHeaderPair(credentials: ServerCredentials?): Pair<String?, String?> {
-        if (credentials == null || !credentials.isConfigured) return null to null
-        return when (credentials.authMode) {
-            AuthMode.ApiKey -> credentials.apiKey?.takeIf { it.isNotBlank() }?.let { "Authorization" to "Bearer $it" } ?: (null to null)
-            AuthMode.Cookie -> credentials.sessionToken?.takeIf { it.isNotBlank() }?.let { "Cookie" to "${AuthHeaders.COOKIE_SESSION}=$it" } ?: (null to null)
-        }
-    }
+    fun authHeaderPair(credentials: ServerCredentials?): Pair<String?, String?> =
+        AuthHeaders.authHeaderPair(credentials) ?: (null to null)
 
     /** The default subtitle chosen when playback starts, honoring user selection mode & preferred language. */
     fun defaultSubtitle(

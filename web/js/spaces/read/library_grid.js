@@ -16,6 +16,7 @@ import {
   shelf,
   showSnackbar,
 } from '../../core/components.js';
+import { isAdminAuth } from '../../core/api.js';
 import * as read from './api_read.js';
 
 export const SORT_OPTIONS = [
@@ -103,7 +104,7 @@ export async function mountIndex(root, ctx) {
       el('p', { class: 'page-subtitle' }, 'Every Manga, Novels and Books library shared with your account.'),
     ),
   );
-  const tabsHost = el('div', { class: 'read-extended-tabs' }, read.readExtendedTabs({ active: 'local', navigate: (to) => ctx.navigate(to) }));
+  const tabsHost = read.readExtendedTabs({ active: 'local', navigate: (to) => ctx.navigate(to) });
   const content = el('div', { class: 'read-library-results' });
   page.append(header, tabsHost, content);
   root.appendChild(page);
@@ -115,10 +116,14 @@ export async function mountIndex(root, ctx) {
   function handleCardLike(work, next) {
     const previous = Boolean(work.liked);
     work.liked = Boolean(next);
-    read.likeWork(work, next).catch((err) => {
-      work.liked = previous;
-      showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
-    });
+    return read.likeWork(work, next).then(
+      () => true,
+      (err) => {
+        work.liked = previous;
+        showSnackbar(read.errorMessage(err, 'Could not update your like.'), { variant: 'error' });
+        return false;
+      },
+    );
   }
 
   async function load() {
@@ -136,7 +141,7 @@ export async function mountIndex(root, ctx) {
         ? libraryShelves.map((entry) => entry.library).filter(Boolean)
         : (Array.isArray(homeData?.libraries) ? homeData.libraries : []);
       if (!list.length) {
-        const isAdmin = ctx.auth && ctx.auth.role === 'admin';
+        const isAdmin = isAdminAuth(ctx);
         content.appendChild(
           emptyState({
             icon: 'library',

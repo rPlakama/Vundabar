@@ -571,14 +571,6 @@ pub async fn cleanup_stale_watch_artwork(
     valid_series_ids: &HashSet<i64>,
 ) -> AppResult<()> {
     const DELETE_CHUNK: usize = 500;
-    let cache_root = state.config.cache_dir.join("artwork");
-    let canonical_cache_root = tokio::task::spawn_blocking({
-        let cache_root = cache_root.clone();
-        move || std::fs::canonicalize(&cache_root).ok()
-    })
-    .await
-    .ok()
-    .flatten();
 
     let rows = sqlx::query(
         "SELECT id, entry_kind, entry_id, cache_path FROM artwork_cache WHERE space = 'watch'",
@@ -614,15 +606,14 @@ pub async fn cleanup_stale_watch_artwork(
         }
         query.execute(state.db.media()).await?;
     }
-    if let Some(root) = &canonical_cache_root {
-        for cache_path in stale_paths {
-            let resolved = tokio::fs::canonicalize(&cache_path).await.ok();
-            if let Some(resolved) = resolved
-                && resolved.starts_with(root)
-            {
-                let _ = tokio::fs::remove_file(&resolved).await;
+    if !stale_paths.is_empty() {
+        let cache_root = state.config.cache_dir.join("artwork");
+        let _ = tokio::task::spawn_blocking(move || {
+            for cache_path in stale_paths {
+                let _ = crate::paths::remove_file_within(&cache_root, Path::new(&cache_path));
             }
-        }
+        })
+        .await;
     }
 
     let palette_rows =

@@ -13,7 +13,7 @@
 // All methods are safe to call from views: they never throw and degrade to an
 // in-memory overlay when IndexedDB is unavailable (Node, private mode, quota).
 
-import { readCookie } from './api.js';
+import { CSRF_HEADER, csrfToken as readCsrfToken } from './api.js';
 import {
   getRecord,
   getRecords,
@@ -150,11 +150,11 @@ function progressEndpoint(space, entryId) {
   return null;
 }
 
-async function postProgress(url, body, csrfToken) {
+async function postProgress(url, body, token) {
   const fetchImpl = typeof globalThis !== 'undefined' ? globalThis.fetch : undefined;
   if (typeof fetchImpl !== 'function') throw new Error('fetch is unavailable');
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  if (token) headers[CSRF_HEADER] = token;
   const init = { method: 'POST', credentials: 'same-origin', headers, body };
   let timer = null;
   try {
@@ -185,7 +185,7 @@ async function runReplay(options) {
   if (!pending.length) return { replayed: 0, failed: 0 };
   const base = resolveBaseUrl(options);
   const csrf =
-    (options && typeof options.csrfToken === 'string' && options.csrfToken) || readCookie('vundabar_csrf') || '';
+    (options && typeof options.csrfToken === 'string' && options.csrfToken) || readCsrfToken() || '';
   let replayed = 0;
   let failed = 0;
   for (const item of pending) {
@@ -193,7 +193,11 @@ async function runReplay(options) {
     let body = null;
     if (path) {
       try {
-        body = JSON.stringify(item.payload === undefined ? {} : item.payload);
+        let payload = item.payload === undefined || item.payload === null ? {} : item.payload;
+        if (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.client_updated_at == null) {
+          payload = { ...payload, client_updated_at: item.queued_at };
+        }
+        body = JSON.stringify(payload);
       } catch {
         body = null;
       }

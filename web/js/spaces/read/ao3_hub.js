@@ -17,7 +17,7 @@ import {
   linkButton,
   renderSkeleton,
 } from '../../core/components.js';
-import { api, encodeSeg } from '../../core/api.js';
+import { api, encodeSeg, isAdminAuth } from '../../core/api.js';
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
@@ -30,10 +30,6 @@ import {
   renderAo3TagGroup,
   renderAo3WorkCard,
 } from './ao3_tags_shared.js';
-
-function isAdminUser(ctx) {
-  return Boolean(ctx.auth && ctx.auth.role === 'admin');
-}
 
 function isAbortError(err) {
   return Boolean(err && (err.code === 'aborted' || err.name === 'AbortError'));
@@ -106,7 +102,7 @@ export async function mount(root, ctx) {
       el('p', { class: 'page-subtitle' }, 'Browse Archive of Our Own, import works into your library, and read them in the shared reader.'),
     ),
   );
-  const tabsHost = el('div', { class: 'read-extended-tabs' }, read.readExtendedTabs({ active: 'ao3', navigate: (to) => ctx.navigate(to) }));
+  const tabsHost = read.readExtendedTabs({ active: 'ao3', navigate: (to) => ctx.navigate(to) });
   const session = createSessionCard({});
   let searchForm = null;
   const resultsHost = el('section', {
@@ -239,7 +235,7 @@ export async function mount(root, ctx) {
       resultsHost.replaceChildren(
         renderAo3Error({
           err,
-          isAdmin: isAdminUser(ctx),
+          isAdmin: isAdminAuth(ctx),
           context: 'search',
           onRetry: () => {
             void runSearch(values);
@@ -281,7 +277,7 @@ export async function mountWork(root, ctx) {
 
   const page = el('div', { class: 'page read-page ao3-page ao3-work-page', id: 'ao3-work-page' });
   const backRow = el('div', { class: 'ao3-back-row' }, linkButton({ href: '/read/ao3', label: 'Back to AO3', icon: 'back', variant: 'text', id: 'ao3-back' }));
-  const tabsHost = el('div', { class: 'read-extended-tabs' }, read.readExtendedTabs({ active: 'ao3', navigate: (to) => ctx.navigate(to) }));
+  const tabsHost = read.readExtendedTabs({ active: 'ao3', navigate: (to) => ctx.navigate(to) });
   const heading = el('h1', { class: 'page-title', id: 'ao3-work-heading' }, 'AO3 work');
   const header = el('header', { class: 'page-header' }, el('div', { class: 'page-header-main' }, heading));
   const contentHost = el('div', { class: 'ao3-work-detail', id: 'ao3-work-detail' });
@@ -298,7 +294,7 @@ export async function mountWork(root, ctx) {
     contentHost.appendChild(
       renderAo3Error({
         err,
-        isAdmin: isAdminUser(ctx),
+        isAdmin: isAdminAuth(ctx),
         context: 'work',
         notFound,
         onRetry: () => {

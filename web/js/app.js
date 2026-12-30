@@ -10,6 +10,7 @@ import { loadWasm } from './core/wasm.js';
 import { createRouter } from './core/router.js';
 import { initShell } from './core/shell.js';
 import { routes } from './core/space_registry.js';
+import { safeNextPath } from './core/auth_form.js';
 
 // Resolve + apply locale and dark/light/auto before anything awaits network work.
 initI18n();
@@ -19,13 +20,6 @@ const AUTH_ROUTES = new Set(['/login', '/setup']);
 
 let ledger = null;
 let ledgerLoading = null;
-
-function safeNext(value) {
-  if (!value || typeof value !== 'string') return null;
-  if (!value.startsWith('/') || value.startsWith('//')) return null;
-  if (value.startsWith('/login') || value.startsWith('/setup')) return null;
-  return value;
-}
 
 /** Lazily import the offline ledger owned by web-auth; null if unavailable. */
 async function getLedger() {
@@ -128,8 +122,8 @@ async function boot() {
             return;
           }
           if (auth.authenticated && window.location.pathname === '/login') {
-            const next = safeNext(new URLSearchParams(window.location.search).get('next'));
-            router.navigate(next || '/watch/home', { replace: true });
+            const next = safeNextPath(new URLSearchParams(window.location.search).get('next'));
+            router.navigate(next, { replace: true });
           }
         })
         .catch(() => {

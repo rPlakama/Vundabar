@@ -21,3 +21,7 @@ core.*
 # Python bytecode (benchmark/audit helpers)
 __pycache__/
 *.pyc
+
+# Local Docker Compose env/state
+.env
+env.yaml

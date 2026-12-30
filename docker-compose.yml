@@ -1,0 +1,59 @@
+services:
+  vundabar:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # "server" (default, ffmpeg-headless) or "server-compat" (ffmpeg-full for HDR/DV tone-mapping)
+        VUNDABAR_PACKAGE: ${VUNDABAR_PACKAGE:-server}
+    image: vundabar-server:${VUNDABAR_PACKAGE:-server}
+    container_name: vundabar
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    # Give SQLite WAL graceful SIGTERM TRUNCATE checkpoint time to finish.
+    stop_grace_period: 30s
+
+    ports:
+      # Defaults to loopback for safety. Set VUNDABAR_BIND_HOST=0.0.0.0 in .env for LAN access.
+      - "${VUNDABAR_BIND_HOST:-127.0.0.1}:${VUNDABAR_PORT:-8097}:8097"
+
+    environment:
+      VUNDABAR_BIND_ADDR: "0.0.0.0:8097"
+      VUNDABAR_DATA_DIR: "/data"
+      VUNDABAR_CACHE_DIR: "/cache"
+      VUNDABAR_TRANSCODE_DIR: "/transcode"
+      VUNDABAR_FSYNC_INTERVAL_SECS: ${VUNDABAR_FSYNC_INTERVAL_SECS:-20}
+      VUNDABAR_SECURE_COOKIES: ${VUNDABAR_SECURE_COOKIES:-false}
+      VUNDABAR_HW_TRANSCODE: ${VUNDABAR_HW_TRANSCODE:-none}
+      VUNDABAR_LOG: ${VUNDABAR_LOG:-info}
+      # Optional: uncomment when mounting env.yaml below.
+      # VUNDABAR_CONFIG: "/config/env.yaml"
+
+    volumes:
+      # Persistent databases, artwork/metadata caches, and temporary HLS segments.
+      - "${VUNDABAR_DATA_DIR:-./data}:/data"
+      - "${VUNDABAR_CACHE_DIR:-./cache}:/cache"
+      - "${VUNDABAR_TRANSCODE_DIR:-./transcode}:/transcode"
+      # Media library roots are strictly read-only (:ro).
+      - "${VUNDABAR_MEDIA_DIR:-./media}:/media:ro"
+      # Optional declarative config file (copy server/env.yaml.example -> env.yaml):
+      # - "./env.yaml:/config/env.yaml:ro"
+
+    # Optional hardware transcoding (VAAPI/QSV). Uncomment and set VUNDABAR_HW_TRANSCODE=vaapi.
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/curl", "-fsS", "http://127.0.0.1:8097/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

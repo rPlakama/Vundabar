@@ -1,0 +1,43 @@
+# Keep Docker build context small, reproducible, and free of secrets/state.
+.git
+.github
+.gitignore
+.env
+.env.*
+!.env.example
+env.yaml
+.nix-cache
+.nix-state
+result
+result-*
+
+# Local reference clones (never part of Vundabar builds)
+Luthesca
+ivikwe
+Musika
+jellyfin
+
+# Non-server build trees and artifacts
+desktop
+release
+releases
+mobile/app/build
+mobile/.gradle
+mobile/build
+server/target
+server/crates/vundabar-wasm/pkg
+web/pkg
+web/assets/wasm
+.cargo
+
+# Local runtime state / media
+data
+cache
+transcode
+media
+vundabar-data
+vundabar-cache
+vundabar-transcode
+*.db
+*.db-wal
+*.db-shm

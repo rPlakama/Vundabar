@@ -23,7 +23,7 @@
 // thread (which shows a calm inline notice) instead of polluting the console.
 
 import { createBitmapRing } from './worker_ring.js';
-import { closeBitmap } from './reader_math.js';
+import { closeBitmap, computeSpreadDrawRects } from './reader_math.js';
 
 const MAX_RING_BYTES = 128 * 1024 * 1024;
 const MAX_RING_ENTRIES = 24;
@@ -416,13 +416,6 @@ async function resolvePage(page) {
   return null;
 }
 
-function slotRect(slot, width, height, gap) {
-  const g = Math.max(0, Number(gap) || 0);
-  if (slot === 'left') return { x: 0, y: 0, w: Math.max(1, (width - g) / 2), h: height };
-  if (slot === 'right') return { x: (width + g) / 2, y: 0, w: Math.max(1, (width - g) / 2), h: height };
-  return { x: 0, y: 0, w: width, h: height };
-}
-
 function drawLayout(layout) {
   if (!canvas || !ctx) return;
   const cssWidth = Math.max(1, Number(layout.canvasWidth) || 1);
@@ -436,29 +429,26 @@ function drawLayout(layout) {
   ctx.fillStyle = layout.background || '#141218';
   ctx.fillRect(0, 0, cssWidth, cssHeight);
 
-  const fit = layout.fit === 'cover' ? 'cover' : 'contain';
-  const zoom = Math.max(0.1, Number(layout.zoom) || 1);
-  const panX = Number(layout.panX) || 0;
-  const panY = Number(layout.panY) || 0;
-  const gap = Math.max(0, Number(layout.gap) || 0);
+  const drawable = [];
   for (const page of lastDrawn) {
     const bitmap = page.bitmap || (ring.has(page.key) ? ring.get(page.key).bitmap : null);
     if (!bitmap) continue;
-    const slot = slotRect(page.slot, cssWidth, cssHeight, gap);
-    const bw = Math.max(1, Number(bitmap.width) || 1);
-    const bh = Math.max(1, Number(bitmap.height) || 1);
-    const scaleX = slot.w / bw;
-    const scaleY = slot.h / bh;
-    const base = fit === 'cover' ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
-    const scale = base * zoom;
-    const dw = bw * scale;
-    const dh = bh * scale;
-    const dx = slot.x + (slot.w - dw) / 2 + panX;
-    const dy = slot.y + (slot.h - dh) / 2 + panY;
+    drawable.push({
+      key: page.key,
+      bitmap,
+      slot: page.slot,
+      width: Math.max(1, Number(bitmap.width) || 1),
+      height: Math.max(1, Number(bitmap.height) || 1),
+    });
+  }
+  const rects = computeSpreadDrawRects(drawable, layout);
+  for (let i = 0; i < drawable.length; i += 1) {
+    const item = drawable[i];
+    const rect = rects[i];
     try {
-      ctx.drawImage(bitmap, dx, dy, dw, dh);
+      ctx.drawImage(item.bitmap, rect.x, rect.y, rect.w, rect.h);
     } catch {
-      post({ type: 'page-error', key: page.key, message: 'Could not draw image' });
+      post({ type: 'page-error', key: item.key, message: 'Could not draw image' });
     }
   }
 }

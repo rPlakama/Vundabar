@@ -10,7 +10,6 @@
 import * as wasm from '../core/wasm.js';
 
 export const ZOOM_STEPS = Object.freeze([1, 1.5, 2, 3]);
-const PAGE_GAP = 8;
 
 export function clampZoom(value) {
   try {
@@ -70,10 +69,7 @@ export function createMangaZoom({ getViewport, getMode, onRedraw, onZoomChange }
     let maxY = 0;
     if (zoom > 1) {
       const { width, height } = viewport();
-      if (mode() === 'dual') {
-        const slotWidth = Math.max(1, (width - PAGE_GAP) / 2);
-        maxX = (slotWidth * (zoom - 1)) / 2;
-      } else if (mode() === 'single') {
+      if (mode() === 'dual' || mode() === 'single') {
         maxX = (width * (zoom - 1)) / 2;
       } else {
         maxX = 0;

@@ -1,5 +1,81 @@
 # Release artifacts
 
+## 0.2.0
+
+Release `0.2.0` adopts Musika-standard bridge IPC framing, adds reproducible
+Nix-based Docker Compose packaging, completes the full cross-stack `/inherit`
+audit sweep (P0/P1/P2), and upgrades Read cover sizing/fallbacks to Mihon's
+`2:3` portrait ratio:
+
+- **Musika-Standard Bridge IPC (`4203ce2`):**
+  - 8-byte LE frame header (`[len: u32 LE][kind: u8][flags: u8][version: u8][reserved: u8]`),
+    `IPC_PROTOCOL_VERSION = 1`, explicit `FrameKind` (`Control`, `StreamChunk`,
+    `StreamEof`, `ProtocolError`), clean EOF vs truncated-header detection, safe
+    `SocketLock` (`File::try_lock()`), `accept()` exponential backoff (`50ms → 1s`),
+    and server-side frame/chunk timeouts while keeping `#![forbid(unsafe_code)]`,
+    `SO_PEERCRED`, and `0o660`.
+- **Docker Compose Packaging (`77d99c3`):**
+  - Reproducible Nix-based `Dockerfile`, `docker-compose.yml`, `.env.example`,
+    `.dockerignore`, and `docs/docker.md`.
+- **Cross-Stack `/inherit` Audit Sweep (`7d6eb27`, `05c5cdc`, `c77e77d`):**
+  - Fixed P0 bugs and contract drift across Rust, Web, Mobile, and Nix/scripts
+    (Watch ACL bypass check, backup filename validation, `remove_file_within`
+    confinement, `require_space_library_access`, QR/ReadIdentify/Watch playback
+    DTO sync, offline progress `client_updated_at`, `isAdminAuth`, `safeNextPath`,
+    `createSearchRunner`, mobile failover `activeBaseUrl`, `AuthHeaders`,
+    `AutoLoadMoreEffect` retry-storm guard, `SettingsViewModel.runAction`).
+  - Consolidated shared pagination, ACL, IPC, HTTP, Web DOM/admin/reader/CSS,
+    Mobile sync/scrubber/banner/format, Nix runner helpers, and feature-gated
+    `vundabar-bridge-proto::runtime` (`init_tracing`, `shutdown_signal`).
+  - Deleted dead Web search views and isolated `player_capabilities.test.mjs`
+    module cache (`227/227` Web tests green). Net **`-1,073 LOC`** vs `77d99c3`.
+- **Read Cover Ratio & Broken Chapter Fallback (`dd9c07b`):**
+  - Applied Mihon `MangaCover.Book` (`2:3`) ratio with larger mobile hero covers
+    on Web (`clamp(6.25rem, 31vw, 9.5rem)`) and Android (`124.dp` detail,
+    `112.dp` series).
+  - Fixed `copy_artwork` shared cache-file deletion bug, added server-side
+    page-0 fallback for fixed-page works in `artwork_api.rs`, and added client
+    current-page → `cover_url` → page `0` → monogram fallback on Web and Mobile.
+
+### Server (Nix-first)
+
+- Store path: `/nix/store/9xnnmfsln8b966c50hxc4nv4b2phh4jk-vundabar-server-0.2.0`
+- WASM assets: `/nix/store/7xr3ys9ymmy65n9m5b4z1n8589xlpck9-vundabar-wasm-assets-0.2.0`
+  (`78,830` bytes gzipped, `21.9%` of the `350 KiB` gate — PASS).
+- Smoke test (`VUNDABAR_CONFIG` temp YAML on `127.0.0.1:18499`):
+  `/api/v1/health` returned `{"status":"ok","version":"0.2.0","git_rev":"21d79b4",...}`;
+  `/css/read.css` served `clamp(6.25rem, 31vw, 9.5rem)`; `SIGTERM` exited cleanly
+  with status `0`.
+
+### Android
+
+- `vundabar-0.2.0-mobile-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `20`, versionName `0.2.0`, 6,375,129 bytes).
+- `vundabar-0.2.0-mobile-release.apk.sha256` — SHA-256
+  `d4454fd49d7466284002f69664b24129751d72d587ea28bed94f23f64bfd2965`.
+
+Built from `21d79b4` with `nix build .#mobile-release`
+(`/nix/store/xc2y235f28ijx832a04nz7vwffms9vix-vundabar-mobile-release-0.2.0`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.9`–`0.1.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored) so future
+releases can upgrade `0.2.0` in place.
+
+**Verification (2026-12-30):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='20'`, `versionName='0.2.0'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`sha256sum -c` passed. No adb device was attached during this release run, so
+on-device install/launch verification is pending.
+
+Previous `0.1.9` release artifacts remain in Git history at tag `v0.1.9`.
+
 ## 0.1.9
 
 Release `0.1.9` delivers the end-to-end **Direct Play init time** optimization

@@ -120,3 +120,7 @@ nix flake check                                   # Flake evaluation & module ha
 nix develop -c bash scripts/check-all.sh          # Full gate (wasm, fmt, clippy, js, test, modularity, visual)
 nix develop -c bash scripts/check-all.sh --no-visual
 ```
+
+## License
+
+Vundabar is licensed under the [GNU General Public License v3.0](LICENSE).

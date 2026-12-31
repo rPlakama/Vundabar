@@ -7,9 +7,7 @@
 // zoom and HUD; this module only draws what it is given.
 
 import { el } from '../core/components.js';
-import { closeBitmap } from './reader_math.js';
-
-const PAGE_GAP = 8;
+import { closeBitmap, computeSpreadDrawRects } from './reader_math.js';
 
 function stageBackground(root) {
   try {
@@ -64,7 +62,7 @@ export function createMangaRenderer({ workId, title, body, root, getZoom, getPan
       zoom: typeof getZoom === 'function' ? Number(getZoom()) || 1 : 1,
       panX: Number(pan && pan.x) || 0,
       panY: Number(pan && pan.y) || 0,
-      gap: PAGE_GAP,
+      gap: 0,
       canvasWidth: width,
       canvasHeight: height,
       dpr: Math.min(2, Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1)),
@@ -84,26 +82,21 @@ export function createMangaRenderer({ workId, title, body, root, getZoom, getPan
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     context.fillStyle = layout.background || '#141218';
     context.fillRect(0, 0, cssWidth, cssHeight);
-    const gap = layout.gap || 0;
+    const drawable = [];
     for (const item of loaded) {
-      const bitmap = item.bitmap;
-      if (!bitmap) continue;
-      const slot =
-        item.slot === 'left'
-          ? { x: 0, y: 0, w: Math.max(1, (cssWidth - gap) / 2), h: cssHeight }
-          : item.slot === 'right'
-            ? { x: (cssWidth + gap) / 2, y: 0, w: Math.max(1, (cssWidth - gap) / 2), h: cssHeight }
-            : { x: 0, y: 0, w: cssWidth, h: cssHeight };
-      const bw = Math.max(1, bitmap.width || 1);
-      const bh = Math.max(1, bitmap.height || 1);
-      const base = Math.min(slot.w / bw, slot.h / bh);
-      const scale = base * layout.zoom;
-      const dw = bw * scale;
-      const dh = bh * scale;
-      const dx = slot.x + (slot.w - dw) / 2 + layout.panX;
-      const dy = slot.y + (slot.h - dh) / 2 + layout.panY;
+      if (!item || !item.bitmap) continue;
+      drawable.push({
+        bitmap: item.bitmap,
+        slot: item.slot,
+        width: Math.max(1, item.bitmap.width || 1),
+        height: Math.max(1, item.bitmap.height || 1),
+      });
+    }
+    const rects = computeSpreadDrawRects(drawable, layout);
+    for (let i = 0; i < drawable.length; i += 1) {
+      const rect = rects[i];
       try {
-        context.drawImage(bitmap, dx, dy, dw, dh);
+        context.drawImage(drawable[i].bitmap, rect.x, rect.y, rect.w, rect.h);
       } catch {
         /* skip corrupt frame */
       }

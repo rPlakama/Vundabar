@@ -25,7 +25,59 @@ Films, Series, and Anime alongside Manga, Novels, Books, AO3, and Translations โ
 
 ## Quick Start
 
-Requires `x86_64-linux` with Nix flakes.
+Requires `x86_64-linux`.
+
+### Docker Compose
+
+No host Nix installation required (multi-stage build via `Dockerfile` + `docker-compose.yml`):
+
+```sh
+cp .env.example .env
+mkdir -p data cache transcode media
+docker compose up -d --build
+```
+
+Open <http://127.0.0.1:8097> and finish first-run `/setup`. See [docs/docker.md](docs/docker.md) for LAN/reverse proxy, HDR/DV tone-mapping (`server-compat`), and declarative libraries.
+
+### NixOS Module
+
+Minimal configuration to initialize the hardened `services.vundabar` unit:
+
+```nix
+# flake.nix
+{
+  inputs.vundabar.url = "github:rPlakama/Vundabar";
+
+  outputs = { nixpkgs, vundabar, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        vundabar.nixosModules.default
+        ./configuration.nix
+      ];
+    };
+  };
+}
+```
+
+```nix
+# configuration.nix
+{
+  services.vundabar = {
+    enable = true;
+    # port = 8097;          # binds 127.0.0.1:8097 by default (reverse proxy for TLS)
+    # secureCookies = false; # set false only for plain HTTP local testing
+    # libraries = [
+    #   { name = "Films"; space = "watch"; kind = "films"; rootPath = "/media/films"; }
+    #   { name = "Manga"; space = "read"; kind = "manga"; rootPath = "/media/manga"; }
+    # ];
+  };
+}
+```
+
+See [docs/operator.md ยง3](docs/operator.md#3-nixos-module-servicesvundabar) for all options (`hwTranscode`, `libraries`, firewall, and hardening).
+
+### Nix Dev Shell & Builds
 
 ```sh
 # Developer shell (Rust, WASM, Node, media tools)
@@ -95,6 +147,7 @@ services.vundabar.externalBridge = {
 
 | Topic | Document |
 | :--- | :--- |
+| **Docker Compose** | [docs/docker.md](docs/docker.md) |
 | **External Bridge** | [docs/external-bridge.md](docs/external-bridge.md) |
 | **Cloudflare Tunnel + Pi-hole (NixOS)** | [docs/nixos-cloudflare-pihole.md](docs/nixos-cloudflare-pihole.md) |
 | **Operator & Deployment** | [docs/operator.md](docs/operator.md) |

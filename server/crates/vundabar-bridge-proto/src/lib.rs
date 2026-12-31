@@ -11,6 +11,8 @@ pub mod framing;
 pub mod peercred;
 pub mod protocol;
 pub mod ratelimit;
+#[cfg(feature = "runtime")]
+pub mod runtime;
 pub mod validation;
 
 pub use dto::{

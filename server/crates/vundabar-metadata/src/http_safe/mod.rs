@@ -614,7 +614,7 @@ pub fn client_for_provider_with_timeout(
 }
 
 pub use ip::is_public_ip;
-pub use mime::{base_mime, is_raster_image_mime, sniff_image_mime};
+pub use mime::{base_mime, canonical_raster_mime, is_raster_image_mime, sniff_image_mime};
 
 pub mod ip;
 pub mod mime;

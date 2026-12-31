@@ -231,7 +231,7 @@ class ReaderViewModel @Inject constructor(
                     offline = offline,
                     downloaded = downloaded,
                     targetLanguage = targetLanguage,
-                    jumpToEnd = requestedAtEnd || (chapters.lastOrNull()?.index == firstChapter && requestedAtEnd),
+                    jumpToEnd = requestedAtEnd,
                     pendingAnchor = if (requestedAtEnd) null else anchor,
                     canPrev = firstChapter > 0L || neighbors.prevWork != null,
                     canNext = firstChapter < (chapters.lastOrNull()?.index ?: firstChapter) || neighbors.nextWork != null,

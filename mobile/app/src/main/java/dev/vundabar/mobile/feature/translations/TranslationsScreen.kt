@@ -256,36 +256,30 @@ class TranslationsViewModel @Inject constructor(
         }
     }
 
-    fun cancelJob(jobId: String) {
-        if (_state.value.busy) return
-        update { it.copy(busy = true, actionError = null, message = null) }
-        viewModelScope.launch {
-            try {
-                val job = api.cancelTranslationJob(jobId)
-                update {
-                    it.copy(
-                        busy = false,
-                        jobs = it.jobs.map { existing -> if (existing.id == job.id) job else existing },
-                        message = "Cancelled translation job.",
-                    )
-                }
-            } catch (e: ApiException) {
-                update { it.copy(busy = false, actionError = e.userMessage()) }
-            }
-        }
-    }
+    fun cancelJob(jobId: String) = runJobAction(
+        successMessage = "Cancelled translation job.",
+        action = { api.cancelTranslationJob(jobId) },
+    )
 
-    fun retryJob(jobId: String) {
+    fun retryJob(jobId: String) = runJobAction(
+        successMessage = "Retried translation job.",
+        action = { api.retryTranslationJob(jobId) },
+    )
+
+    private fun runJobAction(
+        successMessage: String,
+        action: suspend () -> TranslationJobDto,
+    ) {
         if (_state.value.busy) return
         update { it.copy(busy = true, actionError = null, message = null) }
         viewModelScope.launch {
             try {
-                val job = api.retryTranslationJob(jobId)
+                val job = action()
                 update {
                     it.copy(
                         busy = false,
                         jobs = it.jobs.map { existing -> if (existing.id == job.id) job else existing },
-                        message = "Retried translation job.",
+                        message = successMessage,
                     )
                 }
             } catch (e: ApiException) {

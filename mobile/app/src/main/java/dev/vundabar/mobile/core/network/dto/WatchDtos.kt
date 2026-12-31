@@ -395,17 +395,17 @@ data class WatchItemsQuery(
     val cursor: String? = null,
 ) {
     fun toQueryMap(): Map<String, String> = buildMap {
-        sort?.takeIf { it.isNotBlank() }?.let { put("sort", it) }
-        order?.takeIf { it.isNotBlank() }?.let { put("order", it) }
+        putIfNotBlank("sort", sort)
+        putIfNotBlank("order", order)
         unwatched?.let { put("unwatched", it.toString()) }
-        genre?.takeIf { it.isNotBlank() }?.let { put("genre", it) }
+        putIfNotBlank("genre", genre)
         year?.let { put("year", it.toString()) }
-        studio?.takeIf { it.isNotBlank() }?.let { put("studio", it) }
-        person?.takeIf { it.isNotBlank() }?.let { put("person", it) }
-        tag?.takeIf { it.isNotBlank() }?.let { put("tag", it) }
-        q?.takeIf { it.isNotBlank() }?.let { put("q", it) }
+        putIfNotBlank("studio", studio)
+        putIfNotBlank("person", person)
+        putIfNotBlank("tag", tag)
+        putIfNotBlank("q", q)
         limit?.let { put("limit", it.toString()) }
-        cursor?.takeIf { it.isNotBlank() }?.let { put("cursor", it) }
+        putIfNotBlank("cursor", cursor)
     }
 }
 

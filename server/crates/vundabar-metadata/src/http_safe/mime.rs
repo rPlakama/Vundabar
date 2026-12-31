@@ -39,19 +39,26 @@ pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// Return the canonical static MIME string for a raster image type (SVG is
+/// excluded: it can execute script if navigated directly).
+#[must_use]
+pub fn canonical_raster_mime(raw: &str) -> Option<&'static str> {
+    match base_mime(raw).as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        "image/bmp" => Some("image/bmp"),
+        "image/avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
 /// Whether a MIME type is a raster image format safe to serve/cache as cover
 /// art (SVG is excluded: it can execute script if navigated directly).
 #[must_use]
 pub fn is_raster_image_mime(mime: &str) -> bool {
-    matches!(
-        mime.split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/avif"
-    )
+    canonical_raster_mime(mime).is_some()
 }
 
 /// Normalize a MIME type to its base value (lowercase, parameters stripped).

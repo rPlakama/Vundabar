@@ -196,7 +196,7 @@ fun ReadCard(
     modifier: Modifier = Modifier,
     onLike: (() -> Unit)? = null,
 ) {
-    val completed = work.progressPct >= 99.5
+    val completed = work.progressPct >= ProgressThresholds.COMPLETE_PCT
     val chipText = when {
         completed && work.kind == dev.vundabar.mobile.core.network.dto.ReadWorkKind.Ao3 -> "AO3 · Read"
         completed -> "Read"

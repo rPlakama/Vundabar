@@ -8,21 +8,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -33,37 +29,22 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.PermanentDrawerSheet
-import androidx.compose.material3.PermanentNavigationDrawer
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,58 +59,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavBackStackEntry
-import androidx.navigation.NavHostController
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.network.ActiveScan
-import dev.vundabar.mobile.core.network.dto.BrandingDto
 import dev.vundabar.mobile.core.network.dto.MediaSpace
-import dev.vundabar.mobile.core.network.dto.SearchHit
-import dev.vundabar.mobile.feature.ao3.Ao3Screen
-import dev.vundabar.mobile.feature.connect.ConnectScreen
-import dev.vundabar.mobile.feature.read.ReadDetailScreen
-import dev.vundabar.mobile.feature.read.ReadHomeScreen
-import dev.vundabar.mobile.feature.read.ReadLibrariesScreen
-import dev.vundabar.mobile.feature.read.ReadLibraryScreen
-import dev.vundabar.mobile.feature.read.ReadListMode
-import dev.vundabar.mobile.feature.read.ReadListsScreen
-import dev.vundabar.mobile.feature.read.ReadSeriesScreen
-import dev.vundabar.mobile.feature.reader.ReaderHostScreen
-import dev.vundabar.mobile.feature.search.SearchScreen
-import dev.vundabar.mobile.feature.settings.SettingsScreen
-import dev.vundabar.mobile.feature.translations.TranslationsScreen
-import dev.vundabar.mobile.feature.watch.WatchDetailScreen
-import dev.vundabar.mobile.feature.watch.WatchHomeScreen
-import dev.vundabar.mobile.feature.watch.WatchLibrariesScreen
-import dev.vundabar.mobile.feature.watch.WatchLibraryScreen
-import dev.vundabar.mobile.feature.watch.WatchListMode
-import dev.vundabar.mobile.feature.watch.WatchListsScreen
-import dev.vundabar.mobile.feature.watch.WatchSeriesScreen
-import dev.vundabar.mobile.feature.watch.player.PlayerScreen
 import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
-import dev.vundabar.mobile.ui.components.LocalServerBaseUrl
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.navigation.NavDest
-import dev.vundabar.mobile.ui.navigation.Routes
-import dev.vundabar.mobile.ui.navigation.activeDestinationId
-import dev.vundabar.mobile.ui.navigation.appRouteFromServerRoute
 import dev.vundabar.mobile.ui.navigation.extendedDestinations
 import dev.vundabar.mobile.ui.navigation.primaryDestinations
-import dev.vundabar.mobile.ui.navigation.spaceForRoute
-import dev.vundabar.mobile.ui.theme.AppearancePrefs
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
-import dev.vundabar.mobile.ui.theme.VundabarTheme
 import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
 
 /** Top bar, sliding Watch/Read space switcher pill, overflow menu and drawer navigation content. */
 @Composable
@@ -298,14 +237,6 @@ internal fun ShellTopBar(
                             enabled = false,
                             onClick = {},
                         )
-                        DropdownMenuItem(
-                            text = { Text("Search") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onSearch()
-                            },
-                        )
                         if (activeSpace == MediaSpace.Read) {
                             DropdownMenuItem(
                                 text = { Text("AO3 Hub") },
@@ -439,5 +370,3 @@ private fun DrawerDestination(dest: NavDest, selected: Boolean, onClick: () -> U
         modifier = Modifier.padding(horizontal = 12.dp).focusHighlight(FocusHighlightDefaults.ButtonShape),
     )
 }
-
-/** Map the actual navigated URL from a back-stack entry (for space-route memory). */

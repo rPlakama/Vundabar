@@ -85,7 +85,8 @@
   background-color: var(--md-sys-color-outline);
 }
 
-/* Reduced motion: no stretchy slide; a fixed, in-place crossfade pill. */
+/* Reduced motion: no stretchy slide; a fixed, in-place crossfade pill.
+   `reader_edge_surface.js` toggles `.is-reduced` from `prefers-reduced-motion`. */
 .reader-edge.is-reduced .reader-edge-pill {
   position: relative;
   top: auto;
@@ -94,6 +95,7 @@
   transform: none;
   opacity: min(1, calc(var(--edge-progress, 0) * 3 + 0.25));
   transition: opacity 140ms linear;
+  will-change: opacity;
 }
 
 .reader-edge.is-reduced[data-state="COMMITTING"] .reader-edge-pill {
@@ -110,27 +112,5 @@
     max-width: min(82vw, 16rem);
     padding: 0.5rem 0.875rem;
     font-size: 0.75rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .reader-edge .reader-edge-pill {
-    position: relative;
-    top: auto;
-    left: auto;
-    right: auto;
-    transform: none;
-    opacity: min(1, calc(var(--edge-progress, 0) * 3 + 0.25));
-    transition: opacity 140ms linear;
-    will-change: opacity;
-  }
-
-  .reader-edge[data-state="COMMITTING"] .reader-edge-pill {
-    opacity: 1;
-    transition: none;
-  }
-
-  .reader-edge[data-state="CANCELLING"] .reader-edge-pill {
-    opacity: 0;
   }
 }

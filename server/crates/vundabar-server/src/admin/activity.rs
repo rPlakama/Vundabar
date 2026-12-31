@@ -28,7 +28,7 @@ const DEFAULT_LIMIT: i64 = 20;
 /// Maximum page size for the activity feed.
 const MAX_LIMIT: i64 = 100;
 /// Upper bound for retention (10 years) — mirrors settings validation.
-const MAX_RETENTION_DAYS: i64 = 3650;
+pub(super) const MAX_RETENTION_DAYS: i64 = 3650;
 const DAY_MS: i64 = 86_400_000;
 
 /// Query parameters for `GET /api/v1/admin/activity`.

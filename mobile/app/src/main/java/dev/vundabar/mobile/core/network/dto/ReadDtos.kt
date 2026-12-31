@@ -400,15 +400,15 @@ data class ReadWorksQuery(
     val cursor: String? = null,
 ) {
     fun toQueryMap(): Map<String, String> = buildMap {
-        sort?.takeIf { it.isNotBlank() }?.let { put("sort", it) }
-        order?.takeIf { it.isNotBlank() }?.let { put("order", it) }
+        putIfNotBlank("sort", sort)
+        putIfNotBlank("order", order)
         unread?.let { put("unread", it.toString()) }
-        tag?.takeIf { it.isNotBlank() }?.let { put("tag", it) }
-        author?.takeIf { it.isNotBlank() }?.let { put("author", it) }
-        kind?.takeIf { it.isNotBlank() }?.let { put("kind", it) }
-        q?.takeIf { it.isNotBlank() }?.let { put("q", it) }
+        putIfNotBlank("tag", tag)
+        putIfNotBlank("author", author)
+        putIfNotBlank("kind", kind)
+        putIfNotBlank("q", q)
         limit?.let { put("limit", it.toString()) }
-        cursor?.takeIf { it.isNotBlank() }?.let { put("cursor", it) }
+        putIfNotBlank("cursor", cursor)
     }
 }
 
@@ -504,11 +504,11 @@ data class Ao3SearchQuery(
     val limit: Int? = null,
 ) {
     fun toQueryMap(): Map<String, String> = buildMap {
-        q?.takeIf { it.isNotBlank() }?.let { put("q", it) }
-        fandom?.takeIf { it.isNotBlank() }?.let { put("fandom", it) }
-        tag?.takeIf { it.isNotBlank() }?.let { put("tag", it) }
-        rating?.takeIf { it.isNotBlank() }?.let { put("rating", it) }
-        sort?.takeIf { it.isNotBlank() }?.let { put("sort", it) }
+        putIfNotBlank("q", q)
+        putIfNotBlank("fandom", fandom)
+        putIfNotBlank("tag", tag)
+        putIfNotBlank("rating", rating)
+        putIfNotBlank("sort", sort)
         page?.let { put("page", it.toString()) }
         limit?.let { put("limit", it.toString()) }
     }

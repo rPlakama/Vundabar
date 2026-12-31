@@ -22,7 +22,7 @@ vundabar-theme = { path = "../vundabar-theme" }
 vundabar-probe = { path = "../vundabar-probe" }
 vundabar-metadata = { path = "../vundabar-metadata" }
 vundabar-ao3 = { path = "../vundabar-ao3" }
-vundabar-bridge-proto = { path = "../vundabar-bridge-proto" }
+vundabar-bridge-proto = { path = "../vundabar-bridge-proto", features = ["runtime"] }
 
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync", "process"] }

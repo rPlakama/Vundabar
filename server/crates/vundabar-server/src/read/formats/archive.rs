@@ -676,20 +676,7 @@ pub fn sniff_page_mime(bytes: &[u8], entry_name: &str) -> Option<&'static str> {
     // Fall back to the entry extension only when the magic is unknown; still
     // require a raster image MIME.
     let guessed = mime_guess::from_path(entry_name).first_raw()?;
-    let base = vundabar_metadata::base_mime(guessed);
-    if vundabar_metadata::is_raster_image_mime(&base) {
-        Some(match base.as_str() {
-            "image/png" => "image/png",
-            "image/jpeg" => "image/jpeg",
-            "image/gif" => "image/gif",
-            "image/webp" => "image/webp",
-            "image/bmp" => "image/bmp",
-            "image/avif" => "image/avif",
-            _ => return None,
-        })
-    } else {
-        None
-    }
+    vundabar_metadata::canonical_raster_mime(guessed)
 }
 
 #[cfg(test)]

@@ -18,9 +18,7 @@ import {
   emptyState,
   errorState,
   formatDate,
-  icon,
   linkButton,
-  openDialog,
   progressBar,
   renderSkeleton,
   setButtonBusy,
@@ -82,7 +80,6 @@ export async function mount(root, ctx) {
   const jobActions = new Set();
   const workTitles = new Map();
   const unsubscribers = [];
-  let disposedFns = [];
   const openNewTranslationDialog = createNewTranslationOpener({
     getPrefs: () => prefs,
     isPrefsLoaded: () => prefsLoaded,
@@ -683,8 +680,6 @@ export async function mount(root, ctx) {
       }
     }
     unsubscribers.length = 0;
-    disposedFns.length = 0;
-    void icon;
   });
 }
 

@@ -72,6 +72,7 @@ import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
+import dev.vundabar.mobile.ui.components.ProgressThresholds
 import dev.vundabar.mobile.ui.components.rememberHeroHeight
 import dev.vundabar.mobile.ui.components.formatPct
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
@@ -180,7 +181,8 @@ private fun ReadDetailContent(
 ) {
     val work = detail.work
     val progress = work.progress
-    val completed = work.progressPct >= 99.5 || (progress?.pct ?: 0.0) >= 0.995
+    val completed = work.progressPct >= ProgressThresholds.COMPLETE_PCT ||
+        (progress?.pct ?: 0.0) >= ProgressThresholds.COMPLETE_FRACTION
     val resumable = !completed && progress != null && (progress.chapterIdx > 0 || progress.pageIdx > 0 || progress.pct > 0.0)
     val readLabel = when {
         completed -> "Read again"
@@ -614,7 +616,7 @@ fun ReadSeriesScreen(
                         }
                     }
                     items(detail.works, key = { it.id }) { work: ReadWorkCard ->
-                        val completed = work.progressPct >= 99.5
+                        val completed = work.progressPct >= ProgressThresholds.COMPLETE_PCT
                         val checked = work.id in state.selectedIds
                         var rowMenuOpen by remember(work.id) { mutableStateOf(false) }
                         Row(

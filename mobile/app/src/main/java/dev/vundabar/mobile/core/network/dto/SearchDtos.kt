@@ -140,26 +140,24 @@ object SearchQueryParser {
      * (`@tag !@tag` stays both until each chip is removed).
      */
     fun toggleInclude(parsed: Parsed, tag: String): Parsed {
-        val key = tag.trim().lowercase()
-        if (key.isEmpty()) return parsed
-        val next = if (key in parsed.includeTags) {
-            parsed.includeTags.filterNot { it == key }
-        } else {
-            (parsed.includeTags + key).distinct()
-        }
-        return parsed.copy(includeTags = next)
+        val next = toggleTag(parsed.includeTags, tag)
+        return if (next === parsed.includeTags) parsed else parsed.copy(includeTags = next)
     }
 
     /** Toggle an exclude chip; only [Parsed.excludeTags] changes. */
     fun toggleExclude(parsed: Parsed, tag: String): Parsed {
+        val next = toggleTag(parsed.excludeTags, tag)
+        return if (next === parsed.excludeTags) parsed else parsed.copy(excludeTags = next)
+    }
+
+    private fun toggleTag(list: List<String>, tag: String): List<String> {
         val key = tag.trim().lowercase()
-        if (key.isEmpty()) return parsed
-        val next = if (key in parsed.excludeTags) {
-            parsed.excludeTags.filterNot { it == key }
+        if (key.isEmpty()) return list
+        return if (key in list) {
+            list.filterNot { it == key }
         } else {
-            (parsed.excludeTags + key).distinct()
+            (list + key).distinct()
         }
-        return parsed.copy(excludeTags = next)
     }
 
     /**

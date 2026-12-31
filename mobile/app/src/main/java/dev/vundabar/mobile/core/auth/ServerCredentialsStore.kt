@@ -42,11 +42,9 @@ class ServerCredentialsStore @Inject constructor(
     fun isConfigured(): Boolean = _state.value?.isConfigured == true
 
     fun save(credentials: ServerCredentials) {
-        val normalizedSecondary = credentials.secondaryBaseUrl
-            ?.takeIf { it.isNotBlank() }
-            ?.let { ServerOrigin.normalize(it) ?: it.trim().trimEnd('/') }
+        val normalizedSecondary = normalizeOptionalUrl(credentials.secondaryBaseUrl)
         val normalized = credentials.copy(
-            baseUrl = ServerOrigin.normalize(credentials.baseUrl) ?: credentials.baseUrl.trim().trimEnd('/'),
+            baseUrl = normalizeBaseUrl(credentials.baseUrl),
             secondaryBaseUrl = normalizedSecondary,
             activeSlot = if (normalizedSecondary == null) ActiveServerSlot.Main else credentials.activeSlot,
         )
@@ -66,10 +64,8 @@ class ServerCredentialsStore @Inject constructor(
         preference: ServerUrlPreference,
         serverInstanceId: String? = null,
     ): ServerCredentials? {
-        val normalizedMain = ServerOrigin.normalize(mainUrl) ?: mainUrl.trim().trimEnd('/')
-        val normalizedSecondary = secondaryUrl
-            ?.takeIf { it.isNotBlank() }
-            ?.let { ServerOrigin.normalize(it) ?: it.trim().trimEnd('/') }
+        val normalizedMain = normalizeBaseUrl(mainUrl)
+        val normalizedSecondary = normalizeOptionalUrl(secondaryUrl)
         return update { existing ->
             val nextSlot = if (normalizedSecondary == null) ActiveServerSlot.Main else existing.activeSlot
             existing.copy(
@@ -173,6 +169,12 @@ class ServerCredentialsStore @Inject constructor(
 
     private var _unreadable: Boolean = false
 
+    private fun normalizeBaseUrl(raw: String): String =
+        ServerOrigin.normalize(raw) ?: raw.trim().trimEnd('/')
+
+    private fun normalizeOptionalUrl(raw: String?): String? =
+        raw?.takeIf { it.isNotBlank() }?.let(::normalizeBaseUrl)
+
     private fun load(): ServerCredentials? {
         val encoded = prefs.getString(KEY_BLOB, null) ?: return null
         return try {
@@ -182,18 +184,18 @@ class ServerCredentialsStore @Inject constructor(
         } catch (e: GeneralSecurityException) {
             // Keystore key invalidated / blob corrupted: discard rather than
             // fall back to anything insecure. Never log the blob itself.
-            _unreadable = true
-            prefs.edit().remove(KEY_BLOB).apply()
-            null
+            discardUnreadable()
         } catch (e: IllegalArgumentException) {
-            _unreadable = true
-            prefs.edit().remove(KEY_BLOB).apply()
-            null
+            discardUnreadable()
         } catch (e: RuntimeException) {
-            _unreadable = true
-            prefs.edit().remove(KEY_BLOB).apply()
-            null
+            discardUnreadable()
         }
+    }
+
+    private fun discardUnreadable(): ServerCredentials? {
+        _unreadable = true
+        prefs.edit().remove(KEY_BLOB).apply()
+        return null
     }
 
     private fun write(credentials: ServerCredentials) {

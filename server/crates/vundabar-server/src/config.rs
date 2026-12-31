@@ -400,7 +400,8 @@ impl Config {
     #[must_use]
     pub fn startup_trace_enabled() -> bool {
         std::env::var("VUNDABAR_STARTUP_TRACE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .ok()
+            .and_then(|v| parse_bool(&v, "VUNDABAR_STARTUP_TRACE").ok())
             .unwrap_or(false)
     }
 

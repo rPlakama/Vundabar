@@ -85,47 +85,33 @@ fn is_media_file(path: &Path, space: Option<MediaSpace>) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    let ext = ext.to_ascii_lowercase();
-    let watch = matches!(
-        ext.as_str(),
-        "mkv"
-            | "mp4"
-            | "m4v"
-            | "avi"
-            | "mov"
-            | "webm"
-            | "ts"
-            | "m2ts"
-            | "wmv"
-            | "flv"
-            | "mpg"
-            | "mpeg"
-            | "ogv"
-            | "3gp"
-    );
-    let read = matches!(
-        ext.as_str(),
-        "epub"
-            | "cbz"
-            | "cbr"
-            | "cb7"
-            | "pdf"
-            | "djvu"
-            | "mobi"
-            | "azw3"
-            | "fb2"
-            | "txt"
-            | "html"
-            | "htm"
-            | "xhtml"
-            | "docx"
-            | "rtf"
-            | "md"
-    );
+    let is_watch = || vundabar_probe::naming::is_video_extension(ext);
+    let is_read = || {
+        let ext = ext.to_ascii_lowercase();
+        matches!(
+            ext.as_str(),
+            "epub"
+                | "cbz"
+                | "cbr"
+                | "cb7"
+                | "pdf"
+                | "djvu"
+                | "mobi"
+                | "azw3"
+                | "fb2"
+                | "txt"
+                | "html"
+                | "htm"
+                | "xhtml"
+                | "docx"
+                | "rtf"
+                | "md"
+        )
+    };
     match space {
-        Some(MediaSpace::Watch) => watch,
-        Some(MediaSpace::Read) => read,
-        None => watch || read,
+        Some(MediaSpace::Watch) => is_watch(),
+        Some(MediaSpace::Read) => is_read(),
+        None => is_watch() || is_read(),
     }
 }
 

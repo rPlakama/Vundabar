@@ -16,6 +16,12 @@ import {
   setAmoledDark,
   setThemePreference,
 } from './theme.js';
+import {
+  navigateTo,
+  focusElement,
+  createFormAlert,
+  createFormField,
+} from './auth_form.js';
 
 const ACCENT_PRESETS = [
   { id: 'default', label: 'Default Violet', hex: null },
@@ -26,12 +32,6 @@ const ACCENT_PRESETS = [
   { id: 'terracotta', label: 'Terracotta', hex: '#c2410c' },
   { id: 'rose', label: 'Rose', hex: '#e11d48' },
 ];
-import {
-  navigateTo,
-  focusElement,
-  createFormAlert,
-  createFormField,
-} from './auth_form.js';
 
 // --- Shared metadata --------------------------------------------------------
 

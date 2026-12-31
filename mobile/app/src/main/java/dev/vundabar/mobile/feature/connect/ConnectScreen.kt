@@ -44,7 +44,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -185,9 +184,7 @@ private fun ConnectServerStep(state: ConnectUiState, viewModel: ConnectViewModel
         if (state.meta != null) {
             ServerMetaCard(state)
             OutlinedButton(
-                onClick = {
-                    if (state.step == ConnectStep.READY) viewModel.backToServer() else viewModel.backToServer()
-                },
+                onClick = viewModel::backToServer,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Change server details") }
         }
@@ -430,12 +427,5 @@ private fun PrimaryActionButton(
         } else {
             Text(label)
         }
-    }
-}
-
-@Composable
-private fun HideIfBlank(text: String, modifier: Modifier = Modifier) {
-    if (text.isNotBlank()) {
-        Text(text, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = modifier)
     }
 }

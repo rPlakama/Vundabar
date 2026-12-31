@@ -160,6 +160,21 @@ pub(crate) fn subtitle_cache_path(
         .join(format!("{media_file_id}-{stream_index}.vtt"))
 }
 
+pub(super) fn temp_extract_path(
+    dir: &FsPath,
+    media_file_id: i64,
+    index: i32,
+    tag: &str,
+) -> AppResult<PathBuf> {
+    let token = crate::auth::password::random_token(4)?;
+    let name = if tag.is_empty() {
+        format!(".{media_file_id}-{index}.{token}.tmp")
+    } else {
+        format!(".{media_file_id}-{index}.{tag}.{token}.tmp")
+    };
+    Ok(dir.join(name))
+}
+
 pub(crate) fn raw_subtitle_cache_path(
     state: &AppState,
     media_file_id: i64,
@@ -375,11 +390,7 @@ async fn extract_missing_raw_batch(
         if cached {
             continue;
         }
-        let tmp_path = cache_dir.join(format!(
-            ".{}-{stream_index}.raw.{}.tmp",
-            media.id,
-            crate::auth::password::random_token(4)?
-        ));
+        let tmp_path = temp_extract_path(cache_dir, media.id, stream_index, "raw")?;
         missing.push((stream_index, format, tmp_path, cache_path.clone()));
     }
     if missing.is_empty() {
@@ -454,12 +465,7 @@ async fn extract_raw_subtitle(
         return Err(AppError::internal("invalid subtitle cache path"));
     };
     tokio::fs::create_dir_all(cache_dir).await?;
-    let tmp_path = cache_dir.join(format!(
-        ".{}-{}.raw.{}.tmp",
-        media.id,
-        track.index,
-        crate::auth::password::random_token(4)?
-    ));
+    let tmp_path = temp_extract_path(cache_dir, media.id, track.index, "raw")?;
     let tmp_string = tmp_path.to_string_lossy();
     let args = raw_extract_args(&media.fs_path, track.index, format, &tmp_string);
     let outcome = match run_ffmpeg(&args).await {
@@ -720,11 +726,7 @@ async fn convert_vtt_to_cache(
     };
     tokio::fs::create_dir_all(cache_dir).await?;
 
-    let tmp_path = cache_dir.join(format!(
-        ".{media_file_id}-{}.{}.tmp",
-        track.index,
-        crate::auth::password::random_token(4)?
-    ));
+    let tmp_path = temp_extract_path(cache_dir, media_file_id, track.index, "")?;
     let input_string = input.to_string_lossy();
     let tmp_string = tmp_path.to_string_lossy();
     let args = vtt_extract_args(&input_string, embedded_stream, &tmp_string);

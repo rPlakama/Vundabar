@@ -5,7 +5,7 @@
 import { HEX_COLOR_RE } from '../core/api_helpers.js';
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, formatBytes } from '../core/components.js';
 import { getSettings, updateSettings, exportBackup, listBackups, backupDownloadUrl, restoreBackup, getServerMeta, errorMessage } from './api_admin.js';
-import { adminButton, adminField, checkRow, formFail, inlineError, kvRow as sharedKvRow, panel, setBtnBusy, setBusyAttr, fmtDateTime, adminLoading, adminError, alertRegion, setAlert } from './admin_shell.js';
+import { adminButton, adminField, checkRow, formFail, inlineError, kvRow, panel, setBtnBusy, setBusyAttr, fmtDateTime, adminLoading, adminError, alertRegion, setAlert } from './admin_shell.js';
 
 const PROVIDER_OPTIONS = [
   { value: 'libre_translate', label: 'LibreTranslate' },
@@ -63,9 +63,6 @@ function normalizeSettings(raw) {
     },
     backup_retention: num(s.backup_retention, 7),
   };
-}
-function kvRow(label, value) {
-  return sharedKvRow(label, String(value), { strong: true });
 }
 function intValue(input) {
   const raw = String(input.value).trim();
@@ -645,10 +642,10 @@ export async function mount(container, ctx = {}) {
       el('p', {}, 'The backup ', el('code', { class: 'admin-code' }, fileName), ' passed validation. Restoring replaces accounts, libraries, ACL grants and server settings with the contents of this backup.'),
       el('p', { class: 'muted' }, 'Current sessions remain signed in. Library files on disk are never modified; rescan libraries afterwards if their paths changed.'),
       el('dl', { class: 'admin-kv admin-restore-counts' },
-        kvRow('Accounts', counts.accounts ?? 0),
-        kvRow('Libraries', counts.libraries ?? 0),
-        kvRow('Access grants', counts.access_grants ?? 0),
-        kvRow('Settings', counts.settings ?? 0)),
+        kvRow('Accounts', String(counts.accounts ?? 0), { strong: true }),
+        kvRow('Libraries', String(counts.libraries ?? 0), { strong: true }),
+        kvRow('Access grants', String(counts.access_grants ?? 0), { strong: true }),
+        kvRow('Settings', String(counts.settings ?? 0), { strong: true })),
       counts.message ? el('p', { class: 'muted admin-restore-msg' }, counts.message) : null,
       errorNode,
       el('div', { class: 'admin-dialog-actions' }, cancelBtn, confirmBtn));

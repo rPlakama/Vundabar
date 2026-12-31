@@ -1,13 +1,18 @@
 // Node tests for browser media capability probes (`player_capabilities.js`).
 
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  invalidatePlaybackCapabilitiesCache,
   probePlaybackCapabilities,
   probeSupportedAudioCodecs,
   probeSupportedVideoCodecs,
 } from '../../web/js/player/player_capabilities.js';
+
+beforeEach(() => {
+  invalidatePlaybackCapabilitiesCache();
+});
 
 function withWindow(mediaSource, fn) {
   const previous = globalThis.window;
@@ -63,6 +68,7 @@ test('detects native HLS and ignores throwing canPlayType', () => {
   withWindow(null, () => {
     assert.equal(probePlaybackCapabilities(hlsVideo).canNativeHls, true);
   });
+  invalidatePlaybackCapabilitiesCache();
   const throwingVideo = {
     canPlayType() {
       throw new Error('unsupported');

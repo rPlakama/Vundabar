@@ -249,7 +249,11 @@ pub async fn export_backup(
     // Retention: prune backups older than `settings.backup_retention` days.
     let retention_days = crate::settings::load_settings(&state.db, &state.config)
         .await
-        .map(|settings| settings.backup_retention.clamp(1, 3650))
+        .map(|settings| {
+            settings
+                .backup_retention
+                .clamp(1, super::activity::MAX_RETENTION_DAYS)
+        })
         .unwrap_or(FALLBACK_RETENTION_DAYS);
     let prune_dir = dir;
     let keep = file_name.clone();

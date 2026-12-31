@@ -336,3 +336,8 @@ data class ApiErrorBody(
     val message: String = "",
     val details: kotlinx.serialization.json.JsonElement? = null,
 )
+
+/** Put [key] → [value] into a query parameter map only when [value] is non-blank. */
+internal fun MutableMap<String, String>.putIfNotBlank(key: String, value: String?) {
+    value?.takeIf { it.isNotBlank() }?.let { put(key, it) }
+}

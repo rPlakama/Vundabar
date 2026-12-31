@@ -1,5 +1,11 @@
 package dev.vundabar.mobile.ui.components
 
+/** Shared completion thresholds matching server/web progress semantics. */
+object ProgressThresholds {
+    const val COMPLETE_PCT: Double = 99.5
+    const val COMPLETE_FRACTION: Double = COMPLETE_PCT / 100.0
+}
+
 /** Format milliseconds as `m:ss` or `h:mm:ss` (playback timelines, durations). */
 fun formatDuration(ms: Long): String {
     val totalSeconds = (ms.coerceAtLeast(0) / 1000)

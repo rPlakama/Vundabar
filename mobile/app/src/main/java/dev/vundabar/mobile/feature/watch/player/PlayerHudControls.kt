@@ -393,7 +393,7 @@ internal fun BottomActionBar(
         )
         QuickHudChip(
             icon = Icons.Rounded.Speed,
-            label = if (kotlin.math.abs(playbackSpeed - 1f) > 0.01f) "%.2g×".format(playbackSpeed) else null,
+            label = if (kotlin.math.abs(playbackSpeed - 1f) > 0.01f) String.format(java.util.Locale.US, "%.2g×", playbackSpeed) else null,
             contentDescription = stringResource(R.string.player_speed),
             active = kotlin.math.abs(playbackSpeed - 1f) > 0.01f,
             onClick = { onOpenSettingsTab(PlayerSettingsTab.Playback) },

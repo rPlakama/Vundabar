@@ -157,9 +157,9 @@ fun PlayerStatsOverlay(
             if (stats.badges.isNotEmpty()) {
                 StatLine("Badges", stats.badges.joinToString(" · "))
             }
-            StatLine("Buffer", "%.1fs ahead".format(stats.bufferedAheadMs / 1000.0))
+            StatLine("Buffer", String.format(java.util.Locale.US, "%.1fs ahead", stats.bufferedAheadMs / 1000.0))
             StatLine("Dropped", stats.droppedFrames.toString())
-            StatLine("Rate / Fit", "%.2g× · %s".format(stats.speed, stats.aspectMode))
+            StatLine("Rate / Fit", String.format(java.util.Locale.US, "%.2g× · %s", stats.speed, stats.aspectMode))
             if (!stats.hlsSessionId.isNullOrBlank()) {
                 StatLine("Session", stats.hlsSessionId.take(12))
             }
@@ -493,7 +493,7 @@ fun TrackAndSettingsSheet(
                                         FilterChip(
                                             selected = kotlin.math.abs(playbackSpeed - spd) < 0.01f,
                                             onClick = { onSelectSpeed(spd) },
-                                            label = { Text("%.2g×".format(spd)) },
+                                            label = { Text(String.format(java.util.Locale.US, "%.2g×", spd)) },
                                             modifier = Modifier
                                                 .then(if (isOffline && idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
                                                 .focusHighlight(FocusHighlightDefaults.ChipShape),

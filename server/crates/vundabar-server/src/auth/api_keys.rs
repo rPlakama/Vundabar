@@ -207,6 +207,16 @@ pub async fn resolve_api_key_by_hash(
     }))
 }
 
+fn bump_if_changed(db: &Db, rows_affected: u64) -> bool {
+    if rows_affected > 0 {
+        db.bump_acl_epoch();
+        db.bump_write_epoch();
+        true
+    } else {
+        false
+    }
+}
+
 /// Delete an account's own key.
 pub async fn delete_api_key(db: &Db, account_id: i64, key_id: i64) -> AppResult<bool> {
     let result = sqlx::query("DELETE FROM api_keys WHERE id = ?1 AND account_id = ?2")
@@ -214,14 +224,9 @@ pub async fn delete_api_key(db: &Db, account_id: i64, key_id: i64) -> AppResult<
         .bind(account_id)
         .execute(db.library())
         .await?;
-    if result.rows_affected() > 0 {
-        db.bump_acl_epoch();
-        db.bump_write_epoch();
-        return Ok(true);
-    }
     // A key that exists but belongs to someone else is a permission error only
     // for admin callers; report "not found" to avoid leaking key ids.
-    Ok(false)
+    Ok(bump_if_changed(db, result.rows_affected()))
 }
 
 /// Revoke every API key of an account. Returns the number revoked.
@@ -230,11 +235,9 @@ pub async fn revoke_all_api_keys(db: &Db, account_id: i64) -> AppResult<u64> {
         .bind(account_id)
         .execute(db.library())
         .await?;
-    if result.rows_affected() > 0 {
-        db.bump_acl_epoch();
-        db.bump_write_epoch();
-    }
-    Ok(result.rows_affected())
+    let affected = result.rows_affected();
+    bump_if_changed(db, affected);
+    Ok(affected)
 }
 
 /// Delete any API key by id (admin action). Returns true if removed.
@@ -243,12 +246,7 @@ pub async fn delete_any_api_key(db: &Db, key_id: i64) -> AppResult<bool> {
         .bind(key_id)
         .execute(db.library())
         .await?;
-    if result.rows_affected() > 0 {
-        db.bump_acl_epoch();
-        db.bump_write_epoch();
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(bump_if_changed(db, result.rows_affected()))
 }
 
 /// Count a user's API keys (admin user table).
@@ -265,11 +263,9 @@ pub async fn revoke_external_api_keys(db: &Db) -> AppResult<u64> {
     let result = sqlx::query("DELETE FROM api_keys WHERE allow_external = 1")
         .execute(db.library())
         .await?;
-    if result.rows_affected() > 0 {
-        db.bump_acl_epoch();
-        db.bump_write_epoch();
-    }
-    Ok(result.rows_affected())
+    let affected = result.rows_affected();
+    bump_if_changed(db, affected);
+    Ok(affected)
 }
 
 /// Admin listing of every API key with owner username.

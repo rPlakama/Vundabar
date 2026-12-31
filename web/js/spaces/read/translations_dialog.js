@@ -192,8 +192,9 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
                 showSnackbar('Translation queued', { variant: 'success' });
                 if (typeof onQueued === 'function') onQueued();
               } catch (err) {
-                showError(read.errorMessage(err, 'Could not queue the translation job.'));
-                showSnackbar(read.errorMessage(err, 'Could not queue the translation job.'), { variant: 'error' });
+                const message = read.errorMessage(err, 'Could not queue the translation job.');
+                showError(message);
+                showSnackbar(message, { variant: 'error' });
               } finally {
                 if (dlg && typeof dlg.setBusy === 'function') dlg.setBusy(false);
               }

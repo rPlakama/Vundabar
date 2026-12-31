@@ -67,6 +67,7 @@ import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
+import dev.vundabar.mobile.ui.components.ProgressThresholds
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.Shelf
 import dev.vundabar.mobile.ui.components.StatusChip
@@ -207,7 +208,7 @@ private fun WatchSeriesContent(
                         StatusChip(text = "${series.episodeCount} episodes")
                         series.rating?.let { r ->
                             Icon(Icons.Rounded.Star, contentDescription = "Rating", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("%.1f".format(r), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(String.format(java.util.Locale.US, "%.1f", r), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     if (actionError != null) ErrorBanner(message = actionError)
@@ -405,7 +406,7 @@ private fun EpisodeRow(
     onResetProgress: () -> Unit,
     onClick: () -> Unit,
 ) {
-    val watched = episode.progress?.watched == true || episode.progressPct >= 99.5
+    val watched = episode.progress?.watched == true || episode.progressPct >= ProgressThresholds.COMPLETE_PCT
     var menuOpen by remember(episode.id) { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),

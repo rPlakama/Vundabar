@@ -453,7 +453,7 @@ export async function mountLibrariesIndex(root, ctx = {}) {
           renderItem: (card) => watchCard(card, { onFavorite: (next, event) => toggleFavorite(card, next, event) }),
           emptyState: el(
             'p',
-            { class: 'read-subtle' },
+            { class: 'muted' },
             'No titles in this library yet. ',
             el('a', { href: `/watch/library/${library.id}` }, 'Open library'),
           ),

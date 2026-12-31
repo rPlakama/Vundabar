@@ -54,7 +54,7 @@ export async function mount(root, ctx) {
     'header',
     { class: 'page-header' },
     el('div', { class: 'page-header-main' }, titleEl, subtitleEl),
-    el('div', { class: 'page-header-actions' }, refreshBtn),
+    el('div', { class: 'page-actions' }, refreshBtn),
   );
 
   const state = {

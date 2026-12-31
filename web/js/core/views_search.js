@@ -17,7 +17,7 @@ import { api, toQuery } from './api.js';
 import { formatTagToken, normalizeQuery, stripTagToken } from './search_query.js';
 import {
   createSearchRunner,
-  searchErrorMessage as sharedSearchErrorMessage,
+  searchErrorMessage,
   searchHitBadge as hitBadge,
   searchHitHref as hitHref,
   syncSearchUrl,
@@ -96,10 +96,6 @@ function searchRow(hit) {
     info,
     el('span', { class: 'search-result-chevron', 'aria-hidden': 'true' }, icon('chevron-right', { size: 18 })),
   );
-}
-
-function searchErrorMessage(error) {
-  return sharedSearchErrorMessage(error);
 }
 
 export async function mount(root, ctx = {}) {

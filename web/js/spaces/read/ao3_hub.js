@@ -23,7 +23,6 @@ import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
 import {
   ao3Date,
-  ao3WorkRoute,
   createAo3Importer,
   renderAo3CacheBanner,
   renderAo3ResultsHead,
@@ -263,7 +262,6 @@ export async function mountWork(root, ctx) {
   let disposed = false;
   let loadSeq = 0;
   let loadAbort = null;
-  let importing = false;
   const ao3Id = ctx.params.id;
 
   const page = el('div', { class: 'page read-page ao3-page ao3-work-page', id: 'ao3-work-page' });

@@ -245,9 +245,7 @@ class ChapterEdgePullState(
         val cap = if (muted) config.mutedMaxProgress else config.maxProgress
         val progress = min(cap, raw / threshold)
 
-        val stiffness = threshold * 1.15f
         val offsetCap = if (muted) config.maxOffsetPx * config.mutedOffsetFactor else config.maxOffsetPx
-        val rubberBand = offsetCap * (1f - exp((-raw / stiffness).toDouble()).toFloat())
         // Deadzone: no visual translation until the micro-drag threshold is passed.
         val deadzonePx = threshold * config.deadzone
         val visualOffset = if (reducedMotion || raw <= deadzonePx) {

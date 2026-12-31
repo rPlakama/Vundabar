@@ -7,7 +7,6 @@ import {
   icon,
   button,
   linkButton,
-  showSnackbar,
   errorState,
   setButtonBusy,
 } from './components.js';

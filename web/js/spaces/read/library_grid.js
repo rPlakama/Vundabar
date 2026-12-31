@@ -10,7 +10,6 @@ import {
   emptyState,
   errorState,
   formatPct,
-  icon,
   mediaCard,
   renderSkeleton,
   shelf,
@@ -55,30 +54,6 @@ export function sortLabel(sort, order) {
   const found = SORT_OPTIONS.find((option) => option.value === key);
   if (found) return found.label;
   return order === 'desc' ? 'Newest first' : 'Title A–Z';
-}
-
-function libraryTile(library) {
-  const count = typeof library.entry_count === 'number' ? library.entry_count : null;
-  const meta = [libraryKindLabel(library.kind), count !== null ? `${count} ${count === 1 ? 'work' : 'works'}` : null]
-    .filter(Boolean)
-    .join(' · ');
-  return el(
-    'a',
-    { class: 'read-library-tile', href: read.libraryRoute(library.id) },
-    el(
-      'span',
-      { class: 'read-library-tile-art', 'aria-hidden': 'true' },
-      library.cover_url
-        ? el('img', { src: library.cover_url, alt: '', loading: 'lazy', decoding: 'async' })
-        : icon(library.kind === 'manga' ? 'book' : 'menu-book', { size: 30 }),
-    ),
-    el(
-      'span',
-      { class: 'read-library-tile-body' },
-      el('span', { class: 'read-library-tile-name' }, library.name || 'Library'),
-      el('span', { class: 'read-library-tile-meta' }, meta || 'Read library'),
-    ),
-  );
 }
 
 /* ------------------------------------------------------------------ */

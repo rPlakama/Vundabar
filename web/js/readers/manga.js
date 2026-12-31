@@ -11,7 +11,7 @@
 //   * progress queueing (content anchor `{page_idx, pct}`) and multi-volume
 //     edge-pull navigation (`prev_work` → `?page=last`, `next_work` → `?page=0`).
 
-import { el, setHidden } from '../core/components.js';
+import { setHidden } from '../core/components.js';
 import { ledger } from '../core/offline_ledger.js';
 import * as apiRead from '../spaces/read/api_read.js';
 import * as nav from './manga_nav.js';

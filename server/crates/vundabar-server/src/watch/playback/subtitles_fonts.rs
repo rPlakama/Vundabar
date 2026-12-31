@@ -68,9 +68,7 @@ pub(crate) fn sanitize_file_name(raw: &str) -> String {
 }
 
 pub(crate) fn normalize_font_mime(raw: &str) -> &'static str {
-    let lower = raw.to_ascii_lowercase();
-    let base = lower.split(';').next().unwrap_or_default().trim();
-    match base {
+    match vundabar_metadata::base_mime(raw).as_str() {
         "font/ttf" | "application/x-font-ttf" | "application/x-truetype-font" => "font/ttf",
         "font/otf"
         | "application/x-font-otf"
@@ -227,12 +225,7 @@ async fn extract_missing_attachments_batch(
         if cached {
             continue;
         }
-        let tmp_path = dir.join(format!(
-            ".{}-{}.{}.tmp",
-            media.id,
-            attachment_index,
-            crate::auth::password::random_token(4)?
-        ));
+        let tmp_path = super::temp_extract_path(dir, media.id, *attachment_index, "")?;
         missing.push((*attachment_index, tmp_path, cache_path.clone()));
     }
     if missing.is_empty() {
@@ -297,12 +290,7 @@ async fn extract_attachment(
     cache_path: &FsPath,
 ) -> AppResult<(tokio::fs::File, u64)> {
     tokio::fs::create_dir_all(dir).await?;
-    let tmp_path = dir.join(format!(
-        ".{}-{}.{}.tmp",
-        media.id,
-        attachment_index,
-        crate::auth::password::random_token(4)?
-    ));
+    let tmp_path = super::temp_extract_path(dir, media.id, attachment_index, "")?;
     let tmp_string = tmp_path.to_string_lossy();
     let args = attachment_extract_args(attachment_index, &tmp_string, &media.fs_path);
     let outcome = match run_ffmpeg(&args).await {

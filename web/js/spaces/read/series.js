@@ -127,11 +127,7 @@ function buildHero(series, works, resumeWork, ctx, { onReload, onMarkAll }) {
   });
 
   const poster = el('div', { class: 'hero-poster read-hero-poster' });
-  if (typeof series.cover_url === 'string' && series.cover_url) {
-    poster.append(el('img', { src: series.cover_url, alt: '', decoding: 'async' }));
-  } else {
-    poster.append(el('span', { class: 'read-hero-monogram', 'aria-hidden': 'true' }, monogram(title)));
-  }
+  read.appendCoverImage(poster, [series.cover_url], { alt: '', fallbackText: monogram(title) });
 
   const main = el('div', { class: 'hero-body read-hero-main' });
   main.append(el('p', { class: 'read-hero-eyebrow' }, 'Series'));

@@ -655,7 +655,8 @@
 
 /* Two-track compact detail hero (shared by Watch & Read detail/series pages).
    Only applies when the container is >= 15em wide (preserves 200% zoom reflow)
-   or in compact-height landscape viewports. */
+   or in compact-height landscape viewports. Read uses a larger Mihon
+   MangaCover.Book (2:3) portrait column so manga covers stay legible. */
 @container (min-width: 15em) {
   .watch-hero-panel,
   .read-hero {
@@ -664,6 +665,11 @@
     align-items: start;
     column-gap: 0.75rem;
     row-gap: 0.5rem;
+  }
+
+  .read-hero {
+    grid-template-columns: clamp(6.25rem, 31vw, 9.5rem) minmax(0, 1fr);
+    column-gap: 1rem;
   }
 
   .watch-hero-poster,
@@ -699,6 +705,11 @@
     align-items: start;
     column-gap: 0.75rem;
     row-gap: 0.5rem;
+  }
+
+  .read-hero {
+    grid-template-columns: clamp(6.25rem, 31vw, 9.5rem) minmax(0, 1fr);
+    column-gap: 1rem;
   }
 
   .watch-hero-poster,

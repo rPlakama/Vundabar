@@ -9,7 +9,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +27,9 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.vundabar.mobile.core.image.ImagePipeline
+
+/** Mihon `MangaCover.Book` standard portrait cover ratio (2:3). */
+const val MANGA_COVER_RATIO = 2f / 3f
 
 /** Configured server origin provided by the shell so artwork/page URLs resolve against it. */
 val LocalServerBaseUrl = compositionLocalOf { "" }
@@ -70,8 +76,17 @@ fun ArtworkImage(
     contentScale: ContentScale = ContentScale.Crop,
     monogram: String = contentDescription,
     fill: Boolean = true,
+    fallbackPaths: List<String> = emptyList(),
 ) {
-    val url = rememberArtworkUrl(path)
+    val candidates = remember(path, fallbackPaths) {
+        buildList {
+            if (!path.isNullOrBlank()) add(path)
+            fallbackPaths.forEach { if (it.isNotBlank() && it !in this) add(it) }
+        }
+    }
+    var candidateIdx by remember(candidates) { mutableIntStateOf(0) }
+    val activePath = candidates.getOrNull(candidateIdx)
+    val url = rememberArtworkUrl(activePath)
     val (container, onContainer) = remember(seed) { monogramColors(seed) }
     val shape = if (cornerRadius > 0.dp) androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius) else RectangleShape
     Box(
@@ -91,7 +106,7 @@ fun ArtworkImage(
         )
         if (url != null) {
             val context = LocalContext.current
-            val cacheKey = remember(path) { ImagePipeline.cacheKeyFor(path) }
+            val cacheKey = remember(activePath) { ImagePipeline.cacheKeyFor(activePath) }
             val request = remember(context, url, cacheKey) {
                 ImageRequest.Builder(context)
                     .data(url)
@@ -108,6 +123,11 @@ fun ArtworkImage(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                onError = {
+                    if (candidateIdx + 1 < candidates.size) {
+                        candidateIdx += 1
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -52,6 +52,29 @@ export function pageUrl(workId, pageIdx) {
   return `${READ}/works/${seg(workId)}/pages/${seg(pageIdx)}`;
 }
 
+/**
+ * Append a CSP-safe cover `<img>` with ordered fallback URLs behind a monogram.
+ * When every URL fails (or none exist), the monogram remains visible cleanly.
+ */
+export function appendCoverImage(container, urls, { alt = '', fallbackText = '', loading = 'eager' } = {}) {
+  const candidates = [];
+  for (const raw of urls) {
+    if (typeof raw === 'string' && raw && !candidates.includes(raw)) candidates.push(raw);
+  }
+  const fallback = el('div', { class: 'read-hero-monogram', 'aria-hidden': 'true' }, fallbackText);
+  container.appendChild(fallback);
+  if (!candidates.length) return;
+  let idx = 0;
+  const img = el('img', { src: candidates[0], alt, loading, decoding: 'async' });
+  img.addEventListener('load', () => { fallback.hidden = true; });
+  img.addEventListener('error', () => {
+    idx += 1;
+    if (idx < candidates.length) img.src = candidates[idx];
+    else { img.hidden = true; fallback.hidden = false; }
+  });
+  container.appendChild(img);
+}
+
 /** Same-origin artwork URL (`GET /read/artwork/:id/:kind`); `kind` = cover|backdrop. */
 export function coverUrl(id, kind = 'cover') {
   const k = kind === 'backdrop' ? 'backdrop' : 'cover';

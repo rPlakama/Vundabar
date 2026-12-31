@@ -130,11 +130,13 @@ export async function mount(root, ctx) {
     const resumeHref = read.openRoute(workId);
     heroEl = el('header', { class: 'hero hero-palette read-hero' });
     const poster = el('a', { class: 'hero-poster read-hero-poster', href: resumeHref, 'aria-label': `Read ${title}` });
-    if (work.cover_url) {
-      poster.appendChild(el('img', { src: work.cover_url, alt: `Cover of ${title}`, loading: 'eager', decoding: 'async' }));
-    } else {
-      poster.appendChild(el('div', { class: 'read-hero-monogram', 'aria-hidden': 'true' }, initials(title)));
-    }
+    const currentPageIdx = Math.max(0, Math.floor(Number(progress?.page_idx) || 0));
+    const coverCandidates = fixed
+      ? hasProgress && currentPageIdx > 0
+        ? [read.pageUrl(workId, currentPageIdx), work.cover_url, read.pageUrl(workId, 0)]
+        : [work.cover_url, read.pageUrl(workId, 0)]
+      : [work.cover_url];
+    read.appendCoverImage(poster, coverCandidates, { alt: `Cover of ${title}`, fallbackText: initials(title) });
 
     const eyebrow = el('div', { class: 'read-hero-eyebrow' });
     eyebrow.appendChild(el('span', { class: 'read-pill read-pill--accent' }, kindLabel));

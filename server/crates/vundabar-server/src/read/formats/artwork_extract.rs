@@ -242,10 +242,13 @@ pub async fn save_artwork(
 }
 
 /// Copy the artwork + palette rows from one entry to another (series fallback
-/// when a series directory has no sibling cover: reuse the first work's cover,
-/// pointing at the same cache file). Returns `true` when a source row existed.
+/// when a series directory has no sibling cover: reuse the first work's cover).
+/// Gives the target its own cache file (hard link with copy fallback) so
+/// replacing or purging the source work's cover never deletes the target's file.
+/// Returns `true` when a source row existed.
 pub async fn copy_artwork(
     db: &Db,
+    cache_dir: &Path,
     from_kind: &str,
     from_id: i64,
     to_kind: &str,
@@ -270,8 +273,38 @@ pub async fn copy_artwork(
     let height: i64 = row.try_get("height")?;
     let palette_seed: Option<i64> = row.try_get("palette_seed")?;
     let source_path: String = row.try_get("source_path")?;
-    let cache_path: String = row.try_get("cache_path")?;
+    let mut cache_path: String = row.try_get("cache_path")?;
     let updated_at: i64 = row.try_get("updated_at")?;
+
+    if !cache_path.is_empty() {
+        let root = artwork_cache_root(cache_dir);
+        let src = PathBuf::from(&cache_path);
+        let ext = extension_for_mime(&mime_type, &cache_path);
+        let dst = root.join(format!(
+            "{to_kind}-{to_id}-{}.{ext}",
+            &content_hash[..content_hash.len().min(16)]
+        ));
+        let linked = tokio::task::spawn_blocking(move || {
+            if src == dst || !src.is_file() {
+                return None;
+            }
+            if std::fs::create_dir_all(&root).is_err() {
+                return None;
+            }
+            let _ = std::fs::remove_file(&dst);
+            if std::fs::hard_link(&src, &dst).is_ok() || std::fs::copy(&src, &dst).is_ok() {
+                Some(dst.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(owned_path) = linked {
+            cache_path = owned_path;
+        }
+    }
 
     let mut tx = db.media().begin().await?;
     sqlx::query(
@@ -491,7 +524,16 @@ pub async fn reconcile_series(
             .await?;
             for row in rows {
                 let work_id: i64 = row.try_get("id")?;
-                if copy_artwork(db, "read_work", work_id, "read_series", series_id, "cover").await?
+                if copy_artwork(
+                    db,
+                    cache_dir,
+                    "read_work",
+                    work_id,
+                    "read_series",
+                    series_id,
+                    "cover",
+                )
+                .await?
                 {
                     if let Some(artwork) =
                         super::media::load_artwork(db, "read_series", series_id, "cover").await?

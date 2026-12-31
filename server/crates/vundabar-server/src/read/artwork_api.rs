@@ -28,13 +28,15 @@ use serde::Deserialize;
 
 use crate::auth::extractors::AuthUser;
 use crate::error::{AppError, AppResult};
-use crate::read::access;
+use crate::read::access::{self, ReadWorkRow};
 use crate::read::formats::media;
+use crate::read::formats::page_manifest;
 use crate::read::formats::response::{
     ARTWORK_CACHE, ARTWORK_VERSIONED_CACHE, binary_response, etag_for, etag_from_hash, etag_matches,
 };
 use crate::read::formats::sanitize::{is_raster_mime, sniff_raster_mime};
 use crate::state::AppState;
+use vundabar_types::ReaderKind;
 
 /// Routes for Read artwork (`GET /api/v1/read/artwork/{id}/{kind}`).
 pub fn router() -> Router<Arc<AppState>> {
@@ -117,11 +119,11 @@ async fn try_serve_artwork(
     )
     .await
     else {
-        return Err(AppError::not_found("artwork not found"));
+        return Ok(None);
     };
     // Never serve SVG/HTML/unknown bytes: require a sniffed raster magic.
     let Some(mime) = sniff_raster_mime(&bytes) else {
-        return Err(AppError::not_found("artwork not found"));
+        return Ok(None);
     };
     let etag = if row.content_hash.len() == 64 {
         etag_from_hash(&row.content_hash)
@@ -135,6 +137,28 @@ async fn try_serve_artwork(
         cache_control,
         Some(&etag),
     )))
+}
+
+/// Serve page 0 as a cover fallback for fixed-page works whose cached artwork
+/// row is missing or stale (e.g. archive `source_path` is not a raw image).
+async fn try_serve_fixed_page_cover(
+    state: &Arc<AppState>,
+    auth: &AuthUser,
+    work: &ReadWorkRow,
+    kind: &str,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if kind != "cover" || work.reader_kind() != ReaderKind::FixedPage {
+        return None;
+    }
+    page_manifest::get_page(
+        State(Arc::clone(state)),
+        auth.clone(),
+        Path((work.id, 0)),
+        headers.clone(),
+    )
+    .await
+    .ok()
 }
 
 /// `GET /api/v1/read/artwork/{id}/{kind}` — resolve as work, then series.
@@ -165,6 +189,11 @@ async fn get_artwork_ambiguous(
                     cache_control,
                 )
                 .await?
+                {
+                    return Ok(response);
+                }
+                if let Some(response) =
+                    try_serve_fixed_page_cover(&state, &auth, &work, kind, &headers).await
                 {
                     return Ok(response);
                 }
@@ -251,7 +280,10 @@ pub(crate) async fn get_work_artwork(
     .await?
     {
         Some(response) => Ok(response),
-        None => Err(AppError::not_found("artwork not found")),
+        None => match try_serve_fixed_page_cover(&state, &auth, &work, kind, &headers).await {
+            Some(response) => Ok(response),
+            None => Err(AppError::not_found("artwork not found")),
+        },
     }
 }
 

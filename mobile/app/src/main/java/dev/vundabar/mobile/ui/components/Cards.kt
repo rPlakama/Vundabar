@@ -82,7 +82,7 @@ private fun MediaPosterCard(
             )
             .semantics { contentDescription = "Open $title" },
     ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(PosterArtShape)) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(MANGA_COVER_RATIO).clip(PosterArtShape)) {
             ArtworkImage(
                 path = artworkPath,
                 contentDescription = title,

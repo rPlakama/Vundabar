@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -68,12 +69,12 @@ import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.ListThumbRow
 import dev.vundabar.mobile.ui.components.LoadingState
+import dev.vundabar.mobile.ui.components.MANGA_COVER_RATIO
 import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.ProgressThresholds
-import dev.vundabar.mobile.ui.components.rememberHeroHeight
 import dev.vundabar.mobile.ui.components.formatPct
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
 import dev.vundabar.mobile.ui.theme.LocalDynamicCoverPalette
@@ -192,55 +193,84 @@ private fun ReadDetailContent(
         else -> "Resume"
     }
     var readMenuOpen by remember { mutableStateOf(false) }
-    val heroHeight = rememberHeroHeight()
+    val currentPageIdx = (progress?.pageIdx ?: 0).coerceAtLeast(0)
+    val page0Path = "/api/v1/read/works/${work.id}/pages/0"
+    val currentPagePath = "/api/v1/read/works/${work.id}/pages/$currentPageIdx"
+    val isFixed = work.readerKind == ReaderKind.FixedPage
+    val primaryCoverPath = if (isFixed && resumable && currentPageIdx > 0) currentPagePath else work.coverUrl
+    val coverFallbacks = if (isFixed) {
+        if (resumable && currentPageIdx > 0) listOfNotNull(work.coverUrl, page0Path)
+        else listOf(page0Path)
+    } else {
+        emptyList()
+    }
     WideContent(maxWidth = 960.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
-                ArtworkImage(
-                    path = work.coverUrl,
-                    contentDescription = work.title,
-                    seed = work.paletteSeed,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 0.dp,
-                    monogram = work.title,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     IconButton(onClick = onBack, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
-                }
-                if (work.progressPct > 0.0) {
-                    LinearProgressIndicator(
-                        progress = { (work.progressPct / 100.0).toFloat().coerceIn(0f, 1f) },
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(5.dp),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(modifier = Modifier.width(124.dp).aspectRatio(MANGA_COVER_RATIO)) {
+                            ArtworkImage(
+                                path = primaryCoverPath,
+                                fallbackPaths = coverFallbacks,
+                                contentDescription = work.title,
+                                seed = work.paletteSeed,
+                                modifier = Modifier.fillMaxSize(),
+                                cornerRadius = 12.dp,
+                                monogram = work.title,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            )
+                            if (work.progressPct > 0.0) {
+                                LinearProgressIndicator(
+                                    progress = { (work.progressPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(5.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(work.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                StatusChip(text = work.kind.label)
+                                StatusChip(text = work.format.wire.uppercase())
+                                work.year?.let { Text(it.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                            if (work.progressPct > 0.0) {
+                                Text(formatPct(work.progressPct) + " read", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                            if (!work.author.isNullOrBlank()) {
+                                Text(work.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             }
         }
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(work.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusChip(text = work.kind.label)
-                    StatusChip(text = work.format.wire.uppercase())
-                    work.year?.let { Text(it.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (work.progressPct > 0.0) {
-                        Text(formatPct(work.progressPct), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                if (!work.author.isNullOrBlank()) {
-                    Text(work.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 if (actionError != null) ErrorBanner(message = actionError)
                 if (message != null) MessageBanner(message = message)
                 if (downloading) {
@@ -506,8 +536,8 @@ fun ReadSeriesScreen(
                                 path = seriesCover,
                                 contentDescription = detail.series.title,
                                 seed = detail.series.paletteSeed ?: detail.works.firstOrNull()?.paletteSeed,
-                                modifier = Modifier.size(width = 56.dp, height = 84.dp),
-                                cornerRadius = 10.dp,
+                                modifier = Modifier.width(112.dp).aspectRatio(MANGA_COVER_RATIO),
+                                cornerRadius = 12.dp,
                                 monogram = detail.series.title,
                             )
                             Column(modifier = Modifier.weight(1f)) {

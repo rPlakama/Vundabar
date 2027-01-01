@@ -349,7 +349,8 @@ export function setFavoriteButtonState(btn, fav, title = '') {
 }
 
 /**
- * Media card: `<a class="media-card" href>` with a fixed 2:3 poster area.
+ * Media card: `<a class="media-card" href>` with a poster area (2:3 by default,
+ * or square/circle via `aspect`).
  * Never requests artwork when `posterUrl` is falsy; a failing image hides and
  * reveals the monogram fallback. Optional favorite button (stops navigation),
  * progress bar (0 < pct < 100), watched/badge pill.
@@ -368,16 +369,18 @@ export function mediaCard({
   onFavorite,
   kind = 'watch',
   fallbackLabel,
+  aspect = 'poster',
 } = {}) {
   const titleText = title === undefined || title === null || title === '' ? (fallbackLabel || 'Untitled') : String(title);
   const splitTarget = Boolean(coverHref && coverHref !== href);
+  const aspectClass = aspect === 'square' ? ' card-media-square' : aspect === 'circle' ? ' card-media-circle' : '';
   const card = splitTarget
     ? el('article', { class: `media-card media-card--${kind === 'read' ? 'read' : 'watch'} media-card--split` })
     : el('a', { class: `media-card media-card--${kind === 'read' ? 'read' : 'watch'}`, href: href || '#' });
   if (paletteSeed !== undefined && paletteSeed !== null) card.dataset.paletteSeed = String(paletteSeed);
   const poster = splitTarget
-    ? el('a', { class: 'media-card-poster media-card-cover-link', href: String(coverHref), 'aria-label': coverLabel || `Read ${titleText}` })
-    : el('span', { class: 'media-card-poster' });
+    ? el('a', { class: `media-card-poster media-card-cover-link${aspectClass}`, href: String(coverHref), 'aria-label': coverLabel || `Read ${titleText}` })
+    : el('span', { class: `media-card-poster${aspectClass}` });
   const fallback = el('span', { class: 'media-card-fallback', 'aria-hidden': 'true' }, monogram(titleText, fallbackLabel, kind));
   poster.appendChild(fallback);
   if (posterUrl) {

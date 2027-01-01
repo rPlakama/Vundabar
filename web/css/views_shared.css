@@ -653,6 +653,10 @@
   cursor: pointer;
 }
 
+/* Optional media-card artwork aspects (Listen uses square/circle artwork). */
+.card-media-square { aspect-ratio: 1 / 1; }
+.card-media-circle { aspect-ratio: 1 / 1; border-radius: 9999px; }
+
 /* Two-track compact detail hero (shared by Watch & Read detail/series pages).
    Only applies when the container is >= 15em wide (preserves 200% zoom reflow)
    or in compact-height landscape viewports. Read uses a larger Mihon

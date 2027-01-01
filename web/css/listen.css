@@ -1,0 +1,279 @@
+/* Vundabar — Listen space: persistent MiniPlayer and audio artwork helpers.
+   Solid M3 tonal surfaces, outline borders, no glass/blur/glow. The player is
+   fixed inside #app-shell above the compact bottom bar and offset around the
+   rail/drawer on larger viewports. Hidden on immersive/chrome-hidden routes. */
+
+#app-shell {
+  --vnd-mini-player-height: 4rem;
+  --vnd-mini-player-cover: 2.75rem;
+}
+
+.mini-player {
+  position: fixed;
+  inset-inline: 0;
+  bottom: calc(var(--vnd-bottom-bar-height, 4rem) + env(safe-area-inset-bottom));
+  z-index: 240;
+  min-width: 0;
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.mini-player-progress {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-primary);
+}
+
+.mini-player-progress::-webkit-progress-bar {
+  background-color: var(--md-sys-color-surface-container-highest);
+}
+
+.mini-player-progress::-webkit-progress-value {
+  background-color: var(--md-sys-color-primary);
+  transition: width var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+
+.mini-player-progress::-moz-progress-bar {
+  background-color: var(--md-sys-color-primary);
+}
+
+.mini-player-inner {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: var(--vnd-page-max, 90rem);
+  min-width: 0;
+  min-height: var(--vnd-mini-player-height);
+  margin-inline: auto;
+  padding: 0.5rem 1rem;
+}
+
+.mini-player-body {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 0.625rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.125rem;
+  border-radius: var(--md-sys-shape-corner-medium);
+  color: inherit;
+  text-decoration: none;
+}
+
+.mini-player-body:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 6%, transparent);
+}
+
+.mini-player-body:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+
+.mini-player-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--vnd-mini-player-cover);
+  height: var(--vnd-mini-player-cover);
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.mini-player-cover-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.mini-player-cover-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mini-player-meta {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.mini-player-title {
+  overflow: hidden;
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-player-artist {
+  overflow: hidden;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-player-controls {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 0.125rem;
+}
+
+.mini-player-btn.btn--text {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.mini-player-btn {
+  flex: none;
+}
+
+.mini-player-btn:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+  color: var(--md-sys-color-on-surface);
+}
+
+.mini-player-btn .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.mini-player-play,
+.mini-player-play:hover {
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+.mini-player-play:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-primary) 90%, var(--md-sys-color-on-primary));
+}
+
+.mini-player-play .icon {
+  width: 24px;
+  height: 24px;
+}
+
+#app-shell[data-immersive="true"] .mini-player,
+#app-shell[data-chrome="hidden"] .mini-player {
+  display: none;
+}
+
+/* Reserve room for the fixed player without disturbing route content. */
+#app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .main-content {
+  padding-bottom: calc(
+    var(--vnd-bottom-bar-height, 4rem) + var(--vnd-mini-player-height) + env(safe-area-inset-bottom) + 1.5rem
+  );
+}
+
+@media (max-width: 599px) {
+  #app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .toast-region {
+    bottom: calc(
+      var(--vnd-bottom-bar-height, 4rem) + var(--vnd-mini-player-height) + env(safe-area-inset-bottom) + 0.75rem
+    );
+  }
+}
+
+@media (max-width: 599px) and (max-height: 479px) {
+  #app-shell {
+    --vnd-mini-player-height: calc(4rem + env(safe-area-inset-bottom));
+  }
+
+  .mini-player {
+    bottom: 0;
+  }
+
+  .mini-player-inner {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  #app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .main-content {
+    padding-bottom: calc(var(--vnd-mini-player-height) + 1.5rem);
+  }
+
+  #app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .toast-region {
+    bottom: calc(var(--vnd-mini-player-height) + 0.75rem);
+  }
+}
+
+@media (min-width: 600px) {
+  .mini-player {
+    inset-inline-start: var(--vnd-rail-width);
+    bottom: 0;
+  }
+
+  #app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .main-content {
+    padding-bottom: calc(var(--vnd-mini-player-height) + 2.5rem);
+  }
+
+  #app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .toast-region {
+    bottom: calc(var(--vnd-mini-player-height) + 1.25rem);
+  }
+}
+
+@media (min-width: 1024px) {
+  .mini-player {
+    inset-inline-start: var(--vnd-drawer-width);
+  }
+
+  #app-shell.has-mini-player:not([data-immersive="true"]):not([data-chrome="hidden"]) .main-content {
+    padding-bottom: calc(var(--vnd-mini-player-height) + 3rem);
+  }
+}
+
+@media (max-width: 359px) {
+  #app-shell {
+    --vnd-mini-player-height: 3.75rem;
+    --vnd-mini-player-cover: 2.5rem;
+  }
+
+  .mini-player-inner {
+    gap: 0.375rem;
+    padding-inline: 0.5rem;
+  }
+
+  .mini-player-body {
+    gap: 0.375rem;
+  }
+
+  .mini-player-controls {
+    gap: 0;
+  }
+
+  .mini-player-title {
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+  }
+
+  .mini-player-artist {
+    font-size: 0.6875rem;
+    line-height: 0.9375rem;
+  }
+}

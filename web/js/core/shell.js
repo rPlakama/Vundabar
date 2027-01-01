@@ -11,6 +11,7 @@ import { el, icon, clearChildren, openMenu, closeOpenMenu } from './components.j
 import { isDialogOpen, isEditableTarget, trapFocusTab } from './dom.js';
 import { isImmersivePath } from './router.js';
 import { initScanHud } from './scan_hud.js';
+import { mountMiniPlayer } from '../listen/mini_player.js';
 
 const LAST_SPACE_KEY = 'vundabar.lastSpace';
 const lastRouteKey = (space) => `vundabar.lastRoute.${space}`;
@@ -67,6 +68,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
   let wasOnSearch = false;
   let destroyed = false;
   const unsubs = [];
+  const miniPlayer = mountMiniPlayer({ appShell: els.appShell });
 
   /* ---------------- branding ---------------- */
   function branding() {
@@ -450,6 +452,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
 
   function destroy() {
     destroyed = true;
+    if (miniPlayer) miniPlayer.destroy();
     for (const off of unsubs) {
       try {
         if (typeof off === 'function') off();

@@ -8,14 +8,16 @@
 //!   unsupported containers — useful for A/B benchmarking).
 //! * `ffprobe`: always spawn `ffprobe` (baseline for A/B benchmarking).
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
 use crate::ffprobe::{ProbeError, ProbeOutput, probe_path};
-use crate::mkv::probe_mkv_from_head;
-use crate::mp4::probe_mp4_from_head;
+use crate::mkv::probe_mkv_from_head_with_file;
+use crate::mp4::probe_mp4_from_head_with_file;
 use crate::uring_io::{DEFAULT_HEADER_BYTES, UringBatchReader, read_single_header, uring_depth};
 
 /// Environment variable selecting the probe engine (`auto` | `native` | `ffprobe`).
@@ -93,8 +95,8 @@ fn probe_single_with_header_bytes(
     if engine == ProbeEngine::Ffprobe {
         return probe_path(path);
     }
-    if let Ok(hdr) = read_single_header(path, header_bytes)
-        && let Some(parsed) = try_parse_native(path, &hdr.head, hdr.file_size)
+    if let Ok((file, hdr)) = read_single_header(path, header_bytes)
+        && let Some(parsed) = try_parse_native(path, Some(&file), &hdr.head, hdr.file_size)
         && (engine == ProbeEngine::Native || !needs_ffprobe_enrichment(&parsed))
     {
         return Ok(parsed);
@@ -127,14 +129,32 @@ fn needs_ffprobe_enrichment(output: &ProbeOutput) -> bool {
     })
 }
 
-fn try_parse_native(path: &Path, head: &[u8], file_size: i64) -> Option<ProbeOutput> {
-    if let Some(mkv) = probe_mkv_from_head(path, head, file_size) {
+fn try_parse_native(
+    path: &Path,
+    existing_file: Option<&File>,
+    head: &[u8],
+    file_size: i64,
+) -> Option<ProbeOutput> {
+    if let Some(mkv) = probe_mkv_from_head_with_file(path, existing_file, head, file_size) {
         return Some(mkv);
     }
-    if let Some(mp4) = probe_mp4_from_head(path, head, file_size) {
+    if let Some(mp4) = probe_mp4_from_head_with_file(path, existing_file, head, file_size) {
         return Some(mp4);
     }
     None
+}
+
+fn shared_probe_pool(concurrency: usize) -> Option<&'static rayon::ThreadPool> {
+    static PROBE_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    PROBE_POOL
+        .get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(concurrency.clamp(1, 64))
+                .thread_name(|i| format!("vundabar-probe-{i}"))
+                .build()
+                .ok()
+        })
+        .as_ref()
 }
 
 /// Probe a list of `(index, path)` targets in bounded `io_uring` + `rayon`
@@ -159,10 +179,7 @@ pub fn probe_batch_stream(
         }
         return;
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(config.concurrency.clamp(1, 64))
-        .thread_name(|i| format!("vundabar-probe-{i}"))
-        .build();
+    let pool = shared_probe_pool(config.concurrency);
 
     let batch_size = config.batch_size.clamp(1, 128);
     let mut reader = if config.engine == ProbeEngine::Ffprobe {
@@ -191,28 +208,33 @@ pub fn probe_batch_stream(
                         })
                         .collect::<Vec<_>>()
                 };
-                match &pool {
-                    Ok(p) => p.install(run),
-                    Err(_) => run(),
+                match pool {
+                    Some(p) => p.install(run),
+                    None => run(),
                 }
             }
             ProbeEngine::Auto | ProbeEngine::Native => {
                 let path_refs: Vec<&Path> = chunk.iter().map(|(_, p)| p.as_path()).collect();
                 let mut results = Vec::with_capacity(chunk.len());
                 if let Some(r) = reader.as_mut() {
-                    r.with_headers_batch(&path_refs, |offset, headers| {
+                    r.with_headers_and_files_batch(&path_refs, |offset, headers, files| {
                         let sub_chunk = &chunk[offset..offset + headers.len()];
                         let run = || {
                             sub_chunk
                                 .par_iter()
                                 .zip(headers.par_iter())
-                                .map(|((idx, path), hdr_res)| {
+                                .zip(files.par_iter())
+                                .map(|(((idx, path), hdr_res), file_opt)| {
                                     if cancelled.load(Ordering::Relaxed) {
                                         return (*idx, Err(ProbeError::Io("cancelled".to_owned())));
                                     }
                                     if let Ok(hdr) = hdr_res
-                                        && let Some(parsed) =
-                                            try_parse_native(path, hdr.head, hdr.file_size)
+                                        && let Some(parsed) = try_parse_native(
+                                            path,
+                                            file_opt.as_ref(),
+                                            hdr.head,
+                                            hdr.file_size,
+                                        )
                                         && (config.engine == ProbeEngine::Native
                                             || !needs_ffprobe_enrichment(&parsed))
                                     {
@@ -231,9 +253,9 @@ pub fn probe_batch_stream(
                                 })
                                 .collect::<Vec<_>>()
                         };
-                        let sub_results = match &pool {
-                            Ok(p) => p.install(run),
-                            Err(_) => run(),
+                        let sub_results = match pool {
+                            Some(p) => p.install(run),
+                            None => run(),
                         };
                         results.extend(sub_results);
                     });

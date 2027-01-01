@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use sqlx::Row;
@@ -30,6 +30,7 @@ use super::singleflight::SingleFlight;
 
 /// Upper bound on an embedded font attachment we are willing to serve.
 const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
+const FONT_CACHE_CONTROL: &str = "private, max-age=3600";
 
 /// Coalesces parallel cold-cache font requests (e.g. JASSUB fetching 20+
 /// embedded MKV fonts at once) onto one single-pass `-t 0` FFmpeg dump.
@@ -81,14 +82,14 @@ pub(crate) fn normalize_font_mime(raw: &str) -> &'static str {
     }
 }
 
-async fn try_open_font(path: &FsPath) -> AppResult<Option<(tokio::fs::File, u64)>> {
-    let Some((file, len)) = super::open_streamable_file(path).await.ok().flatten() else {
+async fn try_open_font(path: &FsPath) -> AppResult<Option<(tokio::fs::File, u64, Option<i64>)>> {
+    let Some((file, len, mtime_ms)) = super::open_streamable_file(path).await.ok().flatten() else {
         return Ok(None);
     };
     if len > MAX_FONT_BYTES {
         return Err(AppError::validation("font attachment is too large"));
     }
-    Ok(Some((file, len)))
+    Ok(Some((file, len, mtime_ms)))
 }
 
 /// GET `/api/v1/watch/fonts/{media_file_id}/{attachment_index}` — raw MKV
@@ -96,6 +97,7 @@ async fn try_open_font(path: &FsPath) -> AppResult<Option<(tokio::fs::File, u64)
 pub(crate) async fn get_font(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
+    headers: HeaderMap,
     AxumPath((raw_media, raw_attachment)): AxumPath<(String, String)>,
 ) -> AppResult<Response> {
     auth.require_scope(ApiKeyScope::ReadWatch)?;
@@ -120,8 +122,8 @@ pub(crate) async fn get_font(
     let dir = state.config.cache_dir.join("fonts");
     let cache_path = dir.join(format!("{media_file_id}-{attachment_index}-{safe_name}"));
 
-    let (file, len) = match try_open_font(&cache_path).await? {
-        Some(pair) => pair,
+    let (file, len, mtime_ms) = match try_open_font(&cache_path).await? {
+        Some(triple) => triple,
         None => {
             // Batch-dump every missing attachment for this MKV in one `-t 0`
             // FFmpeg pass so parallel JASSUB font fetches share a single dump.
@@ -134,13 +136,19 @@ pub(crate) async fn get_font(
                 );
             }
             match try_open_font(&cache_path).await? {
-                Some(pair) => pair,
+                Some(triple) => triple,
                 None => extract_attachment(&media, attachment_index, &dir, &cache_path).await?,
             }
         }
     };
 
     let content_type = normalize_font_mime(&mime_type);
+    let etag = super::super::direct::weak_etag(len, mtime_ms);
+    if let Some(response) =
+        super::not_modified_if_match(&headers, etag.as_ref(), content_type, FONT_CACHE_CONTROL)
+    {
+        return Ok(response);
+    }
     let content_length = HeaderValue::from_str(&len.to_string())
         .map_err(|_| AppError::internal("invalid content length"))?;
     let disposition = HeaderValue::from_str(&format!("inline; filename=\"{safe_name}\""))
@@ -150,17 +158,20 @@ pub(crate) async fn get_font(
         super::super::stream_io::DEFAULT_STREAM_CHUNK_BYTES,
     )));
     *response.status_mut() = StatusCode::OK;
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(header::CONTENT_LENGTH, content_length);
-    headers.insert(header::CONTENT_DISPOSITION, disposition);
-    headers.insert(
+    let resp_headers = response.headers_mut();
+    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp_headers.insert(header::CONTENT_LENGTH, content_length);
+    resp_headers.insert(header::CONTENT_DISPOSITION, disposition);
+    if let Some(tag) = etag {
+        resp_headers.insert(header::ETAG, tag);
+    }
+    resp_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(
+    resp_headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
+        HeaderValue::from_static(FONT_CACHE_CONTROL),
     );
     Ok(response)
 }
@@ -288,7 +299,7 @@ async fn extract_attachment(
     attachment_index: i32,
     dir: &FsPath,
     cache_path: &FsPath,
-) -> AppResult<(tokio::fs::File, u64)> {
+) -> AppResult<(tokio::fs::File, u64, Option<i64>)> {
     tokio::fs::create_dir_all(dir).await?;
     let tmp_path = super::temp_extract_path(dir, media.id, attachment_index, "")?;
     let tmp_string = tmp_path.to_string_lossy();
@@ -334,7 +345,7 @@ async fn extract_attachment(
         tracing::error!(error = %err, media_file_id = media.id, attachment_index, "cache extracted font attachment");
         return Err(AppError::internal("failed to cache font attachment"));
     }
-    Ok((file, meta.len()))
+    Ok((file, meta.len(), crate::db::file_mtime_ms(&meta)))
 }
 
 #[cfg(test)]

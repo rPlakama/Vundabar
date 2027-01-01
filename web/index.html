@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <!-- Meta CSP mirrors the server header except frame-ancestors, which browsers ignore (and warn about) in <meta>; the header still enforces frame-ancestors 'none'. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'">
-  <meta name="description" content="Vundabar — self-hosted Watch &amp; Read media library">
+  <meta name="description" content="Vundabar — self-hosted Watch, Read &amp; Listen media library">
   <title>Vundabar</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/tokens.css">
@@ -37,22 +37,16 @@
           </span>
           <span class="brand-text">
             <span id="brand-title" class="brand-title">Vundabar</span>
-            <span id="brand-tagline" class="brand-tagline">Watch &amp; Read</span>
+            <span id="brand-tagline" class="brand-tagline">Watch, Read &amp; Listen</span>
           </span>
         </a>
       </div>
       <div class="app-bar-center">
-        <div id="space-switcher" class="space-switcher" role="group" aria-label="Media space">
-          <span class="space-switcher-indicator" aria-hidden="true"></span>
-          <button type="button" class="space-switch" data-space="watch" aria-pressed="true">
-            <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-watch"></use></svg>
-            <span>Watch</span>
-          </button>
-          <button type="button" class="space-switch" data-space="read" aria-pressed="false">
-            <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-read"></use></svg>
-            <span>Read</span>
-          </button>
-        </div>
+        <button id="space-switcher" class="space-switcher-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Media space: Watch">
+          <svg id="space-switcher-icon" class="icon space-switcher-icon" aria-hidden="true" focusable="false"><use href="#icon-watch"></use></svg>
+          <span id="space-switcher-label" class="space-switcher-label">Watch</span>
+          <svg class="icon space-switcher-chevron" aria-hidden="true" focusable="false"><use href="#icon-chevron-down"></use></svg>
+        </button>
         <form id="global-search-form" class="search-form" role="search" action="/search" method="get">
           <label id="global-search-label" class="visually-hidden" for="global-search-input">Search</label>
           <input id="global-search-input" class="search-input" type="search" name="q" placeholder="Search" autocomplete="off" spellcheck="false" enterkeyhint="search">
@@ -96,6 +90,7 @@
   <svg class="icon-sprite" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <symbol id="icon-watch" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="M10 9.2v5.6l4.8-2.8z" fill="currentColor" stroke="none"/></symbol>
     <symbol id="icon-read" viewBox="0 0 24 24"><path d="M12 6.5C10.2 5 7.8 4.5 4 5v12.5c3.8-.5 6.2 0 8 1.5 1.8-1.5 4.2-2 8-1.5V5c-3.8-.5-6.2 0-8 1.5z"/><path d="M12 6.5V19"/></symbol>
+    <symbol id="icon-listen" viewBox="0 0 24 24"><path d="M4.5 14v-2a7.5 7.5 0 0 1 15 0v2"/><rect x="3.5" y="13.5" width="3.5" height="6" rx="1.5"/><rect x="17" y="13.5" width="3.5" height="6" rx="1.5"/></symbol>
     <symbol id="icon-home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z"/></symbol>
     <symbol id="icon-library" viewBox="0 0 24 24"><rect x="3.5" y="4" width="4" height="16" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><path d="m16.5 5.2 3.2-.8 2.6 14.2-3.2.8z"/></symbol>
     <symbol id="icon-collections" viewBox="0 0 24 24"><rect x="7" y="7" width="13" height="13" rx="2.5"/><path d="M4.5 16.5V6A2.5 2.5 0 0 1 7 3.5h10"/></symbol>

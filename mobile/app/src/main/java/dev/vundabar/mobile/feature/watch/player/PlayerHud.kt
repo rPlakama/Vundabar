@@ -164,9 +164,15 @@ fun PlayerHudOverlay(
             }
         }
         val hasEndedNextInHud = state.ended && state.detail?.nextEpisode != null && !upNextBannerActive
-        val hasAuxiliary = !controlsLocked && (playerError != null || state.ended || hasSkipIntro)
-        val centerDownTarget = if (hasAuxiliary) focusRefs.auxiliary else focusRefs.scrubber
-        val scrubberUpTarget = if (hasAuxiliary) focusRefs.auxiliary else focusRefs.centerPlay
+        val auxiliaryTarget = focusRefs.auxiliaryRequester(
+            controlsLocked = controlsLocked,
+            hasError = playerError != null,
+            upNextBannerVisible = upNextBannerActive,
+            hasSkipIntro = hasSkipIntro,
+            ended = state.ended,
+        )
+        val centerDownTarget = auxiliaryTarget ?: focusRefs.scrubber
+        val scrubberUpTarget = auxiliaryTarget ?: focusRefs.centerPlay
 
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -299,6 +305,7 @@ fun PlayerHudOverlay(
                                         .focusProperties {
                                             up = focusRefs.centerPlay
                                             down = focusRefs.scrubber
+                                            if (upNextBannerActive && nextEp == null) left = focusRefs.upNextDismiss
                                         }
                                         .focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 ) { Text(stringResource(R.string.common_replay)) }
@@ -359,6 +366,7 @@ fun FloatingSkipIntroPill(
     focusRequester: FocusRequester? = null,
     upTarget: FocusRequester? = null,
     downTarget: FocusRequester? = null,
+    leftTarget: FocusRequester? = null,
 ) {
     val bottomPad by animateDpAsState(
         targetValue = if (hudVisible) 118.dp else 24.dp,
@@ -382,6 +390,7 @@ fun FloatingSkipIntroPill(
                 .focusProperties {
                     if (upTarget != null) up = upTarget
                     if (downTarget != null) down = downTarget
+                    if (leftTarget != null) left = leftTarget
                 }
                 .focusHighlight(pillShape),
         ) {

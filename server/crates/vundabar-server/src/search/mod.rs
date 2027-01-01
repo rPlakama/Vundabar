@@ -259,6 +259,7 @@ pub struct SearchService {
     _events: Arc<EventBus>,
     watch_slot: SyncMutex<Option<CachedIndex>>,
     read_slot: SyncMutex<Option<CachedIndex>>,
+    listen_slot: SyncMutex<Option<CachedIndex>>,
     /// Serialises lazy (re)builds so concurrent searches do not each build.
     build_lock: AsyncMutex<()>,
 }
@@ -273,6 +274,7 @@ impl SearchService {
             _events: events,
             watch_slot: SyncMutex::new(None),
             read_slot: SyncMutex::new(None),
+            listen_slot: SyncMutex::new(None),
             build_lock: AsyncMutex::new(()),
         }
     }
@@ -299,6 +301,7 @@ impl SearchService {
         auth.require_scope(match space {
             MediaSpace::Watch => ApiKeyScope::ReadWatch,
             MediaSpace::Read => ApiKeyScope::ReadRead,
+            MediaSpace::Listen => ApiKeyScope::ReadListen,
         })?;
         let limit = limit.clamp(1, MAX_SEARCH_LIMIT as usize);
         let parsed = parse_query(raw_query);
@@ -586,6 +589,7 @@ impl SearchService {
                 MediaSpace::Read => {
                     nucleo_index::read_poster_url(&hit.kind, hit.entry_id, &artwork)
                 }
+                MediaSpace::Listen => None,
             };
         }
         Ok(())
@@ -595,6 +599,7 @@ impl SearchService {
         match space {
             MediaSpace::Watch => &self.watch_slot,
             MediaSpace::Read => &self.read_slot,
+            MediaSpace::Listen => &self.listen_slot,
         }
     }
 
@@ -680,10 +685,11 @@ pub async fn search_handler(
         return Ok(Json(response));
     }
     let space = MediaSpace::parse(&space_raw)
-        .ok_or_else(|| AppError::validation("space must be 'watch', 'read', or 'all'"))?;
+        .ok_or_else(|| AppError::validation("space must be 'watch', 'read', 'listen', or 'all'"))?;
     auth.require_scope(match space {
         MediaSpace::Watch => ApiKeyScope::ReadWatch,
         MediaSpace::Read => ApiKeyScope::ReadRead,
+        MediaSpace::Listen => ApiKeyScope::ReadListen,
     })?;
     let response = state.search.search(&auth, space, &raw, limit).await?;
     Ok(Json(response))

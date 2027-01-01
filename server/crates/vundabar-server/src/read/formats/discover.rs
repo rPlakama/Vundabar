@@ -188,6 +188,12 @@ pub fn discover(root: &Path) -> AppResult<Discovery> {
         if entry.depth() == 0 || entry.file_type().is_dir() {
             continue;
         }
+        let Some(raw_ext) = entry.path().extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
+        if format_for_extension(raw_ext).is_none() {
+            continue;
+        }
         let raw_path = entry.path().to_path_buf();
         // Follow file symlinks only when the canonical target stays inside the
         // library root; directory symlinks are never followed by walkdir.

@@ -37,8 +37,9 @@ pub async fn list_collections(
 ) -> AppResult<Json<Vec<CollectionDto>>> {
     let space = match query.space {
         Some(raw) => Some(
-            MediaSpace::parse(&raw)
-                .ok_or_else(|| AppError::validation("space must be 'watch' or 'read'"))?,
+            MediaSpace::parse(&raw).ok_or_else(|| {
+                AppError::validation("space must be 'watch', 'read', or 'listen'")
+            })?,
         ),
         None => None,
     };
@@ -265,6 +266,7 @@ async fn resolve_entry(
                 added_at,
             }))
         }
+        MediaSpace::Listen => Ok(None),
     }
 }
 
@@ -296,6 +298,9 @@ async fn entry_library_id(
                 None => Ok(None),
             }
         }
+        MediaSpace::Listen => Err(AppError::bad_request(
+            "listen collections are not yet supported",
+        )),
     }
 }
 

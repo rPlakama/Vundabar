@@ -25,6 +25,7 @@ import {
   showSnackbar,
 } from '../../core/components.js';
 import * as read from './api_read.js';
+import { createTranslationRoutesEditor } from './translation_routes_ui.js';
 import { createNewTranslationOpener } from './translations_dialog.js';
 
 const STATUS_LABELS = {
@@ -153,6 +154,12 @@ export async function mount(root, ctx) {
     clearKeyInput,
     el('span', {}, 'Clear the stored API key'),
   );
+  const routesEditor = createTranslationRoutesEditor({
+    idPrefix: 'tr-route',
+    providers: read.TRANSLATION_PROVIDERS,
+    languages: read.LANGUAGE_OPTIONS,
+    description: 'Override provider, endpoint, model, or API key for specific language pairs (source → target). Matching falls back from account pair → account target (*) → server pair → server target (*) → default.',
+  });
   const prefsError = el('p', { class: 'read-inline-error', id: 'translation-prefs-error', role: 'alert', hidden: true });
   const prefsStatus = el('p', { class: 'field-hint', id: 'translation-prefs-status', role: 'status', 'aria-live': 'polite', hidden: true });
   const savePrefsBtn = button({ label: 'Save preferences', icon: 'check', variant: 'filled', type: 'submit', id: 'tr-save' });
@@ -170,6 +177,7 @@ export async function mount(root, ctx) {
       apiKeyField.wrapper,
     ),
     el('div', { class: 'stack' }, clearKeyRow, apiKeyState),
+    routesEditor.element,
     prefsError,
     prefsStatus,
     el('div', { class: 'read-form-actions' }, savePrefsBtn),
@@ -251,6 +259,7 @@ export async function mount(root, ctx) {
     endpointField.input.value = prefs.endpoint || '';
     apiKeyField.input.value = '';
     clearKeyInput.checked = false;
+    routesEditor.setRoutes(prefs.language_routes || []);
     if (prefs.api_key_configured) {
       apiKeyField.input.placeholder = '•••• (configured)';
       apiKeyState.textContent = 'An API key is stored for this account. Leave the field blank to keep it.';
@@ -294,12 +303,20 @@ export async function mount(root, ctx) {
       prefsError.hidden = false;
       return;
     }
+    const routesCheck = routesEditor.validate();
+    if (!routesCheck.ok) {
+      prefsError.textContent = routesCheck.error;
+      prefsError.hidden = false;
+      if (routesCheck.focus) routesCheck.focus.focus();
+      return;
+    }
     const patch = {
       provider: providerField.select.value || prefs.provider,
       source_language: source,
       target_language: target,
       model: modelField.input.value.trim(),
       endpoint: endpointField.input.value.trim(),
+      language_routes: routesCheck.routes,
     };
     const apiKey = apiKeyField.input.value.trim();
     if (apiKey) patch.api_key = apiKey;

@@ -16,6 +16,15 @@ const MAX_TOP_LEVEL_HOPS: usize = 64;
 
 /// Attempt a fast native MP4/M4V/MOV probe from pre-read header bytes.
 pub fn probe_mp4_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<ProbeOutput> {
+    probe_mp4_from_head_with_file(path, None, head, file_size)
+}
+
+pub(crate) fn probe_mp4_from_head_with_file(
+    path: &Path,
+    existing_file: Option<&File>,
+    head: &[u8],
+    file_size: i64,
+) -> Option<ProbeOutput> {
     if head.len() < 12 || &head[4..8] != b"ftyp" {
         return None;
     }
@@ -49,10 +58,15 @@ pub fn probe_mp4_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<P
     }
 
     // Tail-moov MP4: hop top-level boxes via pread without touching `mdat`.
-    if moov_slice.is_none()
-        && let Ok(file) = File::open(path)
-    {
-        moov_owned = find_and_read_moov(&file, u64::try_from(file_size.max(0)).unwrap_or(0));
+    if moov_slice.is_none() {
+        let owned_file = if existing_file.is_some() {
+            None
+        } else {
+            File::open(path).ok()
+        };
+        if let Some(file) = existing_file.or(owned_file.as_ref()) {
+            moov_owned = find_and_read_moov(file, u64::try_from(file_size.max(0)).unwrap_or(0));
+        }
     }
 
     let moov = moov_slice.or(moov_owned.as_deref())?;

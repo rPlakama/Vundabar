@@ -1,10 +1,11 @@
 // Vundabar Web Shell — Settings → Playback & Subtitles section.
 //
 // Account defaults (preferred audio/subtitle language, 5-mode Jellyfin-style
-// subtitle selection, Up Next autoplay) are stored server-side. Subtitle
-// appearance & rendering preferences (text size, font, weight, color, drop
-// shadow, background, vertical position, ASS/SSA override) persist locally per
-// device with a live strict-CSP preview box and apply immediately in the player.
+// subtitle selection, Up Next autoplay) and subtitle appearance & rendering
+// preferences (text size, font, weight, color, drop shadow, background,
+// vertical position, ASS/SSA override) sync with your account and apply
+// immediately in the player. Volume, mute, quality ceiling, and subtitle timing
+// offset remain device-local.
 
 import { button, el, formField, setButtonBusy } from './components.js';
 import { createFormAlert, errorMessage } from './auth_form.js';
@@ -197,7 +198,7 @@ function buildAppearanceSubsection() {
     const nextPatch = promoteCustom && device.subtitleStyle !== 'custom'
       ? { ...patch, subtitleStyle: 'custom' }
       : patch;
-    syncUi(updateDevicePreferences(nextPatch), 'Subtitle appearance saved for this device.');
+    syncUi(updateDevicePreferences(nextPatch), 'Subtitle appearance saved and synced to your account.');
   }
 
   presetField.input.addEventListener('change', () => savePatch({ subtitleStyle: presetField.input.value }));
@@ -242,7 +243,7 @@ function buildAppearanceSubsection() {
     el(
       'p',
       { class: 'muted settings-section-desc' },
-      'Customize how WebVTT and text subtitles look on this device. Changes apply immediately in the player.',
+      'Customize how WebVTT and text subtitles look across your signed-in devices. Changes apply immediately in the player. Volume, mute, quality cap, and subtitle timing offset remain device-local.',
     ),
     previewBox,
     presetField.wrapper,
@@ -347,7 +348,7 @@ export function buildPlaybackSection() {
     el(
       'p',
       { class: 'muted settings-section-desc' },
-      'Account defaults for audio and subtitle track selection, plus device-local subtitle styling.',
+      'Account-synced defaults for audio/subtitle track selection and subtitle styling. Volume, mute, quality cap, and subtitle timing offset stay local to this device.',
     ),
     languages,
     form,

@@ -12,6 +12,63 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import dev.vundabar.mobile.PipStateHolder
+import java.util.WeakHashMap
+
+/**
+ * Reference-counted PiP lease per [ComponentActivity] so an exiting episode's
+ * dispose or trailing playback tick cannot clear or overwrite the next
+ * episode's PiP parameters during overlapping NavHost transitions.
+ */
+private object ActivityPipLeaseRegistry {
+    private val ownersByActivity = WeakHashMap<ComponentActivity, MutableList<Any>>()
+
+    fun register(activity: ComponentActivity?, owner: Any) {
+        if (activity == null) return
+        synchronized(this) {
+            val owners = ownersByActivity.getOrPut(activity) { mutableListOf() }
+            if (owners.none { it === owner }) {
+                owners.add(owner)
+            }
+        }
+    }
+
+    fun update(activity: ComponentActivity?, owner: Any, enabled: Boolean, ratio: Rational) {
+        if (activity == null) {
+            PipStateHolder.updateActivityPipParams(null, enabled = enabled, ratio = ratio)
+            return
+        }
+        val shouldApply = synchronized(this) {
+            val owners = ownersByActivity.getOrPut(activity) { mutableListOf() }
+            if (owners.none { it === owner }) {
+                owners.add(owner)
+            }
+            owners.lastOrNull() === owner
+        }
+        if (shouldApply) {
+            PipStateHolder.updateActivityPipParams(activity, enabled = enabled, ratio = ratio)
+        }
+    }
+
+    fun release(activity: ComponentActivity?, owner: Any) {
+        if (activity == null) {
+            PipStateHolder.updateActivityPipParams(null, enabled = false)
+            return
+        }
+        val shouldDisable = synchronized(this) {
+            val owners = ownersByActivity[activity] ?: return
+            owners.removeAll { it === owner }
+            if (owners.isEmpty()) {
+                ownersByActivity.remove(activity)
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldDisable) {
+            PipStateHolder.updateActivityPipParams(activity, enabled = false)
+        }
+    }
+}
 
 /**
  * Wires the platform [MediaSession] (Bluetooth, lock-screen, and TV media
@@ -60,6 +117,8 @@ internal fun PlayerMediaSessionEffect(
         }
     }
 
+    val pipOwner = remember { Any() }
+
     LaunchedEffect(isPlaying, state.ended, positionMs, state.playbackSpeed, state.detail?.previousEpisode?.id, state.detail?.nextEpisode?.id, activity) {
         val videoStream = state.playback?.videoStreams?.firstOrNull()
         val ratio = if (videoStream?.width != null && videoStream.height != null && videoStream.width > 0 && videoStream.height > 0) {
@@ -67,7 +126,7 @@ internal fun PlayerMediaSessionEffect(
         } else {
             Rational(16, 9)
         }
-        PipStateHolder.updateActivityPipParams(activity, enabled = isPlaying && !state.ended, ratio = ratio)
+        ActivityPipLeaseRegistry.update(activity, pipOwner, enabled = isPlaying && !state.ended, ratio = ratio)
         val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or
             PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND or
@@ -82,8 +141,9 @@ internal fun PlayerMediaSessionEffect(
         )
     }
     DisposableEffect(activity) {
+        ActivityPipLeaseRegistry.register(activity, pipOwner)
         onDispose {
-            PipStateHolder.updateActivityPipParams(activity, enabled = false)
+            ActivityPipLeaseRegistry.release(activity, pipOwner)
         }
     }
 }

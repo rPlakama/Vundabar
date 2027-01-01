@@ -6,6 +6,8 @@ import { HEX_COLOR_RE } from '../core/api_helpers.js';
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, formatBytes } from '../core/components.js';
 import { getSettings, updateSettings, exportBackup, listBackups, backupDownloadUrl, restoreBackup, getServerMeta, errorMessage } from './api_admin.js';
 import { adminButton, adminField, checkRow, formFail, inlineError, kvRow, panel, setBtnBusy, setBusyAttr, fmtDateTime, adminLoading, adminError, alertRegion, setAlert } from './admin_shell.js';
+import { LANGUAGE_OPTIONS } from '../spaces/read/api_read.js';
+import { createTranslationRoutesEditor } from '../spaces/read/translation_routes_ui.js';
 
 const PROVIDER_OPTIONS = [
   { value: 'libre_translate', label: 'LibreTranslate' },
@@ -54,6 +56,7 @@ function normalizeSettings(raw) {
       default_model: typeof t.default_model === 'string' ? t.default_model : '',
       default_endpoint: typeof t.default_endpoint === 'string' ? t.default_endpoint : '',
       audit_retention_days: num(t.audit_retention_days, 90),
+      language_routes: Array.isArray(t.language_routes) ? t.language_routes : [],
     },
     ao3: {
       enabled: a.enabled === undefined ? true : Boolean(a.enabled),
@@ -167,6 +170,7 @@ export async function mount(container, ctx = {}) {
     r.translationModel.value = settings.translation.default_model || '';
     r.translationEndpoint.value = settings.translation.default_endpoint || '';
     r.translationAuditDays.value = String(settings.translation.audit_retention_days ?? 90);
+    if (r.translationRoutesEditor) r.translationRoutesEditor.setRoutes(settings.translation.language_routes || []);
     r.ao3Enabled.checked = Boolean(settings.ao3.enabled);
     r.ao3BaseUrl.value = settings.ao3.base_url || '';
     r.ao3Rate.value = String(settings.ao3.rate_limit_rpm ?? 60);
@@ -210,11 +214,11 @@ export async function mount(container, ctx = {}) {
     }, ...PROVIDER_OPTIONS.map((opt) => el('option', { value: opt.value }, opt.label)));
     const translationSource = el('input', {
       class: 'admin-input', type: 'text', id: 'settings-translation-source', name: 'translation.default_source_language',
-      maxlength: 16, autocomplete: 'off', placeholder: 'auto',
+      maxlength: 35, autocomplete: 'off', placeholder: 'auto',
     });
     const translationTarget = el('input', {
       class: 'admin-input', type: 'text', id: 'settings-translation-target', name: 'translation.default_target_language',
-      maxlength: 16, autocomplete: 'off', placeholder: 'en', required: true,
+      maxlength: 35, autocomplete: 'off', placeholder: 'en', required: true,
     });
     const translationModel = el('input', {
       class: 'admin-input', type: 'text', id: 'settings-translation-model', name: 'translation.default_model',
@@ -228,6 +232,13 @@ export async function mount(container, ctx = {}) {
     const translationAuditDays = el('input', {
       class: 'admin-input admin-input--num', type: 'number', id: 'settings-translation-audit-days',
       name: 'translation.audit_retention_days', min: '1', max: '3650', step: '1', inputmode: 'numeric',
+    });
+    const translationRoutesEditor = createTranslationRoutesEditor({
+      idPrefix: 'settings-translation-route',
+      providers: PROVIDER_OPTIONS,
+      languages: LANGUAGE_OPTIONS,
+      title: 'Server language routing rules',
+      description: 'Server-level provider/endpoint rules per language pair; account rules override these.',
     });
     const ao3Enabled = el('input', { type: 'checkbox', id: 'settings-ao3-enabled', name: 'ao3.enabled' });
     const ao3BaseUrl = el('input', {
@@ -306,13 +317,15 @@ export async function mount(container, ctx = {}) {
     panel({
       title: 'Translation defaults',
       description: 'Server-level defaults for local translation; per-account preferences in Read override these.',
-      body: el('div', { class: 'admin-form-grid' },
-        adminField({ id: 'settings-translation-provider', label: 'Provider', control: translationProvider, hint: 'Default backend for the local translation hub.' }),
-        adminField({ id: 'settings-translation-source', label: 'Source language', control: translationSource, hint: 'Language code, or “auto” to detect.' }),
-        adminField({ id: 'settings-translation-target', label: 'Target language', control: translationTarget, required: true, hint: 'Language code, e.g. en, pt, ja.' }),
-        adminField({ id: 'settings-translation-model', label: 'Model', control: translationModel, hint: 'Model name for OpenAI/Ollama/Gemini/Claude providers (optional).' }),
-        adminField({ id: 'settings-translation-endpoint', label: 'Endpoint', control: translationEndpoint, hint: 'Base URL for the provider (http/https), or blank for the provider default.', className: 'admin-field--full' }),
-        adminField({ id: 'settings-translation-audit-days', label: 'Audit retention (days)', control: translationAuditDays, hint: '1–3650 days. Translation audit rows older than this can be pruned.' })),
+      body: el('div', { class: 'stack' },
+        el('div', { class: 'admin-form-grid' },
+          adminField({ id: 'settings-translation-provider', label: 'Provider', control: translationProvider, hint: 'Default backend for the local translation hub.' }),
+          adminField({ id: 'settings-translation-source', label: 'Source language', control: translationSource, hint: 'Language code, or “auto” to detect.' }),
+          adminField({ id: 'settings-translation-target', label: 'Target language', control: translationTarget, required: true, hint: 'Language code, e.g. en, pt-br, zh-hans.' }),
+          adminField({ id: 'settings-translation-model', label: 'Model', control: translationModel, hint: 'Model name for OpenAI/Ollama/Gemini/Claude providers (optional).' }),
+          adminField({ id: 'settings-translation-endpoint', label: 'Endpoint', control: translationEndpoint, hint: 'Base URL for the provider (http/https), or blank for the provider default.', className: 'admin-field--full' }),
+          adminField({ id: 'settings-translation-audit-days', label: 'Audit retention (days)', control: translationAuditDays, hint: '1–3650 days. Translation audit rows older than this can be pruned.' })),
+        translationRoutesEditor.element),
     }),
     panel({
       title: 'AO3',
@@ -342,7 +355,7 @@ export async function mount(container, ctx = {}) {
       form, error, saveBtn, resetBtn, status,
       title, tagline, budget, hw, providersTbody,
       translationProvider, translationSource, translationTarget, translationModel,
-      translationEndpoint, translationAuditDays, ao3Enabled, ao3BaseUrl, ao3Rate, ao3Flare,
+      translationEndpoint, translationAuditDays, translationRoutesEditor, ao3Enabled, ao3BaseUrl, ao3Rate, ao3Flare,
       backupRetention,
     });
 
@@ -388,6 +401,8 @@ export async function mount(container, ctx = {}) {
       if (rawKey) entry.api_key = rawKey;
       providers.push(entry);
     }
+    const routesCheck = r.translationRoutesEditor.validate();
+    if (!routesCheck.ok) return fail(routesCheck.error, routesCheck.focus);
     const translation = {
       default_provider: r.translationProvider.value || 'libre_translate',
       default_source_language: r.translationSource.value.trim(),
@@ -395,6 +410,7 @@ export async function mount(container, ctx = {}) {
       default_model: r.translationModel.value.trim(),
       default_endpoint: r.translationEndpoint.value.trim(),
       audit_retention_days: intValue(r.translationAuditDays),
+      language_routes: routesCheck.routes,
     };
     if (!translation.default_target_language) return fail('Translation target language is required (e.g. en).', r.translationTarget);
     if (translation.default_endpoint && !URL_RE.test(translation.default_endpoint)) {

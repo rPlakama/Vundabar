@@ -149,6 +149,15 @@ impl UringBatchReader {
     where
         F: FnMut(usize, &[io::Result<HeaderSlice<'_>>]),
     {
+        self.with_headers_and_files_batch(paths, |offset, slices, _files| {
+            on_chunk(offset, slices);
+        });
+    }
+
+    pub(crate) fn with_headers_and_files_batch<F>(&mut self, paths: &[&Path], mut on_chunk: F)
+    where
+        F: FnMut(usize, &[io::Result<HeaderSlice<'_>>], &[Option<File>]),
+    {
         if paths.is_empty() {
             return;
         }
@@ -162,24 +171,34 @@ impl UringBatchReader {
 
     fn with_headers_pread<F>(&mut self, paths: &[&Path], on_chunk: &mut F)
     where
-        F: FnMut(usize, &[io::Result<HeaderSlice<'_>>]),
+        F: FnMut(usize, &[io::Result<HeaderSlice<'_>>], &[Option<File>]),
     {
         for chunk_start in (0..paths.len()).step_by(self.depth) {
             let chunk_end = (chunk_start + self.depth).min(paths.len());
             let chunk = &paths[chunk_start..chunk_end];
             let mut outcomes = Vec::with_capacity(chunk.len());
+            let mut files = Vec::with_capacity(chunk.len());
             for (path, buf) in chunk.iter().zip(self.buffers.iter_mut()) {
-                outcomes.push(read_header_into(path, buf));
+                match read_header_into(path, buf) {
+                    Ok((file, file_size, n)) => {
+                        outcomes.push(Ok((file_size, n)));
+                        files.push(Some(file));
+                    }
+                    Err(err) => {
+                        outcomes.push(Err(err));
+                        files.push(None);
+                    }
+                }
             }
             let slices = build_header_slices(&self.buffers, outcomes);
-            on_chunk(chunk_start, &slices);
+            on_chunk(chunk_start, &slices, &files);
         }
     }
 
     #[cfg(target_os = "linux")]
     fn with_headers_uring<F>(&mut self, paths: &[&Path], on_chunk: &mut F)
     where
-        F: FnMut(usize, &[io::Result<HeaderSlice<'_>>]),
+        F: FnMut(usize, &[io::Result<HeaderSlice<'_>>], &[Option<File>]),
     {
         use io_uring::{opcode, types};
 
@@ -214,14 +233,25 @@ impl UringBatchReader {
             }
 
             let Some(ring) = self.ring.as_mut() else {
-                for (slot, path) in chunk.iter().enumerate() {
-                    if open_files[slot].is_some() {
-                        outcomes[slot] = read_header_into(path, &mut self.buffers[slot]);
+                let mut files: Vec<Option<File>> = Vec::with_capacity(count);
+                for slot in 0..count {
+                    if let Some((file, size)) = open_files[slot].take() {
+                        match read_header_from_open_file(&file, size, &mut self.buffers[slot]) {
+                            Ok(n) => {
+                                outcomes[slot] = Ok((size, n));
+                                files.push(Some(file));
+                            }
+                            Err(err) => {
+                                outcomes[slot] = Err(err);
+                                files.push(None);
+                            }
+                        }
+                    } else {
+                        files.push(None);
                     }
                 }
-                drop(open_files);
                 let slices = build_header_slices(&self.buffers, outcomes);
-                on_chunk(chunk_start, &slices);
+                on_chunk(chunk_start, &slices, &files);
                 continue;
             };
 
@@ -229,11 +259,22 @@ impl UringBatchReader {
             {
                 let mut sq = ring.submission();
                 for (slot, entry) in open_files.iter().enumerate() {
-                    let Some((file, _size)) = entry else {
+                    let Some((file, size)) = entry else {
                         continue;
                     };
                     let buf = &mut self.buffers[slot];
-                    let read_len = u32::try_from(self.head_len).unwrap_or(u32::MAX);
+                    let target_len = if *size > 0 {
+                        usize::try_from(*size)
+                            .unwrap_or(self.head_len)
+                            .min(self.head_len)
+                    } else {
+                        0
+                    };
+                    if target_len == 0 {
+                        outcomes[slot] = Ok((*size, 0));
+                        continue;
+                    }
+                    let read_len = u32::try_from(target_len).unwrap_or(u32::MAX);
                     let read_e =
                         opcode::Read::new(types::Fd(file.as_raw_fd()), buf.as_mut_ptr(), read_len)
                             .offset(0)
@@ -282,9 +323,19 @@ impl UringBatchReader {
                     }
                 }
             }
-            drop(open_files);
+            let files: Vec<Option<File>> = open_files
+                .into_iter()
+                .enumerate()
+                .map(|(slot, entry)| {
+                    if outcomes[slot].is_ok() {
+                        entry.map(|(file, _)| file)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             let slices = build_header_slices(&self.buffers, outcomes);
-            on_chunk(chunk_start, &slices);
+            on_chunk(chunk_start, &slices, &files);
         }
     }
 }
@@ -305,17 +356,32 @@ fn build_header_slices<'a>(
         .collect()
 }
 
-fn read_header_into(path: &Path, buf: &mut [u8]) -> io::Result<(i64, usize)> {
+fn read_header_from_open_file(file: &File, file_size: i64, buf: &mut [u8]) -> io::Result<usize> {
+    let target_len = if file_size > 0 {
+        usize::try_from(file_size)
+            .unwrap_or(buf.len())
+            .min(buf.len())
+    } else {
+        0
+    };
+    if target_len > 0 {
+        file.read_at(&mut buf[..target_len], 0)
+    } else {
+        Ok(0)
+    }
+}
+
+fn read_header_into(path: &Path, buf: &mut [u8]) -> io::Result<(File, i64, usize)> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     let file_size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-    let n = file.read_at(buf, 0)?;
-    Ok((file_size, n))
+    let n = read_header_from_open_file(&file, file_size, buf)?;
+    Ok((file, file_size, n))
 }
 
 /// Read up to `max_len` header bytes from a single file without creating an
 /// `io_uring` ring or allocating a batch buffer pool.
-pub(crate) fn read_single_header(path: &Path, max_len: usize) -> io::Result<HeaderRead> {
+pub(crate) fn read_single_header(path: &Path, max_len: usize) -> io::Result<(File, HeaderRead)> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     let file_size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
@@ -327,7 +393,7 @@ pub(crate) fn read_single_header(path: &Path, max_len: usize) -> io::Result<Head
         0
     };
     head.truncate(n);
-    Ok(HeaderRead { file_size, head })
+    Ok((file, HeaderRead { file_size, head }))
 }
 
 /// Batched `statx` (non-following, `AT_SYMLINK_NOFOLLOW`) using Linux `io_uring`

@@ -68,6 +68,7 @@ import dev.vundabar.mobile.core.network.dto.TranslationPrefsDto
 import dev.vundabar.mobile.core.network.dto.TranslationPrefsUpdate
 import dev.vundabar.mobile.core.network.dto.TrickplayManifestDto
 import dev.vundabar.mobile.core.network.dto.UpdateAnnotationRequest
+import dev.vundabar.mobile.core.network.dto.UserPreferencesDto
 import dev.vundabar.mobile.core.network.dto.WatchHomeDto
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.network.dto.WatchListDto
@@ -90,6 +91,7 @@ import retrofit2.http.Query
 import retrofit2.http.QueryMap
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
+import retrofit2.Response
 
 /**
  * Typed Retrofit surface for the Vundabar `/api/v1/...` HTTP API + SSE bootstrap.
@@ -166,6 +168,18 @@ interface VundabarApi {
 
     @POST("api/v1/auth/qr/redeem")
     suspend fun qrRedeem(@Body body: QrRedeemRequest): QrRedeemResponse
+
+    // ---- Synchronized account preferences ----------------------------------
+    @GET("api/v1/account/preferences")
+    suspend fun accountPreferences(
+        @Header("If-None-Match") ifNoneMatch: String? = null,
+    ): Response<UserPreferencesDto>
+
+    @PATCH("api/v1/account/preferences")
+    suspend fun patchAccountPreferences(
+        @Header("If-Match") ifMatch: String? = null,
+        @Body body: RequestBody,
+    ): Response<UserPreferencesDto>
 
     // ---- Collections (shared across spaces) -------------------------------
     @GET("api/v1/collections")

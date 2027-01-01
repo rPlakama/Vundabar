@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{AccountRole, ApiKeyScope, SessionDto};
 use crate::events::{JobStatus, ScanPhase};
 use crate::library::{LibraryDto, LibraryKind, MediaSpace};
-use crate::read::MetadataProviderId;
+use crate::read::{MetadataProviderId, TranslationRouteDto};
 
 /// Server overview (`GET /api/v1/admin/overview`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -383,6 +383,8 @@ pub struct TranslationSettingsDto {
     pub default_model: String,
     pub default_endpoint: String,
     pub audit_retention_days: i64,
+    #[serde(default)]
+    pub language_routes: Vec<TranslationRouteDto>,
 }
 
 /// AO3 settings (operator-level).

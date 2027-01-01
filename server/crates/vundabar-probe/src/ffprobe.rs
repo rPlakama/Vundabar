@@ -9,13 +9,30 @@
 //! Default ffprobe analysis caps are kept on purpose: tighter caps measured only
 //! ~6% faster on sshfs while dropping AAC profile/PGS dims/start_time/bit_rate.
 
+use std::io::Read as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 /// Environment variable overriding the `ffprobe` binary (used by Nix/deploy).
 pub const FFPROBE_ENV: &str = "VUNDABAR_FFPROBE";
+const FFPROBE_TIMEOUT_SECS: u64 = 45;
+const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const STDOUT_LIMIT_ERR: &str = "ffprobe stdout exceeded 8 MiB limit";
+const FFPROBE_SHOW_ENTRIES: &str = concat!(
+    "format=format_name,duration,size,bit_rate:format_tags:chapter=start_time,start,end_time,end:",
+    "chapter_tags:stream=index,codec_name,codec_type,profile,level,width,height,channels,",
+    "channel_layout,sample_rate,bit_rate,bits_per_raw_sample,bits_per_sample,duration,",
+    "color_primaries,color_transfer,color_space,color_range,pix_fmt,avg_frame_rate,r_frame_rate:",
+    "stream_disposition=default,forced:stream_tags:stream_side_data=side_data_type,dv_profile,",
+    "dv_level,dv_bl_signal_compatibility_id,rpu_present_flag,el_present_flag,bl_present_flag,",
+    "max_content,max_average",
+);
 
 /// Stream/media kind as reported by ffprobe `codec_type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,38 +185,112 @@ fn ffprobe_program() -> std::ffi::OsString {
         .unwrap_or_else(|| std::ffi::OsString::from("ffprobe"))
 }
 
-/// Probe a media file with `ffprobe` (synchronous, read-only).
-pub fn probe_path(path: &Path) -> Result<ProbeOutput, ProbeError> {
-    let output = Command::new(ffprobe_program())
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            "-show_chapters",
-        ])
-        .arg(path)
-        .output();
-    match output {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Err(ProbeError::FfprobeUnavailable)
-        }
-        Err(err) => Err(ProbeError::Io(err.to_string())),
-        Ok(output) => {
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let message: String = stderr.trim().chars().take(240).collect();
-                return Err(ProbeError::Exit {
-                    code: output.status.code(),
-                    message,
-                });
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            probe_json(&stdout)
+struct KillOnDrop(Option<Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
+}
+
+fn read_bounded(
+    mut reader: impl std::io::Read,
+    limit: usize,
+    overflow: Option<&AtomicBool>,
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        let take = limit.saturating_sub(out.len()).min(n);
+        out.extend_from_slice(&buf[..take]);
+        if take < n && let Some(flag) = overflow {
+            flag.store(true, Ordering::Relaxed);
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Probe a media file with `ffprobe` (synchronous, read-only, bounded).
+pub fn probe_path(path: &Path) -> Result<ProbeOutput, ProbeError> {
+    let child = Command::new(ffprobe_program())
+        .args(["-v", "error", "-print_format", "json", "-show_entries", FFPROBE_SHOW_ENTRIES])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ProbeError::FfprobeUnavailable
+            } else {
+                ProbeError::Io(err.to_string())
+            }
+        })?;
+    let mut guard = KillOnDrop(Some(child));
+    let (Some(stdout), Some(stderr)) = (
+        guard.0.as_mut().and_then(|c| c.stdout.take()),
+        guard.0.as_mut().and_then(|c| c.stderr.take()),
+    ) else {
+        return Err(ProbeError::Io("ffprobe pipes unavailable".to_owned()));
+    };
+    let overflow = Arc::new(AtomicBool::new(false));
+    let ov_flag = Arc::clone(&overflow);
+    let out_h = std::thread::spawn(move || read_bounded(stdout, MAX_STDOUT_BYTES, Some(&ov_flag)));
+    let err_h = std::thread::spawn(move || read_bounded(stderr, MAX_STDERR_BYTES, None));
+    let deadline = Instant::now() + Duration::from_secs(FFPROBE_TIMEOUT_SECS);
+    let mut poll_ms = 2u64;
+    let wait_res = loop {
+        if overflow.load(Ordering::Relaxed) {
+            break Err(ProbeError::Io(STDOUT_LIMIT_ERR.to_owned()));
+        }
+        match guard.0.as_mut().map(Child::try_wait) {
+            Some(Ok(Some(status))) => {
+                guard.0 = None;
+                break Ok(status);
+            }
+            Some(Ok(None)) if Instant::now() >= deadline => {
+                break Err(ProbeError::Io(format!("ffprobe timed out after {FFPROBE_TIMEOUT_SECS}s")));
+            }
+            Some(Ok(None)) => {
+                std::thread::sleep(Duration::from_millis(poll_ms));
+                poll_ms = (poll_ms * 2).min(20);
+            }
+            Some(Err(err)) => break Err(ProbeError::Io(err.to_string())),
+            None => break Err(ProbeError::Io("ffprobe child handle missing".to_owned())),
+        }
+    };
+    let status = match wait_res {
+        Ok(status) => status,
+        Err(err) => {
+            drop(guard);
+            let _ = (out_h.join(), err_h.join());
+            return Err(err);
+        }
+    };
+    let stdout_bytes = out_h
+        .join()
+        .map_err(|_| ProbeError::Io("ffprobe stdout reader panicked".to_owned()))?
+        .map_err(|err| ProbeError::Io(err.to_string()))?;
+    let stderr_bytes = err_h.join().ok().and_then(Result::ok).unwrap_or_default();
+    if overflow.load(Ordering::Relaxed) {
+        return Err(ProbeError::Io(STDOUT_LIMIT_ERR.to_owned()));
+    }
+    if !status.success() {
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes);
+        let message: String = stderr_text.trim().chars().take(240).collect();
+        return Err(ProbeError::Exit { code: status.code(), message });
+    }
+    probe_json(&String::from_utf8_lossy(&stdout_bytes))
 }
 
 /// Parse raw `ffprobe -print_format json` output (tolerant of missing keys).
@@ -209,9 +300,9 @@ pub fn probe_json(json: &str) -> Result<ProbeOutput, ProbeError> {
     if !root.is_object() {
         return Err(ProbeError::Parse("top-level JSON is not an object".into()));
     }
-    let format = root.get("format").cloned().unwrap_or(Value::Null);
-    let format_name = string_field(&format, "format_name").unwrap_or_default();
-    let title = tag(&format, "title");
+    let format = root.get("format").unwrap_or(&Value::Null);
+    let format_name = string_field(format, "format_name").unwrap_or_default();
+    let title = tag(format, "title");
 
     let mut streams = Vec::new();
     if let Some(items) = root.get("streams").and_then(Value::as_array) {
@@ -243,7 +334,7 @@ pub fn probe_json(json: &str) -> Result<ProbeOutput, ProbeError> {
     }
     chapters.sort_by_key(|c| c.start_ms);
 
-    let mut duration_ms = string_field(&format, "duration")
+    let mut duration_ms = string_field(format, "duration")
         .as_deref()
         .and_then(parse_seconds_to_ms)
         .unwrap_or(0);
@@ -268,15 +359,15 @@ pub fn probe_json(json: &str) -> Result<ProbeOutput, ProbeError> {
         duration_ms = stream_max.max(chapter_max);
     }
 
-    let size_bytes = string_field(&format, "size")
+    let size_bytes = string_field(format, "size")
         .as_deref()
         .and_then(|s| s.parse::<i64>().ok())
-        .or_else(|| int_field(&format, "size"))
+        .or_else(|| int_field(format, "size"))
         .unwrap_or(0);
-    let bit_rate = string_field(&format, "bit_rate")
+    let bit_rate = string_field(format, "bit_rate")
         .as_deref()
         .and_then(|s| s.parse::<i64>().ok())
-        .or_else(|| int_field(&format, "bit_rate"));
+        .or_else(|| int_field(format, "bit_rate"));
 
     Ok(ProbeOutput {
         format_name,
@@ -297,14 +388,14 @@ fn parse_stream(raw: &Value, position: usize) -> ProbeStream {
     let codec_name = string_field(raw, "codec_name").filter(|c| !c.trim().is_empty());
     let file_name = tag(raw, "filename").filter(|v| !v.trim().is_empty());
     let mime_type = tag(raw, "mimetype").filter(|v| !v.trim().is_empty());
-    let codec = match (&codec_name, kind) {
-        (Some(name), _) => name.clone(),
+    let codec = match (codec_name, kind) {
+        (Some(name), _) => name,
         (None, StreamKind::Attachment) => {
             mime_type.clone().unwrap_or_else(|| "attachment".to_owned())
         }
         (None, _) => "unknown".to_owned(),
     };
-    let disposition = raw.get("disposition").cloned().unwrap_or(Value::Null);
+    let disposition = raw.get("disposition").unwrap_or(&Value::Null);
     let profile = string_field(raw, "profile").filter(|p| !p.trim().is_empty());
     let channels = int_field(raw, "channels").and_then(|value| i32::try_from(value).ok());
     let (hdr_format, tech) = crate::tech_meta::extract_ffprobe_tech_meta(
@@ -329,8 +420,8 @@ fn parse_stream(raw: &Value, position: usize) -> ProbeStream {
             .or_else(|| int_field(raw, "bit_rate")),
         language: tag(raw, "language").filter(|v| !v.trim().is_empty()),
         title: tag(raw, "title").filter(|v| !v.trim().is_empty()),
-        is_default: flag(&disposition, "default"),
-        is_forced: flag(&disposition, "forced"),
+        is_default: flag(disposition, "default"),
+        is_forced: flag(disposition, "forced"),
         hdr_format,
         file_name,
         mime_type,
@@ -423,6 +514,15 @@ pub fn container_for_path(path: &Path, format_name: &str) -> String {
         "ogv" | "ogg" => "ogv",
         "mpg" | "mpeg" => "mpg",
         "3gp" => "3gp",
+        "flac" => "flac",
+        "mp3" => "mp3",
+        "wav" => "wav",
+        "opus" => "opus",
+        "oga" => "ogg",
+        "m4a" => "m4a",
+        "wv" => "wv",
+        "ape" => "ape",
+        "dsf" | "dff" => "dsd",
         _ => "",
     };
     if !mapped.is_empty() {
@@ -454,243 +554,5 @@ pub fn container_for_path(path: &Path, format_name: &str) -> String {
 
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn fixture(rel: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../tests/fixtures/watch-library")
-            .join(rel)
-    }
-
-    const SAMPLE_JSON: &str = r#"{
-      "streams": [
-        {"index": 0, "codec_name": "h264", "profile": "Main", "codec_type": "video",
-         "width": 320, "height": 180, "level": 12, "disposition": {"default": 0, "forced": 0},
-         "tags": {"ENCODER": "Lavc"}},
-        {"index": 1, "codec_name": "aac", "profile": "LC", "codec_type": "audio", "channels": 2,
-         "bit_rate": "64000", "disposition": {"default": 1, "forced": 0},
-         "tags": {"language": "eng", "title": "English"}},
-        {"index": 2, "codec_name": "subrip", "codec_type": "subtitle",
-         "disposition": {"default": 0, "forced": 1}, "tags": {"language": "eng", "title": "English"}},
-        {"index": 3, "codec_type": "attachment", "tags": {"filename": "Font.ttf", "mimetype": "font/ttf"}},
-        {"index": 4, "codec_name": "bin_data", "codec_type": "data"}
-      ],
-      "chapters": [
-        {"start_time": "0.000000", "end_time": "0.750000", "tags": {"title": "Opening"}},
-        {"start_time": "0.750000", "end_time": "1.500000", "tags": {"title": "Closing"}}
-      ],
-      "format": {"format_name": "matroska,webm", "duration": "1.500000", "size": "53277",
-                 "bit_rate": "280220", "tags": {"title": "Sample"}}
-    }"#;
-
-    #[test]
-    fn parses_streams_chapters_and_attachments() {
-        let probe = probe_json(SAMPLE_JSON).expect("parse sample");
-        assert_eq!(probe.format_name, "matroska,webm");
-        assert_eq!(probe.duration_ms, 1500);
-        assert_eq!(probe.size_bytes, 53277);
-        assert_eq!(probe.bit_rate, Some(280220));
-        assert_eq!(probe.title.as_deref(), Some("Sample"));
-        assert_eq!(probe.streams.len(), 5);
-
-        let video = probe.video_stream().expect("video");
-        assert_eq!(video.index, 0);
-        assert_eq!(video.codec, "h264");
-        assert_eq!(video.profile.as_deref(), Some("Main"));
-        assert_eq!(video.level, Some(12));
-        assert_eq!((video.width, video.height), (Some(320), Some(180)));
-        assert_eq!(video.hdr_format, None);
-
-        let audios: Vec<&ProbeStream> = probe.streams_of(StreamKind::Audio).collect();
-        assert_eq!(audios.len(), 1);
-        assert_eq!(audios[0].language.as_deref(), Some("eng"));
-        assert_eq!(audios[0].title.as_deref(), Some("English"));
-        assert_eq!(audios[0].channels, Some(2));
-        assert_eq!(audios[0].bit_rate, Some(64000));
-        assert!(audios[0].is_default);
-        assert!(!audios[0].is_forced);
-
-        let subs: Vec<&ProbeStream> = probe.streams_of(StreamKind::Subtitle).collect();
-        assert_eq!(subs.len(), 1);
-        assert!(subs[0].is_forced);
-        assert_eq!(subs[0].codec, "subrip");
-
-        let attachments: Vec<&ProbeStream> = probe.attachment_streams().collect();
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].file_name.as_deref(), Some("Font.ttf"));
-        assert_eq!(attachments[0].mime_type.as_deref(), Some("font/ttf"));
-        assert_eq!(attachments[0].codec, "font/ttf");
-        assert_eq!(attachments[0].index, 3);
-
-        // Data streams are exposed but marked non-persistable.
-        let data: Vec<&ProbeStream> = probe.streams_of(StreamKind::Other).collect();
-        assert_eq!(data.len(), 1);
-        assert!(!data[0].kind.is_persistable());
-
-        assert_eq!(probe.chapters.len(), 2);
-        assert_eq!(probe.chapters[0].start_ms, 0);
-        assert_eq!(probe.chapters[0].end_ms, Some(750));
-        assert_eq!(probe.chapters[0].title.as_deref(), Some("Opening"));
-        assert_eq!(probe.chapters[1].start_ms, 750);
-        assert_eq!(probe.chapters[1].end_ms, Some(1500));
-    }
-
-    #[test]
-    fn tolerates_missing_sections_and_derives_duration() {
-        let probe =
-            probe_json(r#"{"streams": [{"index": 0, "codec_type": "video", "duration": "2.25"}]}"#)
-                .expect("tolerant parse");
-        assert_eq!(probe.duration_ms, 2250);
-        assert_eq!(probe.size_bytes, 0);
-        assert_eq!(probe.chapters.len(), 0);
-        assert_eq!(
-            probe.video_stream().map(|s| s.codec.as_str()),
-            Some("unknown")
-        );
-
-        let empty = probe_json("{}").expect("empty object parses");
-        assert_eq!(empty.duration_ms, 0);
-        assert!(empty.streams.is_empty());
-        assert!(empty.chapters.is_empty());
-
-        assert!(probe_json("not json").is_err());
-        assert!(probe_json("[]").is_err());
-    }
-
-    #[test]
-    fn detects_hdr_signalling() {
-        assert_eq!(parse_seconds_to_ms("0.750000"), Some(750));
-        assert_eq!(parse_seconds_to_ms("1.5"), Some(1500));
-        assert_eq!(parse_seconds_to_ms("bad"), None);
-        let hdr = probe_json(
-            r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"hevc",
-                "color_transfer":"smpte2084"}]}"#,
-        )
-        .expect("hdr parse");
-        assert_eq!(
-            hdr.video_stream().and_then(|s| s.hdr_format.as_deref()),
-            Some("hdr10")
-        );
-        let dovi = probe_json(
-            r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"hevc",
-                "side_data_list":[{"side_data_type":"Dolby Vision Configuration"}]}]}"#,
-        )
-        .expect("dovi parse");
-        assert_eq!(
-            dovi.video_stream().and_then(|s| s.hdr_format.as_deref()),
-            Some("dolby_vision")
-        );
-    }
-
-    #[test]
-    fn container_mapping_prefers_extension_then_format() {
-        assert_eq!(
-            container_for_path(Path::new("a/b.mkv"), "matroska,webm"),
-            "mkv"
-        );
-        assert_eq!(
-            container_for_path(Path::new("a/b.mp4"), "mov,mp4,m4a"),
-            "mp4"
-        );
-        assert_eq!(
-            container_for_path(Path::new("a/b.webm"), "matroska,webm"),
-            "webm"
-        );
-        assert_eq!(
-            container_for_path(Path::new("a/b.bin"), "matroska,webm"),
-            "mkv"
-        );
-        assert_eq!(container_for_path(Path::new("a/b.bin"), "mpegts"), "ts");
-        assert_eq!(container_for_path(Path::new("a/b.bin"), "weird"), "weird");
-    }
-
-    #[test]
-    fn probes_fixture_mkv_and_mp4_without_mutating_sources() {
-        // The fixture root is read-only; snapshot sizes+mtime before/after.
-        let root = fixture("");
-        let e01 = fixture("Series/Test Show/Season 01/Test.Show.S01E01.1080p.mkv");
-        let before = std::fs::metadata(&e01)
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()));
-        let probe = match probe_path(&e01) {
-            Ok(probe) => probe,
-            Err(err) if err.is_unavailable() => return,
-            Err(err) => panic!("probe E01: {err}"),
-        };
-        let after = std::fs::metadata(&e01)
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()));
-        assert_eq!(before, after, "probing must not mutate the source file");
-        assert!(root.exists());
-
-        assert_eq!(probe.container(&e01), "mkv");
-        assert_eq!(probe.duration_ms, 1521);
-        assert!(probe.size_bytes > 10_000);
-
-        let video = probe.video_stream().expect("video stream");
-        assert_eq!(video.codec, "h264");
-        assert_eq!(video.profile.as_deref(), Some("Main"));
-        assert_eq!(video.level, Some(12));
-        assert_eq!((video.width, video.height), (Some(320), Some(180)));
-
-        let audio: Vec<&ProbeStream> = probe.streams_of(StreamKind::Audio).collect();
-        assert_eq!(audio.len(), 2);
-        assert_eq!(audio[0].language.as_deref(), Some("eng"));
-        assert_eq!(audio[0].title.as_deref(), Some("English"));
-        assert!(audio[0].is_default);
-        assert_eq!(audio[1].language.as_deref(), Some("jpn"));
-        assert!(!audio[1].is_default);
-        assert_eq!(audio[0].channels, Some(2));
-
-        let subs: Vec<&ProbeStream> = probe.streams_of(StreamKind::Subtitle).collect();
-        assert_eq!(subs.len(), 1);
-        assert_eq!(subs[0].codec, "subrip");
-        assert_eq!(subs[0].language.as_deref(), Some("eng"));
-
-        let attachments: Vec<&ProbeStream> = probe.attachment_streams().collect();
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].file_name.as_deref(), Some("Font.ttf"));
-        assert_eq!(attachments[0].mime_type.as_deref(), Some("font/ttf"));
-
-        assert_eq!(probe.chapters.len(), 2);
-        assert_eq!(probe.chapters[0].start_ms, 0);
-        assert_eq!(probe.chapters[0].end_ms, Some(750));
-        assert_eq!(probe.chapters[0].title.as_deref(), Some("Opening"));
-        assert_eq!(probe.chapters[1].start_ms, 750);
-        assert_eq!(probe.chapters[1].end_ms, Some(1500));
-        assert_eq!(probe.chapters[1].title.as_deref(), Some("Closing"));
-
-        // Film MP4: faststart H.264 + AAC, no chapters/attachments.
-        let film = fixture("Films/Test Film (2020)/Test Film (2020).mp4");
-        let film_probe = probe_path(&film).expect("probe film");
-        assert_eq!(film_probe.container(&film), "mp4");
-        assert_eq!(film_probe.duration_ms, 1500);
-        assert_eq!(film_probe.streams_of(StreamKind::Audio).count(), 1);
-        assert_eq!(film_probe.streams_of(StreamKind::Subtitle).count(), 0);
-        assert_eq!(film_probe.attachment_streams().count(), 0);
-        assert!(film_probe.chapters.is_empty());
-        assert_eq!(
-            film_probe.video_stream().map(|v| v.codec.as_str()),
-            Some("h264")
-        );
-
-        // E02: single audio, no subs/chapters/attachments.
-        let e02 = fixture("Series/Test Show/Season 01/Test.Show.S01E02.1080p.mkv");
-        let e02_probe = probe_path(&e02).expect("probe E02");
-        assert_eq!(e02_probe.streams_of(StreamKind::Audio).count(), 1);
-        assert_eq!(e02_probe.streams_of(StreamKind::Subtitle).count(), 0);
-        assert_eq!(e02_probe.attachment_streams().count(), 0);
-        assert!(e02_probe.chapters.is_empty());
-    }
-
-    #[test]
-    fn probe_missing_file_reports_error_not_panic() {
-        let missing = std::env::temp_dir().join("vundabar-probe-does-not-exist.mkv");
-        match probe_path(&missing) {
-            Err(ProbeError::FfprobeUnavailable) | Err(ProbeError::Exit { .. }) => {}
-            other => panic!("unexpected probe result for missing file: {other:?}"),
-        }
-    }
-}
+#[path = "ffprobe_tests.rs"]
+mod tests;

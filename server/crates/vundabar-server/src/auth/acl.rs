@@ -44,6 +44,7 @@ impl AuthContext {
             AccountRole::Member => vec![
                 ApiKeyScope::ReadWatch,
                 ApiKeyScope::ReadRead,
+                ApiKeyScope::ReadListen,
                 ApiKeyScope::WriteProgress,
             ],
         };
@@ -353,6 +354,11 @@ pub async fn entry_counts(
             .fetch_all(db.library_ro())
             .await?
         }
+        MediaSpace::Listen => {
+            sqlx::query("SELECT library_id, count(*) AS c FROM listen_tracks GROUP BY library_id")
+                .fetch_all(db.library_ro())
+                .await?
+        }
     };
     let mut out = std::collections::HashMap::new();
     for row in rows {
@@ -368,6 +374,7 @@ pub async fn entry_counts(
 pub async fn library_dtos(db: &Db, rows: Vec<LibraryRow>) -> AppResult<Vec<LibraryDto>> {
     let mut watch_counts: Option<std::collections::HashMap<i64, i64>> = None;
     let mut read_counts: Option<std::collections::HashMap<i64, i64>> = None;
+    let mut listen_counts: Option<std::collections::HashMap<i64, i64>> = None;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let counts = match row.space {
@@ -382,6 +389,12 @@ pub async fn library_dtos(db: &Db, rows: Vec<LibraryRow>) -> AppResult<Vec<Libra
                     read_counts = Some(entry_counts(db, MediaSpace::Read).await?);
                 }
                 read_counts.as_ref()
+            }
+            MediaSpace::Listen => {
+                if listen_counts.is_none() {
+                    listen_counts = Some(entry_counts(db, MediaSpace::Listen).await?);
+                }
+                listen_counts.as_ref()
             }
         };
         let count = counts.and_then(|map| map.get(&row.id).copied());
@@ -439,12 +452,14 @@ pub async fn require_space_library_access(
     auth.require_scope(match space {
         MediaSpace::Watch => ApiKeyScope::ReadWatch,
         MediaSpace::Read => ApiKeyScope::ReadRead,
+        MediaSpace::Listen => ApiKeyScope::ReadListen,
     })?;
     let library = get_library(db, library_id).await?;
     if library.space != space {
         return Err(AppError::not_found(match space {
             MediaSpace::Watch => "watch library not found",
             MediaSpace::Read => "read library not found",
+            MediaSpace::Listen => "listen library not found",
         }));
     }
     check_library_acl(db, auth, library_id).await?;
@@ -475,6 +490,7 @@ pub fn member_scopes() -> Vec<ApiKeyScope> {
     vec![
         ApiKeyScope::ReadWatch,
         ApiKeyScope::ReadRead,
+        ApiKeyScope::ReadListen,
         ApiKeyScope::WriteProgress,
     ]
 }
@@ -531,7 +547,10 @@ mod tests {
         assert!(!ctx.is_admin());
         assert!(ctx.require_admin().is_err());
         assert!(ctx.require_scope(ApiKeyScope::ReadWatch).is_ok());
+        assert!(ctx.require_scope(ApiKeyScope::ReadRead).is_ok());
+        assert!(ctx.require_scope(ApiKeyScope::ReadListen).is_ok());
         assert!(ctx.require_scope(ApiKeyScope::WriteProgress).is_ok());
+        assert_eq!(ctx.scopes, member_scopes());
         assert!(!ctx.has_scope(ApiKeyScope::Admin));
     }
 

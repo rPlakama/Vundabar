@@ -35,6 +35,15 @@ struct MkvInfo {
 /// Attempt a fast native Matroska/WebM probe from pre-read header bytes.
 /// Returns `None` if the file is not EBML or lacks required Info/Tracks data.
 pub fn probe_mkv_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<ProbeOutput> {
+    probe_mkv_from_head_with_file(path, None, head, file_size)
+}
+
+pub(crate) fn probe_mkv_from_head_with_file(
+    path: &Path,
+    existing_file: Option<&File>,
+    head: &[u8],
+    file_size: i64,
+) -> Option<ProbeOutput> {
     if head.len() < 12 || head[..4] != EBML_MAGIC {
         return None;
     }
@@ -90,41 +99,52 @@ pub fn probe_mkv_from_head(path: &Path, head: &[u8], file_size: i64) -> Option<P
     // If Info/Tracks/Chapters/Attachments sat past (or extended past) the initial
     // 256 KiB window, fetch them via SeekHead + pread; Attachments are streamed
     // header-by-header so multi-megabyte font blocks never hit MAX_SEEK_READ.
-    let need_any = info.is_none()
-        || streams.is_empty()
-        || chapters.is_empty()
-        || !streams.iter().any(|s| s.kind == StreamKind::Attachment);
-    if need_any
-        && (!seek_targets.is_empty() || truncated_attachments_offset.is_some())
-        && let Ok(file) = File::open(path)
-    {
-        for (target_id, rel_offset) in seek_targets {
-            let want = (target_id == ID_INFO && info.is_none())
-                || (target_id == ID_TRACKS && streams.is_empty())
-                || (target_id == ID_CHAPTERS && chapters.is_empty())
-                || (target_id == ID_ATTACHMENTS
-                    && !streams.iter().any(|s| s.kind == StreamKind::Attachment));
-            if !want {
-                continue;
-            }
-            let Some(abs_offset) = (seg_data_start as u64).checked_add(rel_offset) else {
-                continue;
-            };
-            if target_id == ID_ATTACHMENTS {
-                crate::mkv_attach::parse_attachments_from_file(&file, abs_offset, &mut streams);
-            } else if let Some(payload) = read_element_at(&file, abs_offset, target_id) {
-                match target_id {
-                    ID_INFO => info = Some(parse_info(&payload)),
-                    ID_TRACKS => parse_tracks(&payload, &mut streams),
-                    ID_CHAPTERS => parse_chapters(&payload, &mut chapters),
-                    _ => {}
+    let need_info = info.is_none();
+    let need_tracks = streams.is_empty();
+    let need_chapters = chapters.is_empty();
+    let need_attachments = !streams.iter().any(|s| s.kind == StreamKind::Attachment);
+    let has_needed_seek = seek_targets.iter().any(|&(target_id, _)| {
+        (target_id == ID_INFO && need_info)
+            || (target_id == ID_TRACKS && need_tracks)
+            || (target_id == ID_CHAPTERS && need_chapters)
+            || (target_id == ID_ATTACHMENTS && need_attachments)
+    });
+    let need_truncated_att = need_attachments && truncated_attachments_offset.is_some();
+    if has_needed_seek || need_truncated_att {
+        let owned_file = if existing_file.is_some() {
+            None
+        } else {
+            File::open(path).ok()
+        };
+        if let Some(file) = existing_file.or(owned_file.as_ref()) {
+            for (target_id, rel_offset) in seek_targets {
+                let want = (target_id == ID_INFO && info.is_none())
+                    || (target_id == ID_TRACKS && streams.is_empty())
+                    || (target_id == ID_CHAPTERS && chapters.is_empty())
+                    || (target_id == ID_ATTACHMENTS
+                        && !streams.iter().any(|s| s.kind == StreamKind::Attachment));
+                if !want {
+                    continue;
+                }
+                let Some(abs_offset) = (seg_data_start as u64).checked_add(rel_offset) else {
+                    continue;
+                };
+                if target_id == ID_ATTACHMENTS {
+                    crate::mkv_attach::parse_attachments_from_file(file, abs_offset, &mut streams);
+                } else if let Some(payload) = read_element_at(file, abs_offset, target_id) {
+                    match target_id {
+                        ID_INFO => info = Some(parse_info(&payload)),
+                        ID_TRACKS => parse_tracks(&payload, &mut streams),
+                        ID_CHAPTERS => parse_chapters(&payload, &mut chapters),
+                        _ => {}
+                    }
                 }
             }
-        }
-        if !streams.iter().any(|s| s.kind == StreamKind::Attachment)
-            && let Some(abs_offset) = truncated_attachments_offset
-        {
-            crate::mkv_attach::parse_attachments_from_file(&file, abs_offset, &mut streams);
+            if !streams.iter().any(|s| s.kind == StreamKind::Attachment)
+                && let Some(abs_offset) = truncated_attachments_offset
+            {
+                crate::mkv_attach::parse_attachments_from_file(file, abs_offset, &mut streams);
+            }
         }
     }
 
@@ -686,73 +706,5 @@ pub(crate) fn build_attachment_stream(
 
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn elem(id: &[u8], body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::from(id);
-        let len = body.len() as u64;
-        if len < 0x7F {
-            out.push((len as u8) | 0x80);
-        } else {
-            let v = (len as u16) | 0x4000;
-            out.extend_from_slice(&v.to_be_bytes());
-        }
-        out.extend_from_slice(body);
-        out
-    }
-
-    #[test]
-    fn parses_synthetic_mkv_header() {
-        let doc_type = elem(&[0x42, 0x82], b"matroska");
-        let ebml = elem(&[0x1A, 0x45, 0xDF, 0xA3], &doc_type);
-
-        let mut info_body = Vec::new();
-        info_body.extend(elem(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()));
-        info_body.extend(elem(&[0x44, 0x89], &90_000.0f64.to_be_bytes()));
-        info_body.extend(elem(&[0x7B, 0xA9], b"Test Film"));
-        let info = elem(&[0x15, 0x49, 0xA9, 0x66], &info_body);
-
-        let mut video_body = Vec::new();
-        video_body.extend(elem(&[0xB0], &1920u16.to_be_bytes()));
-        video_body.extend(elem(&[0xBA], &1080u16.to_be_bytes()));
-        let mut track_v = Vec::new();
-        track_v.extend(elem(&[0x83], &[1]));
-        track_v.extend(elem(&[0x86], b"V_MPEGH/ISO/HEVC"));
-        track_v.extend(elem(&[0xE0], &video_body));
-
-        let mut audio_body = Vec::new();
-        audio_body.extend(elem(&[0x9F], &[6]));
-        let mut track_a = Vec::new();
-        track_a.extend(elem(&[0x83], &[2]));
-        track_a.extend(elem(&[0x86], b"A_EAC3"));
-        track_a.extend(elem(&[0x22, 0xB5, 0x9C], b"eng"));
-        track_a.extend(elem(&[0xE1], &audio_body));
-
-        let mut tracks_body = Vec::new();
-        tracks_body.extend(elem(&[0xAE], &track_v));
-        tracks_body.extend(elem(&[0xAE], &track_a));
-        let tracks = elem(&[0x16, 0x54, 0xAE, 0x6B], &tracks_body);
-
-        let mut seg_body = Vec::new();
-        seg_body.extend(info);
-        seg_body.extend(tracks);
-        let segment = elem(&[0x18, 0x53, 0x80, 0x67], &seg_body);
-
-        let mut bytes = Vec::new();
-        bytes.extend(ebml);
-        bytes.extend(segment);
-
-        let probed = probe_mkv_from_head(Path::new("test.mkv"), &bytes, 1_000_000)
-            .expect("should parse synthetic mkv");
-        assert_eq!(probed.duration_ms, 90_000);
-        assert_eq!(probed.title.as_deref(), Some("Test Film"));
-        assert_eq!(probed.streams.len(), 2);
-        assert_eq!(probed.streams[0].codec, "hevc");
-        assert_eq!(probed.streams[0].width, Some(1920));
-        assert_eq!(probed.streams[0].height, Some(1080));
-        assert_eq!(probed.streams[1].codec, "eac3");
-        assert_eq!(probed.streams[1].channels, Some(6));
-        assert_eq!(probed.streams[1].language.as_deref(), Some("eng"));
-    }
-}
+#[path = "mkv_tests.rs"]
+mod tests;

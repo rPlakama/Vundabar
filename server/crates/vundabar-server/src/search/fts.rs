@@ -83,6 +83,7 @@ async fn resolve_tags(
     let sql = match space {
         MediaSpace::Watch => "SELECT id, name FROM watch_tags",
         MediaSpace::Read => "SELECT id, name FROM read_tags",
+        MediaSpace::Listen => "SELECT id, name FROM listen_tags",
     };
     let rows = sqlx::query(sql).fetch_all(db.library()).await?;
     let mut by_name: HashMap<String, Vec<i64>> = HashMap::new();
@@ -154,6 +155,7 @@ pub(crate) async fn search_fts(
     match space {
         MediaSpace::Watch => search_watch(db, parsed, &tokens, scope, &tags, limit).await,
         MediaSpace::Read => search_read(db, parsed, &tokens, scope, &tags, limit).await,
+        MediaSpace::Listen => Ok(Vec::new()),
     }
 }
 
@@ -317,6 +319,7 @@ async fn finish_hits(
                 MediaSpace::Read => {
                     nucleo_index::read_poster_url(&hit.kind, hit.entry_id, &artwork)
                 }
+                MediaSpace::Listen => None,
             };
             SearchHit {
                 space,

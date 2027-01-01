@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -61,12 +60,14 @@ import dev.vundabar.mobile.core.network.dto.TranslationProvider
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.components.focusHighlight
 import javax.inject.Inject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,10 +94,15 @@ data class TranslationsUiState(
     val endpoint: String = "",
     val apiKeyInput: String = "",
     val clearApiKey: Boolean = false,
-    // New job form.
+    // Per-language routing rules.
+    val routes: List<TranslationRouteDraft> = emptyList(),
+    val editingRouteId: Long? = null,
+    val savingRoutes: Boolean = false,
+    // New job form (null provider = follow server language routing rules).
     val newWorkId: String = "",
     val newChapter: String = "",
     val newTargetLanguage: String = "",
+    val newProviderOverride: TranslationProvider? = null,
 )
 
 /**
@@ -110,6 +116,7 @@ class TranslationsViewModel @Inject constructor(
 ) : ViewModel() {
     private val _state = MutableStateFlow(TranslationsUiState())
     val state: StateFlow<TranslationsUiState> = _state.asStateFlow()
+    private var nextRouteLocalId: Long = 1L
 
     init {
         load()
@@ -147,6 +154,8 @@ class TranslationsViewModel @Inject constructor(
                         targetLanguage = prefs.targetLanguage,
                         model = prefs.model,
                         endpoint = prefs.endpoint,
+                        routes = prefs.languageRoutes.map { it.toDraft(nextRouteLocalId++) },
+                        editingRouteId = null,
                         newTargetLanguage = it.newTargetLanguage.ifBlank { prefs.targetLanguage },
                     )
                 }
@@ -177,11 +186,98 @@ class TranslationsViewModel @Inject constructor(
     fun onNewWorkIdChange(value: String) = update { it.copy(newWorkId = value.filter { ch -> ch.isDigit() }, actionError = null) }
     fun onNewChapterChange(value: String) = update { it.copy(newChapter = value.filter { ch -> ch.isDigit() }, actionError = null) }
     fun onNewTargetLanguageChange(value: String) = update { it.copy(newTargetLanguage = value, actionError = null) }
+    fun onNewProviderOverrideChange(provider: TranslationProvider?) =
+        update { it.copy(newProviderOverride = provider, actionError = null) }
     fun clearMessages() = update { it.copy(message = null, actionError = null) }
+
+    fun addRoute() {
+        val id = nextRouteLocalId++
+        val base = _state.value
+        val draft = TranslationRouteDraft(
+            localId = id,
+            sourceLanguage = "*",
+            targetLanguage = base.targetLanguage.trim(),
+            provider = base.provider,
+            endpoint = "",
+            model = "",
+            enabled = true,
+        )
+        update { it.copy(routes = it.routes + draft, editingRouteId = id, actionError = null, message = null) }
+    }
+
+    fun editRoute(id: Long) = update { it.copy(editingRouteId = id, actionError = null) }
+    fun collapseRouteEditor() = update { it.copy(editingRouteId = null) }
+
+    fun updateRoute(id: Long, transform: (TranslationRouteDraft) -> TranslationRouteDraft) {
+        update { state ->
+            state.copy(
+                routes = state.routes.map { if (it.localId == id) transform(it) else it },
+                actionError = null,
+            )
+        }
+    }
+
+    fun toggleRouteEnabled(id: Long) = updateRoute(id) { it.copy(enabled = !it.enabled) }
+
+    fun deleteRoute(id: Long) {
+        update { state ->
+            state.copy(
+                routes = state.routes.filterNot { it.localId == id },
+                editingRouteId = if (state.editingRouteId == id) null else state.editingRouteId,
+                actionError = null,
+            )
+        }
+    }
+
+    fun saveRoutes() {
+        val s = _state.value
+        if (s.saving || s.savingRoutes) return
+        val invalidTarget = s.routes.firstOrNull { it.targetLanguage.isBlank() }
+        if (invalidTarget != null) {
+            update {
+                it.copy(
+                    editingRouteId = invalidTarget.localId,
+                    actionError = "Every routing rule needs a target language (e.g. zh-cn or en).",
+                )
+            }
+            return
+        }
+        val invalidEndpoint = s.routes.firstOrNull { it.endpoint.isBlank() }
+        if (invalidEndpoint != null) {
+            update {
+                it.copy(
+                    editingRouteId = invalidEndpoint.localId,
+                    actionError = "Every routing rule needs a provider endpoint URL.",
+                )
+            }
+            return
+        }
+        update { it.copy(savingRoutes = true, actionError = null, message = null) }
+        viewModelScope.launch {
+            try {
+                val updated = api.updateTranslationPrefs(
+                    TranslationPrefsUpdate(
+                        languageRoutes = s.routes.map { it.toUpdateDto() },
+                    ),
+                )
+                update {
+                    it.copy(
+                        savingRoutes = false,
+                        prefs = updated,
+                        routes = updated.languageRoutes.map { dto -> dto.toDraft(nextRouteLocalId++) },
+                        editingRouteId = null,
+                        message = "Saved ${updated.languageRoutes.size} language routing rule(s).",
+                    )
+                }
+            } catch (e: ApiException) {
+                update { it.copy(savingRoutes = false, actionError = e.userMessage()) }
+            }
+        }
+    }
 
     fun savePrefs() {
         val s = _state.value
-        if (s.saving) return
+        if (s.saving || s.savingRoutes) return
         if (s.endpoint.isBlank()) {
             update { it.copy(actionError = "Enter the provider endpoint URL.") }
             return
@@ -237,7 +333,7 @@ class TranslationsViewModel @Inject constructor(
                         workId = workId,
                         chapterIdx = s.newChapter.toLongOrNull(),
                         targetLanguage = s.newTargetLanguage.trim().takeIf { it.isNotBlank() },
-                        provider = s.provider,
+                        provider = s.newProviderOverride,
                     ),
                 )
                 val jobs = runCatching { api.translationJobs() }.getOrDefault(listOf(job))
@@ -333,6 +429,27 @@ fun TranslationsScreen(
             }
             item { SectionHeader(title = "Provider preferences") }
             item { PrefsCard(state, viewModel) }
+
+            item {
+                SectionHeader(
+                    title = "Language routing rules",
+                    subtitle = if (state.routes.isEmpty()) "Using default provider" else "${state.routes.size} rule(s)",
+                )
+            }
+            item {
+                TranslationRoutesCard(
+                    routes = state.routes,
+                    editingRouteId = state.editingRouteId,
+                    saving = state.saving || state.savingRoutes,
+                    onAdd = viewModel::addRoute,
+                    onEdit = viewModel::editRoute,
+                    onCollapseEditor = viewModel::collapseRouteEditor,
+                    onToggleEnabled = viewModel::toggleRouteEnabled,
+                    onUpdate = viewModel::updateRoute,
+                    onDelete = viewModel::deleteRoute,
+                    onSaveRoutes = viewModel::saveRoutes,
+                )
+            }
 
             item { SectionHeader(title = "Start a translation job", subtitle = "Translate one chapter or the whole work") }
             item { StartJobCard(state, viewModel) }
@@ -458,13 +575,18 @@ private fun PrefsCard(state: TranslationsUiState, viewModel: TranslationsViewMod
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(onClick = viewModel::savePrefs, enabled = !state.saving, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = viewModel::savePrefs,
+                enabled = !state.saving && !state.savingRoutes,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(if (state.saving) "Saving…" else "Save preferences")
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StartJobCard(state: TranslationsUiState, viewModel: TranslationsViewModel) {
     Surface(
@@ -498,6 +620,30 @@ private fun StartJobCard(state: TranslationsUiState, viewModel: TranslationsView
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text(
+                "Provider override (default uses language routing rules)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = state.newProviderOverride == null,
+                    onClick = { viewModel.onNewProviderOverrideChange(null) },
+                    label = { Text("Auto (routing)") },
+                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ChipShape),
+                )
+                TranslationProvider.all.forEach { provider ->
+                    FilterChip(
+                        selected = state.newProviderOverride == provider,
+                        onClick = { viewModel.onNewProviderOverrideChange(provider) },
+                        label = { Text(provider.label) },
+                        modifier = Modifier.focusHighlight(FocusHighlightDefaults.ChipShape),
+                    )
+                }
+            }
             Button(onClick = viewModel::startJob, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))

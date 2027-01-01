@@ -9,10 +9,21 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.vundabar.mobile.core.network.dto.SubtitleBackgroundDto
+import dev.vundabar.mobile.core.network.dto.SubtitleEdgeStyleDto
+import dev.vundabar.mobile.core.network.dto.SubtitleFontFamilyDto
+import dev.vundabar.mobile.core.network.dto.SubtitleMode
+import dev.vundabar.mobile.core.network.dto.SubtitleStyleModeDto
+import dev.vundabar.mobile.core.network.dto.SubtitleTextColorDto
+import dev.vundabar.mobile.core.network.dto.SubtitleTextSizeDto
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Subtitle track auto-selection mode (1:1 with Vundabar Web & server). */
@@ -24,9 +35,25 @@ enum class SubtitleSelectionMode(val wire: String, val label: String) {
     None("none", "Off"),
     ;
 
+    fun toServerMode(): SubtitleMode = when (this) {
+        Default -> SubtitleMode.Auto
+        Smart -> SubtitleMode.Smart
+        Always -> SubtitleMode.Always
+        ForcedOnly -> SubtitleMode.Forced
+        None -> SubtitleMode.Off
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleSelectionMode =
             entries.firstOrNull { it.wire == value } ?: Default
+
+        fun fromServerMode(mode: SubtitleMode): SubtitleSelectionMode = when (mode) {
+            SubtitleMode.Auto -> Default
+            SubtitleMode.Smart -> Smart
+            SubtitleMode.Always -> Always
+            SubtitleMode.Forced -> ForcedOnly
+            SubtitleMode.Off -> None
+        }
     }
 }
 
@@ -36,9 +63,22 @@ enum class SubtitleStyleMode(val wire: String, val label: String) {
     Custom("custom", "Custom"),
     ;
 
+    fun toServerDto(): SubtitleStyleModeDto = when (this) {
+        System -> SubtitleStyleModeDto.System
+        Custom -> SubtitleStyleModeDto.Custom
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleStyleMode =
             entries.firstOrNull { it.wire == value } ?: Custom
+
+        fun fromServerDto(dto: SubtitleStyleModeDto): SubtitleStyleMode = when (dto) {
+            SubtitleStyleModeDto.System -> System
+            SubtitleStyleModeDto.Custom,
+            SubtitleStyleModeDto.Large,
+            SubtitleStyleModeDto.Contrast,
+            -> Custom
+        }
     }
 }
 
@@ -50,9 +90,25 @@ enum class SubtitleTextSize(val wire: String, val label: String, val scale: Floa
     ExtraLarge("xlarge", "Extra large", 1.5f, 24f),
     ;
 
+    fun toServerDto(): SubtitleTextSizeDto = when (this) {
+        Small -> SubtitleTextSizeDto.Small
+        Normal -> SubtitleTextSizeDto.Normal
+        Large -> SubtitleTextSizeDto.Large
+        ExtraLarge -> SubtitleTextSizeDto.ExtraLarge
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleTextSize =
             entries.firstOrNull { it.wire == value } ?: Normal
+
+        fun fromServerDto(dto: SubtitleTextSizeDto): SubtitleTextSize = when (dto) {
+            SubtitleTextSizeDto.Smaller,
+            SubtitleTextSizeDto.Small,
+            -> Small
+            SubtitleTextSizeDto.Normal -> Normal
+            SubtitleTextSizeDto.Large -> Large
+            SubtitleTextSizeDto.ExtraLarge -> ExtraLarge
+        }
     }
 }
 
@@ -63,9 +119,23 @@ enum class SubtitleFontFamily(val wire: String, val label: String, val typeface:
     Mono("mono", "Mono", Typeface.MONOSPACE),
     ;
 
+    fun toServerDto(): SubtitleFontFamilyDto = when (this) {
+        Sans -> SubtitleFontFamilyDto.Default
+        Serif -> SubtitleFontFamilyDto.Serif
+        Mono -> SubtitleFontFamilyDto.Mono
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleFontFamily =
             entries.firstOrNull { it.wire == value } ?: Sans
+
+        fun fromServerDto(dto: SubtitleFontFamilyDto): SubtitleFontFamily = when (dto) {
+            SubtitleFontFamilyDto.Default,
+            SubtitleFontFamilyDto.Casual,
+            -> Sans
+            SubtitleFontFamilyDto.Serif -> Serif
+            SubtitleFontFamilyDto.Mono -> Mono
+        }
     }
 }
 
@@ -77,9 +147,25 @@ enum class SubtitleTextColor(val wire: String, val label: String, val argb: Int)
     Green("green", "Green", Color.rgb(0xA5, 0xD6, 0xA7)),
     ;
 
+    fun toServerDto(): SubtitleTextColorDto = when (this) {
+        White -> SubtitleTextColorDto.White
+        Yellow -> SubtitleTextColorDto.Yellow
+        Cyan -> SubtitleTextColorDto.Cyan
+        Green -> SubtitleTextColorDto.Green
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleTextColor =
             entries.firstOrNull { it.wire == value } ?: White
+
+        fun fromServerDto(dto: SubtitleTextColorDto): SubtitleTextColor = when (dto) {
+            SubtitleTextColorDto.White,
+            SubtitleTextColorDto.Silver,
+            -> White
+            SubtitleTextColorDto.Yellow -> Yellow
+            SubtitleTextColorDto.Cyan -> Cyan
+            SubtitleTextColorDto.Green -> Green
+        }
     }
 }
 
@@ -91,9 +177,25 @@ enum class SubtitleEdgeStyle(val wire: String, val label: String, val edgeType: 
     Raised("raised", "Raised", CaptionStyleCompat.EDGE_TYPE_RAISED),
     ;
 
+    fun toServerDto(): SubtitleEdgeStyleDto = when (this) {
+        None -> SubtitleEdgeStyleDto.None
+        DropShadow -> SubtitleEdgeStyleDto.DropShadow
+        Outline -> SubtitleEdgeStyleDto.Outline
+        Raised -> SubtitleEdgeStyleDto.Raised
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleEdgeStyle =
             entries.firstOrNull { it.wire == value } ?: DropShadow
+
+        fun fromServerDto(dto: SubtitleEdgeStyleDto): SubtitleEdgeStyle = when (dto) {
+            SubtitleEdgeStyleDto.None -> None
+            SubtitleEdgeStyleDto.DropShadow -> DropShadow
+            SubtitleEdgeStyleDto.Outline,
+            SubtitleEdgeStyleDto.Depressed,
+            -> Outline
+            SubtitleEdgeStyleDto.Raised -> Raised
+        }
     }
 }
 
@@ -104,9 +206,23 @@ enum class SubtitleBackground(val wire: String, val label: String, val argb: Int
     Solid("solid", "Solid black", Color.BLACK),
     ;
 
+    fun toServerDto(): SubtitleBackgroundDto = when (this) {
+        None -> SubtitleBackgroundDto.None
+        Translucent -> SubtitleBackgroundDto.Semi
+        Solid -> SubtitleBackgroundDto.Black
+    }
+
     companion object {
         fun fromWire(value: String?): SubtitleBackground =
             entries.firstOrNull { it.wire == value } ?: Translucent
+
+        fun fromServerDto(dto: SubtitleBackgroundDto): SubtitleBackground = when (dto) {
+            SubtitleBackgroundDto.None -> None
+            SubtitleBackgroundDto.Semi,
+            SubtitleBackgroundDto.Gray,
+            -> Translucent
+            SubtitleBackgroundDto.Black -> Solid
+        }
     }
 }
 
@@ -121,6 +237,8 @@ data class SubtitlePrefs(
     val textColor: SubtitleTextColor = SubtitleTextColor.White,
     val edgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DropShadow,
     val background: SubtitleBackground = SubtitleBackground.Translucent,
+    val preferredAudioLanguage: String = "",
+    val autoPlayNext: Boolean = true,
 ) {
     @UnstableApi
     fun applyTo(subtitleView: SubtitleView?) {
@@ -149,14 +267,43 @@ class SubtitlePrefsStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
     private val sp: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val lock = Any()
     private val _state = MutableStateFlow(load())
     val state: StateFlow<SubtitlePrefs> = _state.asStateFlow()
+
+    private val _localChanges = MutableSharedFlow<Pair<SubtitlePrefs, SubtitlePrefs>>(
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** Emits `(previous, next)` only for local edits, never for [applyRemote]. */
+    val localChanges: SharedFlow<Pair<SubtitlePrefs, SubtitlePrefs>> = _localChanges.asSharedFlow()
 
     fun current(): SubtitlePrefs = _state.value
 
     fun update(transform: (SubtitlePrefs) -> SubtitlePrefs) {
-        val next = transform(_state.value)
-        if (next == _state.value) return
+        val pair = synchronized(lock) {
+            val prev = _state.value
+            val next = transform(prev)
+            if (next == prev) return
+            persist(next)
+            _state.value = next
+            prev to next
+        }
+        _localChanges.tryEmit(pair)
+    }
+
+    /** Silently apply synchronized remote fields without emitting on [localChanges]. */
+    fun applyRemote(transform: (SubtitlePrefs) -> SubtitlePrefs) {
+        synchronized(lock) {
+            val prev = _state.value
+            val next = transform(prev)
+            if (next == prev) return
+            persist(next)
+            _state.value = next
+        }
+    }
+
+    private fun persist(next: SubtitlePrefs) {
         sp.edit()
             .putString(KEY_SELECTION_MODE, next.selectionMode.wire)
             .putString(KEY_PREFERRED_LANG, next.preferredLanguage.trim())
@@ -166,8 +313,9 @@ class SubtitlePrefsStore @Inject constructor(
             .putString(KEY_TEXT_COLOR, next.textColor.wire)
             .putString(KEY_EDGE_STYLE, next.edgeStyle.wire)
             .putString(KEY_BACKGROUND, next.background.wire)
+            .putString(KEY_PREFERRED_AUDIO_LANG, next.preferredAudioLanguage.trim())
+            .putBoolean(KEY_AUTO_PLAY_NEXT, next.autoPlayNext)
             .apply()
-        _state.value = next
     }
 
     fun reset() = update { SubtitlePrefs() }
@@ -181,6 +329,8 @@ class SubtitlePrefsStore @Inject constructor(
         textColor = SubtitleTextColor.fromWire(sp.getString(KEY_TEXT_COLOR, null)),
         edgeStyle = SubtitleEdgeStyle.fromWire(sp.getString(KEY_EDGE_STYLE, null)),
         background = SubtitleBackground.fromWire(sp.getString(KEY_BACKGROUND, null)),
+        preferredAudioLanguage = sp.getString(KEY_PREFERRED_AUDIO_LANG, "")?.trim().orEmpty(),
+        autoPlayNext = sp.getBoolean(KEY_AUTO_PLAY_NEXT, true),
     )
 
     private companion object {
@@ -193,5 +343,7 @@ class SubtitlePrefsStore @Inject constructor(
         const val KEY_TEXT_COLOR = "text_color"
         const val KEY_EDGE_STYLE = "edge_style"
         const val KEY_BACKGROUND = "background"
+        const val KEY_PREFERRED_AUDIO_LANG = "preferred_audio_lang"
+        const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
     }
 }

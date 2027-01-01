@@ -3,7 +3,7 @@
 // fallback; burn-in tracks are recorded without client fetching. Every load is
 // epoch-guarded and abortable.
 
-import { AssRenderer, normalizeFontUrls } from './ass_renderer.js';
+import { AssRenderer, normalizeFontUrls, preloadAssModule } from './ass_renderer.js';
 import {
   SUBTITLE_FETCH_ATTEMPTS,
   SUBTITLE_FETCH_BASE_DELAY_MS,
@@ -274,8 +274,9 @@ export class TrackController {
       loadModule: typeof loadModule === 'function' ? loadModule : undefined,
       readyTimeoutMs: assReadyTimeoutMs,
     };
+    this._usesDefaultAssRenderer = typeof loadAssRenderer !== 'function';
     this._loadAssRenderer =
-      typeof loadAssRenderer === 'function'
+      !this._usesDefaultAssRenderer
         ? loadAssRenderer
         : (params) => this._defaultLoadAssRenderer(params);
     this._textTracks = new Map();
@@ -466,6 +467,9 @@ export class TrackController {
     try {
       const rawUrl = assRawUrl(track);
       if (!rawUrl) throw missingSourceError();
+      if (this._usesDefaultAssRenderer && !this._canReuseActiveAss()) {
+        preloadAssModule(this._assModuleOptions.loadModule).catch(() => {});
+      }
       const rawText = await fetchTextWithRetry(rawUrl, {
         attempts: SUBTITLE_FETCH_ATTEMPTS,
         baseDelayMs: SUBTITLE_FETCH_BASE_DELAY_MS,
@@ -584,10 +588,9 @@ export class TrackController {
   }
 
   _replaceCues(textTrack, parsed, cues) {
-    // Put the track in `showing` before populating it: some engines ignore /
-    // defer cue additions while mode is `disabled`, and the failure path
-    // (`_handleLoadFailure`) re-disables every track via `_applyTextModes()`.
-    setTrackMode(textTrack, 'showing');
+    // Populate while `hidden` so engines accept cues without reflowing the
+    // rendered overlay per `addCue()`, then reveal as `showing`.
+    setTrackMode(textTrack, 'hidden');
     clearTextTrackCues(textTrack);
     const sourceCues = parsed && Array.isArray(parsed.cues) ? parsed.cues : [];
     let added = 0;
@@ -601,6 +604,7 @@ export class TrackController {
       if (addCueToTrack(textTrack, cue)) added += 1;
     }
     if (cues.length > 0 && added === 0) throw new Error('Subtitle cues could not be added.');
+    setTrackMode(textTrack, 'showing');
   }
 
   _rebuildActiveVtt() {

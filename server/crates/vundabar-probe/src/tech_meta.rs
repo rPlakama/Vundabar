@@ -181,8 +181,13 @@ pub fn classify_audio(
         }
         "flac" => (Some("flac"), None, true),
         "alac" => (Some("alac"), None, true),
+        "wavpack" | "wv" => (Some("wavpack"), None, true),
+        "ape" | "monkeysaudio" => (Some("ape"), None, true),
+        "dsd" | "dsf" | "dff" | "dsd_lsbf" | "dsd_msbf" => (Some("dsd"), None, true),
         other if other.starts_with("pcm_") => (Some("pcm"), None, true),
         "opus" => (Some("opus"), None, false),
+        "vorbis" => (Some("vorbis"), None, false),
+        "mp3" | "mpeg" => (Some("mp3"), None, false),
         "aac" => (Some("aac"), None, false),
         _ => (None, None, false),
     }
@@ -309,6 +314,17 @@ mod tests {
             classify_audio("eac3", Some("Dolby Digital Plus + Dolby Atmos")),
             (Some("eac3_joc"), Some("atmos"), false)
         );
+        assert_eq!(classify_audio("mp3", None), (Some("mp3"), None, false));
+        assert_eq!(
+            classify_audio("vorbis", None),
+            (Some("vorbis"), None, false)
+        );
+        assert_eq!(
+            classify_audio("wavpack", None),
+            (Some("wavpack"), None, true)
+        );
+        assert_eq!(classify_audio("ape", None), (Some("ape"), None, true));
+        assert_eq!(classify_audio("dsd_lsbf", None), (Some("dsd"), None, true));
     }
 
     #[test]

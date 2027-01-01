@@ -514,5 +514,6 @@ const fn space_read_scope(space: MediaSpace) -> ApiKeyScope {
     match space {
         MediaSpace::Watch => ApiKeyScope::ReadWatch,
         MediaSpace::Read => ApiKeyScope::ReadRead,
+        MediaSpace::Listen => ApiKeyScope::ReadListen,
     }
 }

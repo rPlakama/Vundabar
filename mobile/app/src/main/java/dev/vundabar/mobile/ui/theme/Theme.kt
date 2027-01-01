@@ -36,8 +36,12 @@ import dev.vundabar.mobile.core.network.dto.PaletteSchemeDto
 import dev.vundabar.mobile.ui.components.FocusHighlightIndication
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Reader/M3 appearance mode (mirrors the Web Shell's `vundabar.theme`). */
@@ -109,8 +113,16 @@ class AppearanceStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val lock = Any()
     private val _state = MutableStateFlow(load())
     val state: StateFlow<AppearancePrefs> = _state.asStateFlow()
+
+    private val _localChanges = MutableSharedFlow<Pair<AppearancePrefs, AppearancePrefs>>(
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** Emits `(previous, next)` only for local edits, never for [applyRemote]. */
+    val localChanges: SharedFlow<Pair<AppearancePrefs, AppearancePrefs>> = _localChanges.asSharedFlow()
 
     fun setThemeMode(mode: AppThemeMode) = update { it.copy(themeMode = mode) }
 
@@ -128,9 +140,51 @@ class AppearanceStore @Inject constructor(
 
     fun setPlayerOrientationMode(mode: PlayerOrientationMode) = update { it.copy(playerOrientationMode = mode) }
 
+    /**
+     * Silently apply synchronized remote fields without emitting on [localChanges]
+     * (prevents echo uploads). Device-local fields (`audioDecodePreference`,
+     * `audioNightMode`, `playerOrientationMode`) are intentionally preserved.
+     */
+    fun applyRemote(
+        themeMode: AppThemeMode? = null,
+        dynamicCoverPalette: Boolean? = null,
+        amoledDark: Boolean? = null,
+        userAccentHex: String? = null,
+        updateAccentHex: Boolean = false,
+        language: AppLanguage? = null,
+    ) {
+        synchronized(lock) {
+            val prev = _state.value
+            val next = prev.copy(
+                themeMode = themeMode ?: prev.themeMode,
+                dynamicCoverPalette = dynamicCoverPalette ?: prev.dynamicCoverPalette,
+                amoledDark = amoledDark ?: prev.amoledDark,
+                userAccentHex = if (updateAccentHex) {
+                    userAccentHex?.trim()?.takeIf { h -> h.isNotBlank() }
+                } else {
+                    prev.userAccentHex
+                },
+                language = language ?: prev.language,
+            )
+            if (next == prev) return
+            persist(next)
+            _state.value = next
+        }
+    }
+
     private fun update(transform: (AppearancePrefs) -> AppearancePrefs) {
-        val next = transform(_state.value)
-        if (next == _state.value) return
+        val pair = synchronized(lock) {
+            val prev = _state.value
+            val next = transform(prev)
+            if (next == prev) return
+            persist(next)
+            _state.value = next
+            prev to next
+        }
+        _localChanges.tryEmit(pair)
+    }
+
+    private fun persist(next: AppearancePrefs) {
         prefs.edit()
             .putString(KEY_THEME, next.themeMode.name)
             .putBoolean(KEY_DYNAMIC, next.dynamicCoverPalette)
@@ -141,7 +195,6 @@ class AppearanceStore @Inject constructor(
             .putString(KEY_LANGUAGE, next.language.tag)
             .putString(KEY_PLAYER_ORIENTATION, next.playerOrientationMode.wire)
             .apply()
-        _state.value = next
     }
 
     private fun load(): AppearancePrefs {

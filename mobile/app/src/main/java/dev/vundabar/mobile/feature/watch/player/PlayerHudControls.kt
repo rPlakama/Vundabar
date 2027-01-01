@@ -56,6 +56,7 @@ import dev.vundabar.mobile.ui.components.MediaScrubber
 import dev.vundabar.mobile.ui.components.MediaScrubberColors
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.PlayerOrientationMode
+import dev.vundabar.mobile.ui.tv.PlayerAuxiliaryTarget
 import dev.vundabar.mobile.ui.tv.PlayerFocusTier
 import dev.vundabar.mobile.ui.tv.PlayerRemoteAction
 import dev.vundabar.mobile.ui.tv.RemoteKey
@@ -71,6 +72,8 @@ class PlayerFocusRefs {
     val centerForward = FocusRequester()
     val centerNextEp = FocusRequester()
     val auxiliary = FocusRequester()
+    val upNextStart = FocusRequester()
+    val upNextDismiss = FocusRequester()
     val scrubber = FocusRequester()
     val bottomFirst = FocusRequester()
 
@@ -80,6 +83,28 @@ class PlayerFocusRefs {
         PlayerFocusTier.AUXILIARY -> auxiliary
         PlayerFocusTier.SCRUBBER -> scrubber
         PlayerFocusTier.BOTTOM_ACTIONS -> bottomFirst
+    }
+
+    fun auxiliaryRequester(
+        controlsLocked: Boolean,
+        hasError: Boolean,
+        upNextBannerVisible: Boolean,
+        hasSkipIntro: Boolean,
+        ended: Boolean,
+    ): FocusRequester? = when (
+        TvKeyMapper.primaryPlayerAuxiliaryTarget(
+            controlsLocked = controlsLocked,
+            hasError = hasError,
+            upNextBannerVisible = upNextBannerVisible,
+            hasSkipIntro = hasSkipIntro,
+            ended = ended,
+        )
+    ) {
+        PlayerAuxiliaryTarget.ERROR_RETRY,
+        PlayerAuxiliaryTarget.SKIP_INTRO,
+        PlayerAuxiliaryTarget.ENDED_REPLAY -> auxiliary
+        PlayerAuxiliaryTarget.UP_NEXT_START -> upNextStart
+        null -> null
     }
 }
 
@@ -159,12 +184,16 @@ internal fun handlePlayerRemoteKey(
     onStepSeek: (Long) -> Unit,
     onTogglePlayback: () -> Unit,
     onShowOsd: (String) -> Unit,
+    upNextBannerVisible: Boolean = false,
 ): Boolean {
     if (event.type != KeyEventType.KeyDown || showSettingsSheet) return false
     val remote = event.key.toRemoteKey() ?: return false
     if (controlsVisible) onInteraction()
     if (remote == RemoteKey.BACK) return false
     if (!controlsVisible) {
+        if (upNextBannerVisible && !rootFocused) {
+            return false
+        }
         when (remote) {
             RemoteKey.LEFT -> onStepSeek(-10_000L)
             RemoteKey.RIGHT -> onStepSeek(10_000L)
@@ -173,7 +202,9 @@ internal fun handlePlayerRemoteKey(
                 onShowOsd(if (isPlaying) "Paused" else "Playing")
             }
             RemoteKey.UP -> onRevealControls(PlayerFocusTier.CENTER_TRANSPORT)
-            RemoteKey.DOWN -> onRevealControls(PlayerFocusTier.SCRUBBER)
+            RemoteKey.DOWN -> onRevealControls(
+                if (upNextBannerVisible) PlayerFocusTier.AUXILIARY else PlayerFocusTier.SCRUBBER,
+            )
             RemoteKey.BACK -> Unit
         }
         return true
@@ -197,7 +228,10 @@ internal fun handlePlayerRemoteKey(
             true
         }
         RemoteKey.DOWN -> {
-            runCatching { focusRefs.scrubber.requestFocus() }
+            val target = if (upNextBannerVisible) focusRefs.upNextStart else focusRefs.scrubber
+            if (runCatching { target.requestFocus() }.isFailure) {
+                runCatching { focusRefs.scrubber.requestFocus() }
+            }
             true
         }
         RemoteKey.BACK -> false

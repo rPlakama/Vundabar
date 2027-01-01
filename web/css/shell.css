@@ -87,73 +87,120 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Space switcher (segmented: Watch | Read)                            */
+/* Space switcher (single-slot toggle menu: Watch / Read / Listen)     */
 /* ------------------------------------------------------------------ */
-.space-switcher {
-  position: relative; isolation: isolate; display: inline-flex; align-items: center; flex: none;
-  gap: 2px; padding: 3px; border-radius: var(--md-sys-shape-corner-full);
-  background-color: var(--md-sys-color-surface-container-high);
-}
-.space-switcher-indicator {
-  position: absolute; top: 3px; bottom: 3px; left: 0; z-index: 0; width: var(--vnd-pill-w, 0px);
-  border-radius: var(--md-sys-shape-corner-full); background-color: var(--md-sys-color-secondary-container);
-  transform: translate3d(var(--vnd-pill-x, 0px), 0, 0); opacity: 0; pointer-events: none; will-change: transform;
-}
-.space-switcher[data-pill-ready="true"] .space-switcher-indicator { opacity: 1; }
-.space-switcher[data-pill-animated="true"] .space-switcher-indicator {
-  transition: transform 280ms cubic-bezier(0.34, 1.24, 0.64, 1), width 280ms cubic-bezier(0.34, 1.24, 0.64, 1),
-    opacity var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard);
-}
-.space-switch {
-  position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
-  gap: 0.375rem; min-height: 44px; padding: 0 0.875rem; border: none; border-radius: var(--md-sys-shape-corner-full);
-  background-color: transparent; color: var(--md-sys-color-on-surface-variant); font-family: inherit;
-  font-size: 0.8125rem; font-weight: 600; line-height: 1.25rem; white-space: nowrap; cursor: pointer;
-  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard),
-    color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard),
+.space-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 0.375rem;
+  min-height: 44px;
+  padding: 0 0.625rem 0 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard),
+    border-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard),
     transform var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard);
 }
-.space-switch:active { transform: scale(0.97); }
-.space-switch .icon { width: 18px; height: 18px; }
-.space-switch:hover { color: var(--md-sys-color-on-surface); background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
-.space-switch[aria-pressed="true"] { background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
-.space-switcher[data-pill-ready="true"] .space-switch[aria-pressed="true"] { background-color: transparent; }
-.space-switcher[data-pill-ready="true"] .space-switch[aria-pressed="true"]:hover { background-color: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 8%, transparent); }
-@media (prefers-reduced-motion: reduce) {
-  .space-switcher-indicator, .space-switcher[data-pill-animated="true"] .space-switcher-indicator, .space-switch { transition: none; }
-  .space-switch:active { transform: none; }
+
+.space-switcher-trigger:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-secondary-container) 90%, var(--md-sys-color-on-secondary-container));
 }
 
-.space-switch:focus-visible {
+.space-switcher-trigger:active {
+  transform: scale(0.97);
+}
+
+.space-switcher-trigger[aria-expanded="true"] {
+  border-color: var(--md-sys-color-outline);
+  background-color: color-mix(in srgb, var(--md-sys-color-secondary-container) 86%, var(--md-sys-color-on-secondary-container));
+}
+
+.space-switcher-trigger:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
   outline-offset: 2px;
 }
 
-@media (max-width: 379px) {
-  .space-switch {
-    padding: 0 0.625rem;
-    font-size: 0.75rem;
+.space-switcher-icon {
+  width: 18px;
+  height: 18px;
+  color: inherit;
+}
+
+.space-switcher-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-switcher-chevron {
+  width: 18px;
+  height: 18px;
+  color: inherit;
+  transition: transform var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+
+.space-switcher-trigger[aria-expanded="true"] .space-switcher-chevron {
+  transform: rotate(180deg);
+}
+
+.menu-item[aria-checked="true"] {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
+}
+
+.menu-item[aria-checked="true"]:hover,
+.menu-item[aria-checked="true"]:focus-visible {
+  background-color: color-mix(in srgb, var(--md-sys-color-secondary-container) 90%, var(--md-sys-color-on-secondary-container));
+}
+
+.menu-item[aria-checked="true"] .icon {
+  color: inherit;
+}
+
+.menu-item-check {
+  flex: none;
+  margin-left: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .space-switcher-trigger,
+  .space-switcher-chevron {
+    transition: none;
   }
 
-  .space-switch .icon {
-    display: none;
+  .space-switcher-trigger:active {
+    transform: none;
   }
 }
 
-/* 320px phones: brand mark only, tighter switcher/search so the space-scoped
-   search placeholder is not clipped. */
+@media (max-width: 379px) {
+  .space-switcher-trigger {
+    gap: 0.25rem;
+    padding: 0 0.5rem 0 0.625rem;
+    font-size: 0.75rem;
+  }
+}
+
+/* 320px phones: brand mark only, compact trigger/search so the search input stays usable. */
 @media (max-width: 359px) {
   .brand-text {
     display: none;
   }
 
-  .space-switcher {
-    gap: 0;
-    padding: 2px;
-  }
-
-  .space-switch {
-    padding: 0 0.5rem;
-    font-size: 0.6875rem;
+  .space-switcher-trigger {
+    padding: 0 0.4375rem 0 0.5rem;
   }
 
   .app-bar-center {
@@ -165,14 +212,10 @@
   }
 }
 
-/* Medium phones (600–767px, rail visible): logo mark + text-only space switcher
+/* Medium phones (600–767px, rail visible): logo mark + single-slot space menu
    keep the app bar to a single row and leave room for the search field. */
 @media (min-width: 600px) and (max-width: 767px) {
   .brand-text {
-    display: none;
-  }
-
-  .space-switch .icon {
     display: none;
   }
 }

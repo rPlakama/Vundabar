@@ -85,6 +85,20 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
             "/../../migrations_library/0009_direct_play_indexes.sql"
         )),
     ),
+    (
+        "0010_translation_language_routes",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0010_translation_language_routes.sql"
+        )),
+    ),
+    (
+        "0011_listen_domain",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0011_listen_domain.sql"
+        )),
+    ),
 ];
 
 /// Embedded `media.db` migrations (in order).
@@ -101,6 +115,13 @@ pub const MEDIA_MIGRATIONS: &[(&str, &str)] = &[
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../migrations_media/0002_ao3_tag_cache.sql"
+        )),
+    ),
+    (
+        "0003_listen_cache",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_media/0003_listen_cache.sql"
         )),
     ),
 ];
@@ -122,6 +143,8 @@ pub enum DbError {
         #[source]
         source: sqlx::Error,
     },
+    #[error("migration {migration} left foreign key violations")]
+    ForeignKeyCheck { migration: String },
     #[error("database {db} is not in WAL mode (got {mode})")]
     NotWal { db: &'static str, mode: String },
     #[error("invalid database path: {0}")]
@@ -433,8 +456,74 @@ pub async fn run_migrations(
         if applied.contains(*version) {
             continue;
         }
+        let needs_fk_off = sql.lines().any(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("--") && trimmed.eq_ignore_ascii_case("PRAGMA foreign_keys = OFF;")
+        });
+        if needs_fk_off {
+            // SQLite treats `PRAGMA foreign_keys = OFF` as a no-op inside a
+            // transaction, so toggle it on the acquired connection before BEGIN,
+            // verify integrity with `PRAGMA foreign_key_check` before COMMIT,
+            // and unconditionally restore defaults afterwards.
+            let mut conn = pool.acquire().await.map_err(DbError::Sqlx)?;
+            sqlx::query("PRAGMA foreign_keys = OFF")
+                .execute(&mut *conn)
+                .await
+                .map_err(DbError::Sqlx)?;
+            let res: Result<(), DbError> = async {
+                sqlx::query("BEGIN IMMEDIATE")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(DbError::Sqlx)?;
+                let inner: Result<(), DbError> = async {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe((*sql).to_owned()))
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|source| DbError::Migration {
+                            migration: format!("{db}:{version}"),
+                            source,
+                        })?;
+                    let fk_violation = sqlx::query("PRAGMA foreign_key_check")
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(DbError::Sqlx)?;
+                    if fk_violation.is_some() {
+                        return Err(DbError::ForeignKeyCheck {
+                            migration: format!("{db}:{version}"),
+                        });
+                    }
+                    let now = now_ms();
+                    sqlx::query("INSERT INTO _migrations (version, applied_at) VALUES (?1, ?2)")
+                        .bind(*version)
+                        .bind(now)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(DbError::Sqlx)?;
+                    Ok(())
+                }
+                .await;
+                if let Err(err) = inner {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    return Err(err);
+                }
+                sqlx::query("COMMIT")
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(DbError::Sqlx)?;
+                Ok(())
+            }
+            .await;
+            let _ = sqlx::query("PRAGMA legacy_alter_table = OFF")
+                .execute(&mut *conn)
+                .await;
+            let _ = sqlx::query("PRAGMA foreign_keys = ON")
+                .execute(&mut *conn)
+                .await;
+            res?;
+            continue;
+        }
         let mut tx = pool.begin().await.map_err(DbError::Sqlx)?;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        sqlx::raw_sql(sqlx::AssertSqlSafe((*sql).to_owned()))
             .execute(&mut *tx)
             .await
             .map_err(|source| DbError::Migration {
@@ -544,7 +633,7 @@ mod tests {
         .await;
         assert!(bad.is_err(), "FK violation must be rejected");
 
-        // Tables from all three library migrations exist.
+        // Tables from all library migrations exist.
         for table in [
             "accounts",
             "sessions",
@@ -555,6 +644,12 @@ mod tests {
             "read_progress",
             "translation_jobs",
             "metadata_review_queue",
+            "listen_artists",
+            "listen_albums",
+            "listen_tracks",
+            "listen_audio_files",
+            "listen_progress",
+            "listen_play_history",
         ] {
             let exists: Result<i64, _> = sqlx::query_scalar(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
@@ -566,11 +661,11 @@ mod tests {
         }
         // FTS virtual tables + triggers exist.
         let fts: Result<i64, _> = sqlx::query_scalar(
-            "SELECT count(*) FROM sqlite_master WHERE name IN ('watch_items_fts','read_works_fts')",
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('watch_items_fts','read_works_fts','listen_tracks_fts')",
         )
         .fetch_one(db.library())
         .await;
-        assert_eq!(fts.ok(), Some(2));
+        assert_eq!(fts.ok(), Some(3));
 
         // Write epoch bump + meta counter.
         assert_eq!(db.bump_write_epoch(), 1);

@@ -105,6 +105,9 @@ pub fn spawn_library_scan(
                 ))
                 .await
             }
+            MediaSpace::Listen => Err(AppError::bad_request(
+                "listen library scanning is not yet implemented",
+            )),
         };
 
         let cancelled = task_state.jobs.is_scan_cancelled(&task_scan_id);
@@ -241,6 +244,7 @@ async fn maybe_trigger_post_scan_auto_match(
             )
             .await
         }
+        MediaSpace::Listen => Ok(None),
     };
     match result {
         Ok(Some(accepted)) => {

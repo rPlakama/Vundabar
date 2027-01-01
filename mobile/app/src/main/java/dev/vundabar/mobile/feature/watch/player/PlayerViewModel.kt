@@ -128,6 +128,13 @@ class PlayerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            subtitlePrefsStore.state.collect { prefs ->
+                if (_state.value.subtitlePrefs != prefs) {
+                    _state.value = _state.value.copy(subtitlePrefs = prefs)
+                }
+            }
+        }
+        viewModelScope.launch {
             sync.resolutions.collect { resolution ->
                 if (resolution is ProgressResolution.WatchServerOverwrote && resolution.entryId == itemId) {
                     val duration = resolution.progress.durationMs.takeIf { it > 0L }
@@ -502,6 +509,7 @@ class PlayerViewModel @Inject constructor(
             caps.containers
         }
         val audioPrefs = appearance.state.value
+        val subPrefs = subtitlePrefsStore.current()
         return api.playbackInfo(
             itemId,
             PlaybackInfoRequest(
@@ -511,6 +519,9 @@ class PlayerViewModel @Inject constructor(
                 maxHeight = qualityCap.maxHeight,
                 supportedVideoCodecs = caps.videoCodecs,
                 supportedAudioCodecs = caps.audioCodecs,
+                preferredAudioLanguage = subPrefs.preferredAudioLanguage.trim().takeIf { it.isNotEmpty() },
+                preferredSubtitleLanguage = subPrefs.preferredLanguage.trim().takeIf { it.isNotEmpty() },
+                subtitleMode = subPrefs.selectionMode.toServerMode(),
                 supportedContainers = containers,
                 supportsMultiAudioDirect = caps.supportsMultiAudioDirect,
                 supportedHdrFormats = caps.hdrFormats,

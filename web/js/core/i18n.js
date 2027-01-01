@@ -11,6 +11,7 @@
 
 import en from './locales/en.js';
 import ptBR from './locales/pt-BR.js';
+import { queuePatch, registerPreferenceListener } from './preferences_sync.js';
 
 export const LOCALE_STORAGE_KEY = 'vundabar.locale';
 export const DEFAULT_LOCALE = 'en';
@@ -86,11 +87,39 @@ function applyDocumentLang(code) {
   }
 }
 
+function emitLocaleChange(next) {
+  for (const cb of listeners) {
+    try {
+      cb(next);
+    } catch {
+      /* listener errors must never block locale switching */
+    }
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('vundabar:localechange', { detail: { locale: next } }));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function applyLocaleInternal(next) {
+  const changed = !initialized || next !== activeLocale;
+  activeLocale = next;
+  initialized = true;
+  writeStoredLocale(next);
+  applyDocumentLang(next);
+  if (changed) emitLocaleChange(next);
+  return next;
+}
+
 /** Resolve and apply the initial locale before first paint. */
 export function initI18n() {
   activeLocale = readStoredLocale() || detectBrowserLocale() || DEFAULT_LOCALE;
   initialized = true;
   applyDocumentLang(activeLocale);
+  registerPreferenceListener('locale', applyRemoteLocale);
   return activeLocale;
 }
 
@@ -101,33 +130,26 @@ export function getLocale() {
 }
 
 /**
- * Switch the active locale, persist it, update `<html lang>`, and notify
- * subscribers. Returns the resolved locale code.
+ * Switch the active locale, persist it, update `<html lang>`, notify
+ * subscribers, and queue a preference sync PATCH. Returns the resolved code.
  */
 export function setLocale(code) {
   const next = matchSupportedLocale(code) || DEFAULT_LOCALE;
-  const changed = !initialized || next !== activeLocale;
-  activeLocale = next;
-  initialized = true;
-  writeStoredLocale(next);
-  applyDocumentLang(next);
-  if (changed) {
-    for (const cb of listeners) {
-      try {
-        cb(next);
-      } catch {
-        /* listener errors must never block locale switching */
-      }
-    }
-    try {
-      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-        window.dispatchEvent(new CustomEvent('vundabar:localechange', { detail: { locale: next } }));
-      }
-    } catch {
-      /* ignore */
-    }
-  }
+  applyLocaleInternal(next);
+  queuePatch({ ui_language: next.toLowerCase() });
   return next;
+}
+
+/**
+ * Apply a remote `ui_language` preference tag without re-queuing a PATCH.
+ * `null` (server system default) preserves the resolved local/browser locale.
+ */
+export function applyRemoteLocale(uiLang) {
+  if (!initialized) initI18n();
+  if (uiLang === null || uiLang === undefined || uiLang === '') return activeLocale;
+  const matched = matchSupportedLocale(uiLang);
+  if (!matched) return activeLocale;
+  return applyLocaleInternal(matched);
 }
 
 /** Subscribe to locale changes. Returns an unsubscribe function. */
@@ -165,6 +187,7 @@ export default {
   initI18n,
   getLocale,
   setLocale,
+  applyRemoteLocale,
   onLocaleChange,
   matchSupportedLocale,
   t,

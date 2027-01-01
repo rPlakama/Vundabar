@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use sqlx::Row;
+use vundabar_ao3::translate::effective_model;
 use vundabar_ao3::{TranslateError, TranslationEngine};
 use vundabar_types::{
     JobProgressDto, JobStatus, TranslationAuditDto, TranslationJobDto, TranslationJobStatus,
@@ -30,7 +31,8 @@ use vundabar_types::{
 use crate::db::{Db, now_ms};
 use crate::error::{AppError, AppResult};
 use crate::read::catalog_queries::sha256_hex;
-use crate::read::translation_api::load_effective_prefs;
+use crate::read::translation_resolver::{resolve_job_runtime, validate_endpoint};
+use crate::settings::load_settings;
 use crate::state::AppState;
 
 /// Job status string ↔ DTO enum.
@@ -72,6 +74,9 @@ pub struct JobRow {
     pub target_language: String,
     pub provider: String,
     pub model: String,
+    pub endpoint: String,
+    pub config_fingerprint: String,
+    pub route_source: String,
     pub status: String,
     pub progress: i64,
     pub total: i64,
@@ -151,7 +156,7 @@ impl JobRow {
     }
 }
 
-const JOB_SELECT: &str = "SELECT j.id, j.account_id, j.work_id, COALESCE(w.title, '') AS work_title, j.chapter_idx, j.source_language, j.target_language, j.provider, j.model, j.status, j.progress, j.total, j.error, j.created_at, j.updated_at FROM translation_jobs j LEFT JOIN read_works w ON w.id = j.work_id";
+const JOB_SELECT: &str = "SELECT j.id, j.account_id, j.work_id, COALESCE(w.title, '') AS work_title, j.chapter_idx, j.source_language, j.target_language, j.provider, j.model, j.endpoint, j.config_fingerprint, j.route_source, j.status, j.progress, j.total, j.error, j.created_at, j.updated_at FROM translation_jobs j LEFT JOIN read_works w ON w.id = j.work_id";
 
 fn job_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<JobRow> {
     Ok(JobRow {
@@ -164,6 +169,9 @@ fn job_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<JobRow> {
         target_language: row.try_get("target_language")?,
         provider: row.try_get("provider")?,
         model: row.try_get("model")?,
+        endpoint: row.try_get("endpoint")?,
+        config_fingerprint: row.try_get("config_fingerprint")?,
+        route_source: row.try_get("route_source")?,
         status: row.try_get("status")?,
         progress: row.try_get("progress")?,
         total: row.try_get("total")?,
@@ -241,7 +249,49 @@ pub async fn list_audit(
     Ok(out)
 }
 
-/// Create a queued job row and return it.
+/// Parameters for inserting a queued `translation_jobs` row with route snapshot.
+pub struct CreateJobParams<'a> {
+    pub id: &'a str,
+    pub account_id: i64,
+    pub work_id: i64,
+    pub chapter_idx: Option<i64>,
+    pub source_language: &'a str,
+    pub target_language: &'a str,
+    pub provider: TranslationProvider,
+    pub model: &'a str,
+    pub endpoint: &'a str,
+    pub config_fingerprint: &'a str,
+    pub route_source: &'a str,
+    pub total: i64,
+}
+
+/// Create a queued job row with its resolved route snapshot and return it.
+pub async fn create_job_with_route(db: &Db, params: &CreateJobParams<'_>) -> AppResult<JobRow> {
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO translation_jobs (id, account_id, work_id, chapter_idx, source_language, target_language, provider, model, endpoint, config_fingerprint, route_source, status, progress, total, error, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', 0, ?12, NULL, ?13, ?13)",
+    )
+    .bind(params.id)
+    .bind(params.account_id)
+    .bind(params.work_id)
+    .bind(params.chapter_idx)
+    .bind(params.source_language)
+    .bind(params.target_language)
+    .bind(params.provider.as_str())
+    .bind(params.model)
+    .bind(params.endpoint)
+    .bind(params.config_fingerprint)
+    .bind(params.route_source)
+    .bind(params.total)
+    .bind(now)
+    .execute(db.library())
+    .await?;
+    db.bump_write_epoch();
+    load_job(db, params.id).await
+}
+
+/// Create a queued job row and return it (legacy wrapper without route snapshot).
 #[allow(
     clippy::too_many_arguments,
     reason = "job row fields map 1:1 to the translation_jobs table"
@@ -258,25 +308,24 @@ pub async fn create_job(
     model: &str,
     total: i64,
 ) -> AppResult<JobRow> {
-    let now = now_ms();
-    sqlx::query(
-        "INSERT INTO translation_jobs (id, account_id, work_id, chapter_idx, source_language, target_language, provider, model, status, progress, total, error, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', 0, ?9, NULL, ?10, ?10)",
+    create_job_with_route(
+        db,
+        &CreateJobParams {
+            id,
+            account_id,
+            work_id,
+            chapter_idx,
+            source_language,
+            target_language,
+            provider,
+            model,
+            endpoint: "",
+            config_fingerprint: "",
+            route_source: "default",
+            total,
+        },
     )
-    .bind(id)
-    .bind(account_id)
-    .bind(work_id)
-    .bind(chapter_idx)
-    .bind(source_language)
-    .bind(target_language)
-    .bind(provider.as_str())
-    .bind(model)
-    .bind(total)
-    .bind(now)
-    .execute(db.library())
-    .await?;
-    db.bump_write_epoch();
-    load_job(db, id).await
+    .await
 }
 
 /// Update job status/progress/error and bump the write epoch.
@@ -431,6 +480,7 @@ async fn load_source_chapter(
 
 struct CachedTranslation {
     content_hash: String,
+    config_fingerprint: String,
 }
 
 async fn load_cached_translation(
@@ -440,7 +490,7 @@ async fn load_cached_translation(
     target_language: &str,
 ) -> AppResult<Option<CachedTranslation>> {
     let row = sqlx::query(
-        "SELECT content_hash FROM translation_cache WHERE work_id = ?1 AND chapter_idx = ?2 AND target_language = ?3",
+        "SELECT content_hash, config_fingerprint FROM translation_cache WHERE work_id = ?1 AND chapter_idx = ?2 AND target_language = ?3 COLLATE NOCASE LIMIT 1",
     )
     .bind(work_id)
     .bind(chapter_idx)
@@ -450,36 +500,47 @@ async fn load_cached_translation(
     match row {
         Some(row) => Ok(Some(CachedTranslation {
             content_hash: row.try_get("content_hash")?,
+            config_fingerprint: row.try_get("config_fingerprint")?,
         })),
         None => Ok(None),
     }
 }
 
-async fn store_cached_translation(
-    db: &Db,
+struct CacheWriteParams<'a> {
     work_id: i64,
     chapter_idx: i64,
-    target_language: &str,
-    provider: &str,
-    content_hash: &str,
-    content_html: &str,
-) -> AppResult<()> {
+    source_language: &'a str,
+    target_language: &'a str,
+    provider: &'a str,
+    model: &'a str,
+    config_fingerprint: &'a str,
+    content_hash: &'a str,
+    content_html: &'a str,
+}
+
+async fn store_cached_translation(db: &Db, params: &CacheWriteParams<'_>) -> AppResult<()> {
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO translation_cache (work_id, chapter_idx, target_language, provider, content_hash, content_html, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+        "INSERT INTO translation_cache (work_id, chapter_idx, target_language, provider, source_language, model, config_fingerprint, content_hash, content_html, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
          ON CONFLICT(work_id, chapter_idx, target_language) DO UPDATE SET
             provider = excluded.provider,
+            source_language = excluded.source_language,
+            model = excluded.model,
+            config_fingerprint = excluded.config_fingerprint,
             content_hash = excluded.content_hash,
             content_html = excluded.content_html,
             updated_at = excluded.updated_at",
     )
-    .bind(work_id)
-    .bind(chapter_idx)
-    .bind(target_language)
-    .bind(provider)
-    .bind(content_hash)
-    .bind(content_html)
+    .bind(params.work_id)
+    .bind(params.chapter_idx)
+    .bind(params.target_language)
+    .bind(params.provider)
+    .bind(params.source_language)
+    .bind(params.model)
+    .bind(params.config_fingerprint)
+    .bind(params.content_hash)
+    .bind(params.content_html)
     .bind(now)
     .execute(db.library())
     .await?;
@@ -572,20 +633,34 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
     mark_job_running(db, &job.id, total).await?;
     publish_job(state, &job.id).await;
 
-    let prefs = load_effective_prefs(state, job.account_id).await?;
-    let mut settings = prefs.settings;
-    settings.provider = provider_from_str(&job.provider);
-    settings.source_language = job.source_language.clone();
-    settings.target_language = job.target_language.clone();
-    if !job.model.trim().is_empty() {
-        settings.model = job.model.trim().to_owned();
-    }
-    if settings.endpoint.trim().is_empty() {
+    let server_settings = load_settings(db, &state.config).await?;
+    let job_provider = provider_from_str(&job.provider);
+    let runtime = resolve_job_runtime(
+        db,
+        &state.config.data_dir,
+        &server_settings.translation,
+        job.account_id,
+        job_provider,
+        &job.source_language,
+        &job.target_language,
+        &job.endpoint,
+        &job.model,
+        &job.config_fingerprint,
+    )
+    .await?;
+    let settings = runtime.settings;
+    let config_fingerprint = runtime.config_fingerprint;
+    let source_lang = settings.source_language.clone();
+    let target_lang = settings.target_language.clone();
+    if settings.endpoint.trim().is_empty()
+        || validate_endpoint(&settings.endpoint, "endpoint", false).is_err()
+    {
         let message = "translation endpoint is not configured";
         update_job_status(db, &job.id, "failed", 0, Some(message)).await?;
         publish_job(state, &job.id).await;
         return Ok(());
     }
+    let effective_model_name = effective_model(&settings).to_owned();
     let engine = TranslationEngine::new(
         &state.config.user_agent,
         &settings.endpoint,
@@ -610,11 +685,12 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
             }
         };
         let chars = i64::try_from(source.content_html.chars().count()).unwrap_or(i64::MAX);
-        let cached =
-            load_cached_translation(db, job.work_id, *chapter_idx, &job.target_language).await?;
-        let cache_hit = cached
-            .as_ref()
-            .is_some_and(|entry| entry.content_hash == source.content_hash);
+        let cached = load_cached_translation(db, job.work_id, *chapter_idx, &target_lang).await?;
+        let cache_hit = cached.as_ref().is_some_and(|entry| {
+            entry.content_hash == source.content_hash
+                && !config_fingerprint.is_empty()
+                && entry.config_fingerprint == config_fingerprint
+        });
         if cache_hit {
             record_audit(
                 db,
@@ -622,7 +698,7 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
                 job.work_id,
                 *chapter_idx,
                 &provider_label,
-                &job.target_language,
+                &target_lang,
                 chars,
                 true,
                 "ok",
@@ -639,12 +715,17 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
                 Ok(translated) => {
                     store_cached_translation(
                         db,
-                        job.work_id,
-                        *chapter_idx,
-                        &job.target_language,
-                        &provider_label,
-                        &source.content_hash,
-                        &translated.text,
+                        &CacheWriteParams {
+                            work_id: job.work_id,
+                            chapter_idx: *chapter_idx,
+                            source_language: &source_lang,
+                            target_language: &target_lang,
+                            provider: &provider_label,
+                            model: &effective_model_name,
+                            config_fingerprint: &config_fingerprint,
+                            content_hash: &source.content_hash,
+                            content_html: &translated.text,
+                        },
                     )
                     .await?;
                     record_audit(
@@ -653,7 +734,7 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
                         job.work_id,
                         *chapter_idx,
                         &provider_label,
-                        &job.target_language,
+                        &target_lang,
                         chars,
                         false,
                         "ok",
@@ -673,7 +754,7 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
                         job.work_id,
                         *chapter_idx,
                         &provider_label,
-                        &job.target_language,
+                        &target_lang,
                         chars,
                         false,
                         "error",

@@ -82,7 +82,8 @@ pub async fn get_chapter(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned);
+        .map(crate::read::translation_resolver::normalized_target_fallback)
+        .filter(|value| !value.is_empty());
 
     let mut html = cached.content_html.clone();
     let mut word_count = original_word_count;

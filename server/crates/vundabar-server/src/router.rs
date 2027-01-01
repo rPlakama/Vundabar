@@ -108,6 +108,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .merge(crate::public::router())
         .merge(auth::router())
+        .merge(crate::preferences::router())
         .merge(crate::collections::router())
         .merge(crate::progress_sync_batch::router())
         .merge(crate::search::router())

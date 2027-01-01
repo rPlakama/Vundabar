@@ -1,5 +1,4 @@
-//! Read Space DTOs: Manga/Novels/Books, fixed-page & reflowable readers,
-//! content-anchored progress, bookmarks, annotations, AO3 and translation.
+//! Read Space DTOs: works, readers, progress, bookmarks, annotations, AO3 and translation.
 
 use serde::{Deserialize, Serialize};
 
@@ -119,7 +118,6 @@ impl ReaderKind {
         }
     }
 
-    /// Whether the format is served as fixed page images.
     #[must_use]
     pub fn for_format(format: ReadFormat) -> Self {
         match format {
@@ -147,7 +145,6 @@ pub struct ReadProgressDto {
     pub chapter_idx: i64,
     pub block_idx: i64,
     pub char_offset: i64,
-    /// Fraction of the work completed, `0.0..=1.0`.
     pub pct: f64,
     pub page_idx: i64,
     pub updated_at: i64,
@@ -166,12 +163,9 @@ pub struct ReadProgressUpdate {
     pub pct: Option<f64>,
     #[serde(default)]
     pub page_idx: Option<i64>,
-    /// Optional client timestamp (Unix ms) for offline sync conflict checks;
-    /// updates older than the server's stored `updated_at` are ignored unless
-    /// `force_reset` is `true`.
+    /// Optional Unix ms timestamp for offline sync conflict checks (ignored if older than server unless `force_reset`).
     #[serde(default)]
     pub client_updated_at: Option<i64>,
-    /// Explicitly allow resetting/overwriting newer server progress.
     #[serde(default)]
     pub force_reset: Option<bool>,
 }
@@ -197,7 +191,6 @@ pub struct ReadWorkCard {
     pub cover_url: Option<String>,
     pub added_at: i64,
     pub progress: Option<ReadProgressDto>,
-    /// `0..100` reading completion for progress bars.
     pub progress_pct: f64,
     pub liked: bool,
     pub tags: Vec<String>,
@@ -261,14 +254,11 @@ pub struct ReadChapterContent {
     pub html: String,
     pub word_count: i64,
     pub total_chapters: i64,
-    /// Base URL for relative resources (EPUB images/css), when any.
     pub resources_base: Option<String>,
-    /// True when a cached translation exists for the requested language.
     pub translated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translated_lang: Option<String>,
-    /// Original (source) chapter content when `translated` is true and the
-    /// client asked for `?original=1`; otherwise `None`.
+    /// Original chapter HTML when `translated` is true and `?original=1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_html: Option<String>,
 }
@@ -278,7 +268,6 @@ pub struct ReadChapterContent {
 pub struct NeighborsDto {
     pub prev_work: Option<ReadWorkCard>,
     pub next_work: Option<ReadWorkCard>,
-    /// Ordering index of the current work within the library sequence.
     pub index: i64,
     pub total: i64,
 }
@@ -367,7 +356,6 @@ pub struct ReadWorkDetail {
 }
 
 /// Read home shelves (`GET /api/v1/read/home`).
-/// One library's horizontal row on Read home / libraries views.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadLibraryShelf {
     pub library: LibraryDto,
@@ -447,7 +435,6 @@ pub struct ReadSeriesDetail {
     pub works: Vec<ReadWorkCard>,
     pub palette: Option<PaletteScheme>,
     pub collections: Vec<CollectionRef>,
-    /// Work to resume (most recent progress), or the first work.
     pub resume_work: Option<ReadWorkCard>,
 }
 
@@ -464,9 +451,7 @@ pub struct LikeRequest {
     pub liked: bool,
 }
 
-// ---------------------------------------------------------------------------
 // AO3 (Read Space extended tab)
-// ---------------------------------------------------------------------------
 
 /// AO3 session status (`GET /api/v1/read/ao3/session`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -475,10 +460,9 @@ pub struct Ao3SessionStatus {
     pub authenticated: bool,
     pub username: Option<String>,
     pub updated_at: Option<i64>,
-    /// True when the current account has a stored AO3 session row.
     #[serde(default)]
     pub has_session: bool,
-    /// 5-state lifecycle: `imported` | `active` | `logged_out` | `session_incomplete` | `blocked`.
+    /// `imported` | `active` | `logged_out` | `session_incomplete` | `blocked`.
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -500,9 +484,7 @@ pub struct Ao3Cookie {
     pub domain: Option<String>,
 }
 
-/// Request for `POST /api/v1/read/ao3/session/handoff` or `/session/cookies`.
-/// Accepts either structured `cookies` (legacy) or a raw `payload` (Copy as
-/// cURL, Cookie-Editor/StoredSession JSON, Netscape cookies.txt, or Cookie header).
+/// Body for `POST /api/v1/read/ao3/session/handoff` or `/session/cookies` (`cookies` or raw `payload`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ao3HandoffRequest {
     #[serde(default)]
@@ -570,7 +552,6 @@ pub struct Ao3SearchQuery {
 /// Remote AO3 work card.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ao3WorkCard {
-    /// AO3 numeric work id (string so it travels unmodified).
     pub ao3_id: String,
     pub title: String,
     pub authors: Vec<String>,
@@ -584,7 +565,6 @@ pub struct Ao3WorkCard {
     pub warnings: Vec<String>,
     pub category: Option<String>,
     pub updated_at: Option<String>,
-    /// Local `read_works.id` when the work has been imported/cached.
     pub local_work_id: Option<i64>,
 }
 
@@ -594,7 +574,6 @@ pub struct Ao3SearchResponse {
     pub results: Vec<Ao3WorkCard>,
     pub page: u32,
     pub total: Option<i64>,
-    /// `"remote"` when fetched from AO3, `"cache"` when served from cached works.
     pub source: String,
     pub warning: Option<String>,
 }
@@ -622,9 +601,67 @@ pub struct Ao3ImportResponse {
     pub chapter_count: i64,
 }
 
-// ---------------------------------------------------------------------------
 // Translation pipeline
-// ---------------------------------------------------------------------------
+
+fn default_route_enabled() -> bool {
+    true
+}
+
+/// Normalize a BCP-47 tag (`zh_CN` -> `zh-cn`); `*`/`auto` become `*` when allowed.
+#[must_use]
+pub fn normalize_language_tag(raw: &str, allow_wildcard: bool) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase().replace('_', "-");
+    if s.is_empty() || s.len() > 35 {
+        return None;
+    }
+    if s == "*" || s == "auto" {
+        return allow_wildcard.then(|| "*".to_owned());
+    }
+    let ok = s.split('-').enumerate().all(|(i, p)| {
+        !p.is_empty()
+            && p.len() <= 8
+            && p.bytes()
+                .all(|b| b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+    });
+    ok.then_some(s)
+}
+
+/// Per-language translation provider/endpoint routing rule (`api_key` is write-only).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslationRouteDto {
+    #[serde(default)]
+    pub source_language: String,
+    pub target_language: String,
+    pub provider: TranslationProvider,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_route_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub api_key_configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_api_key: Option<bool>,
+}
+
+impl std::fmt::Debug for TranslationRouteDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TranslationRouteDto")
+            .field("source_language", &self.source_language)
+            .field("target_language", &self.target_language)
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("enabled", &self.enabled)
+            .field("api_key_configured", &self.api_key_configured)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("clear_api_key", &self.clear_api_key)
+            .finish()
+    }
+}
 
 /// Supported translation backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,14 +709,13 @@ pub struct TranslationPrefsDto {
     pub source_language: String,
     pub target_language: String,
     pub model: String,
-    /// Provider endpoint base URL (operator/account configurable; may be local).
     pub endpoint: String,
-    /// True when an API key is stored (the key itself is never returned).
     pub api_key_configured: bool,
+    #[serde(default)]
+    pub language_routes: Vec<TranslationRouteDto>,
 }
 
-/// Body for `PUT /api/v1/read/translations/prefs`; omitted fields keep their
-/// current value; `api_key` is write-only.
+/// Body for `PUT /api/v1/read/translations/prefs`; omitted fields keep their value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationPrefsUpdate {
     #[serde(default)]
@@ -696,6 +732,8 @@ pub struct TranslationPrefsUpdate {
     pub api_key: Option<String>,
     #[serde(default)]
     pub clear_api_key: Option<bool>,
+    #[serde(default)]
+    pub language_routes: Option<Vec<TranslationRouteDto>>,
 }
 
 /// Status of a translation job (alias of [`crate::events::JobStatus`]).
@@ -723,7 +761,6 @@ pub struct TranslationJobDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateTranslationJobRequest {
     pub work_id: i64,
-    /// Translate one chapter; `None` means every chapter of the work.
     #[serde(default)]
     pub chapter_idx: Option<i64>,
     #[serde(default)]

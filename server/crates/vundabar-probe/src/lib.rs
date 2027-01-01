@@ -21,6 +21,7 @@
 //! Reference clones (`Luthesca/`, `ivikwe/`, `Musika/`, `jellyfin/`) were not
 //! consulted for implementation; the parser is original Vundabar code.
 
+pub mod audio;
 pub mod dovi;
 pub mod ffprobe;
 pub mod mkv;
@@ -31,6 +32,9 @@ pub mod pipeline;
 pub mod tech_meta;
 pub mod uring_io;
 
+pub use audio::{
+    AUDIO_HEAD_BYTES, AUDIO_TAIL_BYTES, AudioProbeMeta, probe_audio_bytes, probe_audio_path,
+};
 pub use dovi::{DoviInfo, parse_dovi_config};
 pub use ffprobe::{
     ProbeChapter, ProbeError, ProbeOutput, ProbeStream, StreamKind, container_for_path, probe_json,

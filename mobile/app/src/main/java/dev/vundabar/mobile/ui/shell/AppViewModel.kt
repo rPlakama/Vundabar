@@ -14,6 +14,7 @@ import dev.vundabar.mobile.core.network.ConnectivityMonitor
 import dev.vundabar.mobile.core.network.ServerEndpointSelector
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.BrandingDto
+import dev.vundabar.mobile.core.sync.PreferencesSyncManager
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
 import dev.vundabar.mobile.ui.theme.AppearanceStore
 import javax.inject.Inject
@@ -43,6 +44,7 @@ class AppViewModel @Inject constructor(
     private val connectivity: ConnectivityMonitor,
     private val endpointSelector: ServerEndpointSelector,
     private val sync: ProgressSyncManager,
+    private val preferencesSync: PreferencesSyncManager,
     private val imagePipeline: ImagePipeline,
     val appearance: AppearanceStore,
 ) : ViewModel() {
@@ -87,6 +89,7 @@ class AppViewModel @Inject constructor(
                 if (isOnline) {
                     // Reconnect edge: replay queued offline progress & pull delta in one LZ4 RTT.
                     runCatching { sync.flush(pull = true) }
+                    runCatching { preferencesSync.pullAndFlush() }
                 } else {
                     runCatching { sync.refreshPendingCount() }
                 }
@@ -104,6 +107,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun validateSession() {
         val current = credentials.current() ?: return
+        var sessionValid = false
         try {
             val me = api.me()
             credentials.update { existing ->
@@ -115,17 +119,22 @@ class AppViewModel @Inject constructor(
                     scopes = me.scopes,
                 )
             }
+            sessionValid = true
         } catch (e: ApiException) {
             if (e.isUnauthorized) {
                 // Session/API key no longer valid: drop tokens so the user reconnects.
                 credentials.clearTokens()
                 connectivity.stop()
+                preferencesSync.clearSyncState()
             }
             // Network/offline: keep credentials; the shell stays usable offline.
         }
         runCatching { sync.refreshPendingCount() }
         if (current.hasCredential && connectivity.online.value) {
             runCatching { sync.flush() }
+            if (sessionValid) {
+                runCatching { preferencesSync.pullAndFlush() }
+            }
         }
     }
 
@@ -157,6 +166,7 @@ class AppViewModel @Inject constructor(
             runCatching { api.logout() }
             credentials.clearTokens()
             connectivity.stop()
+            preferencesSync.clearSyncState()
             runCatching { sync.clearCursorOnSignOut() }
         }
     }
@@ -167,6 +177,7 @@ class AppViewModel @Inject constructor(
             credentials.clear()
             connectivity.stop()
             _branding.value = BrandingDto()
+            preferencesSync.clearSyncState()
             runCatching { sync.clearForAccountSwitch() }
             withContext(Dispatchers.IO) {
                 runCatching { imagePipeline.clearCache(appContext) }

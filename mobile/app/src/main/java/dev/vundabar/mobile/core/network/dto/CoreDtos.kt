@@ -25,6 +25,9 @@ enum class ApiKeyScope(val wire: String) {
     @SerialName("read:read")
     ReadRead("read:read"),
 
+    @SerialName("read:listen")
+    ReadListen("read:listen"),
+
     @SerialName("write:progress")
     WriteProgress("write:progress"),
 
@@ -33,7 +36,7 @@ enum class ApiKeyScope(val wire: String) {
     ;
 
     companion object {
-        val all: List<ApiKeyScope> = listOf(ReadWatch, ReadRead, WriteProgress, Admin)
+        val all: List<ApiKeyScope> = listOf(ReadWatch, ReadRead, ReadListen, WriteProgress, Admin)
     }
 }
 
@@ -152,12 +155,16 @@ enum class MediaSpace(val wire: String) {
 
     @SerialName("read")
     Read("read"),
+
+    @SerialName("listen")
+    Listen("listen"),
     ;
 
     val label: String
         get() = when (this) {
             Watch -> "Watch"
             Read -> "Read"
+            Listen -> "Listen"
         }
 }
 
@@ -180,12 +187,16 @@ enum class LibraryKind(val wire: String) {
 
     @SerialName("books")
     Books("books"),
+
+    @SerialName("music")
+    Music("music"),
     ;
 
     val space: MediaSpace
         get() = when (this) {
             Films, Series, Anime -> MediaSpace.Watch
             Manga, Novels, Books -> MediaSpace.Read
+            Music -> MediaSpace.Listen
         }
 
     val label: String
@@ -196,6 +207,7 @@ enum class LibraryKind(val wire: String) {
             Manga -> "Manga"
             Novels -> "Novels"
             Books -> "Books"
+            Music -> "Music"
         }
 }
 

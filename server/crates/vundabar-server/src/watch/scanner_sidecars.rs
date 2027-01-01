@@ -35,12 +35,6 @@ pub(crate) async fn collect_external_subtitles(
         if !is_subtitle_extension(ext) {
             continue;
         }
-        let Ok(meta) = entry.metadata().await else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
         let stem = Path::new(name)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -48,6 +42,12 @@ pub(crate) async fn collect_external_subtitles(
         let Some(language) = subtitle_language_for(video_stem, stem) else {
             continue;
         };
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
         let Ok(canonical) = tokio::fs::canonicalize(entry.path()).await else {
             continue;
         };

@@ -571,7 +571,7 @@ export async function mount(root, ctx) {
           el(
             'p',
             { class: 'read-panel-subtitle' },
-            `Provider: ${read.providerLabel(prefs.provider)}${prefs.endpoint ? ` · ${prefs.endpoint}` : ' · default endpoint'}`,
+            `Default: ${read.providerLabel(prefs.provider)}${prefs.endpoint ? ` · ${prefs.endpoint}` : ' · default endpoint'} (language rules apply automatically)`,
           ),
           el('p', { class: 'field-hint' }, 'A background job translates this work into the selected language. Track progress on the Translations page.'),
           target.wrapper,
@@ -594,7 +594,6 @@ export async function mount(root, ctx) {
                   await read.createTranslationJob({
                     work_id: Number(workId),
                     target_language: target.select.value || prefs.target_language || 'en',
-                    provider: prefs.provider || undefined,
                   });
                   if (dlg && typeof dlg.close === 'function') dlg.close();
                   showSnackbar('Translation queued', {

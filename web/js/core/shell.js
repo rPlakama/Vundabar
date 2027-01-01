@@ -6,7 +6,7 @@
 
 import { api, isAdminAuth } from './api.js';
 import { onLocaleChange, t } from './i18n.js';
-import { SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
+import { SPACES, SPACE_NAV, getSpace, activeSpaceForPath, activeNavForPath } from './space_registry.js';
 import { el, icon, clearChildren, openMenu, closeOpenMenu } from './components.js';
 import { isDialogOpen, isEditableTarget, trapFocusTab } from './dom.js';
 import { isImmersivePath } from './router.js';
@@ -44,6 +44,8 @@ export function initShell({ api: apiArg = api, router } = {}) {
     brandTitle: document.getElementById('brand-title'),
     brandTagline: document.getElementById('brand-tagline'),
     spaceSwitcher: document.getElementById('space-switcher'),
+    spaceSwitcherIcon: document.getElementById('space-switcher-icon'),
+    spaceSwitcherLabel: document.getElementById('space-switcher-label'),
     searchForm: document.getElementById('global-search-form'),
     searchInput: document.getElementById('global-search-input'),
     searchLabel: document.getElementById('global-search-label'),
@@ -59,7 +61,8 @@ export function initShell({ api: apiArg = api, router } = {}) {
     toastRegion: document.getElementById('toast-region'),
   };
 
-  let lastMediaSpace = readSession(LAST_SPACE_KEY) === 'read' ? 'read' : 'watch';
+  const storedSpace = readSession(LAST_SPACE_KEY);
+  let lastMediaSpace = getSpace(storedSpace) ? storedSpace : (SPACES[0] ? SPACES[0].id : 'watch');
   let drawerOpen = false;
   let wasOnSearch = false;
   let destroyed = false;
@@ -87,17 +90,25 @@ export function initShell({ api: apiArg = api, router } = {}) {
   }
 
   function currentNavSpace(space) {
-    return space === 'watch' || space === 'read' ? space : lastMediaSpace;
+    return getSpace(space) ? space : lastMediaSpace;
+  }
+
+  function spaceLabel(spaceDef) {
+    if (!spaceDef) return '';
+    const key = spaceDef.labelKey || `space.${spaceDef.id}`;
+    const translated = t(key);
+    return translated && translated !== key ? translated : (spaceDef.label || spaceDef.id);
   }
 
   function applyBranding() {
     const brand = branding();
     if (els.brandTitle) els.brandTitle.textContent = brand.title;
-    if (els.brandTagline) els.brandTagline.textContent = brand.tagline || 'Watch & Read';
+    if (els.brandTagline) els.brandTagline.textContent = brand.tagline || t('shell.subtitle');
     if (els.brandTagline) els.brandTagline.hidden = !brand.tagline;
     if (els.brandLink) {
       const navSpace = currentNavSpace(activeSpaceForPath(window.location.pathname));
-      els.brandLink.setAttribute('href', `/${navSpace}/home`);
+      const navSpaceDef = getSpace(navSpace);
+      els.brandLink.setAttribute('href', (navSpaceDef && (navSpaceDef.defaultRoute || navSpaceDef.rootRoute)) || `/${navSpace}/home`);
       els.brandLink.setAttribute('aria-label', `${brand.title} home`);
     }
     const note = document.getElementById('nav-drawer-note');
@@ -210,43 +221,18 @@ export function initShell({ api: apiArg = api, router } = {}) {
     els.drawer.appendChild(footer);
   }
 
-  let pillResizeBound = false;
-
-  function syncSpaceIndicator(activeBtn) {
-    if (!els.spaceSwitcher) return;
-    const indicator = els.spaceSwitcher.querySelector('.space-switcher-indicator');
-    if (!indicator) return;
-    const target = activeBtn || els.spaceSwitcher.querySelector('.space-switch[aria-pressed="true"]');
-    if (!target || target.offsetWidth <= 0) {
-      els.spaceSwitcher.dataset.pillReady = 'false';
-      return;
-    }
-    indicator.style.setProperty('--vnd-pill-x', `${target.offsetLeft}px`);
-    indicator.style.setProperty('--vnd-pill-w', `${target.offsetWidth}px`);
-    const wasReady = els.spaceSwitcher.dataset.pillReady === 'true';
-    els.spaceSwitcher.dataset.pillReady = 'true';
-    if (!wasReady && typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        if (els.spaceSwitcher) els.spaceSwitcher.dataset.pillAnimated = 'true';
-      });
-    }
-    if (!pillResizeBound) {
-      pillResizeBound = true;
-      window.addEventListener('resize', () => syncSpaceIndicator(null), { passive: true });
-    }
-  }
-
   function renderNav() {
     const pathname = window.location.pathname || '/';
     const search = window.location.search || '';
     const space = activeSpaceForPath(pathname);
     const navSpace = currentNavSpace(space);
-    if (space === 'watch' || space === 'read') {
+    const isMediaSpace = Boolean(getSpace(space));
+    if (isMediaSpace) {
       lastMediaSpace = space;
       writeSession(LAST_SPACE_KEY, space);
       if (!isImmersivePath(pathname)) writeSession(lastRouteKey(space), pathname + search);
     }
-    const activeId = space === 'watch' || space === 'read' ? activeNavForPath(pathname, space) : null;
+    const activeId = isMediaSpace ? activeNavForPath(pathname, space) : null;
     const destinations = SPACE_NAV[navSpace] || SPACE_NAV.watch;
     const core = destinations.filter((item) => item.scope === 'core');
     const auth = bus.getAuthState();
@@ -261,18 +247,15 @@ export function initShell({ api: apiArg = api, router } = {}) {
       els.bottomBar.appendChild(buildNavList(core, activeId));
     }
     if (els.spaceSwitcher) {
-      els.spaceSwitcher.setAttribute('aria-label', t('shell.mediaSpace'));
-      let activeBtn = null;
-      for (const btn of els.spaceSwitcher.querySelectorAll('[data-space]')) {
-        const id = btn.getAttribute('data-space');
-        const active = space === id;
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        btn.classList.toggle('is-active', active);
-        const span = btn.querySelector('span');
-        if (span && (id === 'watch' || id === 'read')) span.textContent = t(`space.${id}`);
-        if (active) activeBtn = btn;
+      const activeSpaceDef = getSpace(navSpace) || SPACES[0];
+      const activeLabel = spaceLabel(activeSpaceDef);
+      els.spaceSwitcher.setAttribute('aria-label', `${t('shell.mediaSpace')}: ${activeLabel}`);
+      els.spaceSwitcher.dataset.space = activeSpaceDef ? activeSpaceDef.id : '';
+      if (els.spaceSwitcherLabel) els.spaceSwitcherLabel.textContent = activeLabel;
+      if (els.spaceSwitcherIcon && activeSpaceDef) {
+        const use = els.spaceSwitcherIcon.querySelector('use');
+        if (use) use.setAttribute('href', `#icon-${activeSpaceDef.icon}`);
       }
-      syncSpaceIndicator(activeBtn);
     }
     if (els.searchForm) {
       els.searchForm.setAttribute('action', '/search');
@@ -296,7 +279,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
       if (offlineSpan) offlineSpan.textContent = t('shell.offline');
     }
     // Sync the global search field with /search (and legacy /<space>/search?q=...)
-    const onSearchRoute = pathname === '/search' || pathname === '/watch/search' || pathname === '/read/search';
+    const onSearchRoute = pathname === '/search' || SPACES.some((entry) => pathname === `/${entry.id}/search`);
     if (els.searchInput) {
       if (onSearchRoute) {
         const q = new URLSearchParams(search).get('q');
@@ -330,6 +313,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
     } catch {
       /* offline / already invalid: clear local state regardless */
     }
+    document.dispatchEvent(new CustomEvent('vundabar:auth-signout'));
     bus.clearAuthState();
     if (router && typeof router.navigate === 'function') router.navigate('/login', { replace: true });
     else window.location.assign('/login');
@@ -355,19 +339,29 @@ export function initShell({ api: apiArg = api, router } = {}) {
   }
 
   /* ---------------- events ---------------- */
-  function onSpaceSwitchClick(event) {
-    const target = event.target && event.target.closest ? event.target.closest('[data-space]') : null;
-    if (!target) return;
-    const spaceId = target.getAttribute('data-space');
-    if (spaceId !== 'watch' && spaceId !== 'read') return;
-    const current = activeSpaceForPath(window.location.pathname);
-    if (current === spaceId) return;
+  function navigateToSpace(spaceId) {
     const space = getSpace(spaceId);
-    const fallback = space ? space.rootRoute : `/${spaceId}/home`;
-    const saved = readSession(lastRouteKey(spaceId));
-    const destination = saved && saved.startsWith(`/${spaceId}/`) && !isImmersivePath(saved.split('?')[0]) ? saved : fallback;
+    if (!space) return;
+    const current = activeSpaceForPath(window.location.pathname);
+    if (current === space.id) return;
+    const fallback = space.defaultRoute || space.rootRoute || `/${space.id}/home`;
+    const saved = readSession(lastRouteKey(space.id));
+    const destination = saved && saved.startsWith(`/${space.id}/`) && !isImmersivePath(saved.split('?')[0]) ? saved : fallback;
     if (router && typeof router.navigate === 'function') router.navigate(destination);
     else window.location.assign(destination);
+  }
+
+  function openSpaceMenu() {
+    if (!els.spaceSwitcher) return;
+    const current = activeSpaceForPath(window.location.pathname);
+    const activeId = getSpace(current) ? current : lastMediaSpace;
+    const items = SPACES.map((space) => ({
+      label: spaceLabel(space),
+      icon: space.icon,
+      checked: space.id === activeId,
+      onSelect: () => navigateToSpace(space.id),
+    }));
+    openMenu(els.spaceSwitcher, items, { align: 'start', label: t('shell.mediaSpace') });
   }
 
   function onSearchSubmit(event) {
@@ -476,7 +470,7 @@ export function initShell({ api: apiArg = api, router } = {}) {
     els.drawer.addEventListener('click', onDrawerClick);
     els.drawer.hidden = false;
   }
-  if (els.spaceSwitcher) els.spaceSwitcher.addEventListener('click', onSpaceSwitchClick);
+  if (els.spaceSwitcher) els.spaceSwitcher.addEventListener('click', openSpaceMenu);
   if (els.searchForm) els.searchForm.addEventListener('submit', onSearchSubmit);
   if (els.accountButton) els.accountButton.addEventListener('click', openAccountMenu);
   document.addEventListener('keydown', onDocumentKeyDown);

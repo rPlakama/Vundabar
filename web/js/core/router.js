@@ -4,7 +4,7 @@
 // Retry, and link interception. Renders every view into #view-root.
 
 import { errorState, closeOpenDialogs, closeOpenMenu } from './components.js';
-import { activeSpaceForPath } from './space_registry.js';
+import { SPACES, activeSpaceForPath } from './space_registry.js';
 
 const HASH_ONLY = /^#/;
 
@@ -113,14 +113,15 @@ function restoreScrollWhenReady(y) {
 }
 
 export function isImmersivePath(pathname) {
-  return /^\/watch\/play\/[^/]+$/.test(pathname) || /^\/read\/open\/[^/]+$/.test(pathname);
+  return /^\/(watch\/play|read\/open)\/[^/]+$/.test(pathname) || pathname === '/listen/now' || /^\/listen\/now\/[^/]+$/.test(pathname);
 }
 
 const MAX_CACHED_VIEWS = 8;
+const CACHEABLE_TAB_RE = new RegExp(`^\\/(${SPACES.map((s) => s.id).join('|')})\\/(home|libraries|collections|playlists|likes|history|ao3|translations|library\\/[^/]+)$`);
 
 function isCacheableTabRoute(route, pathname) {
   if (!route || route.immersive || route.public || route.admin || route.path === '*') return false;
-  return /^\/(watch|read)\/(home|libraries|collections|likes|history|ao3|translations|library\/[^/]+)$/.test(pathname);
+  return CACHEABLE_TAB_RE.test(pathname);
 }
 
 /**

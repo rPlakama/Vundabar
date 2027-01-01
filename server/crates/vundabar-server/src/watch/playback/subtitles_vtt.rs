@@ -6,6 +6,46 @@
 //! only the non-essential) header blocks instead of rejecting the document,
 //! while still filtering cue markup down to the safe browser subset.
 
+use std::borrow::Cow;
+
+/// Check whether `raw` begins with a valid `WEBVTT` header (tolerating a
+/// leading UTF-8 BOM and CRLF/CR line endings) without allocating.
+pub(super) fn has_webvtt_header(raw: &str) -> bool {
+    let no_bom = raw.trim_start_matches('\u{feff}');
+    let first_line = no_bom
+        .split(['\n', '\r'])
+        .next()
+        .unwrap_or_default()
+        .trim_end();
+    first_line == "WEBVTT"
+        || first_line.starts_with("WEBVTT ")
+        || first_line.starts_with("WEBVTT\t")
+}
+
+/// Validate a WebVTT document and strip unsafe markup from cue text.
+///
+/// Uses a zero-allocation fast path when the input has no BOM-stripping copy,
+/// no `\r` line endings, no `STYLE`/`REGION` header blocks, no `<script`
+/// blocks, and only canonical safe tags. Returns `None` only when the input is
+/// not a WebVTT document (missing or malformed `WEBVTT` header).
+pub(super) fn sanitize_webvtt_cow(raw: &str) -> Option<Cow<'_, str>> {
+    let no_bom = raw.trim_start_matches('\u{feff}');
+    if !has_webvtt_header(no_bom) {
+        return None;
+    }
+    let mut current = normalize_line_endings(no_bom);
+    if has_style_or_region_block(&current) {
+        current = Cow::Owned(strip_style_and_region_blocks(&current));
+    }
+    if let Some(first_script) = find_ascii_case_insensitive(current.as_bytes(), b"<script") {
+        current = Cow::Owned(strip_script_blocks_from(&current, first_script));
+    }
+    if let Some(rewritten) = sanitize_cue_tags_if_needed(&current) {
+        current = Cow::Owned(rewritten);
+    }
+    Some(current)
+}
+
 /// Validate a WebVTT document and strip unsafe markup from cue text.
 ///
 /// Only the WebVTT subset browsers understand (`b`, `i`, `u`, `ruby`, `rt`,
@@ -16,31 +56,110 @@
 /// Returns `None` only when the input is not a WebVTT document (missing or
 /// malformed `WEBVTT` header).
 pub(super) fn sanitize_webvtt(raw: &str) -> Option<String> {
-    let text = raw
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let first_line = text.lines().next().unwrap_or_default().trim_end();
-    if !(first_line == "WEBVTT"
-        || first_line.starts_with("WEBVTT ")
-        || first_line.starts_with("WEBVTT\t"))
-    {
+    sanitize_webvtt_cow(raw).map(Cow::into_owned)
+}
+
+fn normalize_line_endings(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push_str(&text[start..i]);
+            out.push('\n');
+            i += if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[start..]);
+    Cow::Owned(out)
+}
+
+fn has_style_or_region_block(text: &str) -> bool {
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.contains("-->") {
+            return false;
+        }
+        if matches!(line.trim_end(), "STYLE" | "REGION")
+            && lines.peek().is_none_or(|next| !next.contains("-->"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() {
+        return Some(0);
+    }
+    if haystack.len() < needle_lower.len() {
         return None;
     }
-    let without_blocks = strip_style_and_region_blocks(&text);
-    let stripped = strip_script_blocks(&without_blocks);
-    let mut out = String::with_capacity(stripped.len());
+    let first = needle_lower[0];
+    let limit = haystack.len() - needle_lower.len();
+    let mut i = 0usize;
+    while i <= limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + needle_lower.len()].eq_ignore_ascii_case(needle_lower)
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn push_unchanged_and_replacement(
+    out: &mut Option<String>,
+    text: &str,
+    cursor: usize,
+    start: usize,
+    replacement: Option<&str>,
+) {
+    let buf = match out.as_mut() {
+        Some(buf) => {
+            buf.push_str(&text[cursor..start]);
+            buf
+        }
+        None => {
+            let mut buf = String::with_capacity(text.len());
+            buf.push_str(&text[..start]);
+            out.insert(buf)
+        }
+    };
+    if let Some(rep) = replacement {
+        buf.push_str(rep);
+    }
+}
+
+/// Sanitize WebVTT cue tags, returning `None` when every tag already matches
+/// its normalized canonical form (zero allocations on clean documents).
+fn sanitize_cue_tags_if_needed(text: &str) -> Option<String> {
+    let mut out: Option<String> = None;
     let mut cursor = 0usize;
-    while cursor < stripped.len() {
-        let Some(relative) = stripped[cursor..].find('<') else {
-            out.push_str(&stripped[cursor..]);
+    while cursor < text.len() {
+        let Some(relative) = text[cursor..].find('<') else {
+            if let Some(buf) = out.as_mut() {
+                buf.push_str(&text[cursor..]);
+            }
             break;
         };
         let start = cursor + relative;
-        out.push_str(&stripped[cursor..start]);
-        let rest = &stripped[start + 1..];
+        let rest = &text[start + 1..];
         let Some(close) = rest.find('>') else {
-            out.push_str("&lt;");
+            push_unchanged_and_replacement(&mut out, text, cursor, start, Some("&lt;"));
             cursor = start + 1;
             continue;
         };
@@ -48,16 +167,28 @@ pub(super) fn sanitize_webvtt(raw: &str) -> Option<String> {
         // Tags never span lines in WebVTT; a '<' whose next '>' is on another
         // line is literal text.
         if inner.contains('\n') {
-            out.push_str("&lt;");
+            push_unchanged_and_replacement(&mut out, text, cursor, start, Some("&lt;"));
             cursor = start + 1;
             continue;
         }
-        if let Some(tag) = normalize_vtt_tag(inner) {
-            out.push_str(&tag);
+        let end = start + 1 + close + 1;
+        let original_tag = &text[start..end];
+        match normalize_vtt_tag(inner) {
+            Some(tag) if tag == original_tag => {
+                if let Some(buf) = out.as_mut() {
+                    buf.push_str(&text[cursor..end]);
+                }
+            }
+            Some(tag) => {
+                push_unchanged_and_replacement(&mut out, text, cursor, start, Some(&tag));
+            }
+            None => {
+                push_unchanged_and_replacement(&mut out, text, cursor, start, None);
+            }
         }
-        cursor = start + 1 + close + 1;
+        cursor = end;
     }
-    Some(out)
+    out
 }
 
 /// Drop `STYLE` and `REGION` header blocks while keeping every other line
@@ -100,21 +231,25 @@ fn strip_style_and_region_blocks(text: &str) -> String {
     kept.join("\n")
 }
 
-/// Remove `<script ...>...</script>` blocks (case-insensitive).
-fn strip_script_blocks(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
+/// Remove `<script ...>...</script>` blocks (case-insensitive) starting at
+/// the already-discovered first match offset.
+fn strip_script_blocks_from(text: &str, first_match: usize) -> String {
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    while let Some(relative) = lower[cursor..].find("<script") {
-        let start = cursor + relative;
+    let mut next_start = Some(first_match);
+    while let Some(start) = next_start {
         out.push_str(&text[cursor..start]);
-        let after_open = start + "<script".len();
-        if let Some(end_relative) = lower[after_open..].find("</script>") {
-            cursor = after_open + end_relative + "</script>".len();
+        let after_open = start + b"<script".len();
+        if let Some(end_relative) = find_ascii_case_insensitive(&bytes[after_open..], b"</script>")
+        {
+            cursor = after_open + end_relative + b"</script>".len();
         } else {
             cursor = text.len();
             break;
         }
+        next_start =
+            find_ascii_case_insensitive(&bytes[cursor..], b"<script").map(|rel| cursor + rel);
     }
     out.push_str(&text[cursor..]);
     out
@@ -318,5 +453,27 @@ mod tests {
         assert_eq!(sanitize_webvtt("WEBVTT\n"), Some("WEBVTT\n".to_owned()));
         let titled = "WEBVTT - Test film\n\n00:00.000 --> 00:01.000\nHi\n";
         assert_eq!(sanitize_webvtt(titled), Some(titled.to_owned()));
+    }
+
+    #[test]
+    fn fast_path_returns_borrowed_for_clean_webvtt() {
+        for clean in [
+            "WEBVTT\n",
+            "WEBVTT\n\n00:00.000 --> 00:01.000\nPlain dialogue\n",
+            "WEBVTT\n\n00:01.000 --> 00:02.000 align:start\n<c.yellow>Hi</c> <00:01.500><b>there</b>\n",
+        ] {
+            assert!(
+                matches!(sanitize_webvtt_cow(clean), Some(Cow::Borrowed(s)) if s == clean),
+                "expected zero-alloc Cow::Borrowed for clean input: {clean:?}"
+            );
+        }
+        assert!(matches!(
+            sanitize_webvtt_cow("WEBVTT\r\n\r\n00:00.000 --> 00:01.000\r\nCRLF\r\n"),
+            Some(Cow::Owned(_))
+        ));
+        assert!(matches!(
+            sanitize_webvtt_cow("WEBVTT\n\n00:00.000 --> 00:01.000\n<i onclick=\"x\">Hi</i>\n"),
+            Some(Cow::Owned(_))
+        ));
     }
 }

@@ -1,7 +1,21 @@
 package dev.vundabar.mobile.ui.shell
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -30,6 +44,7 @@ import dev.vundabar.mobile.feature.watch.WatchListMode
 import dev.vundabar.mobile.feature.watch.WatchListsScreen
 import dev.vundabar.mobile.feature.watch.WatchSeriesScreen
 import dev.vundabar.mobile.feature.watch.player.PlayerScreen
+import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.navigation.Routes
 import dev.vundabar.mobile.ui.navigation.appRouteFromServerRoute
 import dev.vundabar.mobile.ui.navigation.spaceForRoute
@@ -47,21 +62,23 @@ internal fun planTopNavigation(
     activeSpace: MediaSpace,
     hasWatchHome: Boolean,
     hasReadHome: Boolean,
+    hasListenHome: Boolean = false,
 ): TopNavAction {
     if (currentRoute == target) return TopNavAction.NoOp
     if (target == Routes.WATCH_HOME && hasWatchHome) return TopNavAction.PopTo(Routes.WATCH_HOME)
     if (target == Routes.READ_HOME && hasReadHome) return TopNavAction.PopTo(Routes.READ_HOME)
+    if (target == Routes.LISTEN_HOME && hasListenHome) return TopNavAction.PopTo(Routes.LISTEN_HOME)
     val targetSpace = spaceForRoute(target) ?: activeSpace
-    val anchor = if (targetSpace == MediaSpace.Read && hasReadHome) {
-        Routes.READ_HOME
-    } else {
-        Routes.WATCH_HOME
+    val anchor = when (targetSpace) {
+        MediaSpace.Read -> if (hasReadHome) Routes.READ_HOME else Routes.WATCH_HOME
+        MediaSpace.Listen -> if (hasListenHome) Routes.LISTEN_HOME else Routes.WATCH_HOME
+        MediaSpace.Watch -> Routes.WATCH_HOME
     }
     return TopNavAction.Navigate(target = target, popUpTo = anchor, inclusive = target == anchor)
 }
 
 /**
- * Resolves the target route when the user clicks Watch/Read in the SpaceSwitcher.
+ * Resolves the target route when the user selects Watch/Read/Listen in the SpaceSwitcher.
  * Uses the live back-stack route (never a stale recomposition snapshot) to mirror
  * Web's `activeSpaceForPath(window.location.pathname)`.
  */
@@ -71,17 +88,24 @@ internal fun planSpaceSwitch(
     fallbackSpace: MediaSpace,
     lastWatchRoute: String,
     lastReadRoute: String,
+    lastListenRoute: String = Routes.LISTEN_HOME,
 ): String? {
     val liveSpace = liveRoute?.let(::spaceForRoute) ?: fallbackSpace
     if (requestedSpace == liveSpace) return null
-    val rawTarget = if (requestedSpace == MediaSpace.Watch) lastWatchRoute else lastReadRoute
+    val rawTarget = when (requestedSpace) {
+        MediaSpace.Watch -> lastWatchRoute
+        MediaSpace.Read -> lastReadRoute
+        MediaSpace.Listen -> lastListenRoute
+    }
     val targetSpace = spaceForRoute(rawTarget)
     return if (targetSpace == requestedSpace) {
         rawTarget
-    } else if (requestedSpace == MediaSpace.Watch) {
-        Routes.WATCH_HOME
     } else {
-        Routes.READ_HOME
+        when (requestedSpace) {
+            MediaSpace.Watch -> Routes.WATCH_HOME
+            MediaSpace.Read -> Routes.READ_HOME
+            MediaSpace.Listen -> Routes.LISTEN_HOME
+        }
     }
 }
 
@@ -95,6 +119,8 @@ internal fun resolvedRoute(entry: NavBackStackEntry?): String? {
         Routes.WATCH_HOME, Routes.WATCH_LIBRARIES, Routes.WATCH_COLLECTIONS, Routes.WATCH_LIKES,
         Routes.WATCH_HISTORY, Routes.READ_HOME, Routes.READ_LIBRARIES, Routes.READ_COLLECTIONS,
         Routes.READ_LIKES, Routes.READ_HISTORY, Routes.READ_AO3, Routes.READ_TRANSLATIONS,
+        Routes.LISTEN_HOME, Routes.LISTEN_LIBRARIES, Routes.LISTEN_LISTS, Routes.LISTEN_LIKES,
+        Routes.LISTEN_HISTORY, Routes.LISTEN_NOW,
         Routes.SETTINGS -> pattern
         Routes.WATCH_LIBRARY_PATTERN -> args?.getLong("libraryId")?.let { Routes.watchLibrary(it) }
         Routes.WATCH_ITEM_PATTERN -> args?.getLong("itemId")?.let { Routes.watchItem(it) }
@@ -122,10 +148,11 @@ internal fun hitRoute(hit: SearchHit): String {
     return when (hit.space) {
         MediaSpace.Watch -> if (hit.kind == "series") Routes.watchSeries(hit.entryId) else Routes.watchItem(hit.entryId)
         MediaSpace.Read -> if (hit.kind == "series") Routes.readSeries(hit.entryId) else Routes.readWork(hit.entryId)
+        MediaSpace.Listen -> Routes.LISTEN_HOME
     }
 }
 
-/** The single route table for both spaces, search, AO3, translations, settings and readers. */
+/** The single route table for Watch, Read, Listen, search, AO3, translations, settings and readers. */
 @Composable
 internal fun ShellNavHost(
     navController: NavHostController,
@@ -218,7 +245,28 @@ internal fun ShellNavHost(
                 onOpenHit = { hit -> navController.navigate(hitRoute(hit)) },
             )
         }
-        composable(Routes.WATCH_PLAY_PATTERN, arguments = listOf(navArgument("itemId") { type = NavType.LongType })) { entry ->
+        composable(
+            Routes.WATCH_PLAY_PATTERN,
+            arguments = listOf(navArgument("itemId") { type = NavType.LongType }),
+            enterTransition = {
+                if (initialState.destination.route == Routes.WATCH_PLAY_PATTERN &&
+                    targetState.destination.route == Routes.WATCH_PLAY_PATTERN
+                ) {
+                    EnterTransition.None
+                } else {
+                    null
+                }
+            },
+            exitTransition = {
+                if (initialState.destination.route == Routes.WATCH_PLAY_PATTERN &&
+                    targetState.destination.route == Routes.WATCH_PLAY_PATTERN
+                ) {
+                    ExitTransition.None
+                } else {
+                    null
+                }
+            },
+        ) { entry ->
             PlayerScreen(
                 onBack = { navController.popBackStack() },
                 onOpenNext = { nextId ->
@@ -367,6 +415,52 @@ internal fun ShellNavHost(
             )
         }
 
+        // ---- Listen Space (groundwork) ------------------------------------
+        composable(Routes.LISTEN_HOME) {
+            ListenPlaceholderScreen(
+                title = "Listen",
+                message = "Music library, playback queue, and audio controls are coming soon.",
+                icon = Icons.Rounded.Headphones,
+            )
+        }
+        composable(Routes.LISTEN_LIBRARIES) {
+            ListenPlaceholderScreen(
+                title = "Music Libraries",
+                message = "Your music libraries will appear here once Listen support is enabled.",
+                icon = Icons.Rounded.LibraryMusic,
+            )
+        }
+        composable(Routes.LISTEN_LISTS) {
+            ListenPlaceholderScreen(
+                title = "Playlists",
+                message = "Your playlists will appear here once Listen support is enabled.",
+                icon = Icons.Rounded.QueueMusic,
+            )
+        }
+        composable(Routes.LISTEN_LIKES) {
+            ListenPlaceholderScreen(
+                title = "Liked Music",
+                message = "Your liked albums and tracks will appear here once Listen support is enabled.",
+                icon = Icons.Rounded.Favorite,
+            )
+        }
+        composable(Routes.LISTEN_HISTORY) {
+            ListenPlaceholderScreen(
+                title = "Listen History",
+                message = "Recently played tracks will appear here once Listen support is enabled.",
+                icon = Icons.Rounded.History,
+            )
+        }
+        composable(Routes.LISTEN_NOW) {
+            ListenPlaceholderScreen(
+                title = "Now Playing",
+                message = "Full-screen audio playback controls are coming soon.",
+                icon = Icons.Rounded.Headphones,
+                actionLabel = "Back",
+                onAction = { navController.popBackStack() },
+            )
+        }
+
         // ---- Shared -------------------------------------------------------
         composable(
             Routes.SEARCH,
@@ -383,6 +477,33 @@ internal fun ShellNavHost(
                 onBack = { navController.popBackStack() },
                 onSignOut = app::signOut,
                 onSwitchServer = app::switchServer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ListenPlaceholderScreen(
+    title: String,
+    message: String,
+    icon: ImageVector,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            EmptyState(
+                title = title,
+                message = message,
+                icon = icon,
+                actionLabel = actionLabel,
+                onAction = onAction,
             )
         }
     }

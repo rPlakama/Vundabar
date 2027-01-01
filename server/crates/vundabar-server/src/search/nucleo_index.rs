@@ -222,6 +222,12 @@ pub(crate) async fn load_artwork_sets(db: &Db, space: MediaSpace) -> AppResult<A
             "read_work",
             "read_series",
         ),
+        MediaSpace::Listen => {
+            return Ok(ArtworkSets {
+                items: HashSet::new(),
+                series: HashSet::new(),
+            });
+        }
     };
     let rows = sqlx::query(sql).fetch_all(db.media()).await?;
     let mut sets = ArtworkSets {
@@ -258,6 +264,7 @@ pub(crate) async fn load_artwork_sets_for(
     let (space_str, kind_str, item_kind, series_kind) = match space {
         MediaSpace::Watch => ("watch", "poster", "watch_item", "watch_series"),
         MediaSpace::Read => ("read", "cover", "read_work", "read_series"),
+        MediaSpace::Listen => return Ok(sets),
     };
     const CHUNK: usize = 500;
     for (entry_kind, ids, target) in [
@@ -369,6 +376,9 @@ pub(crate) async fn build_index(
     match space {
         MediaSpace::Watch => build_watch(db, budget_mib).await,
         MediaSpace::Read => build_read(db, budget_mib).await,
+        MediaSpace::Listen => Ok(IndexBuild::Ready(CatalogIndex {
+            entries: Vec::new(),
+        })),
     }
 }
 

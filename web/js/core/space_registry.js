@@ -1,14 +1,15 @@
-// Vundabar — space registry: typed media spaces (Watch | Read), their global
-// navigation destinations and the complete route table (web-contract §3).
-// Adding a future `listen` space means adding a descriptor + nav list here.
+// Vundabar — space registry: typed media spaces (Watch | Read | Listen), their
+// global navigation destinations and the complete route table (web-contract §3).
 
-/** Space descriptors. `rootRoute` is the space home; `searchRoute` drives the app-bar search. */
+/** Space descriptors. `rootRoute`/`defaultRoute` is the space home; `searchRoute` drives search. */
 export const SPACES = [
   {
     id: 'watch',
     label: 'Watch',
+    labelKey: 'space.watch',
     icon: 'watch',
     rootRoute: '/watch/home',
+    defaultRoute: '/watch/home',
     searchRoute: '/watch/search',
     searchEndpoint: '/api/v1/search?space=watch',
     kind: 'video',
@@ -16,11 +17,24 @@ export const SPACES = [
   {
     id: 'read',
     label: 'Read',
+    labelKey: 'space.read',
     icon: 'read',
     rootRoute: '/read/home',
+    defaultRoute: '/read/home',
     searchRoute: '/read/search',
     searchEndpoint: '/api/v1/search?space=read',
     kind: 'text',
+  },
+  {
+    id: 'listen',
+    label: 'Listen',
+    labelKey: 'space.listen',
+    icon: 'listen',
+    rootRoute: '/listen/home',
+    defaultRoute: '/listen/home',
+    searchRoute: '/listen/search',
+    searchEndpoint: '/api/v1/search?space=listen',
+    kind: 'audio',
   },
 ];
 
@@ -46,9 +60,16 @@ export const SPACE_NAV = {
     dest('ao3', 'AO3', 'ao3', '/read/ao3', 'extended', 'read'),
     dest('translations', 'Translations', 'translate', '/read/translations', 'extended', 'read'),
   ],
+  listen: [
+    dest('home', 'Home', 'home', '/listen/home', 'core', 'listen'),
+    dest('libraries', 'Libraries', 'library', '/listen/libraries', 'core', 'listen'),
+    dest('playlists', 'Playlists', 'list', '/listen/playlists', 'core', 'listen'),
+    dest('likes', 'Likes', 'likes', '/listen/likes', 'core', 'listen'),
+    dest('history', 'History', 'history', '/listen/history', 'core', 'listen'),
+  ],
 };
 
-/** Look up a space descriptor by id (`watch` | `read`). */
+/** Look up a space descriptor by id (`watch` | `read` | `listen`). */
 export function getSpace(id) {
   return SPACES.find((space) => space.id === id) || null;
 }
@@ -63,13 +84,14 @@ function cleanPath(path) {
 }
 
 /**
- * Space owning a pathname: `'watch' | 'read' | 'admin' | null`.
- * `/admin/*` is its own isolated space (never a Watch/Read destination).
+ * Space owning a pathname: `'watch' | 'read' | 'listen' | 'admin' | null`.
+ * `/admin/*` is its own isolated space (never a media destination).
  */
 export function activeSpaceForPath(path) {
   const pathname = cleanPath(path);
-  if (pathname === '/watch' || pathname.startsWith('/watch/')) return 'watch';
-  if (pathname === '/read' || pathname.startsWith('/read/')) return 'read';
+  for (const space of SPACES) {
+    if (pathname === `/${space.id}` || pathname.startsWith(`/${space.id}/`)) return space.id;
+  }
   if (pathname === '/admin' || pathname.startsWith('/admin/')) return 'admin';
   return null;
 }
@@ -78,6 +100,7 @@ const NAV_MATCHERS = {
   home: (p, root) => p === `${root}/home`,
   libraries: (p, root) => p === `${root}/libraries` || p === `${root}/library` || p.startsWith(`${root}/library/`),
   collections: (p, root) => p === `${root}/collections` || p.startsWith(`${root}/collections/`),
+  playlists: (p, root) => p === `${root}/playlists` || p.startsWith(`${root}/playlists/`),
   likes: (p, root) => p === `${root}/likes`,
   history: (p, root) => p === `${root}/history`,
   ao3: (p, root) => p === `${root}/ao3` || p.startsWith(`${root}/ao3/`),
@@ -85,11 +108,10 @@ const NAV_MATCHERS = {
 };
 
 /**
- * Active destination id for a path within a space (`home | libraries |
- * collections | likes | history | ao3 | translations`), or null.
+ * Active destination id for a path within a space, or null.
  */
 export function activeNavForPath(path, space) {
-  if (space !== 'watch' && space !== 'read') return null;
+  if (!getSpace(space)) return null;
   const pathname = cleanPath(path);
   const root = `/${space}`;
   for (const item of SPACE_NAV[space] || []) {
@@ -113,6 +135,45 @@ const loadAdmin = () => import(`/js/admin/admin_shell.js${REV_Q}`).then((mod) =>
 const loadAuth = (exportName) => () => import(`/js/core/views_auth.js${REV_Q}`).then((mod) => mod[exportName]);
 const loadSettings = (exportName) => () => import(`/js/core/views_settings.js${REV_Q}`).then((mod) => mod[exportName]);
 const loadSearch = () => () => import(`/js/core/views_search.js${REV_Q}`).then((mod) => mod.mount);
+const loadListenPlaceholder = () =>
+  Promise.all([
+    import(`/js/core/components.js${REV_Q}`),
+    import(`/js/core/i18n.js${REV_Q}`),
+  ]).then(([{ el, emptyState, linkButton }, { t }]) => async (root, ctx) => {
+    const title = t('listen.comingSoonTitle');
+    ctx.setTitle(title);
+    const actions = el(
+      'div',
+      { class: 'empty-state-actions' },
+      ctx.pathname === '/listen/now'
+        ? linkButton({ href: '/listen/home', label: t('nav.home'), icon: 'home', variant: 'filled' })
+        : null,
+      linkButton({ href: '/watch/home', label: t('space.watch'), icon: 'watch', variant: 'tonal' }),
+      linkButton({ href: '/read/home', label: t('space.read'), icon: 'read', variant: 'outlined' }),
+    );
+    const state = emptyState({
+      icon: 'listen',
+      message: t('listen.comingSoonMessage'),
+    });
+    state.appendChild(actions);
+    root.appendChild(
+      el(
+        'div',
+        { class: 'page listen-placeholder-page' },
+        el(
+          'div',
+          { class: 'page-header' },
+          el(
+            'div',
+            { class: 'page-header-main' },
+            el('h1', { class: 'page-title' }, t('space.listen')),
+            el('p', { class: 'page-subtitle' }, title),
+          ),
+        ),
+        state,
+      ),
+    );
+  });
 
 /**
  * Route descriptors: `{ path, load?, redirect?, space?, immersive?, public?, admin? }`.
@@ -161,6 +222,18 @@ export const routes = [
   { path: '/read/ao3/work/:id', load: () => import(`/js/spaces/read/ao3_hub.js${REV_Q}`).then((mod) => mod.mountWork || mod.mount), space: 'read' },
   { path: '/read/translations', load: loadRead('translations.js'), space: 'read' },
   { path: '/read/open/:id', load: () => import(`/js/readers/reader_host.js${REV_Q}`).then((mod) => mod.mount), space: 'read', immersive: true },
+
+  // Listen space (placeholder until Listen backend and views land)
+  { path: '/listen', redirect: '/listen/home', space: 'listen' },
+  { path: '/listen/home', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/libraries', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/library/:id', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/playlists', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/playlists/:id', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/likes', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/history', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/search', load: loadSearch(), space: 'listen' },
+  { path: '/listen/now', load: loadListenPlaceholder, space: 'listen', immersive: true },
 
   // Universal search & shared account/settings (protected)
   { path: '/search', load: loadSearch() },

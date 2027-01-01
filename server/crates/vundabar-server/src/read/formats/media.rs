@@ -356,30 +356,51 @@ pub struct TranslationRow {
 }
 
 /// Look up a cached translation for `(work_id, chapter_idx, target_language)`;
-/// language matching is case-insensitive.
+/// matching normalizes BCP-47 tags and falls back to parent subtags.
 pub async fn load_translation(
     db: &Db,
     work_id: i64,
     chapter_idx: i64,
     language: &str,
 ) -> AppResult<Option<TranslationRow>> {
-    let row = sqlx::query(
-        "SELECT content_html, target_language FROM translation_cache
-         WHERE work_id = ?1 AND chapter_idx = ?2 AND target_language = ?3 COLLATE NOCASE
-         LIMIT 1",
-    )
-    .bind(work_id)
-    .bind(chapter_idx)
-    .bind(language)
-    .fetch_optional(db.library())
-    .await?;
-    match row {
-        Some(row) => Ok(Some(TranslationRow {
-            content_html: row.try_get("content_html")?,
-            target_language: row.try_get("target_language")?,
-        })),
-        None => Ok(None),
+    use crate::read::translation_resolver::{language_fallbacks, normalized_target_fallback};
+    let normalized = normalized_target_fallback(language);
+    if normalized.is_empty() {
+        return Ok(None);
     }
+    let candidates = language_fallbacks(&normalized);
+    let ph = crate::db::placeholders(3, candidates.len());
+    let sql = format!(
+        "SELECT content_html, target_language FROM translation_cache
+         WHERE work_id = ?1 AND chapter_idx = ?2
+           AND lower(replace(target_language, '_', '-')) IN ({ph})"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(work_id)
+        .bind(chapter_idx);
+    for tag in &candidates {
+        query = query.bind(tag);
+    }
+    let rows = query.fetch_all(db.library()).await?;
+    let mut best: Option<(usize, TranslationRow)> = None;
+    for row in rows {
+        let target_language: String = row.try_get("target_language")?;
+        let norm_row = normalized_target_fallback(&target_language);
+        let rank = candidates
+            .iter()
+            .position(|tag| *tag == norm_row)
+            .unwrap_or(usize::MAX);
+        if best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+            best = Some((
+                rank,
+                TranslationRow {
+                    content_html: row.try_get("content_html")?,
+                    target_language: norm_row,
+                },
+            ));
+        }
+    }
+    Ok(best.map(|(_, row)| row))
 }
 
 /// Chapter indices that have at least one cached translation (any language).

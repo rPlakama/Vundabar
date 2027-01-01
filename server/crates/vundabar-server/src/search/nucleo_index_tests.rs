@@ -33,6 +33,7 @@ fn entry(
         route: match space {
             MediaSpace::Watch => format!("/watch/item/{id}"),
             MediaSpace::Read => format!("/read/work/{id}"),
+            MediaSpace::Listen => format!("/listen/track/{id}"),
         },
         poster_url: None,
         tags: tags.iter().map(|tag| tag.to_lowercase()).collect(),

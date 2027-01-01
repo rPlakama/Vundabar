@@ -40,25 +40,43 @@ pub fn apply_security_headers(headers: &mut HeaderMap) {
     );
 }
 
+fn is_streaming_api_path(path: &str) -> bool {
+    path.starts_with("/api/v1/watch/stream/")
+        || path.starts_with("/api/v1/listen/stream/")
+        || path == "/api/v1/metadata/cover-proxy"
+        || path.contains("/artwork/")
+        || path.contains("/pages/")
+        || path.contains("/subtitles/")
+        || path.contains("/fonts/")
+        || path.contains("/trickplay/")
+        || path.contains("/resources/")
+}
+
+fn preserves_private_no_cache(path: &str, is_error: bool, headers: &HeaderMap) -> bool {
+    !is_error
+        && path == "/api/v1/account/preferences"
+        && headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("private, no-cache"))
+}
+
 /// Axum middleware: run the inner handler, then stamp every response.
 pub async fn security_headers_middleware(
     State(_state): State<std::sync::Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let (is_api, is_streaming) = {
+    let (path_owned, is_api, is_streaming) = {
         let path = request.uri().path();
         let is_api = path == "/api" || path.starts_with("/api/");
-        let is_streaming = is_api
-            && (path.starts_with("/api/v1/watch/stream/")
-                || path == "/api/v1/metadata/cover-proxy"
-                || path.contains("/artwork/")
-                || path.contains("/pages/")
-                || path.contains("/subtitles/")
-                || path.contains("/fonts/")
-                || path.contains("/trickplay/")
-                || path.contains("/resources/"));
-        (is_api, is_streaming)
+        let is_streaming = is_api && is_streaming_api_path(path);
+        let owned = if path == "/api/v1/account/preferences" {
+            Some("/api/v1/account/preferences")
+        } else {
+            None
+        };
+        (owned, is_api, is_streaming)
     };
     let mut response = next.run(request).await;
     apply_security_headers(response.headers_mut());
@@ -67,8 +85,12 @@ pub async fn security_headers_middleware(
     // Every JSON API error envelope (including 401/403/404/422 from media and
     // streaming handlers) is uncacheable, even on paths whose *success*
     // responses legitimately carry `private, max-age` / immutable validators.
+    // Successful `/api/v1/account/preferences` responses may retain an explicit
+    // `Cache-Control: private, no-cache` so ETag/304 revalidation works.
     let is_error = response.status().is_client_error() || response.status().is_server_error();
-    if is_api && (is_error || !is_streaming) {
+    let keep_private_cache = path_owned
+        .is_some_and(|path| preserves_private_no_cache(path, is_error, response.headers()));
+    if is_api && (is_error || (!is_streaming && !keep_private_cache)) {
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -117,5 +139,38 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("same-origin")
         );
+    }
+
+    #[test]
+    fn streaming_and_preferences_cache_rules() {
+        assert!(is_streaming_api_path("/api/v1/watch/stream/direct/1"));
+        assert!(is_streaming_api_path("/api/v1/listen/stream/direct/1"));
+        assert!(!is_streaming_api_path("/api/v1/account/preferences"));
+
+        let mut headers = HeaderMap::new();
+        assert!(!preserves_private_no_cache(
+            "/api/v1/account/preferences",
+            false,
+            &headers
+        ));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+        assert!(preserves_private_no_cache(
+            "/api/v1/account/preferences",
+            false,
+            &headers
+        ));
+        assert!(!preserves_private_no_cache(
+            "/api/v1/account/preferences",
+            true,
+            &headers
+        ));
+        assert!(!preserves_private_no_cache(
+            "/api/v1/watch/home",
+            false,
+            &headers
+        ));
     }
 }

@@ -1,9 +1,10 @@
 //! Per-account Watch playback preferences (`GET|PUT
-//! /api/v1/watch/playback/preferences`), stored as one JSON row in the existing
-//! `account_settings` table under [`PREFERENCES_KEY`] (no schema migration).
+//! /api/v1/watch/playback/preferences`), kept 100% backward compatible by
+//! bridging directly to the unified [`crate::preferences`] store (no dual-write
+//! divergence, no schema migration).
 //!
-//! Reads and writes are each a single SQL statement; missing or corrupt stored
-//! values fall back to [`PlaybackPreferencesDto::default`].
+//! Legacy `account_settings` rows stored under [`PREFERENCES_KEY`] are read as
+//! the initial fallback by [`crate::preferences`] when no unified row exists.
 
 use std::sync::Arc;
 
@@ -12,17 +13,17 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
-use sqlx::Row;
 use vundabar_types::{ApiKeyScope, PlaybackPreferencesDto};
 
 use crate::auth::extractors::AuthUser;
-use crate::db::{Db, now_ms};
+use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
 use super::language::{self, LanguageTagError};
 
-/// Stable `account_settings.key` holding the JSON-encoded preferences row.
+/// Legacy `account_settings.key` consulted as a fallback when no unified
+/// `account.preferences.v1` row exists yet.
 pub const PREFERENCES_KEY: &str = "watch.playback.preferences";
 
 /// Preferences routes (mounted under `/api/v1`).
@@ -60,44 +61,20 @@ async fn put_preferences(
     Ok(Json(normalized))
 }
 
-/// Load one account's preferences; missing, malformed or invalid stored data
-/// yields the defaults.
+/// Load one account's playback preferences from the unified preferences store
+/// (with legacy `watch.playback.preferences` fallback).
 pub async fn load_preferences(db: &Db, account_id: i64) -> AppResult<PlaybackPreferencesDto> {
-    let row = sqlx::query("SELECT value FROM account_settings WHERE account_id = ?1 AND key = ?2")
-        .bind(account_id)
-        .bind(PREFERENCES_KEY)
-        .fetch_optional(db.library())
-        .await?;
-    let Some(row) = row else {
-        return Ok(PlaybackPreferencesDto::default());
-    };
-    let raw: String = row.try_get("value")?;
-    let parsed = serde_json::from_str::<PlaybackPreferencesDto>(&raw).ok();
-    let normalized = parsed.and_then(|preferences| normalize_preferences(preferences).ok());
-    Ok(normalized.unwrap_or_default())
+    crate::preferences::load_playback_prefs(db, account_id).await
 }
 
-/// Persist one account's normalized preferences (single upsert statement).
+/// Persist one account's normalized playback preferences into the unified
+/// preferences store.
 pub async fn save_preferences(
     db: &Db,
     account_id: i64,
     preferences: &PlaybackPreferencesDto,
 ) -> AppResult<()> {
-    let value = serde_json::to_string(preferences)?;
-    sqlx::query(
-        "INSERT INTO account_settings (account_id, key, value, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(account_id, key) DO UPDATE SET
-           value = excluded.value,
-           updated_at = excluded.updated_at",
-    )
-    .bind(account_id)
-    .bind(PREFERENCES_KEY)
-    .bind(value)
-    .bind(now_ms())
-    .execute(db.library())
-    .await?;
-    Ok(())
+    crate::preferences::save_playback_prefs(db, account_id, preferences).await
 }
 
 /// Accept an empty body as defaults; malformed JSON maps to the typed
@@ -110,7 +87,9 @@ fn parse_preferences_body(body: &Bytes) -> AppResult<PlaybackPreferencesDto> {
         .map_err(|err| AppError::validation(format!("invalid playback preferences: {err}")))
 }
 
-fn normalize_preferences(preferences: PlaybackPreferencesDto) -> AppResult<PlaybackPreferencesDto> {
+pub(crate) fn normalize_preferences(
+    preferences: PlaybackPreferencesDto,
+) -> AppResult<PlaybackPreferencesDto> {
     Ok(PlaybackPreferencesDto {
         audio_language: normalize_language_field(preferences.audio_language, "audio_language")?,
         subtitle_language: normalize_language_field(

@@ -6,7 +6,9 @@ import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,6 +43,13 @@ object Routes {
     const val READ_AO3_WORK_PATTERN = "read/ao3/work/{ao3Id}"
     const val READ_TRANSLATIONS = "read/translations"
     const val READ_OPEN_PATTERN = "read/open/{workId}?atEnd={atEnd}&chapter={chapter}"
+
+    const val LISTEN_HOME = "listen/home"
+    const val LISTEN_LIBRARIES = "listen/libraries"
+    const val LISTEN_LISTS = "listen/lists"
+    const val LISTEN_LIKES = "listen/likes"
+    const val LISTEN_HISTORY = "listen/history"
+    const val LISTEN_NOW = "listen/now"
 
     const val SEARCH = "search?q={q}"
     const val SETTINGS = "settings"
@@ -118,15 +127,34 @@ fun primaryDestinations(space: MediaSpace): List<NavDest> = when (space) {
         NavDest("likes", "Likes", Icons.Rounded.Favorite, Routes.READ_LIKES, listOf(Routes.READ_LIKES)),
         NavDest("history", "History", Icons.Rounded.History, Routes.READ_HISTORY, listOf(Routes.READ_HISTORY)),
     )
+    MediaSpace.Listen -> listOf(
+        NavDest("home", "Home", Icons.Rounded.Home, Routes.LISTEN_HOME, listOf(Routes.LISTEN_HOME)),
+        NavDest(
+            "libraries",
+            "Libraries",
+            Icons.Rounded.LibraryMusic,
+            Routes.LISTEN_LIBRARIES,
+            listOf(Routes.LISTEN_LIBRARIES, "listen/library/", "listen/album/", "listen/artist/", "listen/track/"),
+        ),
+        NavDest(
+            "lists",
+            "Playlists",
+            Icons.Rounded.QueueMusic,
+            Routes.LISTEN_LISTS,
+            listOf(Routes.LISTEN_LISTS, "listen/lists/", "listen/playlists/"),
+        ),
+        NavDest("likes", "Likes", Icons.Rounded.Favorite, Routes.LISTEN_LIKES, listOf(Routes.LISTEN_LIKES)),
+        NavDest("history", "History", Icons.Rounded.History, Routes.LISTEN_HISTORY, listOf(Routes.LISTEN_HISTORY)),
+    )
 }
 
-/** Read Space extended destinations (AO3 hub, Translations); empty for Watch. */
+/** Read Space extended destinations (AO3 hub, Translations); empty for Watch and Listen. */
 fun extendedDestinations(space: MediaSpace): List<NavDest> = when (space) {
     MediaSpace.Read -> listOf(
         NavDest("ao3", "AO3", Icons.Rounded.Public, Routes.READ_AO3, listOf(Routes.READ_AO3, "read/ao3/")),
         NavDest("translations", "Translations", Icons.Rounded.Translate, Routes.READ_TRANSLATIONS, listOf(Routes.READ_TRANSLATIONS)),
     )
-    MediaSpace.Watch -> emptyList()
+    MediaSpace.Watch, MediaSpace.Listen -> emptyList()
 }
 
 /** Active destination id for the current route (null for search/settings/immersive routes). */
@@ -143,17 +171,23 @@ fun activeDestinationId(route: String, space: MediaSpace): String? {
 fun spaceForRoute(route: String): MediaSpace? = when {
     route.startsWith("watch/") -> MediaSpace.Watch
     route.startsWith("read/") -> MediaSpace.Read
+    route.startsWith("listen/") -> MediaSpace.Listen
     else -> null
 }
 
 /**
  * Map a server-supplied client route (`/watch/item/1`, `/read/work/3`,
- * `/watch/series/2`, `/read/series/4`) onto an app navigation route. Returns
- * null for unknown/unsafe routes so callers can fall back gracefully.
+ * `/watch/series/2`, `/read/series/4`, `/listen/library/1`) onto an app
+ * navigation route. Returns null for unknown/unsafe routes so callers can fall
+ * back gracefully.
  */
 fun appRouteFromServerRoute(serverRoute: String?): String? {
     val cleaned = serverRoute?.trim()?.trimStart('/') ?: return null
-    val allowed = listOf("watch/item/", "watch/series/", "watch/library/", "read/work/", "read/series/", "read/library/")
+    val allowed = listOf(
+        "watch/item/", "watch/series/", "watch/library/",
+        "read/work/", "read/series/", "read/library/",
+        "listen/library/", "listen/album/", "listen/artist/", "listen/track/",
+    )
     if (allowed.none { cleaned.startsWith(it) }) return null
     if (cleaned.contains("..") || cleaned.contains("//")) return null
     return cleaned

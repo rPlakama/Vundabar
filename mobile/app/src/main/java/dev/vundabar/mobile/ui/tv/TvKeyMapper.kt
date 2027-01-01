@@ -15,6 +15,14 @@ enum class PlayerFocusTier {
     BOTTOM_ACTIONS,
 }
 
+/** Priority-ordered auxiliary D-pad focus targets in the Watch player overlay. */
+enum class PlayerAuxiliaryTarget {
+    ERROR_RETRY,
+    UP_NEXT_START,
+    SKIP_INTRO,
+    ENDED_REPLAY,
+}
+
 /** Vertical focus tiers inside the Manga/Novel reader HUD (ordered top-to-bottom). */
 enum class ReaderFocusTier {
     TOP_BAR,
@@ -101,6 +109,34 @@ object TvKeyMapper {
                 if (hasAuxiliary) PlayerFocusTier.AUXILIARY else PlayerFocusTier.CENTER_TRANSPORT
             PlayerFocusTier.BOTTOM_ACTIONS -> PlayerFocusTier.SCRUBBER
         }
+        else -> null
+    }
+
+    /** Whether any auxiliary action (error retry, Up Next banner, Skip intro, or ended actions) is reachable. */
+    fun hasPlayerAuxiliary(
+        controlsLocked: Boolean,
+        hasError: Boolean,
+        upNextBannerVisible: Boolean,
+        hasSkipIntro: Boolean,
+        ended: Boolean,
+    ): Boolean = !controlsLocked && (hasError || upNextBannerVisible || hasSkipIntro || ended)
+
+    /**
+     * Deterministic D-pad focus priority for [PlayerFocusTier.AUXILIARY]:
+     * error Retry -> Up Next Start episode -> Skip intro -> ended Replay.
+     */
+    fun primaryPlayerAuxiliaryTarget(
+        controlsLocked: Boolean,
+        hasError: Boolean,
+        upNextBannerVisible: Boolean,
+        hasSkipIntro: Boolean,
+        ended: Boolean,
+    ): PlayerAuxiliaryTarget? = when {
+        controlsLocked -> null
+        hasError -> PlayerAuxiliaryTarget.ERROR_RETRY
+        upNextBannerVisible -> PlayerAuxiliaryTarget.UP_NEXT_START
+        hasSkipIntro -> PlayerAuxiliaryTarget.SKIP_INTRO
+        ended -> PlayerAuxiliaryTarget.ENDED_REPLAY
         else -> null
     }
 

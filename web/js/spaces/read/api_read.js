@@ -458,11 +458,13 @@ export const TRANSLATION_PROVIDERS = Object.freeze([
 
 /** Common language options (BCP-47-ish short codes); unknown current values are preserved. */
 export const LANGUAGE_OPTIONS = Object.freeze([
+  { value: 'auto', label: 'Auto-detect' },
   { value: 'en', label: 'English (en)' },
   { value: 'es', label: 'Spanish (es)' },
   { value: 'fr', label: 'French (fr)' },
   { value: 'de', label: 'German (de)' },
   { value: 'pt', label: 'Portuguese (pt)' },
+  { value: 'pt-br', label: 'Portuguese (Brazil) (pt-br)' },
   { value: 'it', label: 'Italian (it)' },
   { value: 'nl', label: 'Dutch (nl)' },
   { value: 'pl', label: 'Polish (pl)' },
@@ -476,15 +478,18 @@ export const LANGUAGE_OPTIONS = Object.freeze([
   { value: 'ja', label: 'Japanese (ja)' },
   { value: 'ko', label: 'Korean (ko)' },
   { value: 'zh', label: 'Chinese (zh)' },
+  { value: 'zh-hans', label: 'Chinese Simplified (zh-hans)' },
+  { value: 'zh-hant', label: 'Chinese Traditional (zh-hant)' },
 ]);
 
 export const DEFAULT_TRANSLATION_PREFS = Object.freeze({
   provider: 'libre_translate',
-  source_language: 'en',
+  source_language: 'auto',
   target_language: 'en',
   model: '',
   endpoint: '',
   api_key_configured: false,
+  language_routes: [],
 });
 
 /** Human label for a provider wire value. */

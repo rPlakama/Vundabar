@@ -91,7 +91,13 @@ fun VundabarRoot() {
 }
 
 private fun isImmersiveRoute(route: String): Boolean =
-    route.startsWith("watch/play/") || route.startsWith("read/open/") || route == Routes.SETTINGS
+    route.startsWith("watch/play/") ||
+        route.startsWith("read/open/") ||
+        route == Routes.LISTEN_NOW ||
+        route == Routes.SETTINGS
+
+private fun mediaSpaceFromWire(wire: String): MediaSpace =
+    MediaSpace.entries.firstOrNull { it.wire == wire } ?: MediaSpace.Watch
 
 @Composable
 private fun MainShell(
@@ -110,10 +116,10 @@ private fun MainShell(
 
     val lastWatchRouteState = rememberSaveable { mutableStateOf(Routes.WATCH_HOME) }
     val lastReadRouteState = rememberSaveable { mutableStateOf(Routes.READ_HOME) }
-    val lastSpaceNameState = rememberSaveable { mutableStateOf("watch") }
+    val lastListenRouteState = rememberSaveable { mutableStateOf(Routes.LISTEN_HOME) }
+    val lastSpaceNameState = rememberSaveable { mutableStateOf(MediaSpace.Watch.wire) }
 
-    val activeSpace = spaceForRoute(route)
-        ?: if (lastSpaceNameState.value == "read") MediaSpace.Read else MediaSpace.Watch
+    val activeSpace = spaceForRoute(route) ?: mediaSpaceFromWire(lastSpaceNameState.value)
     val activeDest = activeDestinationId(route, activeSpace)
 
     LaunchedEffect(route, backStack) {
@@ -122,11 +128,15 @@ private fun MainShell(
         when (spaceForRoute(actual)) {
             MediaSpace.Watch -> {
                 lastWatchRouteState.value = actual
-                lastSpaceNameState.value = "watch"
+                lastSpaceNameState.value = MediaSpace.Watch.wire
             }
             MediaSpace.Read -> {
                 lastReadRouteState.value = actual
-                lastSpaceNameState.value = "read"
+                lastSpaceNameState.value = MediaSpace.Read.wire
+            }
+            MediaSpace.Listen -> {
+                lastListenRouteState.value = actual
+                lastSpaceNameState.value = MediaSpace.Listen.wire
             }
             null -> Unit
         }
@@ -135,7 +145,7 @@ private fun MainShell(
     val navigateTopLambda: (String) -> Unit = { target ->
         val currentEntry = navController.currentBackStackEntry
         val liveRoute = resolvedRoute(currentEntry)
-        val fallbackSpace = if (lastSpaceNameState.value == "read") MediaSpace.Read else MediaSpace.Watch
+        val fallbackSpace = mediaSpaceFromWire(lastSpaceNameState.value)
         val liveSpace = liveRoute?.let(::spaceForRoute) ?: fallbackSpace
         val action = planTopNavigation(
             target = target,
@@ -143,6 +153,7 @@ private fun MainShell(
             activeSpace = liveSpace,
             hasWatchHome = hasBackStackRoute(navController, Routes.WATCH_HOME),
             hasReadHome = hasBackStackRoute(navController, Routes.READ_HOME),
+            hasListenHome = hasBackStackRoute(navController, Routes.LISTEN_HOME),
         )
         when (action) {
             TopNavAction.NoOp -> Unit
@@ -170,13 +181,14 @@ private fun MainShell(
 
     val onSpaceSelectedLambda: (MediaSpace) -> Unit = { space ->
         val liveRoute = resolvedRoute(navController.currentBackStackEntry)
-        val fallbackSpace = if (lastSpaceNameState.value == "read") MediaSpace.Read else MediaSpace.Watch
+        val fallbackSpace = mediaSpaceFromWire(lastSpaceNameState.value)
         val target = planSpaceSwitch(
             requestedSpace = space,
             liveRoute = liveRoute,
             fallbackSpace = fallbackSpace,
             lastWatchRoute = lastWatchRouteState.value,
             lastReadRoute = lastReadRouteState.value,
+            lastListenRoute = lastListenRouteState.value,
         )
         if (target != null) {
             currentNavigateTop(target)

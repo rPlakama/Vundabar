@@ -609,6 +609,24 @@ enum class TranslationProvider(val wire: String) {
 }
 
 @Serializable
+data class TranslationRouteDto(
+    @SerialName("source_language")
+    val sourceLanguage: String = "*",
+    @SerialName("target_language")
+    val targetLanguage: String = "",
+    val provider: TranslationProvider = TranslationProvider.LibreTranslate,
+    val endpoint: String = "",
+    val model: String = "",
+    val enabled: Boolean = true,
+    @SerialName("api_key_configured")
+    val apiKeyConfigured: Boolean = false,
+    @SerialName("api_key")
+    val apiKey: String? = null,
+    @SerialName("clear_api_key")
+    val clearApiKey: Boolean? = null,
+)
+
+@Serializable
 data class TranslationPrefsDto(
     val provider: TranslationProvider = TranslationProvider.LibreTranslate,
     @SerialName("source_language")
@@ -619,6 +637,8 @@ data class TranslationPrefsDto(
     val endpoint: String = "",
     @SerialName("api_key_configured")
     val apiKeyConfigured: Boolean = false,
+    @SerialName("language_routes")
+    val languageRoutes: List<TranslationRouteDto> = emptyList(),
 )
 
 @Serializable
@@ -634,6 +654,8 @@ data class TranslationPrefsUpdate(
     val apiKey: String? = null,
     @SerialName("clear_api_key")
     val clearApiKey: Boolean? = null,
+    @SerialName("language_routes")
+    val languageRoutes: List<TranslationRouteDto>? = null,
 )
 
 @Serializable

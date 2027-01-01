@@ -4,13 +4,22 @@
 //! buffers video/audio/data packets while demuxing a subtitle track out of a
 //! multi-GB remux.
 
-use std::path::Path as FsPath;
-use std::process::Stdio;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::Response;
+use bytes::Bytes;
+use tokio::sync::Semaphore;
 use vundabar_types::ErrorCode;
 
 use crate::error::{AppError, AppResult};
+
+use super::super::external::SubtitleTrack;
+use super::super::media::MediaFileRow;
+use super::temp_extract_path;
 
 /// Upper bound on a subtitle file we are willing to read/convert.
 pub(super) const MAX_SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
@@ -18,6 +27,26 @@ pub(super) const MAX_SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
 /// track out of a multi-GB Blu-ray MKV can take far longer than the old 20 s
 /// slot, so allow two minutes before surfacing a retryable 503.
 pub(super) const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
+/// Caps concurrent subtitle/font FFmpeg subprocesses across all HTTP requests
+/// and background pre-warm tasks to prevent tail-latency spikes and OOM.
+pub(super) const MAX_CONCURRENT_SUBTITLE_FFMPEG: usize = 3;
+
+static SUBTITLE_FFMPEG_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn ffmpeg_semaphore() -> Arc<Semaphore> {
+    Arc::clone(
+        SUBTITLE_FFMPEG_SEMAPHORE
+            .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_SUBTITLE_FFMPEG))),
+    )
+}
+
+fn extraction_timeout_error() -> AppError {
+    AppError::new(
+        ErrorCode::ServiceUnavailable,
+        "media extraction timed out; retry shortly",
+    )
+    .with_details(serde_json::json!({ "retry_after_ms": 1000, "state": "timeout" }))
+}
 
 /// Captured result of a bounded FFmpeg run (stderr is always capped/truncated).
 pub(super) struct FfmpegOutcome {
@@ -34,15 +63,94 @@ pub(super) async fn remove_tmp(path: &FsPath) {
     }
 }
 
-/// Run ffmpeg with bounded time and no stdin; maps a missing binary to a typed
-/// 503 and never leaks stderr to clients.
+/// Return `304 Not Modified` when `If-None-Match` matches `etag`.
+pub(super) fn not_modified_if_match(
+    request_headers: &HeaderMap,
+    etag: Option<&HeaderValue>,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Option<Response> {
+    let tag = etag?;
+    let tag_str = tag.to_str().ok()?;
+    if !crate::http::response::etag_matches(request_headers, tag_str) {
+        return None;
+    }
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NOT_MODIFIED;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::ETAG, tag.clone());
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Some(response)
+}
+
+/// Read a regular file into memory strictly capped at `max_bytes`.
+pub(super) async fn read_bounded_bytes(path: &FsPath, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let err_limit = || std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds limit");
+    let file = tokio::fs::File::open(path).await?;
+    let meta = file.metadata().await?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(err_limit());
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .await?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(err_limit());
+    }
+    Ok(buf)
+}
+
+pub(super) async fn read_bounded_string(path: &FsPath, max_bytes: u64) -> std::io::Result<String> {
+    String::from_utf8(read_bounded_bytes(path, max_bytes).await?)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+/// Open a regular non-empty file for streaming via `ReaderStream`, returning
+/// `(file, len, mtime_ms)` from a single `fstat`.
+pub(super) async fn open_streamable_file(
+    path: &FsPath,
+) -> std::io::Result<Option<(tokio::fs::File, u64, Option<i64>)>> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let meta = file.metadata().await?;
+    Ok((meta.is_file() && meta.len() > 0)
+        .then(|| (file, meta.len(), crate::db::file_mtime_ms(&meta))))
+}
+
+/// Run ffmpeg with bounded concurrency, bounded time and no stdin; maps a
+/// missing binary or timeout to a typed 503 and never leaks stderr to clients.
 pub(super) async fn run_ffmpeg(args: &[String]) -> AppResult<FfmpegOutcome> {
+    let sem = ffmpeg_semaphore();
+    let _permit = match tokio::time::timeout(FFMPEG_TIMEOUT, sem.acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return Err(AppError::internal("failed to run media extraction")),
+        Err(_) => return Err(extraction_timeout_error()),
+    };
     let mut command = tokio::process::Command::new(super::super::ffmpeg::ffmpeg_bin());
     command
         .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let child = match command.spawn() {
         Ok(child) => child,
@@ -70,11 +178,7 @@ pub(super) async fn run_ffmpeg(args: &[String]) -> AppResult<FfmpegOutcome> {
             tracing::error!(error = %err, "wait for ffmpeg");
             Err(AppError::internal("failed to run media extraction"))
         }
-        Err(_) => Err(AppError::new(
-            ErrorCode::ServiceUnavailable,
-            "media extraction timed out; retry shortly",
-        )
-        .with_details(serde_json::json!({ "retry_after_ms": 1000, "state": "timeout" }))),
+        Err(_) => Err(extraction_timeout_error()),
     }
 }
 
@@ -129,7 +233,7 @@ pub(super) fn raw_extract_args(
 
 /// Build one single-pass FFmpeg command extracting multiple embedded subtitle
 /// streams (`(stream_index, muxer_format, output_path)`) untouched with
-/// `-c:s copy` and `-flush_packets 1`, so multi-GB MKVs are scanned once.
+/// `-c:s copy`, so multi-GB MKVs are scanned once.
 pub(super) fn batch_raw_extract_args(input: &str, outputs: &[(i32, &str, &str)]) -> Vec<String> {
     let mut args = base_args();
     args.extend(["-i".to_owned(), input.to_owned()]);
@@ -142,8 +246,6 @@ pub(super) fn batch_raw_extract_args(input: &str, outputs: &[(i32, &str, &str)])
             "-dn".to_owned(),
             "-c:s".to_owned(),
             "copy".to_owned(),
-            "-flush_packets".to_owned(),
-            "1".to_owned(),
             "-f".to_owned(),
             format.to_owned(),
             output.to_owned(),
@@ -185,6 +287,145 @@ pub(super) fn batch_attachment_extract_args(
         "-".to_owned(),
     ]);
     args
+}
+
+pub(super) async fn extract_missing_raw_batch(
+    media: &MediaFileRow,
+    cache_dir: &FsPath,
+    embedded: &[(i32, &'static str, PathBuf)],
+) -> AppResult<()> {
+    let mut missing: Vec<(i32, &'static str, PathBuf, PathBuf)> = Vec::new();
+    for &(stream_index, format, ref cache_path) in embedded {
+        let cached = tokio::fs::metadata(cache_path)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if cached {
+            continue;
+        }
+        let tmp_path = temp_extract_path(cache_dir, media.id, stream_index, "raw")?;
+        missing.push((stream_index, format, tmp_path, cache_path.clone()));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(cache_dir).await?;
+    let tmp_strings: Vec<(i32, &'static str, String)> = missing
+        .iter()
+        .map(|(idx, fmt, tmp, _)| (*idx, *fmt, tmp.to_string_lossy().into_owned()))
+        .collect();
+    let arg_refs: Vec<(i32, &str, &str)> = tmp_strings
+        .iter()
+        .map(|(idx, fmt, tmp)| (*idx, *fmt, tmp.as_str()))
+        .collect();
+    let args = batch_raw_extract_args(&media.fs_path, &arg_refs);
+    let outcome = match run_ffmpeg(&args).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            for (_, _, tmp, _) in &missing {
+                remove_tmp(tmp).await;
+            }
+            return Err(err);
+        }
+    };
+    if !outcome.success {
+        for (_, _, tmp, _) in &missing {
+            remove_tmp(tmp).await;
+        }
+        tracing::warn!(
+            media_file_id = media.id,
+            count = missing.len(),
+            log = %outcome.stderr,
+            "batch raw subtitle extraction failed"
+        );
+        return Err(AppError::internal("failed to extract subtitle tracks"));
+    }
+    for (_, _, tmp, cache_path) in &missing {
+        let non_empty = tokio::fs::metadata(tmp)
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if !non_empty {
+            remove_tmp(tmp).await;
+            continue;
+        }
+        if let Err(err) = tokio::fs::rename(tmp, cache_path).await {
+            remove_tmp(tmp).await;
+            tracing::warn!(
+                error = %err,
+                media_file_id = media.id,
+                path = %cache_path.display(),
+                "cache batch-extracted raw subtitle"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn extract_raw_subtitle(
+    media: &MediaFileRow,
+    track: &SubtitleTrack,
+    cache_path: &FsPath,
+    format: &str,
+) -> AppResult<Option<Bytes>> {
+    // Another flight may have completed between the caller's cache probe and
+    // this leader's execution; re-check before spawning FFmpeg.
+    if tokio::fs::metadata(cache_path)
+        .await
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    {
+        return Ok(None);
+    }
+    let Some(cache_dir) = cache_path.parent() else {
+        return Err(AppError::internal("invalid subtitle cache path"));
+    };
+    tokio::fs::create_dir_all(cache_dir).await?;
+    let tmp_path = temp_extract_path(cache_dir, media.id, track.index, "raw")?;
+    let tmp_string = tmp_path.to_string_lossy();
+    let args = raw_extract_args(&media.fs_path, track.index, format, &tmp_string);
+    let outcome = match run_ffmpeg(&args).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            remove_tmp(&tmp_path).await;
+            return Err(err);
+        }
+    };
+    if !outcome.success {
+        remove_tmp(&tmp_path).await;
+        tracing::error!(media_file_id = media.id, stream_index = track.index, log = %outcome.stderr, "raw subtitle extraction failed");
+        return Err(AppError::internal("failed to extract raw subtitle track"));
+    }
+    match tokio::fs::metadata(&tmp_path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_SUBTITLE_BYTES => {}
+        Ok(meta) if meta.len() > MAX_SUBTITLE_BYTES => {
+            remove_tmp(&tmp_path).await;
+            return Err(AppError::validation("subtitle file is too large"));
+        }
+        Ok(_) => {
+            remove_tmp(&tmp_path).await;
+            tracing::error!(media_file_id = media.id, stream_index = track.index, "raw subtitle extraction produced no data");
+            return Err(AppError::internal("failed to extract raw subtitle track"));
+        }
+        Err(err) => {
+            remove_tmp(&tmp_path).await;
+            tracing::error!(error = %err, media_file_id = media.id, stream_index = track.index, "stat extracted raw subtitle");
+            return Err(AppError::internal(
+                "failed to read extracted subtitle track",
+            ));
+        }
+    }
+    if let Err(err) = tokio::fs::rename(&tmp_path, cache_path).await {
+        // Fallback: if atomic cache publish fails, buffer once into refcounted
+        // `Bytes` so the leader and any coalesced waiters can still serve it.
+        let bytes = read_bounded_bytes(&tmp_path, MAX_SUBTITLE_BYTES).await;
+        remove_tmp(&tmp_path).await;
+        tracing::warn!(error = %err, media_file_id = media.id, stream_index = track.index, "cache raw subtitle track");
+        return match bytes {
+            Ok(data) if !data.is_empty() => Ok(Some(Bytes::from(data))),
+            _ => Err(AppError::internal(
+                "failed to read extracted subtitle track",
+            )),
+        };
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -232,8 +473,12 @@ mod tests {
         assert!(has_seq(&args, &["-map", "0:4"]), "{args:?}");
         assert!(has_seq(&args, &["-vn", "-an", "-dn"]), "{args:?}");
         assert!(
-            has_seq(&args, &["-c:s", "copy", "-flush_packets", "1", "-f", "ass"]),
+            has_seq(&args, &["-c:s", "copy", "-f", "ass"]),
             "{args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "-flush_packets"),
+            "batch/raw extraction should not flush per packet: {args:?}"
         );
         assert_eq!(args.last().map(String::as_str), Some("/cache/out.raw.ass"));
     }

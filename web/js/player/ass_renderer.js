@@ -175,8 +175,37 @@ function waitForPromise(promise, timeoutMs, signal) {
   });
 }
 
+let _defaultModulePromise = null;
+const _customModulePromises = new WeakMap();
+
 function defaultLoadModule() {
   return import(ASS_MODULE_URL);
+}
+
+/**
+ * Start (or reuse) loading the JASSUB module so it runs in parallel with
+ * fetching the raw ASS document instead of forming a serial waterfall.
+ */
+export function preloadAssModule(loadModule) {
+  if (typeof loadModule === 'function' && loadModule !== defaultLoadModule) {
+    const cached = _customModulePromises.get(loadModule);
+    if (cached) return cached;
+    const pending = Promise.resolve()
+      .then(() => loadModule())
+      .catch((error) => {
+        _customModulePromises.delete(loadModule);
+        throw error;
+      });
+    _customModulePromises.set(loadModule, pending);
+    return pending;
+  }
+  if (!_defaultModulePromise) {
+    _defaultModulePromise = defaultLoadModule().catch((error) => {
+      _defaultModulePromise = null;
+      throw error;
+    });
+  }
+  return _defaultModulePromise;
 }
 
 function swallow(result) {
@@ -334,7 +363,7 @@ export class AssRenderer {
 
     let Jassub = null;
     try {
-      const mod = await this._loadModule();
+      const mod = await preloadAssModule(this._loadModule);
       Jassub = resolveJassubCtor(mod);
       if (typeof Jassub !== 'function') throw new Error('JASSUB export missing');
     } catch {

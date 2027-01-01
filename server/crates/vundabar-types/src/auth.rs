@@ -37,6 +37,8 @@ pub enum ApiKeyScope {
     ReadWatch,
     #[serde(rename = "read:read")]
     ReadRead,
+    #[serde(rename = "read:listen")]
+    ReadListen,
     #[serde(rename = "write:progress")]
     WriteProgress,
     #[serde(rename = "admin")]
@@ -49,6 +51,7 @@ impl ApiKeyScope {
         match self {
             Self::ReadWatch => "read:watch",
             Self::ReadRead => "read:read",
+            Self::ReadListen => "read:listen",
             Self::WriteProgress => "write:progress",
             Self::Admin => "admin",
         }
@@ -59,6 +62,7 @@ impl ApiKeyScope {
         match value.trim() {
             "read:watch" => Some(Self::ReadWatch),
             "read:read" => Some(Self::ReadRead),
+            "read:listen" => Some(Self::ReadListen),
             "write:progress" => Some(Self::WriteProgress),
             "admin" => Some(Self::Admin),
             _ => None,
@@ -67,10 +71,11 @@ impl ApiKeyScope {
 
     /// All scopes, in a stable display order.
     #[must_use]
-    pub fn all() -> [Self; 4] {
+    pub fn all() -> [Self; 5] {
         [
             Self::ReadWatch,
             Self::ReadRead,
+            Self::ReadListen,
             Self::WriteProgress,
             Self::Admin,
         ]
@@ -199,13 +204,14 @@ mod tests {
         let scopes = [
             ApiKeyScope::ReadWatch,
             ApiKeyScope::ReadRead,
+            ApiKeyScope::ReadListen,
             ApiKeyScope::WriteProgress,
             ApiKeyScope::Admin,
         ];
         let text = serde_json::to_string(&scopes);
         assert_eq!(
             text.ok().as_deref(),
-            Some(r#"["read:watch","read:read","write:progress","admin"]"#)
+            Some(r#"["read:watch","read:read","read:listen","write:progress","admin"]"#)
         );
         for scope in ApiKeyScope::all() {
             assert_eq!(ApiKeyScope::parse(scope.as_str()), Some(scope));

@@ -7,11 +7,13 @@
 import { el, icon, button, formField, formatDate, openDialog, showSnackbar } from './components.js';
 import { api } from './api.js';
 import { HEX_COLOR_RE } from './api_helpers.js';
-import { SUPPORTED_LOCALES, getLocale, setLocale, t } from './i18n.js';
+import { SUPPORTED_LOCALES, getLocale, onLocaleChange, setLocale, t } from './i18n.js';
+import { onPreferencesSignOut } from './preferences_sync.js';
 import {
   getAccentColor,
   getAmoledDark,
   getThemePreference,
+  onChange as onThemeChange,
   setAccentColor,
   setAmoledDark,
   setThemePreference,
@@ -52,6 +54,12 @@ const API_SCOPES = [
     id: 'read:read',
     label: 'Read library (read)',
     description: 'Read the Read catalog, works, chapters, the AO3 hub, and search.',
+    defaultOn: true,
+  },
+  {
+    id: 'read:listen',
+    label: 'Listen library (read)',
+    description: 'Read the Listen catalog, tracks, albums, artists, playlists, and search.',
     defaultOn: true,
   },
   {
@@ -139,6 +147,11 @@ function readAuthState(ctx) {
 
 function finishSignOut(ctx) {
   try {
+    onPreferencesSignOut();
+  } catch {
+    /* ignore */
+  }
+  try {
     if (typeof api.clearAuthState === 'function') api.clearAuthState();
   } catch {
     /* ignore */
@@ -197,6 +210,7 @@ function buildThemeSection({ idPrefix, headingId, title, description, onLocaleCh
     'aria-labelledby': labelId,
   });
   const current = currentThemePreference();
+  const inputsByValue = new Map();
   for (const option of THEME_OPTIONS) {
     const optionLabel = t(option.labelKey);
     const inputId = `${idPrefix}-${option.value}`;
@@ -212,6 +226,7 @@ function buildThemeSection({ idPrefix, headingId, title, description, onLocaleCh
     input.name = 'theme-preference';
     input.value = option.value;
     input.checked = option.value === current;
+    inputsByValue.set(option.value, input);
     input.addEventListener('change', () => {
       if (!input.checked) return;
       try {
@@ -318,7 +333,7 @@ function buildThemeSection({ idPrefix, headingId, title, description, onLocaleCh
   });
   syncAccentUi(currentAccent);
   const accentRow = el('div', { class: 'settings-accent-row' }, swatches, picker, hexInput, resetBtn);
-  return el(
+  const section = el(
     'section',
     { class: 'card settings-section settings-appearance', 'aria-labelledby': headingId },
     el('h2', { class: 'section-title', id: headingId }, title),
@@ -331,6 +346,35 @@ function buildThemeSection({ idPrefix, headingId, title, description, onLocaleCh
     accentRow,
     status,
   );
+  // Keep controls in sync when remote preferences apply while this view is open.
+  let seenConnected = false;
+  const checkConnected = () => {
+    if (section.isConnected) {
+      seenConnected = true;
+      return true;
+    }
+    return !seenConnected;
+  };
+  const offTheme = onThemeChange((detail) => {
+    if (!checkConnected()) {
+      offTheme();
+      return;
+    }
+    const target = inputsByValue.get(detail.preference);
+    if (target) target.checked = true;
+    amoledField.input.checked = Boolean(detail.amoled);
+    syncAccentUi(detail.accent || null);
+  });
+  const offLocale = onLocaleChange((nextLocale) => {
+    if (!checkConnected()) {
+      offLocale();
+      return;
+    }
+    if (languageField.input.value !== nextLocale) {
+      languageField.input.value = nextLocale;
+    }
+  });
+  return section;
 }
 
 // --- API keys: create form + one-time secret dialog -------------------------
@@ -394,8 +438,8 @@ function buildCreateKeyForm() {
     );
   }
   const presets = [
-    { label: 'Read-only', values: ['read:watch', 'read:read'] },
-    { label: 'Progress sync', values: ['read:watch', 'read:read', 'write:progress'] },
+    { label: 'Read-only', values: ['read:watch', 'read:read', 'read:listen'] },
+    { label: 'Progress sync', values: ['read:watch', 'read:read', 'read:listen', 'write:progress'] },
     { label: 'Full admin', values: API_SCOPE_IDS },
   ];
   const presetRow = el(

@@ -6,6 +6,11 @@
 import { initTheme } from './core/theme.js';
 import { initI18n } from './core/i18n.js';
 import { api } from './core/api.js';
+import {
+  flushPreferences,
+  onPreferencesSignOut,
+  pullPreferences,
+} from './core/preferences_sync.js';
 import { loadWasm } from './core/wasm.js';
 import { createRouter } from './core/router.js';
 import { initShell } from './core/shell.js';
@@ -72,6 +77,28 @@ async function boot() {
     }
   }
 
+  // Sync per-account preferences asynchronously once auth is confirmed.
+  const accountIdOf = (state) =>
+    state && state.authenticated && state.account && state.account.id !== null && state.account.id !== undefined
+      ? String(state.account.id)
+      : null;
+  let lastAccountId = accountIdOf(api.getAuthState());
+  if (lastAccountId !== null) {
+    void pullPreferences();
+  }
+  api.on('auth:changed', (auth) => {
+    const nextAccountId = accountIdOf(auth);
+    if (nextAccountId === lastAccountId) return;
+    const prevAccountId = lastAccountId;
+    lastAccountId = nextAccountId;
+    if (prevAccountId !== null && nextAccountId !== prevAccountId) {
+      onPreferencesSignOut();
+    }
+    if (nextAccountId !== null) {
+      void pullPreferences();
+    }
+  });
+
   const router = createRouter({ routes, api });
   const shell = initShell({ api, router });
   router.setShell(shell);
@@ -106,11 +133,15 @@ async function boot() {
     }
   });
 
-  // Connectivity transitions: replay the silent ledger queue on reconnect and
-  // recover a boot-time offline session once the server is reachable again.
+  // Connectivity transitions: replay the silent ledger queue and flush queued
+  // preference patches on reconnect, and recover a boot-time offline session.
+  window.addEventListener('online', () => {
+    void flushPreferences();
+  });
   api.on('connectivity', (state) => {
     if (state !== 'online') return;
     void replayLedger();
+    void flushPreferences();
     const pathname = window.location.pathname || '/';
     if (AUTH_ROUTES.has(pathname) && !api.getAuthState().authenticated) {
       api

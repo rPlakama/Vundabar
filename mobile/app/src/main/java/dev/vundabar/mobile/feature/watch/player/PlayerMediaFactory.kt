@@ -114,6 +114,27 @@ object PlayerMediaFactory {
         return builder.build()
     }
 
+    /**
+     * Build a Media3 [MediaItem] mounting only [selectedSubtitle] when non-null
+     * and non-burn-in (or zero side-loaded subtitles when `null`), avoiding eager
+     * parallel fetches of every text track on playback start.
+     *
+     * Callers adopting this helper must reload or dynamically merge the
+     * selected subtitle source when switching between non-burn-in tracks.
+     */
+    fun buildMediaItemForSubtitle(
+        playback: PlaybackInfo,
+        selectedSubtitle: SubtitleTrackDto?,
+        baseUrl: String,
+    ): MediaItem? {
+        val active = selectedSubtitle?.takeUnless { it.requiresBurnIn }
+        return buildMediaItem(
+            playback = playback,
+            subtitles = listOfNotNull(active),
+            baseUrl = baseUrl,
+        )
+    }
+
     /** Build an open request for the in-house native Rust player ([RustPlayerBridge]). */
     fun buildRustOpenRequest(
         itemId: Long,

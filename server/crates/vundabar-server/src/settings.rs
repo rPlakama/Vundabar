@@ -6,12 +6,15 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use vundabar_types::{
     Ao3SettingsDto, BrandingDto, MetadataProviderConfigDto, MetadataProviderId, ServerSettingsDto,
-    ServerSettingsUpdate, TranslationSettingsDto,
+    ServerSettingsUpdate, TranslationProvider, TranslationSettingsDto, normalize_language_tag,
 };
 
 use crate::config::Config;
 use crate::db::{Db, now_ms};
 use crate::error::{AppError, AppResult};
+use crate::read::translation_resolver::{
+    load_route_dtos, replace_routes, validate_endpoint, validate_model,
+};
 
 /// Settings keys stored in `server_settings`.
 pub const KEY_BRANDING: &str = "branding";
@@ -243,6 +246,7 @@ pub fn default_translation() -> TranslationSettingsDto {
         default_model: String::new(),
         default_endpoint: "http://127.0.0.1:5000".to_owned(),
         audit_retention_days: 90,
+        language_routes: Vec::new(),
     }
 }
 
@@ -369,10 +373,11 @@ pub async fn load_settings(db: &Db, config: &Config) -> AppResult<ServerSettings
         def.clear_api_key = None;
         metadata_providers.push(def);
     }
-    let translation = match get_raw(db, KEY_TRANSLATION).await? {
+    let mut translation: TranslationSettingsDto = match get_raw(db, KEY_TRANSLATION).await? {
         Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_translation()),
         None => default_translation(),
     };
+    translation.language_routes = load_route_dtos(db, None).await?;
     let ao3 = match get_raw(db, KEY_AO3).await? {
         Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_ao3(config)),
         None => default_ao3(config),
@@ -478,22 +483,46 @@ pub async fn save_settings(
     }
 
     if let Some(mut translation) = update.translation {
-        if translation.default_target_language.trim().is_empty() {
+        let provider_raw = translation.default_provider.trim().to_ascii_lowercase();
+        let Some(provider) = TranslationProvider::parse(&provider_raw) else {
             return Err(AppError::validation(
-                "translation.target_language is required",
+                "translation.default_provider is invalid",
             ));
-        }
-        if !translation.default_endpoint.is_empty()
-            && !translation.default_endpoint.starts_with("http://")
-            && !translation.default_endpoint.starts_with("https://")
+        };
+        translation.default_provider = provider.as_str().to_owned();
+        let source_raw = translation.default_source_language.trim();
+        translation.default_source_language = if source_raw.is_empty()
+            || source_raw.eq_ignore_ascii_case("auto")
+            || source_raw == "*"
         {
-            return Err(AppError::validation(
-                "translation.default_endpoint must be http(s) or empty",
-            ));
-        }
+            "auto".to_owned()
+        } else {
+            normalize_language_tag(source_raw, true).ok_or_else(|| {
+                AppError::validation(
+                    "translation.default_source_language must be a valid BCP-47 tag or auto",
+                )
+            })?
+        };
+        translation.default_target_language =
+            normalize_language_tag(&translation.default_target_language, false).ok_or_else(
+                || {
+                    AppError::validation(
+                        "translation.default_target_language must be a valid BCP-47 language tag",
+                    )
+                },
+            )?;
+        translation.default_endpoint = validate_endpoint(
+            &translation.default_endpoint,
+            "translation.default_endpoint",
+            true,
+        )?;
+        translation.default_model =
+            validate_model(&translation.default_model, "translation.default_model")?;
         if translation.audit_retention_days < 1 || translation.audit_retention_days > 3650 {
             translation.audit_retention_days = current.translation.audit_retention_days;
         }
+        let routes = std::mem::take(&mut translation.language_routes);
+        replace_routes(db, &config.data_dir, None, &routes).await?;
         set_raw(db, KEY_TRANSLATION, &json!(translation)).await?;
     }
 

@@ -236,7 +236,7 @@ export async function mountAccount(root, ctx = {}) {
         idPrefix: 'account-theme',
         headingId: 'account-appearance-heading',
         title: 'Appearance',
-        description: 'Quick theme switch for this device. Your preference is saved in this browser.',
+        description: 'Quick theme switch. Your appearance preferences sync across your signed-in devices.',
       }),
       shortcuts,
       signOutSection,

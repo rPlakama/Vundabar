@@ -7,6 +7,7 @@
 // (`dark|light|auto`) and `html[data-theme]` the resolved `dark|light`.
 
 import { HEX_COLOR_RE } from './api_helpers.js';
+import { queuePatch, registerPreferenceListener } from './preferences_sync.js';
 import { paletteCssVars } from './wasm.js';
 
 const STORAGE_KEY = 'vundabar.theme';
@@ -227,6 +228,7 @@ export function initTheme() {
   paint();
   if (accentHex) void applyAccentAsync(accentHex);
   refreshCoverPalettes();
+  registerPreferenceListener('theme', applyRemoteTheme);
   return resolved;
 }
 
@@ -259,6 +261,7 @@ export function setThemePreference(pref) {
     refreshCoverPalettes();
   }
   if (prefChanged || resolvedChanged) notify();
+  queuePatch({ theme: { mode: preference } });
   return resolved;
 }
 
@@ -279,6 +282,7 @@ export function setAmoledDark(enabled) {
     mountAccentSheet();
     notify();
   }
+  queuePatch({ theme: { amoled_dark: amoledDark } });
   return amoledDark;
 }
 
@@ -296,7 +300,51 @@ export function setAccentColor(hex) {
   safeStorageSet(accentHex, ACCENT_STORAGE_KEY);
   void applyAccentAsync(accentHex);
   if (changed) notify();
+  queuePatch({ theme: { accent_hex: accentHex } });
   return accentHex;
+}
+
+/**
+ * Apply a remote `ThemePreferencesDto` snapshot without re-queuing a PATCH.
+ * Updates both memory state and first-paint localStorage keys for zero-FOUC reloads.
+ */
+export function applyRemoteTheme(themeDto) {
+  if (!themeDto || typeof themeDto !== 'object') return resolved;
+  if (!initialized) initTheme();
+  const nextPref = VALID_PREFERENCES.has(themeDto.mode) ? themeDto.mode : preference;
+  const nextAmoled = typeof themeDto.amoled_dark === 'boolean' ? themeDto.amoled_dark : amoledDark;
+  const hasAccent = Object.prototype.hasOwnProperty.call(themeDto, 'accent_hex');
+  const nextAccent = hasAccent
+    ? (typeof themeDto.accent_hex === 'string' && /^#[0-9a-f]{6}$/.test(themeDto.accent_hex)
+      ? themeDto.accent_hex
+      : null)
+    : accentHex;
+
+  const prefChanged = nextPref !== preference;
+  const amoledChanged = nextAmoled !== amoledDark;
+  const accentChanged = nextAccent !== accentHex;
+
+  preference = nextPref;
+  amoledDark = nextAmoled;
+  accentHex = nextAccent;
+
+  safeStorageSet(preference, STORAGE_KEY);
+  safeStorageSet(amoledDark ? 'true' : 'false', AMOLED_STORAGE_KEY);
+  safeStorageSet(accentHex, ACCENT_STORAGE_KEY);
+
+  const nextResolved = resolvePreference(preference);
+  const resolvedChanged = nextResolved !== resolved;
+  resolved = nextResolved;
+
+  paint();
+  if (accentChanged) {
+    void applyAccentAsync(accentHex);
+  } else if (resolvedChanged || amoledChanged) {
+    mountAccentSheet();
+  }
+  if (resolvedChanged) refreshCoverPalettes();
+  if (prefChanged || resolvedChanged || amoledChanged || accentChanged) notify();
+  return resolved;
 }
 
 /**
@@ -480,6 +528,7 @@ export default {
   setAccentColor,
   getAmoledDark,
   setAmoledDark,
+  applyRemoteTheme,
   onChange,
   applyCoverPalette,
   clearCoverPalette,

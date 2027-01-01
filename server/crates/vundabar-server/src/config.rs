@@ -275,7 +275,7 @@ impl Config {
         for lib in raw.declarative_libraries {
             let space = MediaSpace::parse(&lib.space).ok_or_else(|| {
                 ConfigError::Invalid(format!(
-                    "library '{}' has invalid space '{}' (watch|read)",
+                    "library '{}' has invalid space '{}' (watch|read|listen)",
                     lib.name, lib.space
                 ))
             })?;

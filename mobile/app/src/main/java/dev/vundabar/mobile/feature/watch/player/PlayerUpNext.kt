@@ -27,14 +27,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +51,8 @@ import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.dto.WatchChapterDto
 import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.core.network.dto.WatchSegmentDto
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
+import dev.vundabar.mobile.ui.components.focusHighlight
 import kotlinx.coroutines.delay
 
 /** Pure JVM Up Next detection & countdown math (mirrored 1:1 with web `player_next_up.js`). */
@@ -118,6 +127,72 @@ object PlayerUpNextLogic {
     }
 }
 
+/** Tracks D-pad focus inside [FloatingUpNextBanner] and manages auto-focus/restore transitions. */
+internal class PlayerUpNextFocusState(
+    val isFocused: Boolean,
+    val onFocusChanged: (Boolean) -> Unit,
+)
+
+@Composable
+internal fun rememberPlayerUpNextFocusState(
+    tv: Boolean,
+    ended: Boolean,
+    bannerVisible: Boolean,
+    hasError: Boolean,
+    showSettingsSheet: Boolean,
+    controlsVisible: Boolean,
+    controlsLocked: Boolean,
+    focusRefs: PlayerFocusRefs,
+    rootFocus: FocusRequester,
+    onInteraction: () -> Unit,
+): PlayerUpNextFocusState {
+    var upNextFocused by remember { mutableStateOf(false) }
+    var hadUpNextFocus by remember { mutableStateOf(false) }
+    var wasUpNextVisible by remember { mutableStateOf(false) }
+    val currentBannerVisible by rememberUpdatedState(bannerVisible)
+    val currentControlsVisible by rememberUpdatedState(controlsVisible)
+    val currentControlsLocked by rememberUpdatedState(controlsLocked)
+    val currentOnInteraction by rememberUpdatedState(onInteraction)
+
+    val onFocusChanged: (Boolean) -> Unit = remember {
+        { focused ->
+            upNextFocused = focused
+            if (focused) {
+                hadUpNextFocus = true
+                currentOnInteraction()
+            } else if (currentBannerVisible) {
+                hadUpNextFocus = false
+            }
+        }
+    }
+
+    LaunchedEffect(bannerVisible) {
+        if (wasUpNextVisible && !bannerVisible && (upNextFocused || hadUpNextFocus)) {
+            upNextFocused = false
+            hadUpNextFocus = false
+            val restoreTarget = if (currentControlsVisible && !currentControlsLocked) focusRefs.centerPlay else rootFocus
+            if (runCatching { restoreTarget.requestFocus() }.isFailure) {
+                runCatching { rootFocus.requestFocus() }
+            }
+        }
+        wasUpNextVisible = bannerVisible
+    }
+
+    LaunchedEffect(tv, ended, bannerVisible, hasError, showSettingsSheet) {
+        if (tv && ended && bannerVisible && !hasError && !showSettingsSheet) {
+            delay(120)
+            if (runCatching { focusRefs.upNextStart.requestFocus() }.isFailure) {
+                delay(120)
+                runCatching { focusRefs.upNextStart.requestFocus() }
+            }
+        }
+    }
+
+    return remember(upNextFocused, onFocusChanged) {
+        PlayerUpNextFocusState(isFocused = upNextFocused, onFocusChanged = onFocusChanged)
+    }
+}
+
 /**
  * Floating bottom-start Jellyfin/Netflix-style Up Next banner that appears
  * automatically during ending/outro segments (or the final 30s fallback) and
@@ -133,13 +208,34 @@ fun FloatingUpNextBanner(
     onStartEpisode: (Long) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    visible: Boolean = nextEpisode != null && !dismissed && (ended || preEndProgress != null),
+    startFocusRequester: FocusRequester? = null,
+    dismissFocusRequester: FocusRequester? = null,
+    upTarget: FocusRequester? = null,
+    downTarget: FocusRequester? = null,
+    rightTarget: FocusRequester? = null,
+    onFocusStateChanged: (Boolean) -> Unit = {},
 ) {
-    val visible = nextEpisode != null && !dismissed && (ended || preEndProgress != null)
+    val fallbackStartFocus = remember { FocusRequester() }
+    val fallbackDismissFocus = remember { FocusRequester() }
+    val resolvedStartFocus = startFocusRequester ?: fallbackStartFocus
+    val resolvedDismissFocus = dismissFocusRequester ?: fallbackDismissFocus
     var countdownLeft by remember(nextEpisode?.id, ended) { mutableIntStateOf(PlayerUpNextLogic.COUNTDOWN_SECONDS) }
 
+    DisposableEffect(visible) {
+        if (!visible) {
+            onFocusStateChanged(false)
+        }
+        onDispose {
+            if (visible) {
+                onFocusStateChanged(false)
+            }
+        }
+    }
+
     LaunchedEffect(visible, ended, nextEpisode?.id) {
+        val targetId = nextEpisode?.id ?: return@LaunchedEffect
         if (!visible || !ended) return@LaunchedEffect
-        val targetId = nextEpisode.id
         countdownLeft = PlayerUpNextLogic.COUNTDOWN_SECONDS
         while (countdownLeft > 0) {
             delay(1_000L)
@@ -149,7 +245,11 @@ fun FloatingUpNextBanner(
     }
 
     val bottomPad by animateDpAsState(
-        targetValue = if (hudVisible) 128.dp else 24.dp,
+        targetValue = when {
+            hudVisible && ended -> 184.dp
+            hudVisible -> 128.dp
+            else -> 24.dp
+        },
         label = "upNextBottom",
     )
 
@@ -173,7 +273,9 @@ fun FloatingUpNextBanner(
             color = Color.Black.copy(alpha = 0.88f),
             contentColor = Color.White,
             tonalElevation = 4.dp,
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .onFocusChanged { onFocusStateChanged(it.hasFocus) },
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -218,6 +320,19 @@ fun FloatingUpNextBanner(
                     Button(
                         onClick = { onStartEpisode(next.id) },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .focusRequester(resolvedStartFocus)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = resolvedDismissFocus
+                                up = if (hudVisible && upTarget != null) upTarget else FocusRequester.Cancel
+                                down = if (hudVisible && downTarget != null) downTarget else FocusRequester.Cancel
+                            }
+                            .focusHighlight(
+                                shape = FocusHighlightDefaults.ButtonShape,
+                                ringColor = Color.White,
+                                haloColor = Color.Black,
+                            ),
                     ) {
                         Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -225,6 +340,19 @@ fun FloatingUpNextBanner(
                     }
                     TextButton(
                         onClick = onDismiss,
+                        modifier = Modifier
+                            .focusRequester(resolvedDismissFocus)
+                            .focusProperties {
+                                left = resolvedStartFocus
+                                right = rightTarget ?: FocusRequester.Cancel
+                                up = if (hudVisible && upTarget != null) upTarget else FocusRequester.Cancel
+                                down = if (hudVisible && downTarget != null) downTarget else FocusRequester.Cancel
+                            }
+                            .focusHighlight(
+                                shape = FocusHighlightDefaults.ButtonShape,
+                                ringColor = Color.White,
+                                haloColor = Color.Black,
+                            ),
                     ) {
                         Text(stringResource(R.string.common_dismiss), color = Color.White)
                     }

@@ -2,13 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Top-level media domain. Watch and Read are strictly isolated; `listen` is a
-/// reserved extension hook (Wave 7) and never appears in V1 responses.
+/// Top-level media domain. Watch, Read and Listen are strictly isolated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaSpace {
     Watch,
     Read,
+    Listen,
 }
 
 impl MediaSpace {
@@ -17,6 +17,7 @@ impl MediaSpace {
         match self {
             Self::Watch => "watch",
             Self::Read => "read",
+            Self::Listen => "listen",
         }
     }
 
@@ -25,6 +26,7 @@ impl MediaSpace {
         match value {
             "watch" => Some(Self::Watch),
             "read" => Some(Self::Read),
+            "listen" => Some(Self::Listen),
             _ => None,
         }
     }
@@ -40,6 +42,7 @@ pub enum LibraryKind {
     Manga,
     Novels,
     Books,
+    Music,
 }
 
 impl LibraryKind {
@@ -52,6 +55,7 @@ impl LibraryKind {
             Self::Manga => "manga",
             Self::Novels => "novels",
             Self::Books => "books",
+            Self::Music => "music",
         }
     }
 
@@ -64,6 +68,7 @@ impl LibraryKind {
             "manga" => Some(Self::Manga),
             "novels" => Some(Self::Novels),
             "books" => Some(Self::Books),
+            "music" => Some(Self::Music),
             _ => None,
         }
     }
@@ -74,6 +79,7 @@ impl LibraryKind {
         match self {
             Self::Films | Self::Series | Self::Anime => MediaSpace::Watch,
             Self::Manga | Self::Novels | Self::Books => MediaSpace::Read,
+            Self::Music => MediaSpace::Listen,
         }
     }
 }
@@ -174,11 +180,15 @@ mod tests {
             (LibraryKind::Manga, MediaSpace::Read),
             (LibraryKind::Novels, MediaSpace::Read),
             (LibraryKind::Books, MediaSpace::Read),
+            (LibraryKind::Music, MediaSpace::Listen),
         ];
         for (kind, space) in kinds {
             assert_eq!(LibraryKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(MediaSpace::parse(space.as_str()), Some(space));
             assert_eq!(kind.space(), space);
         }
-        assert_eq!(LibraryKind::parse("music"), None);
+        assert_eq!(LibraryKind::parse("music"), Some(LibraryKind::Music));
+        assert_eq!(MediaSpace::parse("listen"), Some(MediaSpace::Listen));
+        assert_eq!(LibraryKind::parse("podcasts"), None);
     }
 }

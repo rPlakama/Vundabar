@@ -118,18 +118,8 @@ pub fn prepare_artwork(
     if std::fs::create_dir_all(&root).is_err() {
         return None;
     }
-    let prefix = format!("{entry_kind}-{entry_id}-");
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(&prefix) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
     let file_name = format!(
-        "{prefix}{}.{extension}",
+        "{entry_kind}-{entry_id}-{}.{extension}",
         &content_hash[..content_hash.len().min(16)]
     );
     let cache_path = root.join(&file_name);

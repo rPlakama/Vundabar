@@ -83,8 +83,9 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
       const providerFieldNew = read.selectField({
         id: 'new-translation-provider',
         name: 'provider',
-        label: 'Provider',
-        value: prefs.provider || 'openai',
+        label: 'Provider override (optional)',
+        value: '',
+        includeEmpty: 'Auto (use language rules / default)',
         options: read.TRANSLATION_PROVIDERS,
       });
 
@@ -182,8 +183,8 @@ export function createNewTranslationOpener({ getPrefs, isPrefsLoaded, loadPrefs,
               const payload = {
                 work_id: Number(workId),
                 target_language: targetFieldNew.select.value || prefs.target_language || 'en',
-                provider: providerFieldNew.select.value || prefs.provider || undefined,
               };
+              if (providerFieldNew.select.value) payload.provider = providerFieldNew.select.value;
               if (chapterIdx !== undefined) payload.chapter_idx = chapterIdx;
               try {
                 if (dlg && typeof dlg.setBusy === 'function') dlg.setBusy(true);

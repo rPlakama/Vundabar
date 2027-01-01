@@ -126,14 +126,39 @@ fun PlayerScreen(
     var hudInteractionTick by remember { mutableLongStateOf(0L) }
     var pendingHudFocus by remember { mutableStateOf<PlayerFocusTier?>(null) }
 
+    val playback = state.playback
+    val activeIntro = playback?.let { PlayerMediaFactory.activeIntroSegment(it, positionMs) }
+    val showSkipIntro = activeIntro != null && !controlsLocked && !state.ended && !inPipMode
+    val upNextPreEnd = remember(positionMs, durationMs, playback?.segments, playback?.chapters, state.ended) {
+        if (playback == null || state.ended) null
+        else PlayerUpNextLogic.computePreEndProgress(positionMs, durationMs, playback.segments, playback.chapters)
+    }
+    val upNextEligible = playback != null && !inPipMode && state.detail?.nextEpisode != null &&
+        !upNextDismissed && (state.ended || upNextPreEnd != null)
+    val upNextBannerVisible = upNextEligible && !controlsLocked
+
     fun noteHudInteraction() {
         hudInteractionTick += 1L
     }
 
+    val upNextFocusState = rememberPlayerUpNextFocusState(
+        tv = tv,
+        ended = state.ended,
+        bannerVisible = upNextBannerVisible,
+        hasError = playerError != null,
+        showSettingsSheet = showSettingsSheet,
+        controlsVisible = controlsVisible,
+        controlsLocked = controlsLocked,
+        focusRefs = focusRefs,
+        rootFocus = rootFocus,
+        onInteraction = ::noteHudInteraction,
+    )
+    val upNextFocused = upNextFocusState.isFocused
+
     fun dismissHud() {
         pendingHudFocus = null
         controlsVisible = false
-        runCatching { rootFocus.requestFocus() }
+        if (!upNextFocused) runCatching { rootFocus.requestFocus() }
     }
 
     fun showOsd(label: String, fraction: Float? = null) {
@@ -148,8 +173,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, showSettingsSheet, scrubFraction, hudInteractionTick) {
-        if (controlsVisible && isPlaying && !showSettingsSheet && scrubFraction == null) {
+    LaunchedEffect(controlsVisible, isPlaying, showSettingsSheet, scrubFraction, upNextFocused, hudInteractionTick) {
+        if (controlsVisible && isPlaying && !showSettingsSheet && scrubFraction == null && !upNextFocused) {
             delay(TvKeyMapper.PLAYER_HUD_IDLE_TIMEOUT_MS)
             dismissHud()
         }
@@ -157,13 +182,17 @@ fun PlayerScreen(
 
     LaunchedEffect(controlsVisible, pendingHudFocus) {
         if (!controlsVisible) {
-            runCatching { rootFocus.requestFocus() }
+            if (!upNextFocused) runCatching { rootFocus.requestFocus() }
         } else {
             val tier = pendingHudFocus ?: return@LaunchedEffect
             delay(80)
-            if (runCatching { focusRefs.requesterFor(tier).requestFocus() }.isFailure) {
-                runCatching { focusRefs.centerPlay.requestFocus() }
+            val target = if (tier == PlayerFocusTier.AUXILIARY) {
+                focusRefs.auxiliaryRequester(controlsLocked, playerError != null, upNextBannerVisible, showSkipIntro, state.ended)
+                    ?: focusRefs.centerPlay
+            } else {
+                focusRefs.requesterFor(tier)
             }
+            if (runCatching { target.requestFocus() }.isFailure) runCatching { focusRefs.centerPlay.requestFocus() }
             pendingHudFocus = null
         }
     }
@@ -497,6 +526,9 @@ fun PlayerScreen(
             wasSettingsOpen = false
             noteHudInteraction()
             delay(120)
+            if (tv && state.ended && upNextBannerVisible && playerError == null) {
+                return@LaunchedEffect
+            }
             if (controlsVisible) {
                 if (runCatching { focusRefs.bottomFirst.requestFocus() }.isFailure) runCatching { focusRefs.centerPlay.requestFocus() }
             }
@@ -526,6 +558,7 @@ fun PlayerScreen(
                 togglePlayback()
             },
             onShowOsd = { showOsd(it) },
+            upNextBannerVisible = upNextBannerVisible,
         )
     }
 
@@ -562,7 +595,6 @@ fun PlayerScreen(
         }
     }
 
-    val playback = state.playback
     when {
         state.loading && playback == null -> Column(modifier = Modifier.fillMaxSize()) {
             PageHeading(title = stringResource(R.string.player_title), onBack = leave)
@@ -578,7 +610,6 @@ fun PlayerScreen(
         }
         else -> {
             val plan = playback
-            val intro = PlayerMediaFactory.activeIntroSegment(plan, positionMs)
             val chapter = PlayerMediaFactory.currentChapter(plan, positionMs)
             val nextChapterStart = PlayerMediaFactory.nextChapterStart(plan, positionMs)
             val fraction = scrubFraction ?: if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
@@ -645,9 +676,10 @@ fun PlayerScreen(
                 }
 
                 if (!inPipMode) {
-                    val showSkipIntro = intro != null && !controlsLocked && !state.ended
-                    val upNextPreEnd = remember(positionMs, durationMs, plan.segments, plan.chapters, state.ended) {
-                        if (state.ended) null else PlayerUpNextLogic.computePreEndProgress(positionMs, durationMs, plan.segments, plan.chapters)
+                    val upNextRightTarget = if (playerError == null && (showSkipIntro || (controlsVisible && state.ended))) {
+                        focusRefs.auxiliary
+                    } else {
+                        FocusRequester.Cancel
                     }
                     PlayerHudOverlay(
                         visible = controlsVisible,
@@ -666,7 +698,7 @@ fun PlayerScreen(
                         canEnterPip = activity != null,
                         playerError = playerError,
                         hasSkipIntro = showSkipIntro,
-                        upNextBannerActive = state.detail?.nextEpisode != null && !upNextDismissed,
+                        upNextBannerActive = upNextBannerVisible,
                         focusRefs = focusRefs,
                         onBack = leave,
                         onEnterPip = { PipStateHolder.requestEnterPip(activity) },
@@ -706,6 +738,13 @@ fun PlayerScreen(
                         ended = state.ended,
                         dismissed = upNextDismissed,
                         hudVisible = controlsVisible,
+                        visible = upNextBannerVisible,
+                        startFocusRequester = focusRefs.upNextStart,
+                        dismissFocusRequester = focusRefs.upNextDismiss,
+                        upTarget = focusRefs.centerPlay,
+                        downTarget = focusRefs.scrubber,
+                        rightTarget = upNextRightTarget,
+                        onFocusStateChanged = upNextFocusState.onFocusChanged,
                         onStartEpisode = openEpisodeCompleted,
                         onDismiss = { upNextDismissed = true },
                         modifier = Modifier.align(Alignment.BottomStart),
@@ -717,7 +756,8 @@ fun PlayerScreen(
                         focusRequester = if (showSkipIntro && playerError == null && !state.ended) focusRefs.auxiliary else null,
                         upTarget = focusRefs.centerPlay,
                         downTarget = focusRefs.scrubber,
-                        onSkip = { intro?.let { seg -> seekToAbsolute(seg.endMs); viewModel.reportProgress(seg.endMs, durationMs, force = true) } },
+                        leftTarget = if (upNextBannerVisible) focusRefs.upNextDismiss else null,
+                        onSkip = { activeIntro?.let { seg -> seekToAbsolute(seg.endMs); viewModel.reportProgress(seg.endMs, durationMs, force = true) } },
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }

@@ -6,6 +6,7 @@
 //! (Watch agent) and `read_providers`, `matcher` (Read agent) build on it.
 
 pub mod artwork;
+pub mod governor;
 pub mod http_safe;
 pub mod matcher;
 pub mod nfo;

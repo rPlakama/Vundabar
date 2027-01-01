@@ -232,8 +232,12 @@ const STYLE_BLOCK_RE = /^STYLE(?:[ \t]|$)/;
 const REGION_BLOCK_RE = /^REGION(?:[ \t]|$)/;
 const HEADER_META_RE = /^(?:Kind|Language|Region|X-TIMESTAMP-MAP)[ \t]*[:=]/i;
 
+function matchTimingLine(line) {
+  return typeof line === 'string' ? TIMING_LINE_RE.exec(line) : null;
+}
+
 function isTimingLine(line) {
-  return typeof line === 'string' && TIMING_LINE_RE.test(line);
+  return matchTimingLine(line) !== null;
 }
 
 function timestampToMs(hoursToken, minutesToken, secondsToken, fractionToken) {
@@ -250,8 +254,7 @@ function timestampToMs(hoursToken, minutesToken, secondsToken, fractionToken) {
   return Math.round(totalSeconds * 1000 + millis);
 }
 
-function buildCue(lines, timingIndex) {
-  const match = TIMING_LINE_RE.exec(lines[timingIndex]);
+function buildCue(lines, timingIndex, match) {
   if (!match) return null;
   const startMs = timestampToMs(match[1], match[2], match[3], match[4]);
   const endMs = timestampToMs(match[5], match[6], match[7], match[8]);
@@ -269,8 +272,12 @@ function buildCue(lines, timingIndex) {
 
 function parseCueBlock(lines) {
   if (!Array.isArray(lines) || lines.length === 0) return null;
-  if (isTimingLine(lines[0])) return buildCue(lines, 0);
-  if (lines.length > 1 && isTimingLine(lines[1])) return buildCue(lines, 1);
+  const firstMatch = matchTimingLine(lines[0]);
+  if (firstMatch) return buildCue(lines, 0, firstMatch);
+  if (lines.length > 1) {
+    const secondMatch = matchTimingLine(lines[1]);
+    if (secondMatch) return buildCue(lines, 1, secondMatch);
+  }
   return null;
 }
 

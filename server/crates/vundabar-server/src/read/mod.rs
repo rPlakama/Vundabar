@@ -22,6 +22,7 @@ pub mod scanner;
 pub mod series_order;
 pub mod translation_api;
 pub mod translation_jobs;
+pub mod translation_resolver;
 
 use std::sync::Arc;
 

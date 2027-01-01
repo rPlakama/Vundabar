@@ -41,7 +41,7 @@ pub fn router() -> Router<Arc<AppState>> {
     )
 }
 
-const DIRECT_PREWARM_DELAY: Duration = Duration::from_secs(3);
+const PREWARM_DELAY: Duration = Duration::from_secs(3);
 
 fn tier_label(tier: PlaybackTier) -> &'static str {
     match tier {
@@ -68,27 +68,19 @@ async fn playback_info(
     });
     let warm_fonts = !info.fonts.is_empty();
     if warm_subs || warm_fonts {
-        if info.tier == PlaybackTier::DirectPlay {
-            // Defer Direct Play prewarm so initial range/seek I/O gets priority.
-            let prewarm_state = Arc::clone(&state);
-            let media_file_id = info.media_file_id;
-            tokio::spawn(async move {
-                tokio::time::sleep(DIRECT_PREWARM_DELAY).await;
-                super::subtitles::spawn_media_prewarm(
-                    prewarm_state,
-                    media_file_id,
-                    warm_subs,
-                    warm_fonts,
-                );
-            });
-        } else {
+        // Defer prewarm for both Direct Play and HLS so initial media range/
+        // segment I/O gets priority over cold subtitle/font extraction.
+        let prewarm_state = Arc::clone(&state);
+        let media_file_id = info.media_file_id;
+        tokio::spawn(async move {
+            tokio::time::sleep(PREWARM_DELAY).await;
             super::subtitles::spawn_media_prewarm(
-                Arc::clone(&state),
-                info.media_file_id,
+                prewarm_state,
+                media_file_id,
                 warm_subs,
                 warm_fonts,
             );
-        }
+        });
     }
     trace.finish(tier_label(info.tier));
     Ok(Json(info))

@@ -91,6 +91,8 @@ impl SseEvent {
 /// Capability identifiers advertised in `Hello` and `/api/v1/health`.
 pub const CAP_WATCH: &str = "watch";
 pub const CAP_READ: &str = "read";
+pub const CAP_LISTEN: &str = "listen";
+pub const CAP_LYRICS: &str = "lyrics";
 pub const CAP_READERS_FIXED: &str = "readers.fixed";
 pub const CAP_READERS_REFLOWABLE: &str = "readers.reflowable";
 pub const CAP_AO3: &str = "ao3";

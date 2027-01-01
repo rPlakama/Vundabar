@@ -1,9 +1,6 @@
 package dev.vundabar.mobile.ui.shell
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +19,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
@@ -50,14 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import dev.vundabar.mobile.core.network.ActiveScan
 import dev.vundabar.mobile.core.network.dto.MediaSpace
@@ -67,122 +66,117 @@ import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.navigation.NavDest
 import dev.vundabar.mobile.ui.navigation.extendedDestinations
 import dev.vundabar.mobile.ui.navigation.primaryDestinations
-import dev.vundabar.mobile.ui.theme.LocalIsTelevision
-import kotlin.math.roundToInt
 
-/** Top bar, sliding Watch/Read space switcher pill, overflow menu and drawer navigation content. */
-@Composable
-private fun SpaceSwitcher(activeSpace: MediaSpace, onSpaceSelected: (MediaSpace) -> Unit) {
-    val tv = LocalIsTelevision.current
-    val currentOnSpaceSelected by rememberUpdatedState(onSpaceSelected)
-    val pillFraction by animateFloatAsState(
-        targetValue = if (activeSpace == MediaSpace.Watch) 0f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "spaceSwitcherPill",
-    )
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-    ) {
-        Layout(
-            modifier = Modifier.padding(3.dp),
-            content = {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                )
-                SpaceSwitcherTab(
-                    label = MediaSpace.Watch.label,
-                    icon = Icons.Rounded.SmartDisplay,
-                    selected = activeSpace == MediaSpace.Watch,
-                    tv = tv,
-                    onClick = { currentOnSpaceSelected(MediaSpace.Watch) },
-                )
-                SpaceSwitcherTab(
-                    label = MediaSpace.Read.label,
-                    icon = Icons.AutoMirrored.Rounded.MenuBook,
-                    selected = activeSpace == MediaSpace.Read,
-                    tv = tv,
-                    onClick = { currentOnSpaceSelected(MediaSpace.Read) },
-                )
-            },
-        ) { measurables, constraints ->
-            val gapPx = 2.dp.roundToPx()
-            val loose = constraints.copy(minWidth = 0, minHeight = 0)
-            val watchPlaceable = measurables[1].measure(loose)
-            val readPlaceable = measurables[2].measure(loose)
-            val height = maxOf(watchPlaceable.height, readPlaceable.height)
-            val totalWidth = watchPlaceable.width + gapPx + readPlaceable.width
-
-            val clamped = pillFraction.coerceIn(0f, 1f)
-            val pillWidth = (watchPlaceable.width + (readPlaceable.width - watchPlaceable.width) * clamped)
-                .roundToInt()
-                .coerceAtLeast(1)
-            val maxX = (totalWidth - pillWidth).coerceAtLeast(0)
-            val pillX = ((watchPlaceable.width + gapPx) * pillFraction).roundToInt().coerceIn(0, maxX)
-            val indicatorPlaceable = measurables[0].measure(Constraints.fixed(pillWidth, height))
-
-            layout(totalWidth, height) {
-                indicatorPlaceable.placeRelative(pillX, 0)
-                watchPlaceable.placeRelative(0, (height - watchPlaceable.height) / 2)
-                readPlaceable.placeRelative(watchPlaceable.width + gapPx, (height - readPlaceable.height) / 2)
-            }
-        }
-    }
+/** Top bar, compact Watch/Read/Listen space switcher dropdown pill, overflow menu and drawer navigation content. */
+private fun spaceIcon(space: MediaSpace): ImageVector = when (space) {
+    MediaSpace.Watch -> Icons.Rounded.SmartDisplay
+    MediaSpace.Read -> Icons.AutoMirrored.Rounded.MenuBook
+    MediaSpace.Listen -> Icons.Rounded.Headphones
 }
 
 @Composable
-private fun SpaceSwitcherTab(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    tv: Boolean,
-    onClick: () -> Unit,
-) {
+private fun SpaceSwitcher(activeSpace: MediaSpace, onSpaceSelected: (MediaSpace) -> Unit) {
+    val currentOnSpaceSelected by rememberUpdatedState(onSpaceSelected)
+    var expanded by remember { mutableStateOf(false) }
     val interactions = remember { MutableInteractionSource() }
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.onSecondaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "spaceSwitcherColor",
-    )
-    Row(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .focusHighlight(CircleShape, matchDescendants = false)
-            .clip(CircleShape)
-            .semantics {
-                this.selected = selected
-                role = Role.Tab
+    Box {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .heightIn(min = 40.dp)
+                .focusHighlight(CircleShape, matchDescendants = false)
+                .clip(CircleShape)
+                .semantics {
+                    role = Role.DropdownList
+                    contentDescription = "Switch media space, current: ${activeSpace.label}"
+                }
+                .clickable(
+                    interactionSource = interactions,
+                    indication = ripple(),
+                    onClick = { expanded = true },
+                ),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = spaceIcon(activeSpace),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = activeSpace.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
             }
-            .clickable(
-                interactionSource = interactions,
-                indication = ripple(),
-                onClick = onClick,
-            )
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = contentColor,
-            maxLines = 1,
-            softWrap = false,
-        )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            MediaSpace.entries.forEach { space ->
+                val isSelected = space == activeSpace
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = space.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = spaceIcon(space),
+                            contentDescription = null,
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        currentOnSpaceSelected(space)
+                    },
+                    modifier = Modifier
+                        .focusHighlight(FocusHighlightDefaults.ButtonShape)
+                        .semantics {
+                            role = Role.RadioButton
+                            selected = isSelected
+                        },
+                )
+            }
+        }
     }
 }
 
@@ -325,7 +319,7 @@ internal fun DrawerContent(
             modifier = Modifier.padding(horizontal = 24.dp),
         )
         Text(
-            text = "Watch & Read library",
+            text = "Watch, Read & Listen library",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),

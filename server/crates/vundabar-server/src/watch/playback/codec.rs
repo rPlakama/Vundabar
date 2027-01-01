@@ -97,6 +97,26 @@ pub fn direct_content_type(raw: &str) -> &'static str {
     "application/octet-stream"
 }
 
+/// HTTP `Content-Type` for direct audio streaming (`Range`-capable Listen tracks).
+#[must_use]
+pub fn direct_audio_content_type(raw: &str) -> &'static str {
+    match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/opus",
+        "wav" => "audio/wav",
+        "aiff" => "audio/aiff",
+        "wv" => "audio/x-wavpack",
+        "ape" => "audio/x-ape",
+        "dsf" => "audio/x-dsf",
+        "dff" => "audio/x-dff",
+        _ => "application/octet-stream",
+    }
+}
+
 /// Normalize a video codec name to its canonical short identifier (`h264`,
 /// `hevc`, `vp9`, `av1`).
 #[must_use]
@@ -553,5 +573,28 @@ mod tests {
         assert_eq!(direct_content_type("webm"), "video/webm");
         assert_eq!(direct_content_type("mov"), "video/quicktime");
         assert_eq!(direct_content_type("avi"), "application/octet-stream");
+    }
+
+    #[test]
+    fn audio_content_types() {
+        for (ext, mime) in [
+            ("flac", "audio/flac"),
+            ("mp3", "audio/mpeg"),
+            ("m4a", "audio/mp4"),
+            ("aac", "audio/aac"),
+            ("ogg", "audio/ogg"),
+            ("opus", "audio/opus"),
+            ("wav", "audio/wav"),
+            ("aiff", "audio/aiff"),
+            ("wv", "audio/x-wavpack"),
+            ("ape", "audio/x-ape"),
+            ("dsf", "audio/x-dsf"),
+            ("dff", "audio/x-dff"),
+        ] {
+            assert_eq!(direct_audio_content_type(ext), mime);
+        }
+        assert_eq!(direct_audio_content_type(" .FLAC "), "audio/flac");
+        assert_eq!(direct_audio_content_type(""), "application/octet-stream");
+        assert_eq!(direct_audio_content_type("mkv"), "application/octet-stream");
     }
 }

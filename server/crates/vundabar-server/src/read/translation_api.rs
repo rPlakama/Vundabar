@@ -23,10 +23,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use sqlx::Row;
 use vundabar_ao3::{SessionKey, TranslationSettings, decrypt_text, encrypt_text};
-use vundabar_metadata::read_providers::authority_of;
 use vundabar_types::{
     ApiKeyScope, CreateTranslationJobRequest, TranslationAuditDto, TranslationJobDto,
-    TranslationPrefsDto, TranslationPrefsUpdate, TranslationProvider,
+    TranslationPrefsDto, TranslationPrefsUpdate, TranslationProvider, TranslationRouteDto,
+    normalize_language_tag,
 };
 
 use crate::auth::extractors::AuthUser;
@@ -36,15 +36,17 @@ use crate::http::extract::{ApiJson, ApiQuery};
 use crate::jobs::JobRegistry;
 use crate::read::access::require_work_access;
 use crate::read::translation_jobs::{
-    chapter_indices, create_job, list_audit, list_jobs, load_job_for_account, publish_job,
-    reset_job_for_retry, spawn_translation_job, update_job_status,
+    CreateJobParams, chapter_indices, create_job_with_route, list_audit, list_jobs,
+    load_job_for_account, publish_job, reset_job_for_retry, spawn_translation_job,
+    update_job_status,
+};
+use crate::read::translation_resolver::{
+    ServerDefaults, display_source_language, load_account_default, load_route_dtos,
+    load_server_and_account_routes, replace_routes_tx, resolve_translation_route, same_authority,
+    validate_api_key, validate_endpoint, validate_model,
 };
 use crate::settings::load_settings;
 use crate::state::AppState;
-
-const MAX_LANGUAGE_CHARS: usize = 16;
-const MAX_MODEL_CHARS: usize = 128;
-const MAX_API_KEY_CHARS: usize = 4096;
 
 /// Routes for the translation module.
 pub fn router() -> Router<Arc<AppState>> {
@@ -83,28 +85,33 @@ fn prefs_dto(prefs: &EffectivePrefs) -> TranslationPrefsDto {
         model: prefs.settings.model.clone(),
         endpoint: prefs.settings.endpoint.clone(),
         api_key_configured: prefs.api_key_configured,
+        language_routes: prefs.language_routes.clone(),
     }
 }
 
-fn validate_language(raw: &str, field: &str) -> AppResult<String> {
+fn validate_source_language(raw: &str, field: &str) -> AppResult<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > MAX_LANGUAGE_CHARS
-        || !trimmed
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    {
-        return Err(AppError::validation(format!(
-            "{field} must be a 1–{MAX_LANGUAGE_CHARS} character language code"
-        )));
+    if trimmed.is_empty() || trimmed == "*" || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok("auto".to_owned());
     }
-    Ok(trimmed.to_owned())
+    normalize_language_tag(trimmed, true)
+        .map(|tag| if tag == "*" { "auto".to_owned() } else { tag })
+        .ok_or_else(|| {
+            AppError::validation(format!("{field} must be a valid BCP-47 language tag or auto"))
+        })
+}
+
+fn validate_target_language(raw: &str, field: &str) -> AppResult<String> {
+    normalize_language_tag(raw, false).ok_or_else(|| {
+        AppError::validation(format!("{field} must be a valid BCP-47 language tag"))
+    })
 }
 
 /// Effective translation preferences for one account (defaults + row + key).
 pub struct EffectivePrefs {
     pub settings: TranslationSettings,
     pub api_key_configured: bool,
+    pub language_routes: Vec<TranslationRouteDto>,
 }
 
 /// Load the data-dir encryption key (blocking file I/O on the blocking pool).
@@ -197,37 +204,53 @@ pub async fn load_effective_prefs(state: &AppState, account_id: i64) -> AppResul
     }
 
     let api_key_configured = api_key.is_some();
+    let language_routes = load_route_dtos(&state.db, Some(account_id)).await?;
     Ok(EffectivePrefs {
         settings: TranslationSettings {
             provider,
             endpoint,
             model,
-            source_language,
+            source_language: display_source_language(&source_language),
             target_language,
             api_key,
             chunk_chars: vundabar_ao3::translate::DEFAULT_CHUNK_CHARS,
         },
         api_key_configured,
+        language_routes,
     })
 }
 
-/// Read the raw encrypted API-key pair (for merge-preserving updates).
-async fn existing_key_pair(
-    db: &Db,
-    account_id: i64,
-) -> AppResult<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+struct ExistingPrefsKeyState {
+    provider: Option<TranslationProvider>,
+    endpoint: String,
+    ciphertext: Option<Vec<u8>>,
+    nonce: Option<Vec<u8>>,
+}
+
+/// Read the raw encrypted API-key pair plus its owning provider/endpoint.
+async fn existing_key_state(db: &Db, account_id: i64) -> AppResult<ExistingPrefsKeyState> {
     let row = sqlx::query(
-        "SELECT api_key_ciphertext, api_key_nonce FROM translation_prefs WHERE account_id = ?1",
+        "SELECT provider, endpoint, api_key_ciphertext, api_key_nonce FROM translation_prefs WHERE account_id = ?1",
     )
     .bind(account_id)
     .fetch_optional(db.library())
     .await?;
     match row {
-        Some(row) => Ok((
-            row.try_get("api_key_ciphertext")?,
-            row.try_get("api_key_nonce")?,
-        )),
-        None => Ok((None, None)),
+        Some(row) => {
+            let raw_provider: String = row.try_get("provider")?;
+            Ok(ExistingPrefsKeyState {
+                provider: TranslationProvider::parse(&raw_provider),
+                endpoint: row.try_get("endpoint")?,
+                ciphertext: row.try_get("api_key_ciphertext")?,
+                nonce: row.try_get("api_key_nonce")?,
+            })
+        }
+        None => Ok(ExistingPrefsKeyState {
+            provider: None,
+            endpoint: String::new(),
+            ciphertext: None,
+            nonce: None,
+        }),
     }
 }
 
@@ -259,62 +282,68 @@ async fn put_prefs(
     let mut endpoint = current.settings.endpoint.clone();
 
     if let Some(raw) = body.source_language.as_deref() {
-        let trimmed = raw.trim();
-        source_language = if trimmed.is_empty() {
-            "auto".to_owned()
-        } else {
-            validate_language(trimmed, "source_language")?
-        };
+        source_language = validate_source_language(raw, "source_language")?;
     }
     if let Some(raw) = body.target_language.as_deref() {
-        target_language = validate_language(raw, "target_language")?;
+        target_language = validate_target_language(raw, "target_language")?;
     }
     if let Some(raw) = body.model.as_deref() {
-        let trimmed = raw.trim();
-        if trimmed.chars().count() > MAX_MODEL_CHARS || trimmed.chars().any(char::is_control) {
-            return Err(AppError::validation(format!(
-                "model must be at most {MAX_MODEL_CHARS} printable characters"
-            )));
-        }
-        model = trimmed.to_owned();
+        model = validate_model(raw, "model")?;
     }
     if let Some(raw) = body.endpoint.as_deref() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            endpoint = String::new();
-        } else {
-            if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-                return Err(AppError::validation("endpoint must be an http(s) URL"));
-            }
-            if authority_of(trimmed).is_none() {
-                return Err(AppError::validation("endpoint must be a valid http(s) URL"));
-            }
-            endpoint = trimmed.trim_end_matches('/').to_owned();
-        }
+        endpoint = validate_endpoint(raw, "endpoint", true)?;
     }
 
-    let (mut ciphertext, mut nonce) = existing_key_pair(&state.db, auth.account.id).await?;
-    if body.clear_api_key == Some(true) {
-        ciphertext = None;
-        nonce = None;
-    } else if let Some(raw) = body.api_key.as_deref() {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            if trimmed.chars().count() > MAX_API_KEY_CHARS || trimmed.chars().any(char::is_control)
-            {
-                return Err(AppError::validation("api_key is invalid"));
-            }
-            let key = load_key(&state).await?;
-            let encrypted = encrypt_text(&key, trimmed).map_err(|err| {
-                tracing::error!(error = %err, "translation API key encryption failed");
-                AppError::internal("secret storage unavailable")
-            })?;
-            ciphertext = Some(encrypted.ciphertext);
-            nonce = Some(encrypted.nonce);
+    let prev = existing_key_state(&state.db, auth.account.id).await?;
+    let has_prev_key = prev.ciphertext.as_deref().is_some_and(|b| !b.is_empty())
+        && prev.nonce.as_deref().is_some_and(|b| !b.is_empty());
+    let new_api_key = if body.clear_api_key == Some(true) {
+        None
+    } else {
+        match body
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => Some(validate_api_key(raw, "api_key")?),
+            None => None,
         }
-    }
+    };
+    let (ciphertext, nonce) = if body.clear_api_key == Some(true) {
+        (None, None)
+    } else if let Some(valid_key) = new_api_key {
+        if endpoint.is_empty() {
+            return Err(AppError::validation(
+                "endpoint is required when setting an API key",
+            ));
+        }
+        let key = load_key(&state).await?;
+        let encrypted = encrypt_text(&key, &valid_key).map_err(|err| {
+            tracing::error!(error = %err, "translation API key encryption failed");
+            AppError::internal("secret storage unavailable")
+        })?;
+        (Some(encrypted.ciphertext), Some(encrypted.nonce))
+    } else if has_prev_key && prev.provider == Some(provider) {
+        if prev.endpoint.trim().is_empty() {
+            return Err(AppError::validation(
+                "endpoint is required to retain an existing API key; re-enter api_key with an endpoint or set clear_api_key: true",
+            ));
+        }
+        if same_authority(&prev.endpoint, &endpoint) {
+            (prev.ciphertext, prev.nonce)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
 
     let now = now_ms();
+    let mut tx = state.db.library().begin().await?;
+    if let Some(routes) = body.language_routes.as_deref() {
+        replace_routes_tx(&mut tx, &state.config.data_dir, Some(auth.account.id), routes).await?;
+    }
     sqlx::query(
         "INSERT INTO translation_prefs (account_id, provider, source_language, target_language, model, endpoint, api_key_ciphertext, api_key_nonce, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -337,8 +366,9 @@ async fn put_prefs(
     .bind(&ciphertext)
     .bind(&nonce)
     .bind(now)
-    .execute(state.db.library())
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     state.db.bump_write_epoch();
 
     let refreshed = load_effective_prefs(&state, auth.account.id).await?;
@@ -355,59 +385,63 @@ async fn create_job_route(
     auth.require_scope(ApiKeyScope::WriteProgress)?;
     auth.require_csrf(&headers)?;
     let (work, _library) = require_work_access(&state.db, &auth, body.work_id).await?;
-    let prefs = load_effective_prefs(&state, auth.account.id).await?;
-    if prefs.settings.endpoint.trim().is_empty() {
-        return Err(AppError::validation(
-            "translation endpoint is not configured",
-        ));
-    }
-    let provider = body.provider.unwrap_or(prefs.settings.provider);
-    let source_language = match body
+    let req_source = match body
         .source_language
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(raw) => validate_language(raw, "source_language")?,
-        None => {
-            let current = prefs.settings.source_language.trim();
-            if current.is_empty() {
-                "auto".to_owned()
-            } else {
-                current.to_owned()
-            }
-        }
+        Some(raw) => Some(validate_source_language(raw, "source_language")?),
+        None => None,
     };
-    let target_language = match body
+    let req_target = match body
         .target_language
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(raw) => validate_language(raw, "target_language")?,
-        None => {
-            let current = prefs.settings.target_language.trim();
-            if current.is_empty() {
-                "en".to_owned()
-            } else {
-                current.to_owned()
-            }
-        }
+        Some(raw) => Some(validate_target_language(raw, "target_language")?),
+        None => None,
     };
+    let server_settings = load_settings(&state.db, &state.config).await?;
+    let server_defaults = ServerDefaults::from_dto(&server_settings.translation);
+    let account_default = load_account_default(&state.db, auth.account.id, &server_defaults).await?;
+    let (server_routes, account_routes) =
+        load_server_and_account_routes(&state.db, auth.account.id).await?;
+    let resolved = resolve_translation_route(
+        &server_defaults,
+        &account_default,
+        &server_routes,
+        &account_routes,
+        req_source.as_deref(),
+        req_target.as_deref(),
+        body.provider,
+    );
+    if resolved.endpoint.trim().is_empty() {
+        return Err(AppError::validation(
+            "translation endpoint is not configured",
+        ));
+    }
+    let endpoint = validate_endpoint(&resolved.endpoint, "endpoint", false)?;
     let indices = chapter_indices(&state.db, work.id, body.chapter_idx).await?;
     let total = i64::try_from(indices.len()).unwrap_or(i64::MAX);
     let job_id = JobRegistry::new_job_id("translation");
-    let job = create_job(
+    let job = create_job_with_route(
         &state.db,
-        &job_id,
-        auth.account.id,
-        work.id,
-        body.chapter_idx,
-        &source_language,
-        &target_language,
-        provider,
-        prefs.settings.model.trim(),
-        total,
+        &CreateJobParams {
+            id: &job_id,
+            account_id: auth.account.id,
+            work_id: work.id,
+            chapter_idx: body.chapter_idx,
+            source_language: &resolved.source_language,
+            target_language: &resolved.target_language,
+            provider: resolved.provider,
+            model: resolved.model.trim(),
+            endpoint: &endpoint,
+            config_fingerprint: &resolved.config_fingerprint,
+            route_source: &resolved.route_source,
+            total,
+        },
     )
     .await?;
     let dto = job.dto();

@@ -29,6 +29,9 @@ use crate::auth::acl::list_library_rows;
 use crate::db::now_ms;
 use crate::state::AppState;
 
+#[path = "task_worker_lru.rs"]
+mod task_worker_lru;
+
 use super::schedule::{self, ScheduleMode, SystemLocalTz, TaskSchedule};
 
 /// Poll period while waiting for background scans to finish.
@@ -556,7 +559,12 @@ struct CleanupCounts {
     trickplay_dirs: u64,
     trickplay_rows: u64,
     backups: u64,
+    subtitle_files: u64,
+    font_files: u64,
 }
+
+const SUBTITLE_CACHE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+const FONT_CACHE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 
 /// `cache_cleanup`: transcode orphans, old backups and stale trickplay caches.
 async fn run_cache_cleanup(
@@ -630,17 +638,48 @@ async fn run_cache_cleanup(
         false,
     );
     let (trickplay_dirs, trickplay_rows) = cleanup_stale_trickplay(state).await;
+    if state.jobs.is_cancelled(job_id) {
+        return (RunStatus::Cancelled, "cancelled".to_owned());
+    }
+    publish_job(
+        state,
+        job_id,
+        task,
+        JobStatus::Running,
+        Some(90),
+        Some("enforcing subtitle and font cache budgets".to_owned()),
+        false,
+    );
+    let sub_dir = state.config.cache_dir.join("subtitles");
+    let font_dir = state.config.cache_dir.join("fonts");
+    let (subtitle_files, font_files) = match tokio::task::spawn_blocking(move || {
+        let subs = task_worker_lru::prune_cache_dir_lru(&sub_dir, SUBTITLE_CACHE_BUDGET_BYTES);
+        let fonts = task_worker_lru::prune_cache_dir_lru(&font_dir, FONT_CACHE_BUDGET_BYTES);
+        (subs, fonts)
+    })
+    .await
+    {
+        Ok(pair) => pair,
+        Err(_) => (0, 0),
+    };
     let counts = CleanupCounts {
         transcode_dirs,
         trickplay_dirs,
         trickplay_rows,
         backups,
+        subtitle_files,
+        font_files,
     };
     (
         RunStatus::Completed,
         format!(
-            "removed {} stale transcode dir(s), {} stale trickplay dir(s) ({} cache row(s)), {} old backup(s)",
-            counts.transcode_dirs, counts.trickplay_dirs, counts.trickplay_rows, counts.backups
+            "removed {} stale transcode dir(s), {} stale trickplay dir(s) ({} cache row(s)), {} old backup(s), {} subtitle file(s), {} font file(s)",
+            counts.transcode_dirs,
+            counts.trickplay_dirs,
+            counts.trickplay_rows,
+            counts.backups,
+            counts.subtitle_files,
+            counts.font_files
         ),
     )
 }

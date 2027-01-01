@@ -191,16 +191,26 @@ pub async fn persist_probed_file_tx(
             (row.try_get::<i64, _>("id")?, true)
         }
     };
-    replace_item_taxonomy(
-        conn,
-        item_id,
-        &resolved.genres,
-        &resolved.tags,
-        &resolved.studios,
-        &resolved.people,
-        !created,
-    )
-    .await?;
+    // Skip empty taxonomy deletes on newly inserted items; passing
+    // `preserve_when_empty = true` also skips DELETEs for any empty taxonomy
+    // group without changing behavior for either new or existing items.
+    if !created
+        || !resolved.genres.is_empty()
+        || !resolved.tags.is_empty()
+        || !resolved.studios.is_empty()
+        || !resolved.people.is_empty()
+    {
+        replace_item_taxonomy(
+            conn,
+            item_id,
+            &resolved.genres,
+            &resolved.tags,
+            &resolved.studios,
+            &resolved.people,
+            true,
+        )
+        .await?;
+    }
 
     // --- media file --------------------------------------------------------
     let video = probe.video_stream();
@@ -267,18 +277,20 @@ pub async fn persist_probed_file_tx(
         }
     };
 
-    // --- child rows (replace on every (re)probe) ---------------------------
-    for table in [
-        "watch_streams",
-        "watch_chapters",
-        "watch_attachments",
-        "watch_segments",
-    ] {
-        let sql = format!("DELETE FROM {table} WHERE media_file_id = ?1");
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(media_file_id)
-            .execute(&mut *conn)
-            .await?;
+    // --- child rows (replace on re-probe; brand-new rows have no children) -
+    if !created {
+        for table in [
+            "watch_streams",
+            "watch_chapters",
+            "watch_attachments",
+            "watch_segments",
+        ] {
+            let sql = format!("DELETE FROM {table} WHERE media_file_id = ?1");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(media_file_id)
+                .execute(&mut *conn)
+                .await?;
+        }
     }
     write_streams(conn, probe, media_file_id, &prepared.subtitles).await?;
     write_chapters_and_segments(conn, probe, media_file_id).await?;

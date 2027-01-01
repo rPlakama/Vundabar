@@ -398,7 +398,7 @@ export async function routeChecks(page, route, ctx) {
         return { provider: val('#tr-provider'), target: val('#tr-target'), model: val('#tr-model'), endpoint: val('#tr-endpoint'), jobs, auditRows, hasForm: !!document.querySelector('#translation-prefs-form') };
       })()`);
       const mockUrl = ids.mocks?.translationUrl || '';
-      checks.push(chk('translation-prefs', info.hasForm && info.provider === 'openai' && info.target === 'pt-BR' && info.model === 'mock' && info.endpoint === mockUrl, `provider=${info.provider} target=${info.target} model=${info.model} endpoint=${info.endpoint}`));
+      checks.push(chk('translation-prefs', info.hasForm && info.provider === 'openai' && info.target === 'pt-br' && info.model === 'mock' && info.endpoint === mockUrl, `provider=${info.provider} target=${info.target} model=${info.model} endpoint=${info.endpoint}`));
       checks.push(chk('translation-job-completed', info.jobs.some((j) => j.status === 'completed'), `jobs=${J(info.jobs.map((j) => `${j.id}:${j.status}`))}`));
       checks.push(chk('translation-audit-rows', info.auditRows.length >= 1, `audit rows=${info.auditRows.length} [${info.auditRows[0] || ''}]`));
       break;

@@ -1,16 +1,19 @@
 // Vundabar Web Shell — Watch player preference storage.
 //
-// Account preferences (language/subtitle defaults + auto-play-next) live on
-// the server and are cached per account in localStorage so playback starts
-// without waiting on an extra round trip. Device preferences (volume, quality
-// ceiling, subtitle timing/style) and the short-lived Up-Next track handoff
-// stay in this browser/session only.
+// Account preferences (language/subtitle defaults + auto-play-next) and
+// subtitle appearance styles synchronize via `preferences_sync`
+// (`GET|PATCH /api/v1/account/preferences`) and are cached per account for
+// instant startup. Strictly device-local playback settings (volume, muted,
+// quality ceiling, subtitle timing offset) stay in `vnd.player.device.v1`,
+// and the short-lived Up-Next track handoff stays in sessionStorage.
 
 import { getAuthState } from '../core/api.js';
 import {
-  getPlaybackPreferences as fetchServerPreferences,
-  savePlaybackPreferences as putServerPreferences,
-} from '../spaces/watch/api_watch.js';
+  getCachedPreferencesSnapshot,
+  pullPreferences,
+  queuePatch,
+  registerPreferenceListener,
+} from '../core/preferences_sync.js';
 
 export const SUBTITLE_MODES = Object.freeze([
   { value: 'auto', label: 'Default (default or forced tracks)', hint: 'Follows default and forced flags on each file, preferring your subtitle language.' },
@@ -52,6 +55,7 @@ export const SUBTITLE_TEXT_COLORS = Object.freeze([
   { value: 'yellow', label: 'Yellow' },
   { value: 'cyan', label: 'Cyan' },
   { value: 'silver', label: 'Light gray' },
+  { value: 'green', label: 'Green' },
 ]);
 
 export const SUBTITLE_EDGE_STYLES = Object.freeze([
@@ -111,8 +115,31 @@ const ACCOUNT_CACHE_PREFIX = 'vnd.playback.preferences.v1';
 const DEVICE_KEY = 'vnd.player.device.v1';
 const HANDOFF_KEY = 'vnd.player.track-handoff.v1';
 
+// Strictly device-local keys: never synchronized across devices.
+const DEVICE_ONLY_KEYS = Object.freeze(['volume', 'muted', 'qualityCap', 'subtitleOffsetMs']);
+// Subtitle appearance mapping between local camelCase fields and server DTO snake_case fields.
+const SUBTITLE_SYNC_MAP = Object.freeze([
+  ['subtitleStyle', 'mode'],
+  ['subtitleTextSize', 'text_size'],
+  ['subtitleFontFamily', 'font_family'],
+  ['subtitleTextWeight', 'text_weight'],
+  ['subtitleTextColor', 'text_color'],
+  ['subtitleEdgeStyle', 'edge_style'],
+  ['subtitleBackground', 'background'],
+  ['subtitlePosition', 'position'],
+  ['preferPlainSubtitles', 'prefer_plain_subtitles'],
+]);
+
 let cachedPrefs = null;
 let cachedAccount = null;
+let syncListenersBound = false;
+
+function ensureSyncListeners() {
+  if (syncListenersBound) return;
+  syncListenersBound = true;
+  registerPreferenceListener('playback', applyRemotePlayback);
+  registerPreferenceListener('subtitles', applyRemoteSubtitles);
+}
 
 function storageAvailable(area) {
   try {
@@ -204,8 +231,15 @@ export function toEnginePreferences(preferences) {
 }
 
 export function getCachedPlaybackPreferences() {
+  ensureSyncListeners();
   const account = currentAccountId();
   if (cachedPrefs && cachedAccount === account) return cachedPrefs;
+  const synced = getCachedPreferencesSnapshot();
+  if (synced && synced.playback && typeof synced.playback === 'object') {
+    cachedPrefs = normalizePlaybackPreferences(synced.playback);
+    cachedAccount = account;
+    return cachedPrefs;
+  }
   const stored = readJson(localArea(), accountCacheKey(account));
   cachedPrefs = normalizePlaybackPreferences(stored || {});
   cachedAccount = account;
@@ -217,6 +251,25 @@ function rememberPreferences(preferences, account) {
   cachedAccount = account;
   writeJson(localArea(), accountCacheKey(account), cachedPrefs);
   return cachedPrefs;
+}
+
+function applyRemotePlayback(playbackDto) {
+  if (!playbackDto || typeof playbackDto !== 'object') return;
+  rememberPreferences(playbackDto, currentAccountId());
+}
+
+function applyRemoteSubtitles(subtitlesDto) {
+  if (!subtitlesDto || typeof subtitlesDto !== 'object') return;
+  // Preserve strictly device-local keys (`volume`, `muted`, `qualityCap`, `subtitleOffsetMs`).
+  const current = normalizeDevicePreferences(readJson(localArea(), DEVICE_KEY) || {});
+  const nextPatch = {};
+  for (const [localKey, remoteKey] of SUBTITLE_SYNC_MAP) {
+    if (Object.prototype.hasOwnProperty.call(subtitlesDto, remoteKey)) {
+      nextPatch[localKey] = subtitlesDto[remoteKey];
+    }
+  }
+  const next = normalizeDevicePreferences({ ...current, ...nextPatch });
+  writeJson(localArea(), DEVICE_KEY, next);
 }
 
 function withTimeout(promise, timeoutMs) {
@@ -238,22 +291,29 @@ function withTimeout(promise, timeoutMs) {
 }
 
 async function fetchAndCache(timeoutMs) {
+  ensureSyncListeners();
   const account = currentAccountId();
-  const remote = await withTimeout(fetchServerPreferences(), timeoutMs);
-  return rememberPreferences(remote, account);
+  const snapshot = await withTimeout(pullPreferences(), timeoutMs);
+  if (snapshot && snapshot.playback && typeof snapshot.playback === 'object') {
+    return rememberPreferences(snapshot.playback, account);
+  }
+  return getCachedPlaybackPreferences();
 }
 
 /**
  * Load account preferences for playback. Cached/local values are returned
- * immediately and refreshed in the background; a first-time load waits at most
- * `timeoutMs` before falling back to defaults. Never throws.
+ * immediately and refreshed in the background via `preferences_sync`; a
+ * first-time load waits at most `timeoutMs` before falling back to defaults.
+ * Never throws.
  */
 export async function loadPlaybackPreferences({ timeoutMs = 1500, force = false } = {}) {
+  ensureSyncListeners();
   const account = currentAccountId();
   if (!force) {
     const ready = getCachedPlaybackPreferences();
+    const synced = getCachedPreferencesSnapshot();
     const stored = readJson(localArea(), accountCacheKey(account));
-    if (stored) {
+    if ((synced && synced.playback) || stored) {
       void fetchAndCache(timeoutMs).catch(() => {});
       return ready;
     }
@@ -265,7 +325,7 @@ export async function loadPlaybackPreferences({ timeoutMs = 1500, force = false 
   }
 }
 
-/** Force a server refresh (Settings page); falls back to cached/defaults. */
+/** Force a server refresh via `preferences_sync` (Settings page); falls back to cached/defaults. */
 export async function refreshPlaybackPreferences({ timeoutMs = 5000 } = {}) {
   try {
     return await fetchAndCache(timeoutMs);
@@ -274,16 +334,33 @@ export async function refreshPlaybackPreferences({ timeoutMs = 5000 } = {}) {
   }
 }
 
-/** Persist to the server, updating the local cache only on success. Throws on rejection. */
+/** Persist playback defaults immediately locally and queue a synced PATCH. */
 export async function savePlaybackPreferences(preferences) {
+  ensureSyncListeners();
   const normalized = normalizePlaybackPreferences(preferences);
-  const saved = await putServerPreferences(normalized);
-  return rememberPreferences(saved, currentAccountId());
+  const remembered = rememberPreferences(normalized, currentAccountId());
+  queuePatch({ playback: remembered });
+  return remembered;
 }
 
 export function getDevicePreferences() {
-  const stored = readJson(localArea(), DEVICE_KEY);
-  return normalizeDevicePreferences(stored || {});
+  ensureSyncListeners();
+  const rawDevice = normalizeDevicePreferences(readJson(localArea(), DEVICE_KEY) || {});
+  const synced = getCachedPreferencesSnapshot();
+  if (!synced || !synced.subtitles || typeof synced.subtitles !== 'object') {
+    return rawDevice;
+  }
+  const merged = { ...rawDevice };
+  for (const [localKey, remoteKey] of SUBTITLE_SYNC_MAP) {
+    if (Object.prototype.hasOwnProperty.call(synced.subtitles, remoteKey)) {
+      merged[localKey] = synced.subtitles[remoteKey];
+    }
+  }
+  // Explicitly preserve strictly device-local keys from `vnd.player.device.v1`.
+  for (const key of DEVICE_ONLY_KEYS) {
+    merged[key] = rawDevice[key];
+  }
+  return normalizeDevicePreferences(merged);
 }
 
 function pickOption(options, value, fallback) {
@@ -313,10 +390,25 @@ export function normalizeDevicePreferences(raw) {
 }
 
 export function updateDevicePreferences(patch = {}) {
-  const next = normalizeDevicePreferences({ ...getDevicePreferences(), ...(patch || {}) });
+  ensureSyncListeners();
+  const input = patch && typeof patch === 'object' ? patch : {};
+  const next = normalizeDevicePreferences({ ...getDevicePreferences(), ...input });
   writeJson(localArea(), DEVICE_KEY, next);
+
+  // Sync subtitle appearance styles only; keep volume/muted/qualityCap/subtitleOffsetMs local.
+  const subtitlesPatch = {};
+  for (const [localKey, remoteKey] of SUBTITLE_SYNC_MAP) {
+    if (Object.prototype.hasOwnProperty.call(input, localKey)) {
+      subtitlesPatch[remoteKey] = next[localKey];
+    }
+  }
+  if (Object.keys(subtitlesPatch).length > 0) {
+    queuePatch({ subtitles: subtitlesPatch });
+  }
   return next;
 }
+
+ensureSyncListeners();
 
 /**
  * Compose the track handoff for the next episode from carried prefs and the

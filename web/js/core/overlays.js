@@ -261,7 +261,7 @@ export function closeOpenMenu({ restoreFocus = false } = {}) {
 
 /**
  * Open an anchored M3 menu next to `anchor`. Root: `<div class="menu" role="menu">`
- * appended to body; items `{ label, icon?, href?, onSelect?, danger?, disabled?, id?, heading?, separator? }`.
+ * appended to body; items `{ label, icon?, href?, onSelect?, checked?, danger?, disabled?, id?, heading?, separator? }`.
  * ArrowUp/Down/Home/End/Escape/Tab, click-outside, viewport clamping, focus
  * restore. Clicking the same anchor while open toggles it closed.
  * Options: `align` (`start`|`end`), `label`, `onClose()` (called once after the
@@ -409,15 +409,21 @@ export function openMenu(anchor, items = [], { align = 'end', label = 'Menu', on
       continue;
     }
     const disabled = Boolean(item.disabled);
+    const isRadio = typeof item.checked === 'boolean';
+    const role = isRadio ? 'menuitemradio' : 'menuitem';
     const cls = ['menu-item'];
     if (item.danger) cls.push('menu-item--danger');
+    if (isRadio && item.checked) cls.push('is-checked');
     if (item.className) cls.push(item.className);
     const content = [];
     if (item.icon) content.push(icon(item.icon, { size: 20 }));
     content.push(el('span', { class: 'menu-item-label' }, String(item.label ?? '')));
+    if (isRadio && item.checked) content.push(icon('check', { size: 18, className: 'menu-item-check' }));
+    const itemAttrs = { class: cls.join(' '), role, tabindex: '-1' };
+    if (isRadio) itemAttrs['aria-checked'] = item.checked ? 'true' : 'false';
     let node;
     if (item.href && !disabled) {
-      node = el('a', { class: cls.join(' '), role: 'menuitem', href: String(item.href), tabindex: '-1' }, ...content);
+      node = el('a', { ...itemAttrs, href: String(item.href) }, ...content);
       if (item.id) node.id = item.id;
       node.addEventListener('click', (event) => {
         if (closed) return;
@@ -425,7 +431,7 @@ export function openMenu(anchor, items = [], { align = 'end', label = 'Menu', on
         if (typeof item.onSelect === 'function') invokeCallback(item.onSelect, event);
       });
     } else {
-      node = el('button', { class: cls.join(' '), type: 'button', role: 'menuitem', tabindex: '-1' }, ...content);
+      node = el('button', { ...itemAttrs, type: 'button' }, ...content);
       if (item.id) node.id = item.id;
       if (disabled) {
         node.disabled = true;

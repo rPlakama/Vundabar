@@ -66,6 +66,16 @@ class WatchDownloadManager @Inject constructor(
     }
 
     suspend fun localPlayableFile(itemId: Long): File? = withContext(Dispatchers.IO) {
+        val managed = offlineDb.listDownloadTasks().firstOrNull {
+            it.scope == dev.vundabar.mobile.core.downloads.DownloadScope.Watch &&
+                it.itemId == itemId &&
+                it.status == dev.vundabar.mobile.core.downloads.DownloadStatus.Completed &&
+                !it.destinationUri.startsWith("content://")
+        }
+        if (managed != null) {
+            val mf = File(managed.destinationUri)
+            if (mf.isFile && mf.length() > 0L) return@withContext mf
+        }
         val list = _downloads.value.ifEmpty { refresh() }
         val rec = list.firstOrNull { it.itemId == itemId && it.status == "completed" } ?: return@withContext null
         val f = File(rec.filePath)

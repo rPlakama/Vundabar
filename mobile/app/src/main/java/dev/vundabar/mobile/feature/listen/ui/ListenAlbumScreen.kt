@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MusicNote
@@ -100,7 +101,7 @@ fun ListenAlbumScreen(
                 detail = detail,
                 nowPlaying = nowPlaying,
                 actionError = state.actionError,
-                notice = actions.notice,
+                notice = actions.notice ?: state.notice,
                 onBack = onBack,
                 onOpenArtist = onOpenArtist,
                 onPlayFrom = { index ->
@@ -111,6 +112,8 @@ fun ListenAlbumScreen(
                     actions.play(detail.tracks, 0, listenAlbumContextLabel(detail.album))
                 },
                 onToggleAlbumLike = viewModel::toggleAlbumLike,
+                onDownloadAlbum = viewModel::downloadAlbum,
+                downloadedTracks = state.downloadedTracks,
                 onToggleLike = viewModel::toggleLike,
             )
         }
@@ -128,6 +131,8 @@ private fun ListenAlbumContent(
     onPlayFrom: (Int) -> Unit,
     onShuffle: () -> Unit,
     onToggleAlbumLike: () -> Unit,
+    onDownloadAlbum: () -> Unit,
+    downloadedTracks: Int,
     onToggleLike: (ListenTrackCard) -> Unit,
 ) {
     val album = detail.album
@@ -206,6 +211,14 @@ private fun ListenAlbumContent(
                             Icon(Icons.Rounded.FavoriteBorder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Favorite")
+                        }
+                    }
+                    if (playable) {
+                        val allDone = detail.tracks.isNotEmpty() && downloadedTracks >= detail.tracks.size
+                        FilledTonalButton(onClick = onDownloadAlbum, modifier = Modifier.focusHighlight(CircleShape)) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (allDone) "Downloaded" else "Download")
                         }
                     }
                     album.artistId?.let { artistId ->

@@ -34,6 +34,7 @@ import dev.vundabar.mobile.feature.read.ReadListsScreen
 import dev.vundabar.mobile.feature.read.ReadSeriesScreen
 import dev.vundabar.mobile.feature.reader.ReaderHostScreen
 import dev.vundabar.mobile.feature.search.SearchScreen
+import dev.vundabar.mobile.feature.downloads.DownloadsScreen
 import dev.vundabar.mobile.feature.settings.SettingsScreen
 import dev.vundabar.mobile.feature.translations.TranslationsScreen
 import dev.vundabar.mobile.feature.watch.WatchDetailScreen
@@ -525,11 +526,15 @@ internal fun ShellNavHost(
                 onOpenHit = { hit -> navController.navigate(hitRoute(hit)) },
             )
         }
+        composable(Routes.DOWNLOADS) {
+            DownloadsScreen(onBack = { navController.popBackStack() })
+        }
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onSignOut = app::signOut,
                 onSwitchServer = app::switchServer,
+                onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) { launchSingleTop = true } },
             )
         }
     }

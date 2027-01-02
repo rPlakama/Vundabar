@@ -4,6 +4,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.vundabar.mobile.core.downloads.DownloadCoordinator
+import dev.vundabar.mobile.core.downloads.DownloadQueuePolicy
+import dev.vundabar.mobile.core.downloads.DownloadStatus
 import dev.vundabar.mobile.core.network.ApiException
 import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.ListenAlbumDetailDto
@@ -29,13 +32,16 @@ data class ListenAlbumUiState(
     val detail: ListenAlbumDetailDto? = null,
     val error: String? = null,
     val actionError: String? = null,
+    val notice: String? = null,
+    val downloadedTracks: Int = 0,
 )
 
-/** Album detail: album card + ordered tracks + palette, with like toggles. */
+/** Album detail: album card + ordered tracks + palette, with like & download actions. */
 @HiltViewModel
 class ListenAlbumViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val api: VundabarApi,
+    private val downloadCoordinator: DownloadCoordinator,
 ) : ViewModel() {
     private val albumId: Long = savedStateHandle.get<Long>("albumId") ?: 0L
     private val _state = MutableStateFlow(ListenAlbumUiState())
@@ -59,6 +65,34 @@ class ListenAlbumViewModel @Inject constructor(
 
     init {
         load()
+        viewModelScope.launch {
+            downloadCoordinator.tasks.collect { tasks ->
+                val detail = _state.value.detail ?: return@collect
+                val trackIds = detail.tracks.map { it.id }.toSet()
+                val done = tasks.count {
+                    it.scope == dev.vundabar.mobile.core.downloads.DownloadScope.Listen &&
+                        it.itemId in trackIds &&
+                        it.status == DownloadStatus.Completed
+                }
+                _state.update { it.copy(downloadedTracks = done) }
+            }
+        }
+    }
+
+    fun downloadAlbum() {
+        val detail = _state.value.detail ?: return
+        val playable = detail.tracks.filter { it.audioFileId != null || it.playable }
+        if (playable.isEmpty()) {
+            _state.update { it.copy(actionError = "No downloadable audio files in this album.") }
+            return
+        }
+        downloadCoordinator.enqueueListenAlbum(detail.album.title, playable)
+        _state.update {
+            it.copy(
+                actionError = null,
+                notice = "Queued ${playable.size} track${if (playable.size == 1) "" else "s"} in Download Manager.",
+            )
+        }
     }
 
     fun load() {
@@ -172,13 +206,16 @@ data class ListenTrackUiState(
     val detail: ListenTrackDetailDto? = null,
     val error: String? = null,
     val actionError: String? = null,
+    val notice: String? = null,
+    val downloaded: Boolean = false,
 )
 
-/** Track detail: cover, metadata, genres, audio facts and like toggle. */
+/** Track detail: cover, metadata, genres, audio facts, like & download actions. */
 @HiltViewModel
 class ListenTrackViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val api: VundabarApi,
+    private val downloadCoordinator: DownloadCoordinator,
 ) : ViewModel() {
     private val trackId: Long = savedStateHandle.get<Long>("trackId") ?: 0L
     private val _state = MutableStateFlow(ListenTrackUiState())
@@ -202,6 +239,13 @@ class ListenTrackViewModel @Inject constructor(
 
     init {
         load()
+        viewModelScope.launch {
+            val targetId = DownloadQueuePolicy.taskIdForListen(trackId)
+            downloadCoordinator.tasks.collect { tasks ->
+                val done = tasks.any { it.id == targetId && it.status == DownloadStatus.Completed }
+                _state.update { it.copy(downloaded = done) }
+            }
+        }
     }
 
     fun load() {
@@ -222,6 +266,22 @@ class ListenTrackViewModel @Inject constructor(
     fun toggleLike() {
         val track = _state.value.detail?.track ?: return
         likes.toggle(track.id, track.liked)
+    }
+
+    fun downloadTrack() {
+        val detail = _state.value.detail ?: return
+        val track = detail.track
+        if (track.audioFileId == null && !track.playable) {
+            _state.update { it.copy(actionError = "No downloadable audio file for this track.") }
+            return
+        }
+        downloadCoordinator.enqueueListenTrack(track, albumTitle = track.albumTitle)
+        _state.update {
+            it.copy(
+                actionError = null,
+                notice = "Queued “${track.title}” in Download Manager.",
+            )
+        }
     }
 
 }

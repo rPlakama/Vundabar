@@ -17,6 +17,10 @@ import dev.vundabar.mobile.core.network.dto.WatchItemCard
 import dev.vundabar.mobile.core.network.dto.WatchItemDetail
 import dev.vundabar.mobile.core.network.dto.WatchSeriesDetail
 import dev.vundabar.mobile.core.rust.RustWatchDownloadRecord
+import dev.vundabar.mobile.core.downloads.DownloadCoordinator
+import dev.vundabar.mobile.core.downloads.DownloadQueuePolicy
+import dev.vundabar.mobile.core.downloads.DownloadScope
+import dev.vundabar.mobile.core.downloads.DownloadStatus
 import dev.vundabar.mobile.core.sync.WatchDownloadManager
 import dev.vundabar.mobile.core.sync.WatchDownloadQuality
 import javax.inject.Inject
@@ -46,6 +50,7 @@ class WatchDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val api: VundabarApi,
     private val watchDownloads: WatchDownloadManager,
+    private val downloadCoordinator: DownloadCoordinator,
 ) : ViewModel() {
     val itemId: Long = savedStateHandle.get<Long>("itemId") ?: 0L
 
@@ -162,28 +167,25 @@ class WatchDetailViewModel @Inject constructor(
             update { it.copy(actionError = "No downloadable media file for this item.") }
             return
         }
-        update { it.copy(downloading = true, actionError = null, message = "Downloading (${quality.label})…") }
-        viewModelScope.launch {
-            val res = watchDownloads.download(
-                itemId = itemId,
-                mediaFileId = media.id,
-                title = detail.item.title,
-                container = media.container,
-                quality = quality,
+        downloadCoordinator.enqueueWatch(
+            itemId = itemId,
+            mediaFileId = media.id,
+            title = detail.item.title,
+            container = media.container,
+            quality = quality,
+        )
+        update {
+            it.copy(
+                downloading = true,
+                actionError = null,
+                message = "Queued “${detail.item.title}” (${quality.label}) in Download Manager.",
             )
-            res.onSuccess { rec ->
-                update { it.copy(downloading = false, download = rec, message = "Downloaded for offline playback (${rec.qualityLabel}).") }
-            }.onFailure { err ->
-                update { it.copy(downloading = false, actionError = err.message ?: "Download failed.") }
-            }
         }
     }
 
     fun deleteOfflineDownload() {
-        viewModelScope.launch {
-            watchDownloads.delete(itemId)
-            update { it.copy(download = null, downloading = false, message = "Removed offline download.") }
-        }
+        downloadCoordinator.cancelAndDelete(DownloadQueuePolicy.taskIdForWatch(itemId))
+        update { it.copy(download = null, downloading = false, message = "Removed offline download.") }
     }
 
     private fun update(transform: (WatchDetailUiState) -> WatchDetailUiState) {

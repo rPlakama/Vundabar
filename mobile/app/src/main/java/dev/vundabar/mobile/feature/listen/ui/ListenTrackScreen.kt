@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
@@ -99,10 +100,12 @@ fun ListenTrackScreen(
             ListenTrackContent(
                 detail = detail,
                 actionError = state.actionError,
-                notice = actions.notice,
+                notice = actions.notice ?: state.notice,
                 onBack = onBack,
                 onPlay = { actions.play(listOf(detail.track), 0, "Track · ${detail.track.title}") },
                 onToggleLike = viewModel::toggleLike,
+                onDownload = viewModel::downloadTrack,
+                downloaded = state.downloaded,
                 onOpenAlbum = onOpenAlbum,
                 onOpenArtist = onOpenArtist,
             )
@@ -118,6 +121,8 @@ private fun ListenTrackContent(
     onBack: () -> Unit,
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownload: () -> Unit,
+    downloaded: Boolean,
     onOpenAlbum: (Long) -> Unit,
     onOpenArtist: (Long) -> Unit,
 ) {
@@ -187,6 +192,13 @@ private fun ListenTrackContent(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(if (track.liked) "Favorited" else "Favorite")
+                    }
+                    if (track.audioFileId != null || track.playable) {
+                        FilledTonalButton(onClick = onDownload, modifier = Modifier.focusHighlight(CircleShape)) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (downloaded) "Downloaded" else "Download")
+                        }
                     }
                     track.albumId?.let { albumId ->
                         FilledTonalButton(onClick = { onOpenAlbum(albumId) }, modifier = Modifier.focusHighlight(CircleShape)) {

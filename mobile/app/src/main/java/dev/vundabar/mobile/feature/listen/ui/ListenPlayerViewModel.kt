@@ -3,6 +3,7 @@ package dev.vundabar.mobile.feature.listen.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.vundabar.mobile.core.downloads.DownloadCoordinator
 import dev.vundabar.mobile.feature.listen.playback.ListenPlaybackController
 import dev.vundabar.mobile.feature.listen.playback.ListenPlaybackState
 import javax.inject.Inject
@@ -40,6 +41,7 @@ data class ListenNowPlayingSummary(
 class ListenPlayerViewModel @Inject constructor(
     private val controller: ListenPlaybackController,
     private val reporter: ListenProgressReporter,
+    private val downloadCoordinator: DownloadCoordinator,
 ) : ViewModel() {
     val state: StateFlow<ListenPlaybackState> = controller.state
 
@@ -69,10 +71,14 @@ class ListenPlayerViewModel @Inject constructor(
         }
     }
 
-    /** Replace the queue and start playing (opens Now Playing from the calling screen). */
+    /** Replace the queue and start playing, preferring offline downloaded files when present. */
     fun play(request: ListenPlayRequest) {
         if (controller.state.value.queue.isEmpty()) _pendingPlay.value = true
-        controller.playQueue(request.tracks, request.startIndex, request.contextLabel)
+        val resolved = request.tracks.map { track ->
+            val localUri = downloadCoordinator.localAudioUri(track.id)
+            if (localUri != null) track.copy(url = localUri, isLocalFile = true) else track
+        }
+        controller.playQueue(resolved, request.startIndex, request.contextLabel)
     }
 
     fun togglePlayPause() = controller.togglePlayPause()

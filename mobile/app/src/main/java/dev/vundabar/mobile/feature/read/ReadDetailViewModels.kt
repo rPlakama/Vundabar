@@ -17,6 +17,9 @@ import dev.vundabar.mobile.core.network.dto.ReadSeriesDetail
 import dev.vundabar.mobile.core.network.dto.ReadWorkCard
 import dev.vundabar.mobile.core.network.dto.ReadWorkDetail
 import dev.vundabar.mobile.core.network.dto.ReaderKind
+import dev.vundabar.mobile.core.downloads.DownloadCoordinator
+import dev.vundabar.mobile.core.downloads.DownloadQueuePolicy
+import dev.vundabar.mobile.core.downloads.DownloadStatus
 import dev.vundabar.mobile.core.sync.OfflineStore
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,11 +54,13 @@ class ReadDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val api: VundabarApi,
     private val offlineStore: OfflineStore,
+    private val downloadCoordinator: DownloadCoordinator,
 ) : ViewModel() {
     val workId: Long = savedStateHandle.get<Long>("workId") ?: 0L
 
     private val _state = MutableStateFlow(ReadDetailUiState())
     val state: StateFlow<ReadDetailUiState> = _state.asStateFlow()
+    private var downloadObserverJob: kotlinx.coroutines.Job? = null
 
     init {
         load()
@@ -219,33 +224,52 @@ class ReadDetailViewModel @Inject constructor(
         }
     }
 
-    /** Download the work for offline reading (pages or chapters + manifest). */
+    /** Queue the work in the unified Download Manager for offline reading. */
     fun download() {
         val current = _state.value
-        if (current.downloading || current.detail == null) return
-        _state.update { it.copy(downloading = true, downloadProgress = 0f, actionError = null, message = null) }
-        viewModelScope.launch {
-            val result = offlineStore.downloadWork(workId) { pct ->
-                _state.update { it.copy(downloadProgress = pct.coerceIn(0f, 1f)) }
-            }
-            result.onSuccess {
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        isDownloaded = true,
-                        downloadProgress = 1f,
-                        message = "Downloaded “${it.workTitle()}” for offline reading.",
-                    )
-                }
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        actionError = when (error) {
-                            is ApiException -> error.userMessage()
-                            else -> error.message ?: "Download failed."
-                        },
-                    )
+        val detail = current.detail ?: return
+        if (current.downloading) return
+        downloadCoordinator.enqueueRead(
+            workId = workId,
+            title = detail.work.title,
+            readerKind = detail.work.readerKind.wire,
+        )
+        _state.update {
+            it.copy(
+                downloading = true,
+                downloadProgress = 0f,
+                actionError = null,
+                message = "Queued “${detail.work.title}” in Download Manager.",
+            )
+        }
+        downloadObserverJob?.cancel()
+        downloadObserverJob = viewModelScope.launch {
+            val taskId = DownloadQueuePolicy.taskIdForRead(workId)
+            downloadCoordinator.tasks.collect { list ->
+                val task = list.firstOrNull { it.id == taskId } ?: return@collect
+                when (task.status) {
+                    DownloadStatus.Downloading -> _state.update {
+                        it.copy(downloading = true, downloadProgress = task.progressFraction)
+                    }
+                    DownloadStatus.Completed -> {
+                        _state.update {
+                            it.copy(
+                                downloading = false,
+                                isDownloaded = true,
+                                downloadProgress = 1f,
+                                message = "Downloaded “${it.workTitle()}” for offline reading.",
+                            )
+                        }
+                    }
+                    DownloadStatus.Failed -> {
+                        _state.update {
+                            it.copy(
+                                downloading = false,
+                                actionError = task.errorMessage ?: "Download failed.",
+                            )
+                        }
+                    }
+                    else -> Unit
                 }
             }
         }

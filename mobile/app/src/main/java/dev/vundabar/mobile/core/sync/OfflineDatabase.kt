@@ -6,6 +6,10 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.database.sqlite.SQLiteStatement
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.vundabar.mobile.core.downloads.DownloadScope
+import dev.vundabar.mobile.core.downloads.DownloadStatus
+import dev.vundabar.mobile.core.downloads.DownloadStorageKind
+import dev.vundabar.mobile.core.downloads.DownloadTaskRecord
 import dev.vundabar.mobile.core.network.dto.VundabarJson
 import java.io.File
 import java.io.FileOutputStream
@@ -392,6 +396,102 @@ class OfflineDatabase @Inject constructor(
         return out
     }
 
+    // ---- Download Manager tasks (v2) ---------------------------------------
+
+    fun upsertDownloadTask(task: DownloadTaskRecord) {
+        val values = ContentValues().apply {
+            put("id", task.id)
+            put("scope", task.scope.wire)
+            put("item_id", task.itemId)
+            if (task.secondaryId != null) put("secondary_id", task.secondaryId) else putNull("secondary_id")
+            if (task.parentTitle != null) put("parent_title", task.parentTitle) else putNull("parent_title")
+            put("title", task.title)
+            if (task.subtitle != null) put("subtitle", task.subtitle) else putNull("subtitle")
+            put("url", task.url)
+            put("file_name", task.fileName)
+            if (task.mimeType != null) put("mime_type", task.mimeType) else putNull("mime_type")
+            if (task.qualityLabel != null) put("quality_label", task.qualityLabel) else putNull("quality_label")
+            put("status", task.status.wire)
+            put("downloaded_bytes", task.downloadedBytes)
+            put("total_bytes", task.totalBytes)
+            if (task.etag != null) put("etag", task.etag) else putNull("etag")
+            put("storage_kind", task.storageKind.wire)
+            put("destination_uri", task.destinationUri)
+            if (task.errorMessage != null) put("error_message", task.errorMessage) else putNull("error_message")
+            put("retry_count", task.retryCount)
+            put("created_at", task.createdAt)
+            put("updated_at", task.updatedAt)
+        }
+        db.insertWithOnConflict(TABLE_DOWNLOAD_TASKS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        bumpWriteEpoch()
+    }
+
+    fun listDownloadTasks(): List<DownloadTaskRecord> {
+        val out = mutableListOf<DownloadTaskRecord>()
+        db.query(
+            TABLE_DOWNLOAD_TASKS,
+            arrayOf(
+                "id", "scope", "item_id", "secondary_id", "parent_title", "title", "subtitle",
+                "url", "file_name", "mime_type", "quality_label", "status",
+                "downloaded_bytes", "total_bytes", "etag", "storage_kind", "destination_uri",
+                "error_message", "retry_count", "created_at", "updated_at",
+            ),
+            null,
+            null,
+            null,
+            null,
+            "updated_at DESC, created_at DESC",
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    DownloadTaskRecord(
+                        id = c.getString(0),
+                        scope = DownloadScope.fromWire(c.getString(1)),
+                        itemId = c.getLong(2),
+                        secondaryId = if (c.isNull(3)) null else c.getLong(3),
+                        parentTitle = if (c.isNull(4)) null else c.getString(4),
+                        title = c.getString(5),
+                        subtitle = if (c.isNull(6)) null else c.getString(6),
+                        url = c.getString(7),
+                        fileName = c.getString(8),
+                        mimeType = if (c.isNull(9)) null else c.getString(9),
+                        qualityLabel = if (c.isNull(10)) null else c.getString(10),
+                        status = DownloadStatus.fromWire(c.getString(11)),
+                        downloadedBytes = c.getLong(12),
+                        totalBytes = c.getLong(13),
+                        etag = if (c.isNull(14)) null else c.getString(14),
+                        storageKind = DownloadStorageKind.fromWire(c.getString(15)),
+                        destinationUri = c.getString(16),
+                        errorMessage = if (c.isNull(17)) null else c.getString(17),
+                        retryCount = c.getInt(18),
+                        createdAt = c.getLong(19),
+                        updatedAt = c.getLong(20),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    fun deleteDownloadTask(id: String) {
+        val deleted = db.delete(TABLE_DOWNLOAD_TASKS, "id = ?", arrayOf(id))
+        if (deleted > 0) bumpWriteEpoch()
+    }
+
+    fun resetInFlightDownloadsToPaused() {
+        val values = ContentValues().apply {
+            put("status", DownloadStatus.Paused.wire)
+            put("updated_at", System.currentTimeMillis())
+        }
+        val updated = db.update(
+            TABLE_DOWNLOAD_TASKS,
+            values,
+            "status IN (?, ?)",
+            arrayOf(DownloadStatus.Downloading.wire, DownloadStatus.Queued.wire),
+        )
+        if (updated > 0) bumpWriteEpoch()
+    }
+
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
         override fun onConfigure(db: SQLiteDatabase) {
             super.onConfigure(db)
@@ -450,21 +550,56 @@ class OfflineDatabase @Inject constructor(
                 )
                 """.trimIndent(),
             )
+            createDownloadTasksTable(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // V1: additive schema; a version bump may migrate in place.
             if (oldVersion < 1) onCreate(db)
+            if (oldVersion < 2) createDownloadTasksTable(db)
+        }
+
+        private fun createDownloadTasksTable(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_DOWNLOAD_TASKS (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    scope TEXT NOT NULL,
+                    item_id INTEGER NOT NULL,
+                    secondary_id INTEGER,
+                    parent_title TEXT,
+                    title TEXT NOT NULL,
+                    subtitle TEXT,
+                    url TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    mime_type TEXT,
+                    quality_label TEXT,
+                    status TEXT NOT NULL,
+                    downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                    total_bytes INTEGER NOT NULL DEFAULT 0,
+                    etag TEXT,
+                    storage_kind TEXT NOT NULL,
+                    destination_uri TEXT NOT NULL,
+                    error_message TEXT,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_download_tasks_scope_status ON $TABLE_DOWNLOAD_TASKS(scope, status, updated_at DESC)",
+            )
         }
     }
 
     private companion object {
         const val DB_NAME = "vundabar_offline.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
         const val TABLE_PROGRESS = "pending_progress"
         const val TABLE_PAYLOAD = "payload_cache"
         const val TABLE_DOWNLOADS = "offline_downloads"
         const val TABLE_PAGE_FILES = "offline_page_files"
+        const val TABLE_DOWNLOAD_TASKS = "download_tasks"
         const val STREAM_BUFFER_BYTES = 16 * 1024
     }
 }

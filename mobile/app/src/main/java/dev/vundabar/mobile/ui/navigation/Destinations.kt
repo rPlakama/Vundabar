@@ -52,6 +52,7 @@ object Routes {
     const val LISTEN_NOW = "listen/now"
 
     const val SEARCH = "search?q={q}"
+    const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val CONNECT = "connect"
 

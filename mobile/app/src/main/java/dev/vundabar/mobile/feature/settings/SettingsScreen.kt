@@ -111,6 +111,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSignOut: () -> Unit,
     onSwitchServer: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -367,6 +368,18 @@ fun SettingsScreen(
                                 )
                             }
                             item { SettingsSectionTitle("Offline downloads") }
+                            item {
+                                FilledTonalButton(
+                                    onClick = onOpenDownloads,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Open Download Manager")
+                                }
+                            }
                             if (state.downloads.isEmpty() && state.watchDownloads.isEmpty()) {
                                 item {
                                     Text(

@@ -345,7 +345,7 @@ fn compute_palette(bytes: &[u8]) -> Option<(i64, i64, i64, String, String)> {
 
 /// Hash, validate, cache and palette one cover image (blocking; never fails a
 /// scan). Returns `None` for non-raster or unreadable payloads.
-fn prepare_cover_bytes(
+pub(crate) fn prepare_cover_bytes(
     cache_dir: &Path,
     album_id: i64,
     bytes: &[u8],

@@ -174,7 +174,7 @@ async fn settings_branding_validation_and_meta_reflection() {
             .as_array()
             .expect("providers")
             .len(),
-        11
+        18
     );
 
     // Partial update: branding + retention + hw transcode; untouched fields stay.
@@ -201,7 +201,7 @@ async fn settings_branding_validation_and_meta_reflection() {
             .as_array()
             .expect("providers")
             .len(),
-        11
+        18
     );
 
     // Branding is immediately reflected in the public meta endpoint.
@@ -268,7 +268,7 @@ async fn settings_branding_validation_and_meta_reflection() {
             .as_array()
             .expect("providers")
             .len(),
-        11
+        18
     );
 
     // CSRF is required for cookie sessions; membership is rejected.

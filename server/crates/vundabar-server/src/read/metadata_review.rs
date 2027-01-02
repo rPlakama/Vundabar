@@ -295,18 +295,30 @@ async fn match_start(
     if body.work_id.is_none()
         && let Some(library_id) = body.library_id
         && let Ok(lib) = crate::auth::acl::get_library(&state.db, library_id).await
-        && lib.space == vundabar_types::MediaSpace::Watch
     {
-        let accepted = crate::watch::metadata_api::batch_match_watch_library(
-            Arc::clone(&state),
-            library_id,
-            lib.kind.as_str(),
-            body.rematch,
-            limit,
-            Some(auth.account.id),
-        )
-        .await?;
-        return Ok(Json(accepted));
+        if lib.space == vundabar_types::MediaSpace::Watch {
+            let accepted = crate::watch::metadata_api::batch_match_watch_library(
+                Arc::clone(&state),
+                library_id,
+                lib.kind.as_str(),
+                body.rematch,
+                limit,
+                Some(auth.account.id),
+            )
+            .await?;
+            return Ok(Json(accepted));
+        }
+        if lib.space == vundabar_types::MediaSpace::Listen {
+            let accepted = crate::listen::metadata_api::batch_match_listen_library(
+                Arc::clone(&state),
+                library_id,
+                body.rematch,
+                limit,
+                Some(auth.account.id),
+            )
+            .await?;
+            return Ok(Json(accepted));
+        }
     }
     let fetch_limit = i64::from(limit.saturating_mul(3).min(300));
     let rows = if let Some(work_id) = body.work_id {

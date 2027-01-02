@@ -61,14 +61,17 @@ pub async fn overview(
     let write_epoch = state.db.fsync().write_epoch();
 
     // One round-trip for all catalog/account counters (no per-row queries).
-    let counts: (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+    let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT
             (SELECT count(*) FROM accounts),
             (SELECT count(*) FROM accounts WHERE role = 'admin'),
             (SELECT count(*) FROM libraries WHERE space = 'watch'),
             (SELECT count(*) FROM libraries WHERE space = 'read'),
+            (SELECT count(*) FROM libraries WHERE space = 'listen'),
             (SELECT count(*) FROM watch_items),
             (SELECT count(*) FROM read_works),
+            (SELECT count(*) FROM listen_albums),
+            (SELECT count(*) FROM listen_tracks),
             (SELECT count(*) FROM sessions WHERE expires_at > ?1),
             (SELECT count(*) FROM api_keys)",
     )
@@ -95,10 +98,13 @@ pub async fn overview(
         admins: counts.1,
         watch_libraries: counts.2,
         read_libraries: counts.3,
-        watch_items: counts.4,
-        read_works: counts.5,
-        active_sessions: counts.6,
-        active_api_keys: counts.7,
+        listen_libraries: counts.4,
+        watch_items: counts.5,
+        read_works: counts.6,
+        listen_albums: counts.7,
+        listen_tracks: counts.8,
+        active_sessions: counts.9,
+        active_api_keys: counts.10,
         storage,
         scans: state.jobs.scans(),
         jobs: state.jobs.jobs(),

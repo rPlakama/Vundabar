@@ -8,6 +8,7 @@ import { getSettings, updateSettings, exportBackup, listBackups, backupDownloadU
 import { adminButton, adminField, checkRow, formFail, inlineError, kvRow, panel, setBtnBusy, setBusyAttr, fmtDateTime, adminLoading, adminError, alertRegion, setAlert } from './admin_shell.js';
 import { LANGUAGE_OPTIONS } from '../spaces/read/api_read.js';
 import { createTranslationRoutesEditor } from '../spaces/read/translation_routes_ui.js';
+import { createMetadataProvidersEditor } from './metadata_providers.js';
 
 const PROVIDER_OPTIONS = [
   { value: 'libre_translate', label: 'LibreTranslate' },
@@ -95,7 +96,7 @@ export async function mount(container, ctx = {}) {
   };
   const refs = {
     form: null, error: null, saveBtn: null, resetBtn: null, status: null,
-    providersTbody: null, providerInputs: new Map(),
+    providersEditor: null,
   };
 
   const root = el('div', { class: 'admin-tab admin-tab--settings', id: 'admin-settings' });
@@ -120,43 +121,6 @@ export async function mount(container, ctx = {}) {
   // Settings form
   // ===========================================================================
 
-  function renderProviderRows() {
-    if (!refs.providersTbody) return;
-    const providers = (state.settings && state.settings.metadata_providers) || [];
-    refs.providerInputs = new Map();
-    refs.providersTbody.replaceChildren(...providers.map((provider) => {
-      const id = String(provider.id);
-      const name = provider.name || id;
-      const enabled = el('input', {
-        type: 'checkbox', id: `settings-provider-${id}`, dataset: { providerId: id }, 'aria-label': `Enable ${name}`,
-      });
-      enabled.checked = Boolean(provider.enabled);
-      const url = el('input', {
-        class: 'admin-input admin-input--mono', type: 'text', id: `settings-provider-${id}-url`,
-        dataset: { providerUrl: id }, 'aria-label': `Base URL for ${name}`, placeholder: 'https://…',
-        autocomplete: 'off', spellcheck: 'false', value: provider.base_url || '',
-      });
-      const apiKey = provider.requires_api_key
-        ? el('input', {
-          class: 'admin-input admin-input--mono', type: 'password', id: `settings-provider-${id}-key`,
-          dataset: { providerKey: id }, 'aria-label': `API key for ${name}`, autocomplete: 'new-password',
-          placeholder: provider.api_key_configured ? 'Configured (leave blank to keep)' : 'Enter API key',
-        })
-        : null;
-      refs.providerInputs.set(id, { enabled, url, apiKey, provider });
-      return el('tr', { dataset: { providerRow: id } },
-        el('td', { class: 'admin-cell-name' }, el('div', { class: 'admin-name-wrap' },
-          el('strong', { class: 'admin-strong' }, name), el('code', { class: 'admin-code muted' }, id))),
-        el('td', { class: 'admin-cell-toggle' }, el('label', { class: 'admin-check admin-check--bare', htmlFor: `settings-provider-${id}` },
-          enabled, el('span', { class: 'visually-hidden' }, `Enable ${name}`))),
-        el('td', { class: 'admin-cell-url' }, url),
-        el('td', { class: 'admin-cell-key' }, apiKey || el('span', { class: 'muted' }, 'Not required')),
-        el('td', { class: 'admin-cell-kinds' }, provider.supported_kinds.length
-          ? el('div', { class: 'admin-scope-chips' }, ...provider.supported_kinds.map((kind) => el('span', { class: 'admin-scope-chip' }, kind)))
-          : el('span', { class: 'muted' }, '—')));
-    }));
-  }
-
   function applySettings(settings) {
     if (!refs.form || !settings) return;
     const r = refs;
@@ -176,18 +140,7 @@ export async function mount(container, ctx = {}) {
     r.ao3Rate.value = String(settings.ao3.rate_limit_rpm ?? 60);
     r.ao3Flare.value = settings.ao3.flaresolverr_url || '';
     r.backupRetention.value = String(settings.backup_retention ?? 7);
-    const wanted = (settings.metadata_providers || []).map((p) => String(p.id));
-    const rendered = [...r.providerInputs.keys()];
-    if (wanted.length !== rendered.length || wanted.some((id) => !r.providerInputs.has(id))) {
-      renderProviderRows();
-    } else {
-      for (const provider of settings.metadata_providers || []) {
-        const row = r.providerInputs.get(String(provider.id));
-        if (!row) continue;
-        row.enabled.checked = Boolean(provider.enabled);
-        row.url.value = provider.base_url || '';
-      }
-    }
+    if (r.providersEditor) r.providersEditor.setProviders(settings.metadata_providers || []);
     clearFormError();
     for (const node of r.form.querySelectorAll('[aria-invalid]')) node.removeAttribute('aria-invalid');
   }
@@ -200,7 +153,7 @@ export async function mount(container, ctx = {}) {
     });
     const tagline = el('input', {
       class: 'admin-input', type: 'text', id: 'settings-tagline', name: 'branding.tagline',
-      maxlength: 96, autocomplete: 'off', placeholder: 'Watch & Read',
+      maxlength: 96, autocomplete: 'off', placeholder: 'Watch, Read & Listen',
     });
     const budget = el('input', {
       class: 'admin-input admin-input--num', type: 'number', id: 'settings-search-budget',
@@ -208,7 +161,7 @@ export async function mount(container, ctx = {}) {
     });
     const hw = el('select', { class: 'admin-input admin-select', id: 'settings-hw-transcode', name: 'hw_transcode' },
       ...HW_OPTIONS.map((opt) => el('option', { value: opt.value }, opt.label)));
-    const providersTbody = el('tbody');
+    const providersEditor = createMetadataProvidersEditor(s.metadata_providers || []);
     const translationProvider = el('select', {
       class: 'admin-input admin-select', id: 'settings-translation-provider', name: 'translation.default_provider',
     }, ...PROVIDER_OPTIONS.map((opt) => el('option', { value: opt.value }, opt.label)));
@@ -272,15 +225,7 @@ export async function mount(container, ctx = {}) {
       id: 'admin-settings-save', label: 'Save settings', iconName: 'check', variant: 'filled', type: 'submit',
     });
 
-    const providersBody = (s.metadata_providers || []).length
-      ? el('div', { class: 'table-wrap' },
-        el('table', { class: 'data-table admin-table admin-providers-table', id: 'settings-providers-table' },
-          el('caption', { class: 'visually-hidden' }, 'Metadata providers'),
-          el('thead', {}, el('tr', {},
-            el('th', { scope: 'col' }, 'Provider'), el('th', { scope: 'col' }, 'Enabled'),
-            el('th', { scope: 'col' }, 'Base URL'), el('th', { scope: 'col' }, 'API Key'), el('th', { scope: 'col' }, 'Supported kinds'))),
-          providersTbody))
-      : el('p', { class: 'admin-inline-empty muted' }, 'No metadata providers are available on this server.');
+    const providersBody = providersEditor.element;
 
     const form = el('form', {
       id: 'admin-settings-form', class: 'admin-form admin-settings-form', novalidate: true,
@@ -311,7 +256,7 @@ export async function mount(container, ctx = {}) {
     }),
     panel({
       title: 'Metadata providers',
-      description: 'Opt-in external metadata. Identify only queries enabled providers; disabled providers are never contacted.',
+      description: 'Opt-in external metadata across Watch, Read, and Listen. Disabled providers are never contacted.',
       body: providersBody,
     }),
     panel({
@@ -353,7 +298,7 @@ export async function mount(container, ctx = {}) {
 
     Object.assign(refs, {
       form, error, saveBtn, resetBtn, status,
-      title, tagline, budget, hw, providersTbody,
+      title, tagline, budget, hw, providersEditor,
       translationProvider, translationSource, translationTarget, translationModel,
       translationEndpoint, translationAuditDays, translationRoutesEditor, ao3Enabled, ao3BaseUrl, ao3Rate, ao3Flare,
       backupRetention,
@@ -367,7 +312,6 @@ export async function mount(container, ctx = {}) {
     });
 
     formHost.replaceChildren(form);
-    renderProviderRows();
     applySettings(state.settings);
     refs.status.textContent = 'Loaded current settings.';
   }
@@ -386,21 +330,9 @@ export async function mount(container, ctx = {}) {
     if (budget === null || budget < 8 || budget > 1024) return fail('Search index budget must be a whole number from 8 to 1024 MiB.', r.budget);
     const hw = r.hw.value;
     if (!['auto', 'none', 'vaapi', 'qsv', 'nvenc'].includes(hw)) return fail('Choose a valid hardware transcoding mode.', r.hw);
-    const providers = [];
-    for (const provider of (state.settings && state.settings.metadata_providers) || []) {
-      const row = r.providerInputs.get(String(provider.id));
-      const url = row ? row.url.value.trim() : (provider.base_url || '');
-      if (!URL_RE.test(url)) {
-        return fail(`Provider ${provider.name || provider.id}: base URL must start with http:// or https://.`, row ? row.url : null);
-      }
-      const rawKey = row && row.apiKey ? row.apiKey.value.trim() : '';
-      const entry = {
-        id: provider.id, name: provider.name, enabled: row ? row.enabled.checked : Boolean(provider.enabled),
-        base_url: url, supported_kinds: provider.supported_kinds || [],
-      };
-      if (rawKey) entry.api_key = rawKey;
-      providers.push(entry);
-    }
+    const providersCheck = r.providersEditor.validate();
+    if (!providersCheck.ok) return fail(providersCheck.error, providersCheck.focus);
+    const providers = providersCheck.providers;
     const routesCheck = r.translationRoutesEditor.validate();
     if (!routesCheck.ok) return fail(routesCheck.error, routesCheck.focus);
     const translation = {

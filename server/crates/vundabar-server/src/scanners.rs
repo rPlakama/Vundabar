@@ -249,7 +249,12 @@ async fn maybe_trigger_post_scan_auto_match(
             )
             .await
         }
-        MediaSpace::Listen => Ok(None),
+        MediaSpace::Listen => {
+            crate::listen::metadata_api::trigger_listen_library_auto_match(
+                state, library.id, false, limit, None,
+            )
+            .await
+        }
     };
     match result {
         Ok(Some(accepted)) => {

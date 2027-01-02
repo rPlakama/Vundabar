@@ -19,8 +19,14 @@ pub struct AdminOverview {
     pub admins: i64,
     pub watch_libraries: i64,
     pub read_libraries: i64,
+    #[serde(default)]
+    pub listen_libraries: i64,
     pub watch_items: i64,
     pub read_works: i64,
+    #[serde(default)]
+    pub listen_albums: i64,
+    #[serde(default)]
+    pub listen_tracks: i64,
     pub active_sessions: i64,
     pub active_api_keys: i64,
     pub storage: StorageStats,
@@ -472,7 +478,7 @@ mod tests {
     fn settings_round_trip() {
         let branding = BrandingDto {
             title: "Vundabar".into(),
-            tagline: "Watch & Read".into(),
+            tagline: "Watch, Read & Listen".into(),
             accent: Some("#6750a4".into()),
         };
         let text = serde_json::to_string(&branding);

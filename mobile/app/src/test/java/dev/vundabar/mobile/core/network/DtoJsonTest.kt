@@ -441,18 +441,24 @@ class DtoJsonTest {
 
     @Test
     fun readIdentifyContractsDecodeAllProvidersAndFields() {
-        assertEquals(11, MetadataProviderId.entries.size)
+        assertEquals(18, MetadataProviderId.entries.size)
         assertEquals(
             listOf(
                 "anilist", "mangadex", "mangaupdates", "ranobedb", "openlibrary",
                 "hardcover", "tmdb", "imdb", "tvmaze", "omdb", "jikan",
+                "musicbrainz", "coverartarchive", "lrclib", "itunes",
+                "theaudiodb", "discogs", "lastfm",
             ),
             MetadataProviderId.entries.map { it.wire },
         )
         assertTrue(MetadataProviderId.Hardcover.requiresApiKey)
         assertTrue(MetadataProviderId.Tmdb.requiresApiKey)
         assertTrue(MetadataProviderId.Omdb.requiresApiKey)
+        assertTrue(MetadataProviderId.Discogs.requiresApiKey)
+        assertTrue(MetadataProviderId.Lastfm.requiresApiKey)
         assertFalse(MetadataProviderId.Jikan.requiresApiKey)
+        assertFalse(MetadataProviderId.Musicbrainz.requiresApiKey)
+        assertFalse(MetadataProviderId.Lrclib.requiresApiKey)
 
         val resp = VundabarJson.decodeFromString<IdentifySearchResponse>(
             """{"work_id":7,"query":"spice","providers_enabled":true,

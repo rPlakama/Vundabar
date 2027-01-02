@@ -12,8 +12,8 @@ use crate::read::ReadWorkCard;
 // External metadata & manual identify
 // ---------------------------------------------------------------------------
 
-/// Metadata provider identifiers (opt-in, shared across Watch and Read spaces).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Metadata provider identifiers (opt-in, shared across Watch, Read and Listen spaces).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetadataProviderId {
     Anilist,
@@ -27,6 +27,13 @@ pub enum MetadataProviderId {
     Tvmaze,
     Omdb,
     Jikan,
+    Musicbrainz,
+    Coverartarchive,
+    Lrclib,
+    Itunes,
+    Theaudiodb,
+    Discogs,
+    Lastfm,
 }
 
 impl MetadataProviderId {
@@ -44,6 +51,13 @@ impl MetadataProviderId {
             Self::Tvmaze => "tvmaze",
             Self::Omdb => "omdb",
             Self::Jikan => "jikan",
+            Self::Musicbrainz => "musicbrainz",
+            Self::Coverartarchive => "coverartarchive",
+            Self::Lrclib => "lrclib",
+            Self::Itunes => "itunes",
+            Self::Theaudiodb => "theaudiodb",
+            Self::Discogs => "discogs",
+            Self::Lastfm => "lastfm",
         }
     }
 
@@ -61,14 +75,24 @@ impl MetadataProviderId {
             "tvmaze" => Some(Self::Tvmaze),
             "omdb" => Some(Self::Omdb),
             "jikan" => Some(Self::Jikan),
+            "musicbrainz" => Some(Self::Musicbrainz),
+            "coverartarchive" => Some(Self::Coverartarchive),
+            "lrclib" => Some(Self::Lrclib),
+            "itunes" => Some(Self::Itunes),
+            "theaudiodb" => Some(Self::Theaudiodb),
+            "discogs" => Some(Self::Discogs),
+            "lastfm" => Some(Self::Lastfm),
             _ => None,
         }
     }
 
-    /// True when the provider requires an API key to query upstream.
+    /// True when the provider requires an API key/token to query upstream.
     #[must_use]
     pub fn requires_api_key(self) -> bool {
-        matches!(self, Self::Hardcover | Self::Tmdb | Self::Omdb)
+        matches!(
+            self,
+            Self::Hardcover | Self::Tmdb | Self::Omdb | Self::Discogs | Self::Lastfm
+        )
     }
 }
 

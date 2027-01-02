@@ -8,7 +8,7 @@ import {
 } from './api_admin.js';
 import {
   adminButton, adminField, badge, checkRow, panel, setBtnBusy, setBusyAttr,
-  formFail, inlineError, createRefresher, spaceLabel,
+  formFail, inlineError, createRefresher, spaceLabel, spaceTone,
   fmtDateTime, sortLibraries, aclChecklist,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
@@ -530,7 +530,7 @@ export async function mount(container, ctx = {}) {
     const rows = sortLibraries(state.libraries).map((lib) => el('tr', { dataset: { libraryId: String(lib.id) } },
       el('th', { scope: 'row', class: 'admin-matrix-lib' },
         el('span', { class: 'admin-matrix-lib-name' }, lib.name || `Library ${lib.id}`),
-        badge(spaceLabel(lib.space), lib.space === 'read' ? 'read' : 'watch')),
+        badge(spaceLabel(lib.space), spaceTone(lib.space))),
       ...members.map((member) => {
         const grants = Array.isArray(member.library_ids) ? member.library_ids.map(String) : [];
         const granted = grants.includes(String(lib.id));

@@ -45,7 +45,7 @@ export function errorMessage(err, fallback = 'Something went wrong. Please try a
 /** Strict 6-digit `#rrggbb` hex color pattern. */
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
-/** Display labels for Watch and Read library kinds. */
+/** Display labels for Watch, Read, and Listen library kinds. */
 export const LIBRARY_KIND_LABELS = Object.freeze({
   films: 'Films',
   series: 'Series',
@@ -53,6 +53,7 @@ export const LIBRARY_KIND_LABELS = Object.freeze({
   manga: 'Manga',
   novels: 'Novels',
   books: 'Books',
+  music: 'Music',
 });
 
 /** Human label for a library kind wire value. */

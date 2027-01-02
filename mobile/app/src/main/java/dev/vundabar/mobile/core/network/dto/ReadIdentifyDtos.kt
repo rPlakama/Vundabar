@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 // Manual identify / external metadata candidates
 // ---------------------------------------------------------------------------
 
-/** Metadata provider identifiers shared across Watch and Read spaces. */
+/** Metadata provider identifiers shared across Watch, Read and Listen spaces. */
 @Serializable
 enum class MetadataProviderId(val wire: String) {
     @SerialName("anilist")
@@ -42,10 +42,31 @@ enum class MetadataProviderId(val wire: String) {
 
     @SerialName("jikan")
     Jikan("jikan"),
+
+    @SerialName("musicbrainz")
+    Musicbrainz("musicbrainz"),
+
+    @SerialName("coverartarchive")
+    Coverartarchive("coverartarchive"),
+
+    @SerialName("lrclib")
+    Lrclib("lrclib"),
+
+    @SerialName("itunes")
+    Itunes("itunes"),
+
+    @SerialName("theaudiodb")
+    Theaudiodb("theaudiodb"),
+
+    @SerialName("discogs")
+    Discogs("discogs"),
+
+    @SerialName("lastfm")
+    Lastfm("lastfm"),
     ;
 
     val requiresApiKey: Boolean
-        get() = this == Hardcover || this == Tmdb || this == Omdb
+        get() = this == Hardcover || this == Tmdb || this == Omdb || this == Discogs || this == Lastfm
 }
 
 /** A candidate returned by manual Identify search. */

@@ -320,7 +320,7 @@ export function createAutoScanCard({ isDisposed = () => false } = {}) {
         id: 'auto-scan-enabled',
         input: enabledInput,
         title: 'Enable automatic library scanning',
-        hint: 'Scans all opted-in Watch and Read libraries automatically. Toggle Auto-scan per library below to opt out.',
+        hint: 'Scans all opted-in Watch, Read, and Listen libraries automatically. Toggle Auto-scan per library below to opt out.',
       }),
       el('div', { class: `admin-auto-scan-controls${d.enabled ? '' : ' is-disabled'}` },
         el('div', { class: 'admin-auto-scan-row' },

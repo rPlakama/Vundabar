@@ -13,13 +13,22 @@ import {
 } from '../core/components.js';
 import { PHASE_LABEL, STATUS_LABEL } from '../core/scan_hud.js';
 
-export const SPACE_LABELS = Object.freeze({ watch: 'Watch', read: 'Read' });
+export const SPACE_LABELS = Object.freeze({ watch: 'Watch', read: 'Read', listen: 'Listen' });
 export const KIND_LABELS = LIBRARY_KIND_LABELS;
 export const WATCH_KINDS = Object.freeze(['films', 'series', 'anime']);
 export const READ_KINDS = Object.freeze(['manga', 'novels', 'books']);
+export const LISTEN_KINDS = Object.freeze(['music']);
 
 export function kindsForSpace(space) {
-  return space === 'read' ? READ_KINDS : WATCH_KINDS;
+  if (space === 'read') return READ_KINDS;
+  if (space === 'listen') return LISTEN_KINDS;
+  return WATCH_KINDS;
+}
+
+export function spaceTone(space) {
+  if (space === 'read') return 'read';
+  if (space === 'listen') return 'listen';
+  return 'watch';
 }
 
 export function kindLabel(kind) {
@@ -202,7 +211,7 @@ export function scanCard(scan, { trailing = null } = {}) {
     el('div', { class: 'admin-scan-head' },
       el('div', { class: 'admin-scan-title' },
         el('strong', { class: 'admin-scan-name' }, scan.library_name || `Library ${key}`),
-        badge(spaceLabel(scan.space), scan.space === 'read' ? 'read' : 'watch'),
+        badge(spaceLabel(scan.space), spaceTone(scan.space)),
         badge(scanPhaseLabel(phase), scanPhaseTone(phase))),
       trailing !== null ? trailing : el('span', { class: 'admin-scan-percent admin-tabular' }, pct === null ? '…' : `${pct}%`)),
     progressBar({
@@ -421,9 +430,9 @@ export function deviceLabel(userAgent) {
   return text.length > 36 ? `${text.slice(0, 35)}…` : text;
 }
 
-/** Libraries sorted Watch-first then Read, then by name. */
+/** Libraries sorted Watch-first, then Read, then Listen, then by name. */
 export function sortLibraries(libraries) {
-  const rank = (space) => (space === 'read' ? 1 : 0);
+  const rank = (space) => (space === 'read' ? 1 : space === 'listen' ? 2 : 0);
   return [...(libraries || [])].sort((a, b) => {
     const delta = rank(a.space) - rank(b.space);
     if (delta !== 0) return delta;
@@ -443,6 +452,7 @@ export function aclChecklist({ prefix, libraries = [], selectedIds = [], disable
   const groups = [
     { space: 'watch', label: 'Watch libraries' },
     { space: 'read', label: 'Read libraries' },
+    { space: 'listen', label: 'Listen libraries' },
   ];
   for (const group of groups) {
     const groupLibs = libs.filter((lib) => lib.space === group.space);

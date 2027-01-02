@@ -9,6 +9,7 @@ pub mod artwork;
 pub mod governor;
 pub mod http_safe;
 pub mod matcher;
+pub mod music_providers;
 pub mod nfo;
 pub mod read_providers;
 pub mod text;

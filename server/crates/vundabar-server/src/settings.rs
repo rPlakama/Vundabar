@@ -30,14 +30,14 @@ pub const KEY_BACKUP_RETENTION: &str = "backup_retention";
 pub fn default_branding() -> BrandingDto {
     BrandingDto {
         title: "Vundabar".to_owned(),
-        tagline: "Watch & Read".to_owned(),
+        tagline: "Watch, Read & Listen".to_owned(),
         accent: None,
     }
 }
 
 /// Default external-metadata provider catalogue: every provider starts disabled
-/// with its public base URL. Covers both Watch (films, series, anime) and Read
-/// (manga, comic, novel, book) spaces.
+/// with its public base URL. Covers Watch (films, series, anime), Read (manga,
+/// comic, novel, book) and Listen (music) spaces.
 #[must_use]
 pub fn default_metadata_providers() -> Vec<MetadataProviderConfigDto> {
     vec![
@@ -107,6 +107,48 @@ pub fn default_metadata_providers() -> Vec<MetadataProviderConfigDto> {
             "https://api.hardcover.app",
             &["book", "novel"],
         ),
+        provider(
+            MetadataProviderId::Musicbrainz,
+            "MusicBrainz",
+            "https://musicbrainz.org",
+            &["music"],
+        ),
+        provider(
+            MetadataProviderId::Coverartarchive,
+            "Cover Art Archive",
+            "https://coverartarchive.org",
+            &["music"],
+        ),
+        provider(
+            MetadataProviderId::Lrclib,
+            "LRCLIB",
+            "https://lrclib.net",
+            &["music"],
+        ),
+        provider(
+            MetadataProviderId::Itunes,
+            "iTunes Search",
+            "https://itunes.apple.com",
+            &["music"],
+        ),
+        provider(
+            MetadataProviderId::Theaudiodb,
+            "TheAudioDB",
+            "https://www.theaudiodb.com/api/v1/json",
+            &["music"],
+        ),
+        provider(
+            MetadataProviderId::Discogs,
+            "Discogs",
+            "https://api.discogs.com",
+            &["music"],
+        ),
+        provider(
+            MetadataProviderId::Lastfm,
+            "Last.fm",
+            "https://ws.audioscrobbler.com/2.0",
+            &["music"],
+        ),
     ]
 }
 
@@ -134,6 +176,9 @@ fn env_var_for_provider(id: MetadataProviderId) -> Option<&'static str> {
         MetadataProviderId::Tmdb => Some("VUNDABAR_TMDB_API_KEY"),
         MetadataProviderId::Omdb => Some("VUNDABAR_OMDB_API_KEY"),
         MetadataProviderId::Hardcover => Some("VUNDABAR_HARDCOVER_API_KEY"),
+        MetadataProviderId::Theaudiodb => Some("VUNDABAR_THEAUDIODB_API_KEY"),
+        MetadataProviderId::Discogs => Some("VUNDABAR_DISCOGS_API_KEY"),
+        MetadataProviderId::Lastfm => Some("VUNDABAR_LASTFM_API_KEY"),
         _ => None,
     }
 }

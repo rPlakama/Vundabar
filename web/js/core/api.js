@@ -641,7 +641,7 @@ let metaCache = null;
 let brandingCache = null;
 
 function defaultBranding() {
-  return { title: 'Vundabar', tagline: 'Watch & Read', accent: null };
+  return { title: 'Vundabar', tagline: 'Watch, Read & Listen', accent: null };
 }
 
 /** Cached `/api/v1/meta` (server identity + branding). Pass `{ force: true }` to refetch. */

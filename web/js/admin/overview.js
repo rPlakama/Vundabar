@@ -197,8 +197,11 @@ export async function mount(container, ctx = {}) {
       { label: 'Admins', value: data.admins, iconName: 'account' },
       { label: 'Watch libraries', value: data.watch_libraries, iconName: 'film' },
       { label: 'Read libraries', value: data.read_libraries, iconName: 'book' },
+      { label: 'Listen libraries', value: data.listen_libraries, iconName: 'listen' },
       { label: 'Watch items', value: data.watch_items, iconName: 'tv' },
       { label: 'Read works', value: data.read_works, iconName: 'menu-book' },
+      { label: 'Listen albums', value: data.listen_albums, iconName: 'listen' },
+      { label: 'Listen tracks', value: data.listen_tracks, iconName: 'tracks' },
       { label: 'Active sessions', value: data.active_sessions, iconName: 'online' },
       { label: 'Active API keys', value: data.active_api_keys, iconName: 'key' },
     ];

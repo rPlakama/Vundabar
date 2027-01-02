@@ -1,4 +1,4 @@
-// Admin · Libraries & Scans — library CRUD (Watch/Read), read-only path
+// Admin · Libraries & Scans — library CRUD (Watch/Read/Listen), read-only path
 // validation, scan-one / scan-all / cancel, and live SSE scan progress.
 
 import { el, icon, showSnackbar, confirmDialog, openDialog, emptyState, splitButton } from '../core/components.js';
@@ -9,7 +9,7 @@ import {
 } from './api_admin.js';
 import {
   adminButton, adminField, badge, checkRow, panel, setBtnBusy, setBusyAttr,
-  scanCard, formFail, createRefresher, spaceLabel, kindLabel, kindsForSpace,
+  scanCard, formFail, createRefresher, spaceLabel, spaceTone, kindLabel, kindsForSpace,
   adminLoading, adminError, alertRegion, setAlert, captureFocus, restoreFocus,
 } from './admin_shell.js';
 import { createAutoScanCard, createAutoScanToggle } from './auto_scan.js';
@@ -200,7 +200,7 @@ export async function mount(container, ctx = {}) {
       emptyState({
         icon: 'library',
         title: 'No libraries yet',
-        message: 'Add your first library to start scanning your Watch or Read media.',
+        message: 'Add your first library to start scanning your Watch, Read, or Listen media.',
         actionLabel: 'Add library',
         onAction: () => openLibraryDialog(null),
       }));
@@ -233,7 +233,7 @@ export async function mount(container, ctx = {}) {
       el('div', { class: 'admin-inline-checks' },
         createAutoScanToggle(lib, { isDisposed: () => state.disposed }),
         autoMatchToggle)),
-    el('td', { class: 'admin-cell-space' }, badge(spaceLabel(lib.space), lib.space === 'read' ? 'read' : 'watch')),
+    el('td', { class: 'admin-cell-space' }, badge(spaceLabel(lib.space), spaceTone(lib.space))),
     el('td', { class: 'admin-cell-kind' }, kindLabel(lib.kind)),
     el('td', { class: 'admin-cell-path' }, el('code', { class: 'admin-path', title: lib.root_path || '' }, lib.root_path || '—')),
     el('td', { class: 'admin-cell-num admin-tabular' }, lib.entry_count === null || lib.entry_count === undefined ? '—' : String(lib.entry_count)),
@@ -288,7 +288,7 @@ export async function mount(container, ctx = {}) {
   }
 
   function buildMain() {
-    const description = 'Configured Watch and Read libraries. Declarative libraries come from server configuration and are read-only here.';
+    const description = 'Configured Watch, Read, and Listen libraries. Declarative libraries come from server configuration and are read-only here.';
     return panel({
       title: 'Libraries',
       description,
@@ -497,8 +497,10 @@ export async function mount(container, ctx = {}) {
       value: library ? library.name || '' : '',
     });
     const spaceSelect = el('select', { class: 'admin-input admin-select', id: 'library-space', name: 'space', required: true },
-      el('option', { value: 'watch' }, 'Watch'), el('option', { value: 'read' }, 'Read'));
-    spaceSelect.value = library && library.space === 'read' ? 'read' : 'watch';
+      el('option', { value: 'watch' }, 'Watch'),
+      el('option', { value: 'read' }, 'Read'),
+      el('option', { value: 'listen' }, 'Listen'));
+    spaceSelect.value = library && ['watch', 'read', 'listen'].includes(library.space) ? library.space : 'watch';
     const kindSelect = el('select', { class: 'admin-input admin-select', id: 'library-kind', name: 'kind', required: true });
     const rootInput = el('input', {
       class: 'admin-input admin-input--mono', type: 'text', id: 'library-root-path', name: 'root_path',
@@ -542,9 +544,21 @@ export async function mount(container, ctx = {}) {
     }
 
     function syncSpaceUi() {
-      const isWatch = spaceSelect.value !== 'read';
+      const space = spaceSelect.value;
+      const isWatch = space === 'watch';
+      const isListen = space === 'listen';
       trickplayRow.hidden = !isWatch;
       trickplayInput.disabled = !isWatch;
+      if (!editing) {
+        nameInput.placeholder = isListen ? 'e.g. Music' : space === 'read' ? 'e.g. Books' : 'e.g. Films';
+        rootInput.placeholder = isListen ? '/media/music' : space === 'read' ? '/media/books' : '/media/movies';
+      }
+      const autoMatchHint = autoMatchRow.querySelector('.admin-check-hint');
+      if (autoMatchHint) {
+        autoMatchHint.textContent = isListen
+          ? 'Automatically match newly scanned albums against enabled music metadata providers (e.g. MusicBrainz, Cover Art Archive, iTunes).'
+          : 'Automatically match unmatched items against enabled metadata providers.';
+      }
     }
 
     function clearValidation() {
@@ -631,7 +645,7 @@ export async function mount(container, ctx = {}) {
       if (!name) return fail('Library name is required.', nameInput);
       if (name.length > 64) return fail('Library name must be at most 64 characters.', nameInput);
       if (!rootPath) return fail('Root path is required.', rootInput);
-      if (space !== 'watch' && space !== 'read') return fail('Choose a valid space (Watch or Read).', spaceSelect);
+      if (!['watch', 'read', 'listen'].includes(space)) return fail('Choose a valid space (Watch, Read, or Listen).', spaceSelect);
       if (!kindsForSpace(space).includes(kind)) return fail('Choose a kind that matches the selected space.', kindSelect);
       saving = true;
       setAlert(formError, '');
@@ -676,8 +690,8 @@ export async function mount(container, ctx = {}) {
       },
     },
     el('div', { class: 'admin-form-grid' },
-      adminField({ id: 'library-name', label: 'Name', control: nameInput, required: true, hint: 'Shown in Watch/Read and the admin table (1–64 characters).' }),
-      adminField({ id: 'library-space', label: 'Space', control: spaceSelect, required: true, hint: 'Watch and Read libraries stay isolated.' }),
+      adminField({ id: 'library-name', label: 'Name', control: nameInput, required: true, hint: 'Shown in Watch, Read, or Listen and the admin table (1–64 characters).' }),
+      adminField({ id: 'library-space', label: 'Space', control: spaceSelect, required: true, hint: 'Watch, Read, and Listen libraries stay isolated.' }),
       adminField({ id: 'library-kind', label: 'Kind', control: kindSelect, required: true, hint: 'Media type handled by this library.' }),
       adminField({
         id: 'library-root-path', label: 'Root path', required: true, className: 'admin-field--full',

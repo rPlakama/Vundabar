@@ -68,7 +68,14 @@ pub(super) async fn search_text(
         | MetadataProviderId::Imdb
         | MetadataProviderId::Tvmaze
         | MetadataProviderId::Omdb
-        | MetadataProviderId::Jikan => Err(ProviderError::Config {
+        | MetadataProviderId::Jikan
+        | MetadataProviderId::Musicbrainz
+        | MetadataProviderId::Coverartarchive
+        | MetadataProviderId::Lrclib
+        | MetadataProviderId::Itunes
+        | MetadataProviderId::Theaudiodb
+        | MetadataProviderId::Discogs
+        | MetadataProviderId::Lastfm => Err(ProviderError::Config {
             provider: cfg.id.as_str(),
         }),
     }
@@ -92,7 +99,14 @@ pub(super) async fn by_id(
         | MetadataProviderId::Imdb
         | MetadataProviderId::Tvmaze
         | MetadataProviderId::Omdb
-        | MetadataProviderId::Jikan => Err(ProviderError::Config {
+        | MetadataProviderId::Jikan
+        | MetadataProviderId::Musicbrainz
+        | MetadataProviderId::Coverartarchive
+        | MetadataProviderId::Lrclib
+        | MetadataProviderId::Itunes
+        | MetadataProviderId::Theaudiodb
+        | MetadataProviderId::Discogs
+        | MetadataProviderId::Lastfm => Err(ProviderError::Config {
             provider: cfg.id.as_str(),
         }),
     }

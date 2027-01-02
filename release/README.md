@@ -1,5 +1,89 @@
 # Release artifacts
 
+## 0.2.1
+
+Release `0.2.1` ships the **in-house Rust/NDK player with Media3 layer & Listen
+client**, **Listen audio queue engine & MiniPlayer**, **preferences sync**,
+**per-language translation routing**, **P0 deep-sweep fixes across all 5
+scopes**, **full AO3 Work Search & Tag Search parity**, and **10-format Listen
+audio support** (with ADTS AAC/AIFF in `mobile/rust-core` and on-demand FFmpeg
+transcode fallback on server):
+
+- **In-House Rust/NDK Player & Listen (`0f718b0`, `3c2a1ad`, `bbad98f`):**
+  - Native Rust player engine (`libvundabar_mobile_core.so`) bundled for all 4
+    Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) behind a Media3
+    Session/Service/Player layer, plus Listen Phase 0 server domain & Subsonic
+    bridge and Web queue engine / persistent MiniPlayer.
+  - Cross-device preferences sync (`account.preferences.v1` with `If-Match` /
+    ETag optimistic concurrency) and 6-tier per-language translation routing.
+- **P0 Deep-Sweep Fixes (`7b45aee`):**
+  - Fixed truncated-FLAC EOF panic, UTF-8 char-boundary subtitle panic, secret
+    redactions on `TranslationPrefsUpdate`/`MetadataProviderConfigDto`/`HttpAuth`/
+    `OpenMediaRequest`/`QueueItem`, `translation_cache` fingerprint+account
+    scoping, server settings route-omission wipe, async blocking I/O & symlink
+    guard in Listen artwork, per-account Subsonic `frequent`, `scrobble` batch
+    cap & dedupe, MiniPlayer auth-switch clear, `_playSeq` race guard,
+    `preferences_sync.js` UTF-8 overflow/409 handling, FLAC `wasted_bits`
+    off-by-one, `AMediaCodec_flush`, gain double-multiply, AAudio linear
+    resampling & disconnect reopen, decode starvation/pause spin, buffer leaks,
+    Opus TOC code 3, ALAC MP4 sample entry, WAV `fmt ` cap, `MediaSession`
+    external caller allowlist, same-origin credential guard, unique Watch
+    `MediaSession` IDs, and `PlayerScreen`/`PlayerViewModel`/`PreferencesSyncManager`
+    races.
+- **AO3 Work & Tag Search Parity (`7b45aee`):**
+  - Full Work Search fields (`title`, `creator`, `date`, `complete`,
+    `crossover`, `single_chapter`, `words`, `language`, `warnings`,
+    `categories`, `characters`, `relationships`, `tag`, `hits`, `kudos`,
+    `comments`, `bookmarks`, `best_match` sort, `sort_direction`) and `Works | Tags`
+    mode toggle on Web `/read/ao3`, synced with server & Android DTOs.
+- **Listen 10-Format Audio Support (`7b45aee`):**
+  - Unified `AUDIO_EXTENSIONS` covering MP3, FLAC, M4A, AAC, OGG, OGA, Opus,
+    WMA, APE, WavPack, WAV, AIFF/AIF/AIFC, DSD; fixed `.ogg` container & lossless
+    `"pcm"` classification; validated `ffprobe` fallback; on-demand FFmpeg
+    transcode endpoint (`/api/v1/listen/stream/transcode/{id}` + automatic
+    Subsonic fallback for `wma`/`ape`/`wv`); pure-Rust ADTS AAC & AIFF demuxers
+    in `mobile/rust-core`.
+- **Historical APK Archive:**
+  - All historical APKs (`v0.0.3` debug pre-release and `v0.0.4`–`v0.2.0` signed
+    releases) are published on GitHub Releases and stripped from `.git` history
+    (`156M` → `7.5M`). Future APKs are published exclusively on GitHub Releases.
+
+### Server (Nix-first)
+
+- Store path: `/nix/store/f9rkknjkgiq80b5291sjk1iciid65qls-vundabar-server-0.2.1`
+- Smoke test (`VUNDABAR_CONFIG` temp YAML on `127.0.0.1:18521`):
+  `/api/v1/health` returned `{"status":"ok","version":"0.2.1","git_rev":"479b64e",...}`;
+  `/css/ao3.css` served `.ao3-mode-toggle`; `SIGTERM` exited cleanly with
+  status `0`.
+
+### Android (GitHub Releases — not committed to `.git`)
+
+- `vundabar-mobile-v0.2.1-universal-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `21`, versionName `0.2.1`, 23,779,504 bytes, bundling
+  `libvundabar_mobile_core.so` for all 4 ABIs).
+- `vundabar-mobile-v0.2.1-universal-release.apk.sha256` — SHA-256
+  `af48f5675b48a9f957b3209e601f6e6dd66fddb2f0a7155bef681868372e7a63`.
+
+Built from `479b64e` with `nix build .#mobile-release`
+(`/nix/store/y6hyn1ay6kgmx0m66vvw533y7ckc7zrg-vundabar-mobile-release-0.2.1`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.2`–`0.2.0` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored).
+
+**Verification (2027-01-02):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='21'`, `versionName='0.2.1'`,
+`targetSdkVersion='36'`, `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`;
+`unzip -l` confirmed `libvundabar_mobile_core.so` for all 4 ABIs; `sha256sum -c`
+passed. No adb device was attached during this release run, so on-device
+install/launch verification is pending.
+
 ## 0.2.0
 
 Release `0.2.0` adopts Musika-standard bridge IPC framing, adds reproducible

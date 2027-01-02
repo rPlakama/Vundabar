@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,6 +47,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -52,6 +58,8 @@ import dev.vundabar.mobile.core.downloads.DownloadSpeedPreset
 import dev.vundabar.mobile.core.downloads.DownloadStorageKind
 import dev.vundabar.mobile.core.downloads.StorageVolumeInfo
 import dev.vundabar.mobile.ui.components.ErrorBanner
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.formatBytes
 
 /**
@@ -109,6 +117,7 @@ fun DownloadSettingsSheet(
                         selected = config.globalMaxConcurrent == value,
                         onClick = { onSetGlobalMaxConcurrent(value) },
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                        modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                     ) { Text(value.toString()) }
                 }
             }
@@ -121,7 +130,16 @@ fun DownloadSettingsSheet(
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .focusHighlight(RoundedCornerShape(10.dp))
+                    .toggleable(
+                        value = config.wifiOnly,
+                        role = Role.Switch,
+                        onValueChange = onSetWifiOnly,
+                    )
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -133,7 +151,7 @@ fun DownloadSettingsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = config.wifiOnly, onCheckedChange = onSetWifiOnly)
+                Switch(checked = config.wifiOnly, onCheckedChange = null)
             }
 
             Text("Auto-retry failed downloads", style = MaterialTheme.typography.labelLarge)
@@ -144,6 +162,7 @@ fun DownloadSettingsSheet(
                         selected = config.autoRetryCount == count,
                         onClick = { onSetAutoRetryCount(count) },
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = retries.size),
+                        modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                     ) { Text(if (count == 0) "Off" else "${count}×") }
                 }
             }
@@ -163,6 +182,7 @@ fun DownloadSettingsSheet(
                     Tab(
                         selected = scopeTabIndex == idx,
                         onClick = { scopeTabIndex = idx },
+                        modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                         text = { Text(scope.label) },
                     )
                 }
@@ -188,13 +208,19 @@ fun DownloadSettingsSheet(
                 volumes.forEach { vol ->
                     val selected = scopeCfg.storageKind == vol.kind && scopeCfg.externalVolumeIndex == vol.volumeIndex
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .focusHighlight(RoundedCornerShape(10.dp))
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelectScopeVolume(selectedScope, vol.kind, vol.volumeIndex) },
+                            )
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(
-                            selected = selected,
-                            onClick = { onSelectScopeVolume(selectedScope, vol.kind, vol.volumeIndex) },
-                        )
+                        RadioButton(selected = selected, onClick = null)
                         Spacer(Modifier.width(4.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(vol.label, style = MaterialTheme.typography.bodyMedium)
@@ -208,7 +234,7 @@ fun DownloadSettingsSheet(
                 }
                 OutlinedButton(
                     onClick = { safLauncher.launch(null) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusHighlight(CircleShape),
                 ) {
                     Icon(Icons.Rounded.FolderOpen, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -225,12 +251,14 @@ fun DownloadSettingsSheet(
                     selected = scopeCfg.maxConcurrentOverride == null,
                     onClick = { onSetScopeMaxConcurrent(selectedScope, null) },
                     label = { Text("Use global (${config.globalMaxConcurrent})") },
+                    modifier = Modifier.focusHighlight(CircleShape),
                 )
                 (1..config.globalMaxConcurrent).forEach { count ->
                     FilterChip(
                         selected = scopeCfg.maxConcurrentOverride == count,
                         onClick = { onSetScopeMaxConcurrent(selectedScope, count) },
                         label = { Text(count.toString()) },
+                        modifier = Modifier.focusHighlight(CircleShape),
                     )
                 }
             }
@@ -243,7 +271,10 @@ fun DownloadSettingsSheet(
             )
 
             Spacer(Modifier.height(4.dp))
-            Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth().focusHighlight(CircleShape),
+            ) { Text("Done") }
         }
     }
 }
@@ -270,6 +301,7 @@ private fun SpeedCapPicker(
                     selected = currentBytesPerSec == null,
                     onClick = { onSelect(null) },
                     label = { Text("Use global") },
+                    modifier = Modifier.focusHighlight(CircleShape),
                 )
             }
             DownloadSpeedPreset.entries.forEach { preset ->
@@ -277,6 +309,7 @@ private fun SpeedCapPicker(
                     selected = currentBytesPerSec == preset.bytesPerSecond,
                     onClick = { onSelect(preset.bytesPerSecond) },
                     label = { Text(preset.label) },
+                    modifier = Modifier.focusHighlight(CircleShape),
                 )
             }
         }
@@ -298,6 +331,7 @@ private fun SpeedCapPicker(
                     val kb = customText.toLongOrNull() ?: 0L
                     onSelect(kb * 1024L)
                 },
+                modifier = Modifier.focusHighlight(CircleShape),
             ) { Text("Apply") }
         }
     }

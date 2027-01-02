@@ -125,6 +125,8 @@ fun ListenNowPlayingScreen(
     BackHandler(onBack = onClose)
     val state by player.state.collectAsStateWithLifecycle()
     val pendingPlay by player.pendingPlay.collectAsStateWithLifecycle()
+    val lyricsCache by player.lyricsCache.collectAsStateWithLifecycle()
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
     val tv = LocalIsTelevision.current
     val context = LocalContext.current
 
@@ -204,6 +206,11 @@ fun ListenNowPlayingScreen(
         scrubbing.value = false
     }
 
+    LaunchedEffect(showLyrics, current?.id) {
+        val id = current?.id
+        if (showLyrics && id != null && id > 0L) player.loadLyricsFor(id)
+    }
+
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
@@ -211,7 +218,13 @@ fun ListenNowPlayingScreen(
     ) {
         Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                NowPlayingTopBar(state = state, focus = focus, onClose = onClose)
+                NowPlayingTopBar(
+                    state = state,
+                    focus = focus,
+                    showLyrics = showLyrics,
+                    onToggleLyrics = { showLyrics = !showLyrics },
+                    onClose = onClose,
+                )
                 val error = state.error
                 if (!error.isNullOrBlank()) {
                     ErrorBanner(
@@ -307,13 +320,19 @@ fun ListenNowPlayingScreen(
                                         modifier = Modifier.weight(1.1f).fillMaxHeight(),
                                         contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
                                     ) {
-                                        nowPlayingQueueItems(
-                                            state = state,
-                                            onPlayIndex = onPlayIndex,
-                                            onRemoveAt = onRemoveAt,
-                                            onMove = onMove,
-                                            onRequestClear = requestClear,
-                                        )
+                                        if (showLyrics) {
+                                            item(key = "lyrics-wide") {
+                                                NowPlayingLyricsPane(lyrics = lyricsCache[current.id])
+                                            }
+                                        } else {
+                                            nowPlayingQueueItems(
+                                                state = state,
+                                                onPlayIndex = onPlayIndex,
+                                                onRemoveAt = onRemoveAt,
+                                                onMove = onMove,
+                                                onRequestClear = requestClear,
+                                            )
+                                        }
                                     }
                                 }
                                 compactRow -> BoxWithConstraints(
@@ -351,13 +370,19 @@ fun ListenNowPlayingScreen(
                                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                                 contentPadding = PaddingValues(bottom = 4.dp),
                                             ) {
-                                                nowPlayingQueueItems(
-                                                    state = state,
-                                                    onPlayIndex = onPlayIndex,
-                                                    onRemoveAt = onRemoveAt,
-                                                    onMove = onMove,
-                                                    onRequestClear = requestClear,
-                                                )
+                                                if (showLyrics) {
+                                                    item(key = "lyrics-compact") {
+                                                        NowPlayingLyricsPane(lyrics = lyricsCache[current.id])
+                                                    }
+                                                } else {
+                                                    nowPlayingQueueItems(
+                                                        state = state,
+                                                        onPlayIndex = onPlayIndex,
+                                                        onRemoveAt = onRemoveAt,
+                                                        onMove = onMove,
+                                                        onRequestClear = requestClear,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -379,13 +404,22 @@ fun ListenNowPlayingScreen(
                                     item(key = "controls") {
                                         controls(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                                     }
-                                    nowPlayingQueueItems(
-                                        state = state,
-                                        onPlayIndex = onPlayIndex,
-                                        onRemoveAt = onRemoveAt,
-                                        onMove = onMove,
-                                        onRequestClear = requestClear,
-                                    )
+                                    if (showLyrics) {
+                                        item(key = "lyrics-portrait") {
+                                            NowPlayingLyricsPane(
+                                                lyrics = lyricsCache[current.id],
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        nowPlayingQueueItems(
+                                            state = state,
+                                            onPlayIndex = onPlayIndex,
+                                            onRemoveAt = onRemoveAt,
+                                            onMove = onMove,
+                                            onRequestClear = requestClear,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -410,6 +444,8 @@ fun ListenNowPlayingScreen(
 private fun NowPlayingTopBar(
     state: ListenPlaybackState,
     focus: NowPlayingFocus,
+    showLyrics: Boolean,
+    onToggleLyrics: () -> Unit,
     onClose: () -> Unit,
 ) {
     Row(
@@ -445,7 +481,59 @@ private fun NowPlayingTopBar(
             }
         }
         if (state.queue.isNotEmpty()) {
-            StatusChip(text = "${state.queue.size} in queue")
+            androidx.compose.material3.FilterChip(
+                selected = showLyrics,
+                onClick = onToggleLyrics,
+                label = { Text(if (showLyrics) "Queue" else "Lyrics") },
+                modifier = Modifier.focusHighlight(CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingLyricsPane(
+    lyrics: ListenLyricsUiState?,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Lyrics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                lyrics?.sourceLabel?.let { StatusChip(text = it) }
+            }
+            when {
+                lyrics == null || lyrics.loading -> Text(
+                    text = "Loading lyrics…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                lyrics.instrumental -> Text(
+                    text = "Instrumental",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                !lyrics.text.isNullOrBlank() -> Text(
+                    text = lyrics.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                else -> Text(
+                    text = lyrics.error ?: "No lyrics found for this track.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

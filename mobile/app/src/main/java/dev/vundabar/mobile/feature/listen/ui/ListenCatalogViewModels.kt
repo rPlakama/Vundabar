@@ -33,6 +33,9 @@ import kotlinx.coroutines.launch
 data class ListenHomeUiState(
     val loading: Boolean = true,
     val home: ListenHomeDto? = null,
+    val selectedLibraryId: Long? = null,
+    val albums: List<ListenAlbumCard> = emptyList(),
+    val loadingAlbums: Boolean = false,
     val error: String? = null,
     val actionError: String? = null,
 )
@@ -102,12 +105,51 @@ class ListenHomeViewModel @Inject constructor(
         loadJob = viewModelScope.launch {
             try {
                 val home = api.listenHome()
-                _state.value = ListenHomeUiState(loading = false, home = home, error = null)
+                val selectedLib = _state.value.selectedLibraryId
+                val targetLib = selectedLib ?: home.libraries.singleOrNull()?.id
+                val albums = if (targetLib != null) {
+                    runCatching {
+                        api.listenLibraryAlbums(targetLib, listenAlbumsQuery(sort = "added", order = "desc", limit = 48)).items
+                    }.getOrDefault(home.recentAlbums)
+                } else {
+                    home.recentAlbums
+                }
+                _state.value = ListenHomeUiState(
+                    loading = false,
+                    home = home,
+                    selectedLibraryId = selectedLib,
+                    albums = albums,
+                    error = null,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
                 if (!silent || _state.value.home == null) {
                     _state.value = _state.value.copy(loading = false, error = e.userMessage())
+                }
+            }
+        }
+    }
+
+    fun selectLibrary(libraryId: Long?) {
+        val home = _state.value.home ?: return
+        if (libraryId == _state.value.selectedLibraryId) return
+        if (libraryId == null) {
+            _state.update { it.copy(selectedLibraryId = null, albums = home.recentAlbums, loadingAlbums = false) }
+            return
+        }
+        _state.update { it.copy(selectedLibraryId = libraryId, loadingAlbums = true) }
+        viewModelScope.launch {
+            try {
+                val res = api.listenLibraryAlbums(libraryId, listenAlbumsQuery(sort = "added", order = "desc", limit = 48))
+                if (_state.value.selectedLibraryId == libraryId) {
+                    _state.update { it.copy(albums = res.items, loadingAlbums = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                if (_state.value.selectedLibraryId == libraryId) {
+                    _state.update { it.copy(loadingAlbums = false, actionError = e.userMessage()) }
                 }
             }
         }
@@ -185,10 +227,26 @@ data class ListenLibraryUiState(
     val tracks: PagedUiState<ListenTrackCard> = PagedUiState(loading = false),
     val years: ListenFacetListState = ListenFacetListState(),
     val genres: ListenFacetListState = ListenFacetListState(),
+    val searchQuery: String = "",
+    val sortBy: String = "title",
+    val sortOrder: String = "asc",
+    val likedOnly: Boolean = false,
+    val filtersExpanded: Boolean = false,
     val yearFilter: String? = null,
     val genreFilter: String? = null,
     val actionError: String? = null,
-)
+) {
+    val sortOptions: List<ListenSortOption>
+        get() = when (tab) {
+            ListenLibraryTab.Artists -> LISTEN_ARTIST_SORTS
+            ListenLibraryTab.Albums -> LISTEN_ALBUM_SORTS
+            ListenLibraryTab.Songs -> LISTEN_SONG_SORTS
+            ListenLibraryTab.Years, ListenLibraryTab.Genres -> emptyList()
+        }
+
+    val hasActiveFilters: Boolean
+        get() = yearFilter != null || genreFilter != null || (tab == ListenLibraryTab.Songs && likedOnly) || searchQuery.isNotBlank()
+}
 
 /**
  * Listen library browser with five tabs: Artists, Albums (default), Songs,
@@ -228,13 +286,32 @@ class ListenLibraryViewModel @Inject constructor(
 
     init {
         loadAlbums(reset = true)
+        loadYears()
+        loadGenres()
     }
 
     fun selectTab(tab: ListenLibraryTab) {
         if (tab == _state.value.tab) return
-        _state.update { it.copy(tab = tab) }
+        val defaults = when (tab) {
+            ListenLibraryTab.Artists -> LISTEN_ARTIST_SORTS.first()
+            ListenLibraryTab.Albums -> LISTEN_ALBUM_SORTS.first()
+            ListenLibraryTab.Songs -> LISTEN_SONG_SORTS.first()
+            ListenLibraryTab.Years, ListenLibraryTab.Genres -> null
+        }
+        val keepSort = defaults != null && _state.value.sortOptions.any { it.value == _state.value.sortBy }
+        _state.update {
+            it.copy(
+                tab = tab,
+                sortBy = if (keepSort || defaults == null) it.sortBy else defaults.value,
+                sortOrder = if (keepSort || defaults == null) it.sortOrder else defaults.defaultOrder,
+            )
+        }
+        reloadActiveTabIfNeeded()
+    }
+
+    private fun reloadActiveTabIfNeeded() {
         val s = _state.value
-        when (tab) {
+        when (s.tab) {
             ListenLibraryTab.Artists -> if (s.artists.items.isEmpty() && s.artists.error == null && !s.artists.endReached && !s.artists.loading) {
                 loadArtists(reset = true)
             }
@@ -249,8 +326,50 @@ class ListenLibraryViewModel @Inject constructor(
         }
     }
 
+    private fun reloadCurrentSearchableTab() {
+        when (_state.value.tab) {
+            ListenLibraryTab.Artists -> loadArtists(reset = true)
+            ListenLibraryTab.Albums -> loadAlbums(reset = true)
+            ListenLibraryTab.Songs -> loadTracks(reset = true)
+            ListenLibraryTab.Years, ListenLibraryTab.Genres -> Unit
+        }
+    }
+
+    fun toggleFiltersPanel() {
+        _state.update { it.copy(filtersExpanded = !it.filtersExpanded) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+    }
+
+    fun applySearch() {
+        reloadCurrentSearchableTab()
+    }
+
+    fun selectSort(option: ListenSortOption) {
+        _state.update { it.copy(sortBy = option.value, sortOrder = option.defaultOrder) }
+        reloadCurrentSearchableTab()
+    }
+
+    fun toggleSortOrder() {
+        _state.update { it.copy(sortOrder = if (it.sortOrder == "desc") "asc" else "desc") }
+        reloadCurrentSearchableTab()
+    }
+
+    fun setLikedOnly(enabled: Boolean) {
+        _state.update { it.copy(likedOnly = enabled) }
+        loadTracks(reset = true)
+    }
+
     fun filterByYear(year: String) {
         _state.update { it.copy(yearFilter = year, genreFilter = null, tab = ListenLibraryTab.Albums) }
+        loadAlbums(reset = true)
+        loadTracks(reset = true)
+    }
+
+    fun setYearFilter(year: String?) {
+        _state.update { it.copy(yearFilter = year) }
         loadAlbums(reset = true)
         loadTracks(reset = true)
     }
@@ -261,8 +380,30 @@ class ListenLibraryViewModel @Inject constructor(
         loadTracks(reset = true)
     }
 
+    fun setGenreFilter(genre: String?) {
+        _state.update { it.copy(genreFilter = genre) }
+        loadAlbums(reset = true)
+        loadTracks(reset = true)
+    }
+
     fun clearFilters() {
-        _state.update { it.copy(yearFilter = null, genreFilter = null) }
+        val def = when (_state.value.tab) {
+            ListenLibraryTab.Artists -> LISTEN_ARTIST_SORTS.first()
+            ListenLibraryTab.Albums -> LISTEN_ALBUM_SORTS.first()
+            ListenLibraryTab.Songs -> LISTEN_SONG_SORTS.first()
+            ListenLibraryTab.Years, ListenLibraryTab.Genres -> LISTEN_ALBUM_SORTS.first()
+        }
+        _state.update {
+            it.copy(
+                yearFilter = null,
+                genreFilter = null,
+                searchQuery = "",
+                likedOnly = false,
+                sortBy = def.value,
+                sortOrder = def.defaultOrder,
+            )
+        }
+        loadArtists(reset = true)
         loadAlbums(reset = true)
         loadTracks(reset = true)
     }
@@ -273,10 +414,17 @@ class ListenLibraryViewModel @Inject constructor(
         artistsJob?.cancel()
         val seq = ++artistsSeq
         val cursor = if (reset) null else current.nextCursor
+        val s = _state.value
+        val sort = s.sortBy.takeIf { v -> LISTEN_ARTIST_SORTS.any { it.value == v } } ?: "name"
+        val order = s.sortOrder
+        val q = s.searchQuery
         _state.update { it.copy(artists = it.artists.startListenPage(reset), actionError = null) }
         artistsJob = viewModelScope.launch {
             try {
-                val page = api.listenLibraryArtists(libraryId, listenArtistsQuery(cursor = cursor))
+                val page = api.listenLibraryArtists(
+                    libraryId,
+                    listenArtistsQuery(cursor = cursor, sort = sort, order = order, q = q),
+                )
                 if (seq != artistsSeq) return@launch
                 _state.update {
                     it.copy(
@@ -301,14 +449,18 @@ class ListenLibraryViewModel @Inject constructor(
         albumsJob?.cancel()
         val seq = ++albumsSeq
         val cursor = if (reset) null else current.nextCursor
-        val year = _state.value.yearFilter
-        val genre = _state.value.genreFilter
+        val s = _state.value
+        val sort = s.sortBy.takeIf { v -> LISTEN_ALBUM_SORTS.any { it.value == v } } ?: "title"
+        val order = s.sortOrder
+        val q = s.searchQuery
+        val year = s.yearFilter
+        val genre = s.genreFilter
         _state.update { it.copy(albums = it.albums.startListenPage(reset), actionError = null) }
         albumsJob = viewModelScope.launch {
             try {
                 val page = api.listenLibraryAlbums(
                     libraryId,
-                    listenAlbumsQuery(cursor = cursor, year = year, genre = genre),
+                    listenAlbumsQuery(cursor = cursor, sort = sort, order = order, q = q, year = year, genre = genre),
                 )
                 if (seq != albumsSeq) return@launch
                 _state.update {
@@ -334,14 +486,27 @@ class ListenLibraryViewModel @Inject constructor(
         tracksJob?.cancel()
         val seq = ++tracksSeq
         val cursor = if (reset) null else current.nextCursor
-        val year = _state.value.yearFilter
-        val genre = _state.value.genreFilter
+        val s = _state.value
+        val sort = s.sortBy.takeIf { v -> LISTEN_SONG_SORTS.any { it.value == v } } ?: "title"
+        val order = s.sortOrder
+        val q = s.searchQuery
+        val year = s.yearFilter
+        val genre = s.genreFilter
+        val liked = if (s.likedOnly) true else null
         _state.update { it.copy(tracks = it.tracks.startListenPage(reset), actionError = null) }
         tracksJob = viewModelScope.launch {
             try {
                 val page = api.listenLibraryTracks(
                     libraryId,
-                    listenTracksQuery(cursor = cursor, year = year, genre = genre),
+                    listenTracksQuery(
+                        cursor = cursor,
+                        sort = sort,
+                        order = order,
+                        q = q,
+                        year = year,
+                        genre = genre,
+                        liked = liked,
+                    ),
                 )
                 if (seq != tracksSeq) return@launch
                 _state.update {

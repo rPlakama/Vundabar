@@ -115,6 +115,8 @@ fun ListenTrackScreen(
                 downloaded = state.downloaded,
                 onOpenAlbum = onOpenAlbum,
                 onOpenArtist = onOpenArtist,
+                lyrics = state.lyrics,
+                onLoadLyrics = viewModel::loadLyrics,
             )
         }
     }
@@ -132,6 +134,8 @@ private fun ListenTrackContent(
     downloaded: Boolean,
     onOpenAlbum: (Long) -> Unit,
     onOpenArtist: (Long) -> Unit,
+    lyrics: ListenLyricsUiState,
+    onLoadLyrics: () -> Unit,
 ) {
     val track = detail.track
     WideContent(maxWidth = 840.dp) {
@@ -219,6 +223,7 @@ private fun ListenTrackContent(
                                 DropdownMenuItem(
                                     text = { Text(if (downloaded) "Downloaded" else "Download") },
                                     leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                    modifier = Modifier.focusHighlight(dev.vundabar.mobile.ui.components.FocusHighlightDefaults.ButtonShape),
                                     onClick = {
                                         menuOpen = false
                                         onDownload()
@@ -229,6 +234,7 @@ private fun ListenTrackContent(
                                 DropdownMenuItem(
                                     text = { Text("Album") },
                                     leadingIcon = { Icon(Icons.Rounded.Album, contentDescription = null) },
+                                    modifier = Modifier.focusHighlight(dev.vundabar.mobile.ui.components.FocusHighlightDefaults.ButtonShape),
                                     onClick = {
                                         menuOpen = false
                                         onOpenAlbum(albumId)
@@ -239,6 +245,7 @@ private fun ListenTrackContent(
                                 DropdownMenuItem(
                                     text = { Text("Artist") },
                                     leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                    modifier = Modifier.focusHighlight(dev.vundabar.mobile.ui.components.FocusHighlightDefaults.ButtonShape),
                                     onClick = {
                                         menuOpen = false
                                         onOpenArtist(artistId)
@@ -260,7 +267,12 @@ private fun ListenTrackContent(
             }
             // 3. <Description / Resumé>
             item(key = "facts") {
-                TrackFacts(detail = detail, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                TrackFacts(
+                    detail = detail,
+                    lyrics = lyrics,
+                    onLoadLyrics = onLoadLyrics,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
             }
         }
     }
@@ -279,7 +291,12 @@ private fun TrackCover(track: ListenTrackCard, size: Dp) {
 }
 
 @Composable
-private fun TrackFacts(detail: ListenTrackDetailDto, modifier: Modifier = Modifier) {
+private fun TrackFacts(
+    detail: ListenTrackDetailDto,
+    lyrics: ListenLyricsUiState,
+    onLoadLyrics: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val track = detail.track
     val shape = ListenCardShape
     Column(
@@ -336,6 +353,51 @@ private fun TrackFacts(detail: ListenTrackDetailDto, modifier: Modifier = Modifi
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
             )
+        }
+        Spacer(Modifier.height(4.dp))
+        when {
+            !lyrics.loaded && !lyrics.loading -> {
+                FilledTonalButton(onClick = onLoadLyrics, modifier = Modifier.focusHighlight(CircleShape)) {
+                    Text("Load lyrics")
+                }
+            }
+            lyrics.loading -> {
+                Text(
+                    text = "Loading lyrics…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            lyrics.instrumental -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Instrumental", style = MaterialTheme.typography.titleSmall)
+                    lyrics.sourceLabel?.let { StatusChip(text = it) }
+                }
+            }
+            !lyrics.text.isNullOrBlank() -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Lyrics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    lyrics.sourceLabel?.let { StatusChip(text = it) }
+                }
+                Text(
+                    text = lyrics.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            else -> {
+                Text(
+                    text = lyrics.error ?: "No lyrics found.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

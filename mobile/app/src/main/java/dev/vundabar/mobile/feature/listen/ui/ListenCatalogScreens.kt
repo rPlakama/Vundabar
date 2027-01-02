@@ -1,13 +1,20 @@
 package dev.vundabar.mobile.feature.listen.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -19,38 +26,62 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.vundabar.mobile.core.network.dto.ListenFacetItem
 import dev.vundabar.mobile.core.network.dto.ListenTrackCard
 import dev.vundabar.mobile.ui.components.AutoLoadMoreEffect
 import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.components.ErrorBanner
 import dev.vundabar.mobile.ui.components.ErrorState
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.PaginationFooter
 import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 /**
  * Listen library browser with five M3 tabs:
  * Artists | Albums (default) | Songs | Years | Genres.
+ * Includes icon-only filter button, collapsible sort/filter panel, active
+ * chips, and TV-safe D-pad focus support.
  */
 @Composable
 fun ListenLibraryScreen(
@@ -66,9 +97,14 @@ fun ListenLibraryScreen(
     val nowPlaying by player.nowPlaying.collectAsStateWithLifecycle()
     val actions = rememberListenPlayActions(player, onOpenNow)
     val tv = LocalIsTelevision.current
+    val activeTabFocus = remember { FocusRequester() }
     val artistGridState = rememberLazyGridState()
     val albumGridState = rememberLazyGridState()
     val trackListState = rememberLazyListState()
+
+    LaunchedEffect(tv) {
+        if (tv) runCatching { activeTabFocus.requestFocus() }
+    }
 
     AutoLoadMoreEffect(
         gridState = artistGridState,
@@ -103,33 +139,39 @@ fun ListenLibraryScreen(
             edgePadding = 16.dp,
         ) {
             ListenLibraryTab.entries.forEach { tab ->
+                val tabModifier = if (tab == state.tab) {
+                    Modifier.focusRequester(activeTabFocus).focusHighlight(FocusHighlightDefaults.ButtonShape)
+                } else {
+                    Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape)
+                }
                 Tab(
                     selected = state.tab == tab,
                     onClick = { viewModel.selectTab(tab) },
+                    modifier = tabModifier,
                     text = { Text(tab.label, maxLines = 1) },
                 )
             }
         }
-        val activeFilter = when {
-            state.yearFilter != null -> "Year: ${state.yearFilter}"
-            state.genreFilter != null -> "Genre: ${state.genreFilter}"
-            else -> null
-        }
-        if (activeFilter != null && (state.tab == ListenLibraryTab.Albums || state.tab == ListenLibraryTab.Songs)) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                FilterChip(
-                    selected = true,
-                    onClick = viewModel::clearFilters,
-                    label = { Text(activeFilter) },
-                    trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Clear filter") },
-                )
-            }
+        val showSearchAndFilter = state.sortOptions.isNotEmpty()
+        if (showSearchAndFilter) {
+            LibraryFilterBar(
+                state = state,
+                onSearchChange = viewModel::updateSearchQuery,
+                onSearchSubmit = viewModel::applySearch,
+                onTogglePanel = viewModel::toggleFiltersPanel,
+                onSelectSort = viewModel::selectSort,
+                onToggleOrder = viewModel::toggleSortOrder,
+                onSelectYear = viewModel::setYearFilter,
+                onSelectGenre = viewModel::setGenreFilter,
+                onToggleLiked = { viewModel.setLikedOnly(!state.likedOnly) },
+                onClearAll = viewModel::clearFilters,
+            )
         }
         val notice = actions.notice
         if (!notice.isNullOrBlank() || state.actionError != null) {
             ErrorBanner(
                 message = notice?.takeIf { it.isNotBlank() } ?: state.actionError.orEmpty(),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
         when (state.tab) {
@@ -179,6 +221,190 @@ fun ListenLibraryScreen(
 }
 
 @Composable
+private fun LibraryFilterBar(
+    state: ListenLibraryUiState,
+    onSearchChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+    onTogglePanel: () -> Unit,
+    onSelectSort: (ListenSortOption) -> Unit,
+    onToggleOrder: () -> Unit,
+    onSelectYear: (String?) -> Unit,
+    onSelectGenre: (String?) -> Unit,
+    onToggleLiked: () -> Unit,
+    onClearAll: () -> Unit,
+) {
+    WideContent(maxWidth = 960.dp) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search ${state.tab.label.lowercase()}…") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.filtersExpanded || state.hasActiveFilters) {
+                    FilledIconButton(
+                        onClick = onTogglePanel,
+                        modifier = Modifier.focusHighlight(CircleShape),
+                    ) {
+                        Icon(Icons.Rounded.FilterList, contentDescription = "Filter and sort")
+                    }
+                } else {
+                    FilledTonalIconButton(
+                        onClick = onTogglePanel,
+                        modifier = Modifier.focusHighlight(CircleShape),
+                    ) {
+                        Icon(Icons.Rounded.FilterList, contentDescription = "Filter and sort")
+                    }
+                }
+            }
+
+            // Active filter chips
+            if (state.yearFilter != null || state.genreFilter != null || (state.tab == ListenLibraryTab.Songs && state.likedOnly)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    state.yearFilter?.let { yr ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { onSelectYear(null) },
+                            label = { Text("Year: $yr") },
+                            trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Clear year", modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.focusHighlight(CircleShape),
+                        )
+                    }
+                    state.genreFilter?.let { g ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { onSelectGenre(null) },
+                            label = { Text("Genre: $g") },
+                            trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Clear genre", modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.focusHighlight(CircleShape),
+                        )
+                    }
+                    if (state.tab == ListenLibraryTab.Songs && state.likedOnly) {
+                        FilterChip(
+                            selected = true,
+                            onClick = onToggleLiked,
+                            label = { Text("Favorites") },
+                            trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Clear favorites", modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.focusHighlight(CircleShape),
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = state.filtersExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow, ListenCardShape)
+                        .border(1.dp, listenOutlineColor(), ListenCardShape)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Sort by", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.sortOptions.forEach { opt ->
+                            FilterChip(
+                                selected = state.sortBy == opt.value,
+                                onClick = { onSelectSort(opt) },
+                                label = { Text(opt.label) },
+                                modifier = Modifier.focusHighlight(CircleShape),
+                            )
+                        }
+                        FilterChip(
+                            selected = state.sortOrder == "desc",
+                            onClick = onToggleOrder,
+                            label = { Text(if (state.sortOrder == "desc") "Desc" else "Asc") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (state.sortOrder == "desc") Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            modifier = Modifier.focusHighlight(CircleShape),
+                        )
+                    }
+
+                    if (state.tab == ListenLibraryTab.Albums || state.tab == ListenLibraryTab.Songs) {
+                        if (state.years.items.isNotEmpty()) {
+                            Text("Year", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                state.years.items.take(12).forEach { y ->
+                                    FilterChip(
+                                        selected = state.yearFilter == y.value,
+                                        onClick = { onSelectYear(if (state.yearFilter == y.value) null else y.value) },
+                                        label = { Text(y.label) },
+                                        modifier = Modifier.focusHighlight(CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                        if (state.genres.items.isNotEmpty()) {
+                            Text("Genre", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                state.genres.items.take(14).forEach { g ->
+                                    FilterChip(
+                                        selected = state.genreFilter == g.value,
+                                        onClick = { onSelectGenre(if (state.genreFilter == g.value) null else g.value) },
+                                        label = { Text(g.label) },
+                                        modifier = Modifier.focusHighlight(CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (state.tab == ListenLibraryTab.Songs) {
+                            FilterChip(
+                                selected = state.likedOnly,
+                                onClick = onToggleLiked,
+                                label = { Text("Favorites only") },
+                                leadingIcon = { Icon(Icons.Rounded.Favorite, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                modifier = Modifier.focusHighlight(CircleShape),
+                            )
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        TextButton(
+                            onClick = onClearAll,
+                            modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                        ) { Text("Clear") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ListenArtistsPane(
     state: ListenLibraryUiState,
     tv: Boolean,
@@ -205,7 +431,7 @@ private fun ListenArtistsPane(
                 columns = GridCells.Adaptive(minSize = if (tv) 176.dp else 136.dp),
                 state = gridState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -243,7 +469,7 @@ private fun ListenAlbumsPane(
         )
         page.items.isEmpty() -> EmptyState(
             title = "No albums in this library",
-            message = "Albums appear here once the library scanner has indexed music files with album metadata.",
+            message = "Try clearing filters or scanning the library from Admin → Libraries.",
             icon = Icons.Rounded.Album,
         )
         else -> WideContent(maxWidth = 960.dp) {
@@ -251,7 +477,7 @@ private fun ListenAlbumsPane(
                 columns = GridCells.Adaptive(minSize = if (tv) 176.dp else 136.dp),
                 state = gridState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -290,14 +516,14 @@ private fun ListenTracksPane(
         )
         page.items.isEmpty() -> EmptyState(
             title = "No songs in this library",
-            message = "Songs appear here once the library scanner has indexed audio files.",
+            message = "Try clearing filters or scanning the library from Admin → Libraries.",
             icon = Icons.Rounded.MusicNote,
         )
         else -> WideContent(maxWidth = 960.dp) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 itemsIndexed(page.items, key = { _, track -> "track-${track.id}" }) { index, track ->
@@ -323,8 +549,8 @@ private fun ListenFacetsPane(
     facetState: ListenFacetListState,
     emptyTitle: String,
     emptyMessage: String,
-    emptyIcon: androidx.compose.ui.graphics.vector.ImageVector,
-    onSelect: (dev.vundabar.mobile.core.network.dto.ListenFacetItem) -> Unit,
+    emptyIcon: ImageVector,
+    onSelect: (ListenFacetItem) -> Unit,
     onRetry: () -> Unit,
 ) {
     when {

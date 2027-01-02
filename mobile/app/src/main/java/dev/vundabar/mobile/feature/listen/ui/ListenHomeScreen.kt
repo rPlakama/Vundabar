@@ -3,21 +3,23 @@ package dev.vundabar.mobile.feature.listen.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -34,13 +36,14 @@ import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.Shelf
 import dev.vundabar.mobile.ui.components.WideContent
+import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 /**
- * Listen Home: music libraries, Continue Listening, recently added albums and
- * tracks. Album tiles open album detail; tracks/Continue tiles start the queue
- * through the shared player and open Now Playing. Loading, empty and error
- * states reuse the app-wide M3 state components.
+ * Listen Home: displays Albums as a responsive adaptive grid by default (1:1
+ * parity with Web `home.js` and natural 2D D-pad traversal), with library
+ * switcher chips when multiple Listen libraries exist, plus Continue Listening
+ * and Recent Songs below.
  */
 @Composable
 fun ListenHomeScreen(
@@ -57,7 +60,6 @@ fun ListenHomeScreen(
     val actions = rememberListenPlayActions(player, onOpenNow)
     val tv = LocalIsTelevision.current
     val trackTileWidth = if (tv) 160.dp else 136.dp
-    val libraryTileWidth = if (tv) 220.dp else 200.dp
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshOnResume()
@@ -72,12 +74,17 @@ fun ListenHomeScreen(
         )
         else -> {
             val home = state.home ?: return
-            val hasMusic = home.continueTracks.isNotEmpty() || home.recentAlbums.isNotEmpty() ||
+            val albums = if (state.albums.isNotEmpty() || state.selectedLibraryId != null) {
+                state.albums
+            } else {
+                home.recentAlbums
+            }
+            val hasMusic = home.continueTracks.isNotEmpty() || albums.isNotEmpty() ||
                 home.recentTracks.isNotEmpty()
             val notice = actions.notice ?: state.actionError
             if (!hasMusic && home.libraries.isEmpty()) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    PageHeading(title = "Listen", subtitle = "Music across your libraries")
+                    PageHeading(title = "Listen", subtitle = "Albums across your music libraries")
                     EmptyState(
                         title = "Your Listen space is empty",
                         message = "Scan a music library from the admin dashboard, or check that your account has access to a library.",
@@ -87,53 +94,85 @@ fun ListenHomeScreen(
                 return
             }
             WideContent(maxWidth = 960.dp) {
-                LazyColumn(
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = if (tv) 176.dp else 136.dp),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    item(key = "heading") {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "heading") {
                         PageHeading(
                             title = "Listen",
-                            subtitle = "Music across your libraries",
+                            subtitle = "Albums across your music libraries",
                         )
                     }
                     if (state.error != null) {
-                        item(key = "refresh-error") {
-                            ErrorBanner(
-                                message = state.error.orEmpty(),
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            )
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "refresh-error") {
+                            ErrorBanner(message = state.error.orEmpty())
                         }
                     }
                     if (!notice.isNullOrBlank()) {
-                        item(key = "notice") {
-                            ErrorBanner(
-                                message = notice,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            )
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "notice") {
+                            ErrorBanner(message = notice)
                         }
                     }
-                    if (home.recentAlbums.isNotEmpty()) {
-                        item(key = "recent-albums") {
-                            Shelf(
-                                title = "Albums",
-                                itemCount = home.recentAlbums.size,
-                                seeAllLabel = "Library",
-                                onSeeAll = onOpenLibraries,
+                    if (home.libraries.size > 1) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "lib-chips") {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                items(home.recentAlbums, key = { "home-album-${it.id}" }) { album ->
-                                    ListenAlbumTile(
-                                        album = album,
-                                        onClick = { onOpenAlbum(album.id) },
-                                        modifier = Modifier.width(trackTileWidth),
+                                FilterChip(
+                                    selected = state.selectedLibraryId == null,
+                                    onClick = { viewModel.selectLibrary(null) },
+                                    label = { Text("All libraries") },
+                                    modifier = Modifier.focusHighlight(CircleShape),
+                                )
+                                home.libraries.forEach { lib ->
+                                    FilterChip(
+                                        selected = state.selectedLibraryId == lib.id,
+                                        onClick = { viewModel.selectLibrary(lib.id) },
+                                        label = { Text(lib.name) },
+                                        modifier = Modifier.focusHighlight(CircleShape),
                                     )
                                 }
                             }
                         }
                     }
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "albums-header") {
+                        val heading = state.selectedLibraryId?.let { id ->
+                            home.libraries.firstOrNull { it.id == id }?.name
+                        } ?: "Albums"
+                        SectionHeader(
+                            title = heading,
+                            subtitle = if (state.loadingAlbums) "Loading…" else "${albums.size} album${if (albums.size == 1) "" else "s"}",
+                            actionLabel = "Library",
+                            onAction = {
+                                val target = state.selectedLibraryId ?: home.libraries.firstOrNull()?.id
+                                if (target != null) onOpenLibrary(target) else onOpenLibraries()
+                            },
+                        )
+                    }
+                    if (albums.isNotEmpty()) {
+                        items(albums, key = { "home-album-${it.id}" }) { album ->
+                            ListenAlbumTile(
+                                album = album,
+                                onClick = { onOpenAlbum(album.id) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else if (!state.loadingAlbums) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "no-albums") {
+                            EmptyState(
+                                title = "No albums yet",
+                                message = "Run a scan on your music library from the admin dashboard.",
+                                icon = Icons.Rounded.LibraryMusic,
+                            )
+                        }
+                    }
                     if (home.continueTracks.isNotEmpty()) {
-                        item(key = "continue") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "continue") {
                             Shelf(
                                 title = "Continue Listening",
                                 itemCount = home.continueTracks.size,
@@ -153,35 +192,19 @@ fun ListenHomeScreen(
                             }
                         }
                     }
-                    if (home.libraries.isNotEmpty()) {
-                        item(key = "libraries") {
-                            Shelf(
-                                title = "Music Libraries",
-                                itemCount = home.libraries.size,
-                                seeAllLabel = "Library",
-                                onSeeAll = onOpenLibraries,
-                            ) {
-                                items(home.libraries, key = { "home-lib-${it.id}" }) { library ->
-                                    ListenLibraryTile(
-                                        library = library,
-                                        onClick = { onOpenLibrary(library.id) },
-                                        modifier = Modifier.width(libraryTileWidth),
-                                    )
-                                }
-                            }
-                        }
-                    }
                     if (home.recentTracks.isNotEmpty()) {
-                        item(key = "recent-tracks-header") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "recent-tracks-header") {
                             SectionHeader(
-                                title = "Recently Added Tracks",
-                                subtitle = "${home.recentTracks.size} newest track${if (home.recentTracks.size == 1) "" else "s"} across your libraries",
+                                title = "Recent Songs",
+                                subtitle = "${home.recentTracks.size} newest track${if (home.recentTracks.size == 1) "" else "s"}",
                             )
                         }
-                        itemsIndexed(
-                            home.recentTracks,
-                            key = { _, track -> "home-track-${track.id}" },
-                        ) { index, track ->
+                        items(
+                            count = home.recentTracks.size,
+                            span = { GridItemSpan(maxLineSpan) },
+                            key = { idx -> "home-track-${home.recentTracks[idx].id}" },
+                        ) { index ->
+                            val track = home.recentTracks[index]
                             ListenTrackRow(
                                 track = track,
                                 subtitle = listenTrackSubtitle(track),
@@ -189,16 +212,6 @@ fun ListenHomeScreen(
                                 onToggleLike = { viewModel.toggleLike(track) },
                                 isCurrent = nowPlaying.isCurrent(track.id),
                                 isPlaying = nowPlaying.isPlaying,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                    if (!hasMusic) {
-                        item(key = "no-music") {
-                            EmptyState(
-                                title = "No music yet",
-                                message = "Your music libraries are connected, but no tracks have been scanned yet. Run a scan from the admin dashboard and come back once it finishes.",
-                                icon = Icons.Rounded.LibraryMusic,
                             )
                         }
                     }
@@ -209,8 +222,7 @@ fun ListenHomeScreen(
 }
 
 /**
- * Listen library index: all accessible music libraries as tonal tiles. Reached
- * from Home ("All libraries") and the existing Listen folder destinations.
+ * Listen library index: all accessible music libraries as tonal tiles.
  */
 @Composable
 fun ListenLibrariesScreen(

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.vundabar.mobile.core.downloads.DownloadCoordinator
+import dev.vundabar.mobile.core.network.VundabarApi
+import dev.vundabar.mobile.core.network.dto.ListenLyricsDto
 import dev.vundabar.mobile.feature.listen.playback.ListenPlaybackController
 import dev.vundabar.mobile.feature.listen.playback.ListenPlaybackState
 import javax.inject.Inject
@@ -42,6 +44,7 @@ class ListenPlayerViewModel @Inject constructor(
     private val controller: ListenPlaybackController,
     private val reporter: ListenProgressReporter,
     private val downloadCoordinator: DownloadCoordinator,
+    private val api: VundabarApi,
 ) : ViewModel() {
     val state: StateFlow<ListenPlaybackState> = controller.state
 
@@ -68,6 +71,40 @@ class ListenPlayerViewModel @Inject constructor(
                 // controller surfaced an error (failed command leaves the queue empty).
                 if (current.queue.isNotEmpty() || current.error != null) _pendingPlay.value = false
             }
+        }
+    }
+
+    private val _lyricsCache = MutableStateFlow<Map<Long, ListenLyricsUiState>>(emptyMap())
+    val lyricsCache: StateFlow<Map<Long, ListenLyricsUiState>> = _lyricsCache.asStateFlow()
+
+    /** Fetch and cache lyrics for [trackId] (local `.lrc` first, LRCLIB fallback). */
+    fun loadLyricsFor(trackId: Long) {
+        if (trackId <= 0L) return
+        val existing = _lyricsCache.value[trackId]
+        if (existing != null && (existing.loaded || existing.loading)) return
+        _lyricsCache.value = _lyricsCache.value + (trackId to ListenLyricsUiState(loading = true))
+        viewModelScope.launch {
+            val next = try {
+                val dto: ListenLyricsDto = api.listenTrackLyrics(trackId)
+                val body = dto.displayText
+                ListenLyricsUiState(
+                    loaded = true,
+                    loading = false,
+                    instrumental = dto.instrumental,
+                    text = body,
+                    sourceLabel = dto.sourceLabel,
+                    error = if (body == null && !dto.instrumental) "No lyrics available." else null,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ListenLyricsUiState(
+                    loaded = true,
+                    loading = false,
+                    error = e.message ?: "No lyrics available.",
+                )
+            }
+            _lyricsCache.value = _lyricsCache.value + (trackId to next)
         }
     }
 

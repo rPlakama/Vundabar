@@ -17,38 +17,84 @@ const val LISTEN_LIST_LIMIT: Int = 50
 
 private fun cursorParam(cursor: String?): String? = cursor?.trim()?.takeIf { it.isNotEmpty() }
 
-/** Query map for `GET /api/v1/listen/libraries/{id}/albums` (server defaults sort to title asc). */
+/** One selectable sort key for a Listen library tab. */
+data class ListenSortOption(val value: String, val label: String, val defaultOrder: String)
+
+val LISTEN_ARTIST_SORTS = listOf(
+    ListenSortOption("name", "Name", "asc"),
+    ListenSortOption("albums", "Albums", "desc"),
+    ListenSortOption("tracks", "Songs", "desc"),
+)
+
+val LISTEN_ALBUM_SORTS = listOf(
+    ListenSortOption("title", "Name", "asc"),
+    ListenSortOption("artist", "Artist", "asc"),
+    ListenSortOption("year", "Year", "desc"),
+    ListenSortOption("added", "Date added", "desc"),
+)
+
+val LISTEN_SONG_SORTS = listOf(
+    ListenSortOption("title", "Name", "asc"),
+    ListenSortOption("artist", "Artist", "asc"),
+    ListenSortOption("album", "Album", "asc"),
+    ListenSortOption("added", "Date added", "desc"),
+    ListenSortOption("duration", "Duration", "asc"),
+)
+
+/** Query map for `GET /api/v1/listen/libraries/{id}/albums`. */
 fun listenAlbumsQuery(
     cursor: String? = null,
     limit: Int = LISTEN_PAGE_LIMIT,
+    sort: String? = null,
+    order: String? = null,
+    q: String? = null,
     year: String? = null,
     genre: String? = null,
 ): Map<String, String> = buildMap {
     put("limit", limit.toString())
     cursorParam(cursor)?.let { put("cursor", it) }
+    sort?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sort", it) }
+    order?.trim()?.takeIf { it.isNotEmpty() }?.let { put("order", it) }
+    q?.trim()?.takeIf { it.isNotEmpty() }?.let { put("q", it) }
     year?.trim()?.takeIf { it.isNotEmpty() }?.let { put("year", it) }
     genre?.trim()?.takeIf { it.isNotEmpty() }?.let { put("genre", it) }
 }
 
-/** Query map for `GET /api/v1/listen/libraries/{id}/tracks` (server defaults sort to title asc). */
+/** Query map for `GET /api/v1/listen/libraries/{id}/tracks`. */
 fun listenTracksQuery(
     cursor: String? = null,
     limit: Int = LISTEN_PAGE_LIMIT,
+    sort: String? = null,
+    order: String? = null,
+    q: String? = null,
     year: String? = null,
     genre: String? = null,
+    liked: Boolean? = null,
 ): Map<String, String> = buildMap {
     put("limit", limit.toString())
     cursorParam(cursor)?.let { put("cursor", it) }
+    sort?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sort", it) }
+    order?.trim()?.takeIf { it.isNotEmpty() }?.let { put("order", it) }
+    q?.trim()?.takeIf { it.isNotEmpty() }?.let { put("q", it) }
     year?.trim()?.takeIf { it.isNotEmpty() }?.let { put("year", it) }
     genre?.trim()?.takeIf { it.isNotEmpty() }?.let { put("genre", it) }
+    if (liked == true) put("liked", "true")
 }
 
-/** Query map for `GET /api/v1/listen/libraries/{id}/artists` (server defaults sort to name asc). */
-fun listenArtistsQuery(cursor: String? = null, limit: Int = LISTEN_PAGE_LIMIT): Map<String, String> =
-    buildMap {
-        put("limit", limit.toString())
-        cursorParam(cursor)?.let { put("cursor", it) }
-    }
+/** Query map for `GET /api/v1/listen/libraries/{id}/artists`. */
+fun listenArtistsQuery(
+    cursor: String? = null,
+    limit: Int = LISTEN_PAGE_LIMIT,
+    sort: String? = null,
+    order: String? = null,
+    q: String? = null,
+): Map<String, String> = buildMap {
+    put("limit", limit.toString())
+    cursorParam(cursor)?.let { put("cursor", it) }
+    sort?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sort", it) }
+    order?.trim()?.takeIf { it.isNotEmpty() }?.let { put("order", it) }
+    q?.trim()?.takeIf { it.isNotEmpty() }?.let { put("q", it) }
+}
 
 /** Query map for `GET /api/v1/listen/likes` and `GET /api/v1/listen/history`. */
 fun listenListQuery(cursor: String? = null, limit: Int = LISTEN_LIST_LIMIT): Map<String, String> =

@@ -373,7 +373,8 @@ fun SettingsScreen(
                                     onClick = onOpenDownloads,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .focusHighlight(CircleShape),
                                 ) {
                                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))

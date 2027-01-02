@@ -43,6 +43,7 @@ import dev.vundabar.mobile.core.network.dto.ListenFacetsDto
 import dev.vundabar.mobile.core.network.dto.ListenHistoryListDto
 import dev.vundabar.mobile.core.network.dto.ListenHomeDto
 import dev.vundabar.mobile.core.network.dto.ListenLikeRequest
+import dev.vundabar.mobile.core.network.dto.ListenLyricsDto
 import dev.vundabar.mobile.core.network.dto.ListenProgressUpdateRequest
 import dev.vundabar.mobile.core.network.dto.ListenProgressUpdateResponse
 import dev.vundabar.mobile.core.network.dto.ListenTrackDetailDto
@@ -499,6 +500,9 @@ interface VundabarApi {
 
     @GET("api/v1/listen/tracks/{id}")
     suspend fun listenTrack(@Path("id") id: Long): ListenTrackDetailDto
+
+    @GET("api/v1/listen/tracks/{id}/lyrics")
+    suspend fun listenTrackLyrics(@Path("id") id: Long): ListenLyricsDto
 
     @POST("api/v1/listen/tracks/{id}/progress")
     suspend fun listenProgress(

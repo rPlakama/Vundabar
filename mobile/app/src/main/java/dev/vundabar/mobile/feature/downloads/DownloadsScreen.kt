@@ -21,9 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -46,12 +46,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,11 +65,13 @@ import dev.vundabar.mobile.core.downloads.DownloadScope
 import dev.vundabar.mobile.core.downloads.DownloadStatus
 import dev.vundabar.mobile.core.downloads.DownloadTaskRecord
 import dev.vundabar.mobile.ui.components.EmptyState
+import dev.vundabar.mobile.ui.components.FocusHighlightDefaults
 import dev.vundabar.mobile.ui.components.MessageBanner
 import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.components.formatBytes
+import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 private val RowShape = RoundedCornerShape(14.dp)
 
@@ -83,6 +88,12 @@ fun DownloadsScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
+    val tv = LocalIsTelevision.current
+    val activeTabFocus = remember { FocusRequester() }
+
+    LaunchedEffect(tv) {
+        if (tv) runCatching { activeTabFocus.requestFocus() }
+    }
 
     state.pendingDeleteTask?.let { task ->
         AlertDialog(
@@ -90,10 +101,16 @@ fun DownloadsScreen(
             title = { Text("Remove download?") },
             text = { Text("Delete “${task.title}” and its downloaded file from this device?") },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmDelete) { Text("Delete") }
+                TextButton(
+                    onClick = viewModel::confirmDelete,
+                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissDelete) { Text("Cancel") }
+                TextButton(
+                    onClick = viewModel::dismissDelete,
+                    modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
+                ) { Text("Cancel") }
             },
         )
     }
@@ -142,6 +159,7 @@ fun DownloadsScreen(
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
                                 text = { Text("Pause all") },
+                                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 onClick = {
                                     menuExpanded = false
                                     viewModel.pauseAll()
@@ -149,6 +167,7 @@ fun DownloadsScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Resume all") },
+                                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 onClick = {
                                     menuExpanded = false
                                     viewModel.resumeAll()
@@ -156,6 +175,7 @@ fun DownloadsScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Retry failed") },
+                                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 onClick = {
                                     menuExpanded = false
                                     viewModel.retryFailed()
@@ -163,6 +183,7 @@ fun DownloadsScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Clear completed") },
+                                modifier = Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape),
                                 onClick = {
                                     menuExpanded = false
                                     viewModel.clearCompleted()
@@ -183,9 +204,15 @@ fun DownloadsScreen(
                 DownloadFilterTab.entries.forEach { tab ->
                     val count = state.countFor(tab)
                     val label = if (count > 0) "${tab.label} ($count)" else tab.label
+                    val tabMod = if (tab == state.selectedTab) {
+                        Modifier.focusRequester(activeTabFocus).focusHighlight(FocusHighlightDefaults.ButtonShape)
+                    } else {
+                        Modifier.focusHighlight(FocusHighlightDefaults.ButtonShape)
+                    }
                     Tab(
                         selected = state.selectedTab == tab,
                         onClick = { viewModel.selectTab(tab) },
+                        modifier = tabMod,
                         text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
@@ -295,7 +322,7 @@ private fun DownloadTaskRow(
 ) {
     val icon = when (task.scope) {
         DownloadScope.Watch -> Icons.Rounded.Movie
-        DownloadScope.Read -> Icons.Rounded.MenuBook
+        DownloadScope.Read -> Icons.AutoMirrored.Rounded.MenuBook
         DownloadScope.Listen -> Icons.Rounded.MusicNote
     }
     val subtitle = buildList {

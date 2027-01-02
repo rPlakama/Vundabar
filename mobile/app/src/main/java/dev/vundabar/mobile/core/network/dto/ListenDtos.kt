@@ -293,3 +293,31 @@ data class ListenHistoryListDto(
     val items: List<ListenHistoryItemDto> = emptyList(),
     val page: PageInfo = PageInfo(),
 )
+
+/** Lyrics response (`GET /api/v1/listen/tracks/{id}/lyrics`: local `.lrc` first, LRCLIB fallback). */
+@Serializable
+data class ListenLyricsDto(
+    @SerialName("track_id")
+    val trackId: Long = 0,
+    val provider: String? = null,
+    val source: String? = null,
+    val instrumental: Boolean = false,
+    @SerialName("plain_lyrics")
+    val plainLyrics: String? = null,
+    @SerialName("synced_lyrics")
+    val syncedLyrics: String? = null,
+) {
+    /** Readable badge label for the resolved lyrics source. */
+    val sourceLabel: String
+        get() = when {
+            source.equals("local", ignoreCase = true) -> "Local .lrc"
+            source.equals("lrclib", ignoreCase = true) || provider.equals("lrclib", ignoreCase = true) -> "LRCLIB"
+            !source.isNullOrBlank() -> source
+            !provider.isNullOrBlank() -> provider
+            else -> "Lyrics"
+        }
+
+    /** Display text preferring stripped plain lyrics, falling back to raw synced text. */
+    val displayText: String?
+        get() = plainLyrics?.takeIf { it.isNotBlank() } ?: syncedLyrics?.takeIf { it.isNotBlank() }
+}

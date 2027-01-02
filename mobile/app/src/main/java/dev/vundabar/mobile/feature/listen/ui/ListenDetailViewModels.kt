@@ -201,6 +201,15 @@ class ListenArtistViewModel @Inject constructor(
 // Track detail (search deep link `listen/track/{trackId}`)
 // ---------------------------------------------------------------------------
 
+data class ListenLyricsUiState(
+    val loaded: Boolean = false,
+    val loading: Boolean = false,
+    val instrumental: Boolean = false,
+    val text: String? = null,
+    val sourceLabel: String? = null,
+    val error: String? = null,
+)
+
 data class ListenTrackUiState(
     val loading: Boolean = true,
     val detail: ListenTrackDetailDto? = null,
@@ -208,6 +217,7 @@ data class ListenTrackUiState(
     val actionError: String? = null,
     val notice: String? = null,
     val downloaded: Boolean = false,
+    val lyrics: ListenLyricsUiState = ListenLyricsUiState(),
 )
 
 /** Track detail: cover, metadata, genres, audio facts, like & download actions. */
@@ -281,6 +291,42 @@ class ListenTrackViewModel @Inject constructor(
                 actionError = null,
                 notice = "Queued “${track.title}” in Download Manager.",
             )
+        }
+    }
+
+    fun loadLyrics() {
+        val current = _state.value.lyrics
+        if (current.loading) return
+        _state.update { it.copy(lyrics = ListenLyricsUiState(loading = true)) }
+        viewModelScope.launch {
+            try {
+                val res = api.listenTrackLyrics(trackId)
+                val body = res.displayText
+                _state.update {
+                    it.copy(
+                        lyrics = ListenLyricsUiState(
+                            loaded = true,
+                            loading = false,
+                            instrumental = res.instrumental,
+                            text = body,
+                            sourceLabel = res.sourceLabel,
+                            error = if (body == null && !res.instrumental) "No lyrics found." else null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                _state.update {
+                    it.copy(
+                        lyrics = ListenLyricsUiState(
+                            loaded = true,
+                            loading = false,
+                            error = e.userMessage(),
+                        ),
+                    )
+                }
+            }
         }
     }
 

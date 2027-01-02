@@ -236,6 +236,7 @@ private fun ListenAlbumContent(
                                 text = { Text("Shuffle") },
                                 leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null) },
                                 enabled = playable,
+                                modifier = Modifier.focusHighlight(dev.vundabar.mobile.ui.components.FocusHighlightDefaults.ButtonShape),
                                 onClick = {
                                     menuOpen = false
                                     onShuffle()
@@ -245,6 +246,7 @@ private fun ListenAlbumContent(
                                 DropdownMenuItem(
                                     text = { Text(if (allDone) "Downloaded" else "Download") },
                                     leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                    modifier = Modifier.focusHighlight(dev.vundabar.mobile.ui.components.FocusHighlightDefaults.ButtonShape),
                                     onClick = {
                                         menuOpen = false
                                         onDownloadAlbum()
@@ -255,6 +257,7 @@ private fun ListenAlbumContent(
                                 DropdownMenuItem(
                                     text = { Text("Artist") },
                                     leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                    modifier = Modifier.focusHighlight(dev.vundabar.mobile.ui.components.FocusHighlightDefaults.ButtonShape),
                                     onClick = {
                                         menuOpen = false
                                         onOpenArtist(artistId)

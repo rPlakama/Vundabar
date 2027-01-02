@@ -1,5 +1,83 @@
 # Release artifacts
 
+## 0.2.3
+
+Release `0.2.3` fixes **`read:listen` API key / login / QR scopes**, fixes the
+**Android Listen library blank-content layout bug**, and ships **OpenSubsonic /
+Subsonic 1.16.1 parity routed over the 3-tier external/internal IPC bridge**:
+
+- **`read:listen` Scope Fixes (`370d8d1`):**
+  - Added `read:listen` to member login scopes (`POST /api/v1/auth/login`), QR
+    pairing approval (`POST /api/v1/auth/qr/approve`), Android default
+    `newKeyScopes` & QR handoff key creation, and the QR approval dialog chips.
+- **Android Listen Library Blank Content Fix (`7a2e145`):**
+  - Replaced `WideContent` (`Modifier.fillMaxSize()`) wrapping `LibraryFilterBar`
+    in `ListenCatalogScreens.kt` with `Box(fillMaxWidth)` +
+    `Column(widthIn(max = 960.dp).fillMaxWidth())`, preventing the filter bar
+    from collapsing `Artists`, `Albums`, and `Songs` content (plus empty/error/
+    loading states) to `0dp`.
+- **OpenSubsonic / Subsonic 1.16.1 Parity & 3-Tier Bridge (`7c59007`):**
+  - Added unauthenticated `getOpenSubsonicExtensions` (`apiKeyAuthentication` v1,
+    `formPost` v1, `songLyrics` v1), `"openSubsonic": true` envelope field,
+    `POST application/x-www-form-urlencoded` (`formPost`), `.view` aliases, and
+    real `application/xml` output for `f=xml` (shared serializer + closed
+    allowlist + URL-encoded parser in `vundabar-bridge-proto::subsonic_xml`).
+  - Added `getLicense`, `getUser`, `getArtists`, `getIndexes`, `getGenres`,
+    `getStarred`/`getStarred2`, `getPlaylists`/`getPlaylist`, `getSongsByGenre`,
+    `getRandomSongs`, `search3`, `getAlbumList`, `star`/`unstar`, `download`,
+    `getLyricsBySongId`, and unioned `listen_album_likes` into
+    `getAlbumList2?type=starred`.
+  - Exposed `/rest/{endpoint}` on `vundabar-external` forwarding through
+    `vundabar-internal` over IPC (`ExternalRequest::Subsonic` /
+    `ExternalRequest::SubsonicStream`) with secret-param stripping and `u`
+    username enforcement in `vundabar-server`.
+- **Release Workflow Docs (`159c8db`):**
+  - Added the GitHub Releases binary publish step to `.agents/skills/release/SKILL.md`
+    and aligned `AGENTS.md` §4 with the `github` remote and APK publishing policy.
+
+### Server (Nix-first)
+
+- Store path: `/nix/store/ygifnhnvwdzzzycmw84hrkfr18db22pc-vundabar-server-0.2.3`
+- WASM assets: `/nix/store/rlzfyjcrwa06yzfxkavyd5567s90iry8-vundabar-wasm-assets-0.2.3`
+  (`183,515` bytes raw, `78,832` bytes gzipped, `21.9%` of `350 KiB` gate — PASS).
+- Smoke test (`VUNDABAR_CONFIG` empty temp YAML + temp storage env overrides on
+  `127.0.0.1:18524`): `/api/v1/health` returned HTTP `200` with
+  `{"status":"ok","version":"0.2.3","git_rev":"7c59007-dirty",...}`;
+  `GET /rest/getOpenSubsonicExtensions?f=json` returned HTTP `200` JSON with
+  `openSubsonic: true` (`apiKeyAuthentication`, `formPost`, `songLyrics`);
+  `POST /rest/getOpenSubsonicExtensions.view` (`f=xml`, form-urlencoded) returned
+  HTTP `200` `application/xml`; `GET /rest/ping?f=xml` returned Subsonic error
+  `40` XML; `SIGTERM` exited cleanly with status `0`.
+
+### Android (GitHub Releases — not committed to `.git`)
+
+- `vundabar-mobile-v0.2.3-universal-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `23`, versionName `0.2.3`, `23,861,424` bytes, bundling
+  `libvundabar_mobile_core.so` for all 4 ABIs).
+- `vundabar-mobile-v0.2.3-universal-release.apk.sha256` — SHA-256
+  `cba996389baedfe41e00b79bdc84aeb93bb7042daad433051355bbfa7323e9b2`.
+
+Built from `7e9ec22` with `nix build .#mobile-release`
+(`/nix/store/kqhzf548gd1pi0v92jxw69g6d7wgcczj-vundabar-mobile-release-0.2.3`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.2`–`0.2.2` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored).
+
+**Verification (2027-01-02):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='23'`, `versionName='0.2.3'`,
+`targetSdkVersion='36'`, `FOREGROUND_SERVICE_DATA_SYNC`,
+`native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`; `unzip -l` confirmed
+`libvundabar_mobile_core.so` for all 4 ABIs; `sha256sum -c` passed. No `adb`
+device was attached during this release run, so live phone sync with Symfonium
+and Listen Library tab verification remain pending.
+
 ## 0.2.2
 
 Release `0.2.2` completes the **Listen library experience**, adds the **unified

@@ -1,5 +1,90 @@
 # Release artifacts
 
+## 0.2.2
+
+Release `0.2.2` completes the **Listen library experience**, adds the **unified
+Android Download Manager**, brings **Android Listen WebUI parity & D-pad focus
+support**, and includes **pre-release `/review` fixes**:
+
+- **Listen Library Tabs, Album-First Home & Entry Layout (`348f780`):**
+  - Default Home shows Albums; `Library` navigation label with working
+    `Artists | Albums | Songs | Years | Genres` tabs (`onSelect` fix in `304e7c9`).
+  - Unified entry layout (`<Cover> → <Action buttons> → <Description/Resumé> →
+    <Tracks/Albums>`), per-account `listen_album_likes` migration (`0012`),
+    batched `artist_cards`, enriched album/artist detail DTOs, and direct stream
+    `?download=1` attachment disposition.
+- **Android Download Manager (`3e02077`):**
+  - Per-scope queues (`Watch`, `Read`, `Listen`), internal / app-external /
+    SAF `OpenDocumentTree` path selection, global + nested per-scope token-bucket
+    speed caps & concurrency limits (`1..6`), `DownloadForegroundService`
+    (`dataSync` with Android 15+ `onTimeout` handling), M3 `DownloadsScreen` &
+    `DownloadSettingsSheet`, and offline local playback preference.
+- **Local `.lrc`, `cover.*` Priority & Compact `Favorite ▾` Split Button (`304e7c9`):**
+  - Local `.lrc` sidecar files in the album directory as primary lyrics source
+    (falling back to LRCLIB), `cover.*` / `folder.*` / `front.*` / `album.*` /
+    `artwork.*` prioritized ahead of embedded art, auto-match cover overwrite
+    guard, `#icon-filter` SVG icon + collapsible sort/filter panel, and compact
+    `Play` + `Favorite ▾` split dropdown (`Shuffle`, `Download`, `Artist`).
+- **Android WebUI Parity & D-Pad Focus (`ecebae3`):**
+  - Synced `ListenLyricsDto` + `GET /api/v1/listen/tracks/{id}/lyrics` viewers on
+    track detail and Now Playing (`Local .lrc` / `LRCLIB` badges), adaptive
+    album grid on Listen Home, catalog search/sort/filter parity, and D-pad / TV
+    remote focus highlights across Listen and Downloads screens.
+- **Pre-Release `/review` Fixes (`0c57556`):**
+  - RFC 6266 / RFC 5987 UTF-8 `Content-Disposition` encoding in
+    `listen/playback.rs` so non-ASCII filenames are never dropped to bare
+    `attachment`.
+  - Restricted LRC header stripping in `listen/lyrics_local.rs` to standard ID
+    tags so cues like `[Intro: Guitar]` are preserved.
+  - Guarded `activeJobs.remove(id, currentJob)` in `DownloadCoordinator.kt` to
+    prevent cancelled jobs from evicting resumed tasks, and passed
+    `existingDocumentUri` into `SafTreeSink` to avoid duplicate `(1)` files on
+    retry.
+  - Fixed `ListenLibraryViewModel.selectTab` to check the target tab's sort
+    options and reload when active filters are present.
+
+### Server (Nix-first)
+
+- Store path: `/nix/store/kz13xrhl2mw8q6c9rxg708plz5r5w5d1-vundabar-server-0.2.2`
+- WASM assets: `/nix/store/55awklls839ds7gy70h2738akixwwzzf-vundabar-wasm-assets-0.2.2`
+  (`183,515` bytes raw, `78,832` bytes gzipped, `21.9%` of `350 KiB` gate — PASS).
+- Smoke test (`VUNDABAR_CONFIG` empty temp YAML + temp storage env overrides on
+  `127.0.0.1:18523`): `/api/v1/health` returned HTTP `200` with
+  `{"status":"ok","version":"0.2.2","git_rev":"592161a",...}`;
+  `/css/listen_views.css`, `/js/spaces/listen/library.js`, and
+  `/js/spaces/listen/detail.js` served HTTP `200` with strict CSP; `SIGTERM`
+  exited cleanly with status `0`.
+
+### Android (GitHub Releases — not committed to `.git`)
+
+- `vundabar-mobile-v0.2.2-universal-release.apk` — **signed** R8-minified,
+  resource-shrunk universal release APK (`dev.vundabar.mobile`, versionCode
+  `22`, versionName `0.2.2`, `23,861,424` bytes, bundling
+  `libvundabar_mobile_core.so` for all 4 ABIs).
+- `vundabar-mobile-v0.2.2-universal-release.apk.sha256` — SHA-256
+  `1dcac2a4c0cf14c799aac0edad976110c0d6451b808c10312c1fa0ceb8992668`.
+
+Built from `592161a` with `nix build .#mobile-release`
+(`/nix/store/w37dz8lh9ahx8nxhg57wv63adv01ghc4-vundabar-mobile-release-0.2.2`),
+then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
+v1 is unused because minSdk is 26).
+
+**Signing key (local, never committed):** `.nix-state/release/vundabar-release.jks`
+(PKCS12, alias `vundabar`, RSA-4096, 10,000 days, `CN=Vundabar, OU=Mobile, O=Vundabar`;
+certificate SHA-256 `549fabf7cb7d1cfcf78ce42ceb6ed4bc9587b52fa139fbf320dccd5cb0645b72`
+— same keystore as `0.1.2`–`0.2.1` for seamless in-place upgrades). Back up
+`.nix-state/release/` (with `release.env`, mode `0600`, gitignored).
+
+**Verification (2027-01-02):** `apksigner verify --verbose --print-certs` passed
+(`Verifies`, v2 + v3, RSA-4096); `aapt2 dump badging` confirmed
+`dev.vundabar.mobile`, `versionCode='22'`, `versionName='0.2.2'`,
+`targetSdkVersion='36'`, `FOREGROUND_SERVICE_DATA_SYNC`,
+`native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'`; `unzip -l` confirmed
+`libvundabar_mobile_core.so` for all 4 ABIs; `sha256sum -c` passed. No `adb`
+device was attached during this release run, so on-device install/launch,
+interactive D-pad traversal, SAF persistence, and `dataSync` notification checks
+are pending.
+
 ## 0.2.1
 
 Release `0.2.1` ships the **in-house Rust/NDK player with Media3 layer & Listen

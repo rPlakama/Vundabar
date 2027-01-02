@@ -364,7 +364,6 @@ fun PlayerScreen(
     )
 
     // Pause cleanly on screen-lock / app background when NOT in PiP (NO background audio).
-    // On final dispose (including dismissing a PiP window), flush latest progress once.
     DisposableEffect(lifecycleOwner, inPipMode) {
         val observer = LifecycleEventObserver { _, event ->
             if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) && !PipStateHolder.inPipMode.value) {
@@ -374,6 +373,12 @@ fun PlayerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // On final dispose (including dismissing a PiP window), flush latest progress once.
+    DisposableEffect(Unit) {
+        onDispose {
             if (durationMs > 0L && !endedReported) {
                 currentVm.reportProgress(currentAbsolutePos(), durationMs, force = true)
             }
@@ -385,17 +390,19 @@ fun PlayerScreen(
     LaunchedEffect(state.loadGeneration, exoPlayer, rustHandle) {
         val plan = state.playback ?: return@LaunchedEffect
         val isNewPlan = lastLoadGen != state.loadGeneration
-        lastLoadGen = state.loadGeneration
         playerError = null
-        if (isNewPlan) endedReported = false
 
         if (useRustNative && rustHandle > 0L) {
-            if (isNewPlan) PlayerMediaFactory.openNativeWatch(
-                rustHandle, viewModel.itemId, plan, state.localFilePath, state.credentials,
-                state.startPositionMs, state.preferSoftwareDecode, state.playbackSpeed,
-                title = state.detail?.item?.title.orEmpty(), artist = state.detail?.item?.subtitle.orEmpty(),
-                coverUrl = state.detail?.item?.posterUrl,
-            )
+            lastLoadGen = state.loadGeneration
+            if (isNewPlan) {
+                endedReported = false
+                PlayerMediaFactory.openNativeWatch(
+                    rustHandle, viewModel.itemId, plan, state.localFilePath, state.credentials,
+                    state.startPositionMs, state.preferSoftwareDecode, state.playbackSpeed,
+                    title = state.detail?.item?.title.orEmpty(), artist = state.detail?.item?.subtitle.orEmpty(),
+                    coverUrl = state.detail?.item?.posterUrl,
+                )
+            }
             return@LaunchedEffect
         }
 
@@ -405,6 +412,8 @@ fun PlayerScreen(
         } else {
             PlayerMediaFactory.buildMediaItem(plan, plan.subtitleTracks, state.baseUrl)
         } ?: return@LaunchedEffect
+        lastLoadGen = state.loadGeneration
+        if (isNewPlan) endedReported = false
         val target = if (isNewPlan) {
             if (plan.isHls && state.hlsStartMs > 0L) 0L else state.startPositionMs
         } else {

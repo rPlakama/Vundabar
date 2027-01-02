@@ -92,7 +92,8 @@ pub async fn get_chapter(
     let mut original_html: Option<String> = None;
 
     if let Some(language) = language
-        && let Some(row) = media::load_translation(&state.db, work.id, idx, &language).await?
+        && let Some(row) =
+            media::load_translation(&state.db, work.id, idx, &language, auth.account.id).await?
     {
         let original = cached.content_html.clone();
         html = row.content_html;

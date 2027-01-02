@@ -168,14 +168,18 @@ async fn get_album_list2(
                 "hp.last_played DESC, a.id DESC",
             )
         }
-        "frequent" => (
-            "FROM listen_albums a LEFT JOIN listen_artists ar ON ar.id = a.album_artist_id
-             JOIN (SELECT t.album_id AS album_id, SUM(t.play_count) AS plays
-                   FROM listen_tracks t WHERE t.play_count > 0 AND t.album_id IS NOT NULL
-                   GROUP BY t.album_id) fp ON fp.album_id = a.id"
-                .to_owned(),
-            "fp.plays DESC, a.id DESC",
-        ),
+        "frequent" => {
+            pre.push(Bind::Int(account_id));
+            (
+                "FROM listen_albums a LEFT JOIN listen_artists ar ON ar.id = a.album_artist_id
+                 JOIN (SELECT t.album_id AS album_id, COUNT(*) AS plays
+                       FROM listen_play_history h JOIN listen_tracks t ON t.id = h.track_id
+                       WHERE h.account_id = ? AND h.completed = 1 AND t.album_id IS NOT NULL
+                       GROUP BY t.album_id) fp ON fp.album_id = a.id"
+                    .to_owned(),
+                "fp.plays DESC, a.id DESC",
+            )
+        }
         "random" => (
             "FROM listen_albums a LEFT JOIN listen_artists ar ON ar.id = a.album_artist_id"
                 .to_owned(),
@@ -312,6 +316,21 @@ async fn stream(
         .map_err(map_app_error)?
         .ok_or_else(|| SubsonicError::not_found("Audio file"))?;
     let content_type = direct_audio_content_type(&audio.container);
+    if method == Method::GET && super::transcode::needs_audio_transcode(&audio.container) {
+        let target = param(&params, "format")
+            .and_then(super::transcode::AudioTargetFormat::parse)
+            .unwrap_or(super::transcode::AudioTargetFormat::Flac);
+        let max_br = param(&params, "maxBitRate")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&k| k > 0);
+        return super::transcode::stream_transcoded_audio(
+            std::path::Path::new(&audio.fs_path),
+            target,
+            max_br,
+        )
+        .await
+        .map_err(map_app_error);
+    }
     serve_media_file(
         std::path::Path::new(&audio.fs_path),
         content_type,
@@ -348,11 +367,16 @@ async fn scrobble(
     let played_at = param(&params, "time")
         .and_then(|raw| raw.parse::<i64>().ok())
         .filter(|value| *value > 0);
-    for raw_id in raw_ids
+    const MAX_SCROBBLE_BATCH: usize = 50;
+    let ids: Vec<&str> = raw_ids
         .split(',')
         .map(str::trim)
         .filter(|id| !id.is_empty())
-    {
+        .collect();
+    if ids.len() > MAX_SCROBBLE_BATCH {
+        return Err(SubsonicError::invalid("too many scrobble ids (max 50)"));
+    }
+    for raw_id in ids {
         let track_id = parse_id(raw_id, "track")?;
         let (track, _library) = require_track_access(&state.db, &auth, track_id)
             .await

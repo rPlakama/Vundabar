@@ -298,22 +298,23 @@ pub(crate) async fn record_scrobble(
     let latest = sqlx::query(
         "SELECT id, played_at, completed FROM listen_play_history
          WHERE account_id = ?1 AND track_id = ?2
+           AND ABS(played_at - ?3) <= ?4
          ORDER BY played_at DESC, id DESC LIMIT 1",
     )
     .bind(account_id)
     .bind(track.id)
+    .bind(played_at)
+    .bind(COMPLETED_DEDUPE_MS)
     .fetch_optional(&mut *tx)
     .await?;
     let duplicate = match latest {
         Some(row) => {
             let done: i64 = row.try_get("completed")?;
-            let last_played: i64 = row.try_get("played_at")?;
             let last_id: i64 = row.try_get("id")?;
-            if done != 0 && now.saturating_sub(last_played) <= COMPLETED_DEDUPE_MS {
+            if done != 0 {
                 sqlx::query(
-                    "UPDATE listen_play_history SET played_at = ?1, position_ms = ?2, duration_ms = ?3, completed = 1 WHERE id = ?4",
+                    "UPDATE listen_play_history SET position_ms = ?1, duration_ms = ?2, completed = 1 WHERE id = ?3",
                 )
-                .bind(played_at)
                 .bind(duration)
                 .bind(duration)
                 .bind(last_id)
@@ -339,9 +340,9 @@ pub(crate) async fn record_scrobble(
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE listen_tracks SET play_count = play_count + 1, last_played_at = ?1 WHERE id = ?2",
+            "UPDATE listen_tracks SET play_count = play_count + 1, last_played_at = MAX(COALESCE(last_played_at, 0), ?1) WHERE id = ?2",
         )
-        .bind(now)
+        .bind(played_at)
         .bind(track.id)
         .execute(&mut *tx)
         .await?;

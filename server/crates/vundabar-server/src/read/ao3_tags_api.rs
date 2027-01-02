@@ -334,11 +334,11 @@ async fn tag_works_inner(
     };
     let ao3_query = Ao3Query {
         q: non_empty(&query.q),
-        fandom: None,
         tag: non_empty(&query.tag),
         rating: non_empty(&query.rating),
         sort: non_empty(&query.sort),
         page,
+        ..Ao3Query::default()
     };
 
     let cache_key = format!(
@@ -443,6 +443,7 @@ async fn tag_works_inner(
                 sort: ao3_query.sort,
                 page: Some(page),
                 limit: Some(limit),
+                ..Ao3SearchQuery::default()
             };
             let cached = cached_search(&state.db, &fallback_query, limit).await?;
             let total = i64::try_from(cached.len()).unwrap_or(i64::MAX);

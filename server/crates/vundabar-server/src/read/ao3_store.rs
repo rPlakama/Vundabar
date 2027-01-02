@@ -299,6 +299,13 @@ pub async fn cached_search(
         }
         _ => {}
     }
+    if query
+        .sort_direction
+        .as_deref()
+        .is_some_and(|d| d.trim().eq_ignore_ascii_case("asc"))
+    {
+        cards.reverse();
+    }
     cards.truncate(limit as usize);
     Ok(cards)
 }
@@ -361,6 +368,88 @@ fn cached_matches(card: &Ao3WorkCard, query: &Ao3SearchQuery) -> bool {
             }
         }
     }
+    if let Some(title) = query
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !contains_ci(&card.title, title)
+    {
+        return false;
+    }
+    if let Some(creator) = query
+        .creator
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !card.authors.iter().any(|a| contains_ci(a, creator))
+    {
+        return false;
+    }
+    if query.single_chapter.unwrap_or(false) && card.chapters != 1 {
+        return false;
+    }
+    if let Some(expr) = query
+        .words
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !matches_numeric_expr(card.words, expr)
+    {
+        return false;
+    }
+    if let Some(expr) = query
+        .kudos
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !matches_numeric_expr(card.kudos, expr)
+    {
+        return false;
+    }
+    for multi in [&query.characters, &query.relationships] {
+        if let Some(raw) = multi
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            for wanted in raw.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+                if !card.tags.iter().any(|value| contains_ci(value, wanted)) {
+                    return false;
+                }
+            }
+        }
+    }
+    if let Some(warnings) = query
+        .warnings
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !warnings
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .any(|wanted| card.warnings.iter().any(|w| contains_ci(w, wanted)))
+    {
+        return false;
+    }
+    if let Some(categories) = query
+        .categories
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !categories
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .any(|wanted| {
+                card.category
+                    .as_deref()
+                    .is_some_and(|c| contains_ci(c, wanted))
+            })
+    {
+        return false;
+    }
     if let Some(rating) = query
         .rating
         .as_deref()
@@ -374,6 +463,33 @@ fn cached_matches(card: &Ao3WorkCard, query: &Ao3SearchQuery) -> bool {
         return false;
     }
     true
+}
+
+fn matches_numeric_expr(value: i64, expr: &str) -> bool {
+    let s = expr.trim().replace(',', "");
+    if let Some(rest) = s.strip_prefix(">=") {
+        return rest.trim().parse::<i64>().is_ok_and(|n| value >= n);
+    }
+    if let Some(rest) = s.strip_prefix("<=") {
+        return rest.trim().parse::<i64>().is_ok_and(|n| value <= n);
+    }
+    if let Some(rest) = s.strip_prefix('>') {
+        return rest.trim().parse::<i64>().is_ok_and(|n| value > n);
+    }
+    if let Some(rest) = s.strip_prefix('<') {
+        return rest.trim().parse::<i64>().is_ok_and(|n| value < n);
+    }
+    if let Some((a, b)) = s.split_once('-') {
+        let lo = a.trim().parse::<i64>().ok();
+        let hi = b.trim().parse::<i64>().ok();
+        return match (lo, hi) {
+            (Some(lo), Some(hi)) => value >= lo && value <= hi,
+            (Some(lo), None) => value >= lo,
+            (None, Some(hi)) => value <= hi,
+            (None, None) => true,
+        };
+    }
+    s.parse::<i64>().map_or(true, |n| value == n)
 }
 
 // ---------------------------------------------------------------------------

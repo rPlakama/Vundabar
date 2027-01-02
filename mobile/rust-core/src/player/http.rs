@@ -29,11 +29,21 @@ pub const MAX_HLS_INIT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HLS_SEGMENT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Auth credentials forwarded from the Android client.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct HttpAuth {
     pub header_name: Option<String>,
     pub header_value: Option<String>,
     pub csrf_token: Option<String>,
+}
+
+impl std::fmt::Debug for HttpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpAuth")
+            .field("header_name", &self.header_name)
+            .field("header_value", &self.header_value.as_ref().map(|_| "[redacted]"))
+            .field("csrf_token", &self.csrf_token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 impl HttpAuth {

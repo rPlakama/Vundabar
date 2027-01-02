@@ -338,9 +338,10 @@ impl SearchService {
     ) -> AppResult<SearchResponse> {
         let can_watch = auth.require_scope(ApiKeyScope::ReadWatch).is_ok();
         let can_read = auth.require_scope(ApiKeyScope::ReadRead).is_ok();
-        if !can_watch && !can_read {
+        let can_listen = auth.require_scope(ApiKeyScope::ReadListen).is_ok();
+        if !can_watch && !can_read && !can_listen {
             return Err(AppError::forbidden(
-                "API key lacks required search scope (read:watch or read:read)",
+                "API key lacks required search scope (read:watch, read:read, or read:listen)",
             ));
         }
         let limit = limit.clamp(1, MAX_SEARCH_LIMIT as usize);
@@ -353,6 +354,11 @@ impl SearchService {
         };
         let read_ids = if can_read {
             accessible_library_ids(&self.db, auth, MediaSpace::Read).await?
+        } else {
+            Vec::new()
+        };
+        let listen_ids = if can_listen {
+            accessible_library_ids(&self.db, auth, MediaSpace::Listen).await?
         } else {
             Vec::new()
         };
@@ -380,6 +386,11 @@ impl SearchService {
                 },
                 parsed.clone(),
             )
+        };
+        let listen_scope = LibraryScope {
+            ids: listen_ids,
+            allow_ao3: false,
+            filtered: false,
         };
 
         // Any directive that resolved to a library (or @AO3) in either space
@@ -430,6 +441,7 @@ impl SearchService {
 
         let run_watch = can_watch && (!any_library_filter || watch_scope.filtered);
         let run_read = can_read && (!any_library_filter || read_scope.filtered);
+        let run_listen = can_listen && !any_library_filter && !listen_scope.ids.is_empty();
 
         let mut combined = Vec::new();
         let mut any_fallback = false;
@@ -448,6 +460,16 @@ impl SearchService {
         if run_read {
             let (hits, _, fb, warn) = self
                 .run_space_search(MediaSpace::Read, &shared_parsed, &read_scope, limit)
+                .await?;
+            combined.extend(hits);
+            any_fallback |= fb;
+            if warning.is_none() {
+                warning = warn;
+            }
+        }
+        if run_listen {
+            let (hits, _, fb, warn) = self
+                .run_space_search(MediaSpace::Listen, &shared_parsed, &listen_scope, limit)
                 .await?;
             combined.extend(hits);
             any_fallback |= fb;

@@ -19,17 +19,8 @@ use crate::error::{AppError, AppResult};
 /// Maximum audio files returned by one discovery pass (runaway-mount guard).
 pub const MAX_DISCOVERED_AUDIO_FILES: usize = 200_000;
 
-/// Audio extensions handled by the native probe.
-const AUDIO_EXTENSIONS: &[&str] = &["flac", "wav", "mp3", "ogg", "oga", "opus"];
-
-/// Whether `path` has a probe-supported audio extension (case-insensitive).
-#[must_use]
-pub fn is_audio_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase)
-        .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.as_str()))
-}
+/// Audio extensions recognized by Listen discovery (single source of truth in `vundabar-probe`).
+pub use vundabar_probe::{AUDIO_EXTENSIONS, is_audio_extension};
 
 /// One discovered audio file (canonical path inside the library root).
 #[derive(Debug, Clone)]
@@ -207,10 +198,18 @@ mod tests {
     }
 
     #[test]
-    fn extension_check_is_case_insensitive_and_probe_bounded() {
-        assert!(is_audio_extension(Path::new("a.FLAC")));
-        assert!(is_audio_extension(Path::new("a.opus")));
-        assert!(!is_audio_extension(Path::new("a.m4a")));
+    fn extension_check_is_case_insensitive_and_supports_all_listen_formats() {
+        for ext in [
+            "mp3", "FLAC", "m4a", "aac", "ogg", "oga", "opus", "wma", "ape", "wv", "wav", "aiff",
+            "aif", "aifc",
+        ] {
+            let name = format!("a.{ext}");
+            assert!(
+                is_audio_extension(Path::new(&name)),
+                "expected {name} to be accepted"
+            );
+        }
         assert!(!is_audio_extension(Path::new("a.jpg")));
+        assert!(!is_audio_extension(Path::new("a.txt")));
     }
 }

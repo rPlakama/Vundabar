@@ -246,7 +246,7 @@ pub fn default_translation() -> TranslationSettingsDto {
         default_model: String::new(),
         default_endpoint: "http://127.0.0.1:5000".to_owned(),
         audit_retention_days: 90,
-        language_routes: Vec::new(),
+        language_routes: Some(Vec::new()),
     }
 }
 
@@ -377,7 +377,7 @@ pub async fn load_settings(db: &Db, config: &Config) -> AppResult<ServerSettings
         Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_translation()),
         None => default_translation(),
     };
-    translation.language_routes = load_route_dtos(db, None).await?;
+    translation.language_routes = Some(load_route_dtos(db, None).await?);
     let ao3 = match get_raw(db, KEY_AO3).await? {
         Some(v) => serde_json::from_value(v).unwrap_or_else(|_| default_ao3(config)),
         None => default_ao3(config),
@@ -521,8 +521,9 @@ pub async fn save_settings(
         if translation.audit_retention_days < 1 || translation.audit_retention_days > 3650 {
             translation.audit_retention_days = current.translation.audit_retention_days;
         }
-        let routes = std::mem::take(&mut translation.language_routes);
-        replace_routes(db, &config.data_dir, None, &routes).await?;
+        if let Some(routes) = translation.language_routes.take() {
+            replace_routes(db, &config.data_dir, None, &routes).await?;
+        }
         set_raw(db, KEY_TRANSLATION, &json!(translation)).await?;
     }
 

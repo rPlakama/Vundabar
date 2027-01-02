@@ -41,6 +41,11 @@ export function searchHitHref(hit, defaultSpace = 'watch') {
   if (space === 'read') {
     return hit && hit.kind === 'series' ? `/read/series/${id}` : `/read/work/${id}`;
   }
+  if (space === 'listen') {
+    if (hit && hit.kind === 'album') return `/listen/album/${id}`;
+    if (hit && hit.kind === 'artist') return `/listen/artist/${id}`;
+    return `/listen/track/${id}`;
+  }
   return hit && hit.kind === 'series' ? `/watch/series/${id}` : `/watch/item/${id}`;
 }
 

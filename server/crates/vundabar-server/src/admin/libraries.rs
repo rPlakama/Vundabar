@@ -108,26 +108,8 @@ fn is_media_file(path: &Path, space: Option<MediaSpace>) -> bool {
                 | "md"
         )
     };
-    let is_listen = || {
-        let ext = ext.to_ascii_lowercase();
-        matches!(
-            ext.as_str(),
-            "flac"
-                | "mp3"
-                | "wav"
-                | "ogg"
-                | "oga"
-                | "opus"
-                | "m4a"
-                | "aac"
-                | "wv"
-                | "ape"
-                | "dsf"
-                | "dff"
-                | "aiff"
-                | "aif"
-        )
-    };
+    let is_listen =
+        || vundabar_probe::AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str());
     match space {
         Some(MediaSpace::Watch) => is_watch(),
         Some(MediaSpace::Read) => is_read(),

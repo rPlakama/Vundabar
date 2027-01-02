@@ -33,7 +33,8 @@ pub mod tech_meta;
 pub mod uring_io;
 
 pub use audio::{
-    AUDIO_HEAD_BYTES, AUDIO_TAIL_BYTES, AudioProbeMeta, probe_audio_bytes, probe_audio_path,
+    AUDIO_EXTENSIONS, AUDIO_HEAD_BYTES, AUDIO_TAIL_BYTES, AudioProbeMeta, is_audio_extension,
+    probe_audio_bytes, probe_audio_path,
 };
 pub use dovi::{DoviInfo, parse_dovi_config};
 pub use ffprobe::{

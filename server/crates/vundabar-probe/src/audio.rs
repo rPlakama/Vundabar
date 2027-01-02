@@ -23,6 +23,21 @@ use mpeg::{has_mpeg_frame, parse_mp3};
 use ogg::parse_ogg;
 use wav::parse_wav;
 
+/// Canonical audio file extensions recognized by Listen discovery & probing.
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "ape", "wv", "wav", "aiff", "aif",
+    "aifc", "dsf", "dff",
+];
+
+/// Whether `path` has a recognized audio extension (case-insensitive).
+#[must_use]
+pub fn is_audio_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.as_str()))
+}
+
 /// Header window read from the beginning of an audio file (64 KiB).
 pub const AUDIO_HEAD_BYTES: usize = 64 * 1024;
 /// Tail window read from the end of an OGG file for `granule_position` (64 KiB).
@@ -117,6 +132,7 @@ fn probe_audio_internal(
     }
 }
 
+/// Read up to `len` bytes at `offset` (handles `EINTR` and short EOF reads).
 #[cfg(unix)]
 fn read_exact_at(file: &File, offset: u64, len: usize) -> Option<Vec<u8>> {
     use std::os::unix::fs::FileExt as _;

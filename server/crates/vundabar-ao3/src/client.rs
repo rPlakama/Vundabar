@@ -29,14 +29,31 @@ use crate::parser::{
     parse_search_results, parse_work_page, parse_work_page_doc,
 };
 
-/// Query parameters for an AO3 works search.
+/// Query parameters for an AO3 works search (full Work Search parity).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ao3Query {
     pub q: Option<String>,
+    pub title: Option<String>,
+    pub creator: Option<String>,
+    pub date: Option<String>,
+    pub complete: Option<String>,
+    pub crossover: Option<String>,
+    pub single_chapter: Option<bool>,
+    pub words: Option<String>,
+    pub language: Option<String>,
     pub fandom: Option<String>,
-    pub tag: Option<String>,
     pub rating: Option<String>,
+    pub warnings: Option<String>,
+    pub categories: Option<String>,
+    pub characters: Option<String>,
+    pub relationships: Option<String>,
+    pub tag: Option<String>,
+    pub hits: Option<String>,
+    pub kudos: Option<String>,
+    pub comments: Option<String>,
+    pub bookmarks: Option<String>,
     pub sort: Option<String>,
+    pub sort_direction: Option<String>,
     pub page: u32,
 }
 
@@ -51,26 +68,27 @@ impl Ao3Query {
     #[must_use]
     pub fn search_path(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
-        if let Some(q) = self.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!("work_search[query]={}", encode_query(q)));
+        let push_opt = |parts: &mut Vec<String>, key: &str, value: &Option<String>| {
+            if let Some(v) = value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                parts.push(format!("{key}={}", encode_query(v)));
+            }
+        };
+        push_opt(&mut parts, "work_search[query]", &self.q);
+        push_opt(&mut parts, "work_search[title]", &self.title);
+        push_opt(&mut parts, "work_search[creators]", &self.creator);
+        push_opt(&mut parts, "work_search[revised_at]", &self.date);
+        if let Some(complete) = self.complete.as_deref().and_then(ao3_complete_param) {
+            parts.push(format!("work_search[complete]={complete}"));
         }
-        if let Some(fandom) = self
-            .fandom
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            parts.push(format!(
-                "work_search[fandom_names]={}",
-                encode_query(fandom)
-            ));
+        if let Some(crossover) = self.crossover.as_deref().and_then(ao3_crossover_param) {
+            parts.push(format!("work_search[crossover]={crossover}"));
         }
-        if let Some(tag) = self.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!(
-                "work_search[other_tag_names]={}",
-                encode_query(tag)
-            ));
+        if self.single_chapter.unwrap_or(false) {
+            parts.push("work_search[single_chapter]=1".to_owned());
         }
+        push_opt(&mut parts, "work_search[word_count]", &self.words);
+        push_opt(&mut parts, "work_search[language_id]", &self.language);
+        push_opt(&mut parts, "work_search[fandom_names]", &self.fandom);
         if let Some(rating) = self
             .rating
             .as_deref()
@@ -83,6 +101,33 @@ impl Ao3Query {
                 encode_query(rating_val)
             ));
         }
+        if let Some(warnings) = self.warnings.as_deref() {
+            for token in split_csv(warnings) {
+                parts.push(format!(
+                    "work_search[archive_warning_ids][]={}",
+                    encode_query(ao3_warning_id(token))
+                ));
+            }
+        }
+        if let Some(categories) = self.categories.as_deref() {
+            for token in split_csv(categories) {
+                parts.push(format!(
+                    "work_search[category_ids][]={}",
+                    encode_query(ao3_category_id(token))
+                ));
+            }
+        }
+        push_opt(&mut parts, "work_search[character_names]", &self.characters);
+        push_opt(
+            &mut parts,
+            "work_search[relationship_names]",
+            &self.relationships,
+        );
+        push_opt(&mut parts, "work_search[other_tag_names]", &self.tag);
+        push_opt(&mut parts, "work_search[hits]", &self.hits);
+        push_opt(&mut parts, "work_search[kudos_count]", &self.kudos);
+        push_opt(&mut parts, "work_search[comments_count]", &self.comments);
+        push_opt(&mut parts, "work_search[bookmarks_count]", &self.bookmarks);
         if let Some(sort) = self
             .sort
             .as_deref()
@@ -94,8 +139,66 @@ impl Ao3Query {
                 encode_query(ao3_sort_column(sort))
             ));
         }
+        if let Some(dir) = self.sort_direction.as_deref().and_then(ao3_sort_direction) {
+            parts.push(format!("work_search[sort_direction]={dir}"));
+        }
         parts.push(format!("page={}", self.page_or_first()));
         format!("/works/search?{}", parts.join("&"))
+    }
+}
+
+fn split_csv(raw: &str) -> Vec<&str> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub(crate) fn ao3_complete_param(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "t" | "1" | "complete" | "completed" => Some("T"),
+        "false" | "f" | "0" | "wip" | "incomplete" => Some("F"),
+        _ => None,
+    }
+}
+
+pub(crate) fn ao3_crossover_param(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "false" | "f" | "0" | "exclude" => Some("F"),
+        "true" | "t" | "1" | "only" => Some("T"),
+        _ => None,
+    }
+}
+
+pub(crate) fn ao3_warning_id(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cntw" | "creator chose not to use archive warnings" | "choose_not_to_warn" | "14" => "14",
+        "violence" | "graphic depictions of violence" | "17" => "17",
+        "death" | "major character death" | "18" => "18",
+        "none" | "no archive warnings apply" | "no_warnings" | "16" => "16",
+        "noncon" | "rape/non-con" | "rape_noncon" | "19" => "19",
+        "underage" | "underage sex" | "20" => "20",
+        _ => raw.trim(),
+    }
+}
+
+pub(crate) fn ao3_category_id(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "f/f" | "ff" | "116" => "116",
+        "f/m" | "fm" | "22" => "22",
+        "gen" | "21" => "21",
+        "m/m" | "mm" | "23" => "23",
+        "multi" | "2246" => "2246",
+        "other" | "24" => "24",
+        _ => raw.trim(),
+    }
+}
+
+pub(crate) fn ao3_sort_direction(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "asc" | "ascending" => Some("asc"),
+        "desc" | "descending" => Some("desc"),
+        _ => None,
     }
 }
 
@@ -114,12 +217,14 @@ pub(crate) fn ao3_sort_column(sort: &str) -> &str {
     match sort {
         "kudos" => "kudos_count",
         "updated" | "revised" => "revised_at",
+        "created" | "posted" => "created_at",
+        "author" | "creator" => "authors_to_sort_on",
         "words" => "word_count",
-        "title" => "title",
+        "title" => "title_to_sort_on",
         "hits" => "hits",
         "bookmarks" => "bookmarks_count",
         "comments" => "comments_count",
-        "relevance" | "score" => "_score",
+        "best_match" | "relevance" | "score" => "_score",
         other => other,
     }
 }

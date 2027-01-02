@@ -19,7 +19,7 @@ use sqlx::{Row, Sqlite, Transaction};
 use vundabar_probe::AudioProbeMeta;
 
 use crate::db::Db;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 use super::artwork::AlbumCoverSource;
 use super::discover::DiscoveredAudio;
@@ -677,12 +677,34 @@ pub(crate) async fn pending_cover_sources(
         };
         candidates.insert(album_id, source);
     }
+    let check_paths: Vec<(i64, PathBuf)> = candidates
+        .keys()
+        .filter_map(|&album_id| {
+            if touched_albums.contains(&album_id) {
+                return None;
+            }
+            let (_, cache_path) = existing_artwork.get(&album_id)?;
+            (!cache_path.is_empty()).then(|| (album_id, PathBuf::from(cache_path)))
+        })
+        .collect();
+    let existing_on_disk: HashSet<i64> = if check_paths.is_empty() {
+        HashSet::new()
+    } else {
+        tokio::task::spawn_blocking(move || {
+            check_paths
+                .into_iter()
+                .filter_map(|(album_id, path)| path.is_file().then_some(album_id))
+                .collect()
+        })
+        .await
+        .map_err(|err| AppError::internal(format!("artwork stat worker failed: {err}")))?
+    };
     let mut sources: Vec<AlbumCoverSource> = Vec::new();
     for (album_id, source) in candidates {
         let needs_refresh = touched_albums.contains(&album_id)
             || match existing_artwork.get(&album_id) {
                 Some((_, cache_path)) => {
-                    cache_path.is_empty() || !std::path::Path::new(cache_path).is_file()
+                    cache_path.is_empty() || !existing_on_disk.contains(&album_id)
                 }
                 None => true,
             };

@@ -93,10 +93,11 @@ fn subtitle_language_for(video_stem: &str, sub_stem: &str) -> Option<Option<Stri
         return None;
     }
     let common_len = video
-        .bytes()
-        .zip(sub.bytes())
+        .chars()
+        .zip(sub.chars())
         .take_while(|(a, b)| a == b)
-        .count();
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
     if common_len == 0 {
         return None;
     }

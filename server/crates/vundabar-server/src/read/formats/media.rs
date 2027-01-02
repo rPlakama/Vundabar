@@ -356,12 +356,14 @@ pub struct TranslationRow {
 }
 
 /// Look up a cached translation for `(work_id, chapter_idx, target_language)`;
-/// matching normalizes BCP-47 tags and falls back to parent subtags.
+/// matching normalizes BCP-47 tags, falls back to parent subtags, and prefers
+/// the caller's custom route row over shared server-default rows (`0`).
 pub async fn load_translation(
     db: &Db,
     work_id: i64,
     chapter_idx: i64,
     language: &str,
+    account_id: i64,
 ) -> AppResult<Option<TranslationRow>> {
     use crate::read::translation_resolver::{language_fallbacks, normalized_target_fallback};
     let normalized = normalized_target_fallback(language);
@@ -369,30 +371,43 @@ pub async fn load_translation(
         return Ok(None);
     }
     let candidates = language_fallbacks(&normalized);
-    let ph = crate::db::placeholders(3, candidates.len());
+    let ph = crate::db::placeholders(4, candidates.len());
     let sql = format!(
-        "SELECT content_html, target_language FROM translation_cache
+        "SELECT content_html, target_language, scope_account_id, updated_at FROM translation_cache
          WHERE work_id = ?1 AND chapter_idx = ?2
-           AND lower(replace(target_language, '_', '-')) IN ({ph})"
+           AND (scope_account_id = 0 OR scope_account_id = ?3)
+           AND lower(replace(target_language, '_', '-')) IN ({ph})
+         ORDER BY updated_at DESC"
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(work_id)
-        .bind(chapter_idx);
+        .bind(chapter_idx)
+        .bind(account_id);
     for tag in &candidates {
         query = query.bind(tag);
     }
     let rows = query.fetch_all(db.library()).await?;
-    let mut best: Option<(usize, TranslationRow)> = None;
+    let mut best: Option<((usize, i32), TranslationRow)> = None;
     for row in rows {
         let target_language: String = row.try_get("target_language")?;
+        let scope_id: i64 = row.try_get("scope_account_id")?;
         let norm_row = normalized_target_fallback(&target_language);
         let rank = candidates
             .iter()
             .position(|tag| *tag == norm_row)
             .unwrap_or(usize::MAX);
-        if best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+        // Prefer caller's own custom route (`0`) over shared server-default (`1`).
+        let scope_rank = if scope_id == account_id && account_id != 0 {
+            0
+        } else {
+            1
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(best_key, _)| (rank, scope_rank) < *best_key)
+        {
             best = Some((
-                rank,
+                (rank, scope_rank),
                 TranslationRow {
                     content_html: row.try_get("content_html")?,
                     target_language: norm_row,

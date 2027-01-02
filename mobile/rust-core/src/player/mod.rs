@@ -14,6 +14,8 @@
 pub mod android_pipeline;
 pub mod audio_demux;
 pub mod demux;
+pub mod demux_adts;
+pub mod demux_aiff;
 pub mod demux_flac;
 pub mod demux_hls;
 pub mod demux_mkv;
@@ -150,7 +152,7 @@ pub struct ActiveSubtitleCue {
 }
 
 /// Opening parameters passed from Kotlin into [`engine::RustPlayerEngine::open`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OpenMediaRequest {
     pub item_id: i64,
     pub url: String,
@@ -178,6 +180,20 @@ pub struct OpenMediaRequest {
     pub duration_ms: i64,
     #[serde(default)]
     pub prefer_software_decode: bool,
+}
+
+impl std::fmt::Debug for OpenMediaRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenMediaRequest")
+            .field("item_id", &self.item_id)
+            .field("url", &self.url)
+            .field("is_hls", &self.is_hls)
+            .field("is_local_file", &self.is_local_file)
+            .field("auth_header_name", &self.auth_header_name)
+            .field("auth_header_value", &self.auth_header_value.as_ref().map(|_| "[redacted]"))
+            .field("csrf_token", &self.csrf_token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 /// Repeat mode for the audio queue; mirrors `REPEAT_MODES` in
@@ -228,7 +244,7 @@ impl RepeatMode {
 /// `nativeQueueCommand` contract. Unknown JSON fields are ignored; optional
 /// fields default to `None` / `false` / `0` so older or leaner producers stay
 /// compatible.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueItem {
     #[serde(default)]
     pub item_id: i64,
@@ -270,6 +286,20 @@ pub struct QueueItem {
     pub hls_start_ms: i64,
     #[serde(default)]
     pub prefer_software_decode: bool,
+}
+
+impl std::fmt::Debug for QueueItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueueItem")
+            .field("item_id", &self.item_id)
+            .field("title", &self.title)
+            .field("is_hls", &self.is_hls)
+            .field("is_local_file", &self.is_local_file)
+            .field("auth_header_name", &self.auth_header_name)
+            .field("auth_header_value", &self.auth_header_value.as_ref().map(|_| "[redacted]"))
+            .field("csrf_token", &self.csrf_token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 impl QueueItem {

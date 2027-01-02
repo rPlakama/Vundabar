@@ -600,7 +600,12 @@ class PlayerViewModel @Inject constructor(
         val sid = activeSessionId
         activeSessionId = null
         if (!sid.isNullOrBlank()) {
-            viewModelScope.launch { runCatching { api.stopPlaybackSession(sid) } }
+            // Detached scope so onCleared() cancelling viewModelScope cannot abort server HLS cleanup.
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+            ).launch {
+                runCatching { api.stopPlaybackSession(sid) }
+            }
         }
     }
 

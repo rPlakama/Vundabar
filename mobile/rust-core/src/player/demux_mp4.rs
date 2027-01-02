@@ -263,11 +263,17 @@ fn parse_minf_stsd(
                                 extract_codec_box(&entry.body[78..], codec_private);
                             }
                         }
-                        b"mp4a" | b"Opus" | b"ac-3" | b"ec-3" | b"fLaC" => {
+                        b"mp4a" | b"Opus" | b"ac-3" | b"ec-3" | b"fLaC" | b"alac" => {
                             *channels = u16_be(entry.body, 16).map(u32::from);
                             *sample_rate = u16_be(entry.body, 24).map(u32::from);
-                            if entry.body.len() > 28 {
-                                extract_codec_box(&entry.body[28..], codec_private);
+                            let version = u16_be(entry.body, 8).unwrap_or(0);
+                            let child_off = match version {
+                                1 => 28 + 16,
+                                2 => 28 + 36,
+                                _ => 28,
+                            };
+                            if entry.body.len() > child_off {
+                                extract_codec_box(&entry.body[child_off..], codec_private);
                             }
                         }
                         _ => {}
@@ -288,7 +294,7 @@ fn extract_codec_box(buf: &[u8], out: &mut Vec<u8>) {
         };
         if matches!(
             &b.fourcc,
-            b"avcC" | b"hvcC" | b"vpcC" | b"av1C" | b"esds" | b"dOps" | b"dfLa"
+            b"avcC" | b"hvcC" | b"vpcC" | b"av1C" | b"esds" | b"dOps" | b"dfLa" | b"alac" | b"dac3" | b"dec3"
         ) {
             *out = b.body.to_vec();
             return;

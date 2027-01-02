@@ -70,6 +70,10 @@ pub async fn resolve_job_runtime(
             key,
         )
     };
+    let scope_account_id = match candidate.route_source.as_str() {
+        "server_pair" | "server_target" | "server_default" => 0,
+        _ => account_id,
+    };
     Ok(JobRuntimeConfig {
         settings: TranslationSettings {
             provider,
@@ -81,6 +85,7 @@ pub async fn resolve_job_runtime(
             chunk_chars: vundabar_ao3::translate::DEFAULT_CHUNK_CHARS,
         },
         config_fingerprint,
+        scope_account_id,
     })
 }
 

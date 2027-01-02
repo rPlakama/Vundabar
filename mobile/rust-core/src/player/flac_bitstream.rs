@@ -423,9 +423,10 @@ pub(crate) fn parse_flac_frame(data: &[u8], defaults: &FlacStreamInfo) -> FrameP
         };
         let mut effective_bps = i64::from(bps);
         if wasted_flag == 1 {
-            let Some(wasted) = reader.read_unary() else {
+            let Some(raw_wasted) = reader.read_unary() else {
                 return FrameParse::NeedMore;
             };
+            let wasted = raw_wasted.saturating_add(1);
             if wasted > 32 || wasted as i64 >= effective_bps {
                 return FrameParse::Invalid;
             }

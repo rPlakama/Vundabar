@@ -486,75 +486,9 @@ async fn load_source_chapter(
     }))
 }
 
-struct CachedTranslation {
-    content_hash: String,
-    config_fingerprint: String,
-}
-
-async fn load_cached_translation(
-    db: &Db,
-    work_id: i64,
-    chapter_idx: i64,
-    target_language: &str,
-) -> AppResult<Option<CachedTranslation>> {
-    let row = sqlx::query(
-        "SELECT content_hash, config_fingerprint FROM translation_cache WHERE work_id = ?1 AND chapter_idx = ?2 AND target_language = ?3 COLLATE NOCASE LIMIT 1",
-    )
-    .bind(work_id)
-    .bind(chapter_idx)
-    .bind(target_language)
-    .fetch_optional(db.library())
-    .await?;
-    match row {
-        Some(row) => Ok(Some(CachedTranslation {
-            content_hash: row.try_get("content_hash")?,
-            config_fingerprint: row.try_get("config_fingerprint")?,
-        })),
-        None => Ok(None),
-    }
-}
-
-struct CacheWriteParams<'a> {
-    work_id: i64,
-    chapter_idx: i64,
-    source_language: &'a str,
-    target_language: &'a str,
-    provider: &'a str,
-    model: &'a str,
-    config_fingerprint: &'a str,
-    content_hash: &'a str,
-    content_html: &'a str,
-}
-
-async fn store_cached_translation(db: &Db, params: &CacheWriteParams<'_>) -> AppResult<()> {
-    let now = now_ms();
-    sqlx::query(
-        "INSERT INTO translation_cache (work_id, chapter_idx, target_language, provider, source_language, model, config_fingerprint, content_hash, content_html, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
-         ON CONFLICT(work_id, chapter_idx, target_language) DO UPDATE SET
-            provider = excluded.provider,
-            source_language = excluded.source_language,
-            model = excluded.model,
-            config_fingerprint = excluded.config_fingerprint,
-            content_hash = excluded.content_hash,
-            content_html = excluded.content_html,
-            updated_at = excluded.updated_at",
-    )
-    .bind(params.work_id)
-    .bind(params.chapter_idx)
-    .bind(params.target_language)
-    .bind(params.provider)
-    .bind(params.source_language)
-    .bind(params.model)
-    .bind(params.config_fingerprint)
-    .bind(params.content_hash)
-    .bind(params.content_html)
-    .bind(now)
-    .execute(db.library())
-    .await?;
-    db.bump_write_epoch();
-    Ok(())
-}
+#[path = "translation_cache.rs"]
+mod translation_cache;
+use translation_cache::{CacheWriteParams, load_cached_translation, store_cached_translation};
 
 #[allow(
     clippy::too_many_arguments,
@@ -658,6 +592,7 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
     .await?;
     let settings = runtime.settings;
     let config_fingerprint = runtime.config_fingerprint;
+    let scope_account_id = runtime.scope_account_id;
     let source_lang = settings.source_language.clone();
     let target_lang = settings.target_language.clone();
     if settings.endpoint.trim().is_empty()
@@ -693,7 +628,15 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
             }
         };
         let chars = i64::try_from(source.content_html.chars().count()).unwrap_or(i64::MAX);
-        let cached = load_cached_translation(db, job.work_id, *chapter_idx, &target_lang).await?;
+        let cached = load_cached_translation(
+            db,
+            job.work_id,
+            *chapter_idx,
+            &target_lang,
+            &config_fingerprint,
+            scope_account_id,
+        )
+        .await?;
         let cache_hit = cached.as_ref().is_some_and(|entry| {
             entry.content_hash == source.content_hash
                 && !config_fingerprint.is_empty()
@@ -731,6 +674,7 @@ async fn execute_job(state: &Arc<AppState>, job_id: &str) -> AppResult<()> {
                             provider: &provider_label,
                             model: &effective_model_name,
                             config_fingerprint: &config_fingerprint,
+                            scope_account_id,
                             content_hash: &source.content_hash,
                             content_html: &translated.text,
                         },

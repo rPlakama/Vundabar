@@ -176,7 +176,7 @@ internal fun PlayerMediaSessionEffect(
     val currentActions by rememberUpdatedState(actions)
     val mediaSession = remember(context, player) {
         MediaSession.Builder(context, player)
-            .setId(SESSION_ID)
+            .setId("$SESSION_ID-${WATCH_SESSION_SEQ.incrementAndGet()}")
             .setCallback(WatchMediaSessionCallback { currentActions })
             .build()
     }
@@ -213,3 +213,4 @@ internal fun PlayerMediaSessionEffect(
 }
 
 private const val SESSION_ID = "VundabarWatchPlayer"
+private val WATCH_SESSION_SEQ = java.util.concurrent.atomic.AtomicLong(0L)

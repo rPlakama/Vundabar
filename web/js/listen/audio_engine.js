@@ -523,9 +523,11 @@ class AudioEngine {
       /* ignore */
     }
     this._playing = false;
+    this._playSeq = (this._playSeq || 0) + 1;
   }
 
   _loadCurrent({ autoplay = false } = {}) {
+    this._playSeq = (this._playSeq || 0) + 1;
     const track = this._currentTrack();
     const source = track ? trackSource(track) : '';
     if (!track || !source) {
@@ -550,21 +552,24 @@ class AudioEngine {
   async _playAudio() {
     const audio = this._ensureAudio();
     if (!audio || typeof audio.play !== 'function') return false;
+    const seq = (this._playSeq || 0) + 1;
+    this._playSeq = seq;
     let result;
     try {
       result = audio.play();
     } catch {
-      this._setPlaying(false);
+      if (this._playSeq === seq) this._setPlaying(false);
       return false;
     }
     if (result && typeof result.then === 'function') {
       try {
         await result;
       } catch {
-        this._setPlaying(false);
+        if (this._playSeq === seq) this._setPlaying(false);
         return false;
       }
     }
+    if (this._playSeq !== seq) return false;
     this._setPlaying(true);
     return true;
   }
@@ -666,6 +671,7 @@ class AudioEngine {
   }
 
   pause() {
+    this._playSeq = (this._playSeq || 0) + 1;
     if (this._audio && typeof this._audio.pause === 'function') {
       try {
         this._audio.pause();

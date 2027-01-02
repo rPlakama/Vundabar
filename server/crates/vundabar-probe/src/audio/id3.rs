@@ -1,6 +1,9 @@
 //! ID3v2 tag parsing for MP3 headers (text frames, `TXXX`, `APIC` offsets).
 
-use super::{AudioProbeMeta, MAX_ID3_FRAMES, clean_value, parse_index_tag, parse_year_tag};
+use super::{
+    AudioProbeMeta, MAX_ID3_FRAMES, ReadAtFn, clean_value, fetch_slice, parse_index_tag,
+    parse_year_tag,
+};
 
 fn synchsafe_u32(b: &[u8]) -> Option<u32> {
     if b.len() < 4 || b[0..4].iter().any(|&x| x > 0x7F) {
@@ -50,7 +53,11 @@ fn decode_id3_text(encoding: u8, bytes: &[u8]) -> Option<String> {
     clean_value(&text)
 }
 
-pub(super) fn parse_id3v2(head: &[u8], meta: &mut AudioProbeMeta) -> u64 {
+pub(super) fn parse_id3v2(
+    head: &[u8],
+    read_at: Option<ReadAtFn<'_>>,
+    meta: &mut AudioProbeMeta,
+) -> u64 {
     if head.len() < 10 || !head.starts_with(b"ID3") {
         return 0;
     }
@@ -64,25 +71,29 @@ pub(super) fn parse_id3v2(head: &[u8], meta: &mut AudioProbeMeta) -> u64 {
     if major != 3 && major != 4 {
         return audio_start;
     }
-    let mut pos = 10usize;
-    let tag_end = usize::try_from(10u64.saturating_add(tag_size))
-        .unwrap_or(head.len())
-        .min(head.len());
+    let mut pos = 10u64;
+    let tag_end = 10u64.saturating_add(tag_size);
     if (flags & 0x40) != 0
-        && let Some(ext) = head.get(pos..pos.saturating_add(4))
+        && let Some(ext) = fetch_slice(head, read_at, pos, 4).filter(|b| b.len() == 4)
     {
         let ext_len = if major == 4 {
-            synchsafe_u32(ext).unwrap_or(0) as usize
+            let Some(len) = synchsafe_u32(&ext) else {
+                return audio_start;
+            };
+            u64::from(len)
         } else {
-            u32::from_be_bytes([ext[0], ext[1], ext[2], ext[3]]) as usize + 4
+            u64::from(u32::from_be_bytes([ext[0], ext[1], ext[2], ext[3]])).saturating_add(4)
         };
+        if ext_len == 0 || pos.saturating_add(ext_len) > tag_end {
+            return audio_start;
+        }
         pos = pos.saturating_add(ext_len);
     }
     for _ in 0..MAX_ID3_FRAMES {
-        let Some(hdr) = head
-            .get(pos..pos.saturating_add(10))
-            .filter(|_| pos.saturating_add(10) <= tag_end)
-        else {
+        if pos.saturating_add(10) > tag_end {
+            break;
+        }
+        let Some(hdr) = fetch_slice(head, read_at, pos, 10).filter(|b| b.len() == 10) else {
             break;
         };
         if hdr[0] == 0 {
@@ -96,27 +107,36 @@ pub(super) fn parse_id3v2(head: &[u8], meta: &mut AudioProbeMeta) -> u64 {
         } else {
             u64::from(u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]))
         };
+        let frame_flags = hdr[9];
         let payload_offset = pos.saturating_add(10);
-        if &hdr[0..4] == b"APIC" {
-            // Skip APIC payload completely; record only offset and length.
-            if !meta.has_embedded_cover && frame_size > 0 {
-                meta.has_embedded_cover = true;
-                meta.cover_offset = Some(payload_offset as u64);
-                meta.cover_len = Some(frame_size);
-            }
-        } else if let Ok(size) = usize::try_from(frame_size)
-            && let Some(end) = payload_offset.checked_add(size)
-            && end <= tag_end
-            && let Some(payload) = head.get(payload_offset..end)
-            && !payload.is_empty()
-        {
-            apply_id3_frame(&hdr[0..4], payload, meta);
-        }
-        let Some(next) =
-            payload_offset.checked_add(usize::try_from(frame_size).unwrap_or(usize::MAX))
+        let Some(next) = payload_offset
+            .checked_add(frame_size)
+            .filter(|&end| end <= tag_end)
         else {
             break;
         };
+        let dli_skip = if major == 4 && (frame_flags & 0x01) != 0 {
+            4u64
+        } else {
+            0u64
+        };
+        if &hdr[0..4] == b"APIC" {
+            // Skip APIC payload completely; record only offset and length.
+            if !meta.has_embedded_cover && frame_size > dli_skip {
+                meta.has_embedded_cover = true;
+                meta.cover_offset = Some(payload_offset.saturating_add(dli_skip));
+                meta.cover_len = Some(frame_size.saturating_sub(dli_skip));
+            }
+        } else if frame_size > dli_skip
+            && frame_size <= 1024 * 1024
+            && let Ok(size) = usize::try_from(frame_size - dli_skip)
+            && let Some(payload) =
+                fetch_slice(head, read_at, payload_offset.saturating_add(dli_skip), size)
+            && payload.len() == size
+            && !payload.is_empty()
+        {
+            apply_id3_frame(&hdr[0..4], &payload, meta);
+        }
         pos = next;
     }
     audio_start

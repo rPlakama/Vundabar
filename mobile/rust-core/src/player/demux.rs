@@ -155,6 +155,21 @@ impl StreamDemuxer {
                     "wav",
                 )
             }
+            ContainerKind::Aiff => {
+                let demuxer = crate::player::demux_aiff::AiffDemuxer::open(source).await?;
+                build_audio_info(
+                    DemuxerKind::Audio(AudioDemuxer::Aiff(demuxer)),
+                    "aiff",
+                )
+            }
+            ContainerKind::Adts => {
+                let demuxer =
+                    crate::player::demux_adts::AdtsDemuxer::open(source, hint.duration_ms).await?;
+                build_audio_info(
+                    DemuxerKind::Audio(AudioDemuxer::Adts(demuxer)),
+                    "aac",
+                )
+            }
             ContainerKind::Mp3 => {
                 let demuxer = Mp3Demuxer::open(source, hint.duration_ms).await?;
                 build_audio_info(

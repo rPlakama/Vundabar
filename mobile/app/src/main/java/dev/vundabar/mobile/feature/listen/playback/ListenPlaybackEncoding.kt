@@ -5,6 +5,7 @@ import dev.vundabar.mobile.core.auth.ServerOrigin
 import dev.vundabar.mobile.core.network.AuthHeaders
 import dev.vundabar.mobile.core.rust.RustQueueCommand
 import dev.vundabar.mobile.core.rust.RustQueueItem
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Pure encoding of the Listen queue mirror into the native Rust queue contract:
@@ -45,8 +46,10 @@ internal object ListenPlaybackEncoding {
                 ServerOrigin.resolve(baseUrl, cover)
             }
         }
-        val auth = if (local) null else AuthHeaders.authHeaderPair(credentials)
-        val csrf = if (local) null else credentials?.csrfToken?.takeIf { it.isNotBlank() }
+        val parsedUrl = resolvedUrl.toHttpUrlOrNull()
+        val isSameOrigin = !local && baseUrl.isNotBlank() && parsedUrl != null && ServerOrigin.isSameOriginPath(baseUrl, parsedUrl)
+        val auth = if (isSameOrigin) AuthHeaders.authHeaderPair(credentials) else null
+        val csrf = if (isSameOrigin) credentials?.csrfToken?.takeIf { it.isNotBlank() } else null
         return RustQueueItem(
             itemId = track.id,
             url = resolvedUrl,

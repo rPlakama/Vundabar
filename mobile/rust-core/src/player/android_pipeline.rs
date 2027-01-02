@@ -158,6 +158,8 @@ struct OutputWorker {
     stream: Option<AaudioStream>,
     ring: Option<Arc<PcmRing>>,
     format: PcmFormat,
+    source_rate: u32,
+    resample_phase: f64,
     base_us: i64,
     frames_written: u64,
     started: bool,
@@ -179,6 +181,8 @@ impl OutputWorker {
                 sample_rate: 48_000,
                 channels: 2,
             },
+            source_rate: 48_000,
+            resample_phase: 0.0,
             base_us: 0,
             frames_written: 0,
             started: false,
@@ -227,6 +231,9 @@ impl OutputWorker {
     fn handle(&mut self, command: OutputCommand) -> bool {
         match command {
             OutputCommand::Open { ring, format, ack } => {
+                if let Some(old_ring) = self.ring.take() {
+                    old_ring.close();
+                }
                 self.stream = None;
                 self.frames_written = 0;
                 self.started = false;
@@ -235,17 +242,22 @@ impl OutputWorker {
                 self.eos_drained = false;
                 self.pending.clear();
                 self.pending_pos = 0;
+                self.resample_phase = 0.0;
                 self.base_us = self.shared.stats.position_us.load(Ordering::Acquire);
+                self.source_rate = format.sample_rate.max(1);
                 self.format = format;
-                self.ring = Some(ring);
                 self.shared.stats.audio_underrun_active.store(false, Ordering::Release);
                 let result = match AaudioStream::open(format) {
                     Ok(stream) => {
                         self.format = stream.format();
                         self.stream = Some(stream);
+                        self.ring = Some(ring);
                         Ok(())
                     }
-                    Err(err) => Err(err),
+                    Err(err) => {
+                        self.ring = None;
+                        Err(err)
+                    }
                 };
                 let _ = ack.send(result);
                 true
@@ -411,8 +423,30 @@ impl OutputWorker {
                 }
                 return;
             }
-            self.pending
-                .extend_from_slice(&self.chunk[..popped.samples_read]);
+            let raw_samples = &self.chunk[..popped.samples_read];
+            if self.source_rate > 0
+                && self.format.sample_rate > 0
+                && self.source_rate != self.format.sample_rate
+                && channels > 0
+            {
+                let in_frames = raw_samples.len() / channels;
+                let step = f64::from(self.source_rate) / f64::from(self.format.sample_rate);
+                let mut pos = self.resample_phase;
+                while in_frames > 0 && pos < in_frames as f64 {
+                    let i0 = (pos as usize).min(in_frames - 1);
+                    let i1 = (i0 + 1).min(in_frames - 1);
+                    let frac = (pos - i0 as f64) as f32;
+                    for ch in 0..channels {
+                        let s0 = raw_samples[i0 * channels + ch];
+                        let s1 = raw_samples[i1 * channels + ch];
+                        self.pending.push(s0 + (s1 - s0) * frac);
+                    }
+                    pos += step;
+                }
+                self.resample_phase = (pos - in_frames as f64).max(0.0);
+            } else {
+                self.pending.extend_from_slice(raw_samples);
+            }
             self.pending_pos = 0;
         }
         let frames_left = (self.pending.len() - self.pending_pos) / channels;
@@ -420,19 +454,26 @@ impl OutputWorker {
         let start = self.pending_pos;
         let end = start + frames * channels;
         let milli = self.shared.volume_milli.load(Ordering::Relaxed);
-        if milli != 1000 {
+        let gain_buf: Vec<f32>;
+        let slice_to_write: &[f32] = if milli != 1000 {
             let gain = milli as f32 / 1000.0;
-            for sample in &mut self.pending[start..end] {
-                *sample *= gain;
-            }
-        }
-        match stream.write(&self.pending[start..end], 10_000_000) {
+            gain_buf = self.pending[start..end].iter().map(|s| s * gain).collect();
+            &gain_buf
+        } else {
+            &self.pending[start..end]
+        };
+        match stream.write(slice_to_write, 10_000_000) {
             Ok(written) => {
                 self.pending_pos = start + written * channels;
                 if written > 0 {
                     self.frames_written = self.frames_written.saturating_add(written as u64);
                 }
                 self.publish_position();
+            }
+            Err(err) if err.contains("-899") || err.contains("DISCONNECTED") => {
+                // Device output disconnected (headphones/Bluetooth); drop stream
+                // so the next pump step reopens cleanly on the active route.
+                self.stream = None;
             }
             Err(err) => {
                 self.record_error(format!("audio output: {err}"));

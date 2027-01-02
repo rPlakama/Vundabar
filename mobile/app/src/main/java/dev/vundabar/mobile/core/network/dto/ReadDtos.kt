@@ -493,22 +493,56 @@ data class Ao3TokenResponse(
     val refreshed: Boolean = false,
 )
 
-/** Query parameters for `GET /api/v1/read/ao3/search`. */
+/** Query parameters for `GET /api/v1/read/ao3/search` (full AO3 Work Search parity). */
 data class Ao3SearchQuery(
     val q: String? = null,
+    val title: String? = null,
+    val creator: String? = null,
+    val date: String? = null,
+    val complete: String? = null,
+    val crossover: String? = null,
+    val singleChapter: Boolean? = null,
+    val words: String? = null,
+    val language: String? = null,
     val fandom: String? = null,
-    val tag: String? = null,
     val rating: String? = null,
+    val warnings: String? = null,
+    val categories: String? = null,
+    val characters: String? = null,
+    val relationships: String? = null,
+    val tag: String? = null,
+    val hits: String? = null,
+    val kudos: String? = null,
+    val comments: String? = null,
+    val bookmarks: String? = null,
     val sort: String? = null,
+    val sortDirection: String? = null,
     val page: Int? = null,
     val limit: Int? = null,
 ) {
     fun toQueryMap(): Map<String, String> = buildMap {
         putIfNotBlank("q", q)
+        putIfNotBlank("title", title)
+        putIfNotBlank("creator", creator)
+        putIfNotBlank("date", date)
+        putIfNotBlank("complete", complete)
+        putIfNotBlank("crossover", crossover)
+        if (singleChapter == true) put("single_chapter", "true")
+        putIfNotBlank("words", words)
+        putIfNotBlank("language", language)
         putIfNotBlank("fandom", fandom)
-        putIfNotBlank("tag", tag)
         putIfNotBlank("rating", rating)
+        putIfNotBlank("warnings", warnings)
+        putIfNotBlank("categories", categories)
+        putIfNotBlank("characters", characters)
+        putIfNotBlank("relationships", relationships)
+        putIfNotBlank("tag", tag)
+        putIfNotBlank("hits", hits)
+        putIfNotBlank("kudos", kudos)
+        putIfNotBlank("comments", comments)
+        putIfNotBlank("bookmarks", bookmarks)
         putIfNotBlank("sort", sort)
+        putIfNotBlank("sort_direction", sortDirection)
         page?.let { put("page", it.toString()) }
         limit?.let { put("limit", it.toString()) }
     }
@@ -624,7 +658,10 @@ data class TranslationRouteDto(
     val apiKey: String? = null,
     @SerialName("clear_api_key")
     val clearApiKey: Boolean? = null,
-)
+) {
+    override fun toString(): String =
+        "TranslationRouteDto(sourceLanguage=$sourceLanguage, targetLanguage=$targetLanguage, provider=$provider, endpoint=$endpoint, model=$model, enabled=$enabled, apiKeyConfigured=$apiKeyConfigured, apiKey=${if (apiKey != null) "[redacted]" else "null"}, clearApiKey=$clearApiKey)"
+}
 
 @Serializable
 data class TranslationPrefsDto(
@@ -656,7 +693,10 @@ data class TranslationPrefsUpdate(
     val clearApiKey: Boolean? = null,
     @SerialName("language_routes")
     val languageRoutes: List<TranslationRouteDto>? = null,
-)
+) {
+    override fun toString(): String =
+        "TranslationPrefsUpdate(provider=$provider, sourceLanguage=$sourceLanguage, targetLanguage=$targetLanguage, model=$model, endpoint=$endpoint, apiKey=${if (apiKey != null) "[redacted]" else "null"}, clearApiKey=$clearApiKey, languageRoutes=$languageRoutes)"
+}
 
 @Serializable
 enum class TranslationJobStatus(val wire: String) {

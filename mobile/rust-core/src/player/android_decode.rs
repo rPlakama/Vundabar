@@ -85,11 +85,11 @@ impl DecodeWorker {
             }
             self.sync_playing();
             let mut worked = false;
-            if let Ok(job) = self.audio_rx.try_recv() {
+            let playing = self.shared.playing.load(Ordering::Acquire);
+            if playing && let Ok(job) = self.audio_rx.try_recv() {
                 self.handle_audio_job(job);
                 worked = true;
             }
-            let playing = self.shared.playing.load(Ordering::Acquire);
             if playing && let Ok(job) = self.video_rx.try_recv() {
                 self.handle_video_job(job);
                 worked = true;
@@ -407,6 +407,12 @@ impl DecodeWorker {
                 }
                 break;
             }
+            // Drain output buffers while waiting for an input slot to avoid
+            // stalling hardware codecs with tight input/output pools.
+            if self.drain_one_audio_output(&mut codec) == Some(false) {
+                self.audio_codec = Some(codec);
+                return;
+            }
             if Instant::now() >= deadline {
                 self.record_error("audio decoder input starvation".to_owned());
                 self.audio_codec = Some(codec);
@@ -417,32 +423,34 @@ impl DecodeWorker {
         self.drain_audio_outputs();
     }
 
+    fn drain_one_audio_output(&mut self, codec: &mut MediaCodec) -> Option<bool> {
+        match codec.dequeue_output(0) {
+            Ok(OutputEvent::TryAgain) => None,
+            Ok(OutputEvent::Buffer(out)) => Some(
+                self.handle_audio_buffer(codec, out)
+                    .map_err(|err| self.record_error(err))
+                    .is_ok(),
+            ),
+            Ok(OutputEvent::FormatChanged) => Some(
+                self.audio_format_changed(codec)
+                    .map_err(|err| self.record_error(err))
+                    .is_ok(),
+            ),
+            Err(err) => {
+                self.record_error(err);
+                Some(false)
+            }
+        }
+    }
+
     fn drain_audio_outputs(&mut self) {
         let Some(mut codec) = self.audio_codec.take() else {
             return;
         };
-        loop {
-            if self.flush_pending() {
-                break;
-            }
-            match codec.dequeue_output(0) {
-                Ok(OutputEvent::Buffer(out)) => {
-                    if let Err(err) = self.handle_audio_buffer(&mut codec, out) {
-                        self.record_error(err);
-                        break;
-                    }
-                }
-                Ok(OutputEvent::FormatChanged) => {
-                    if let Err(err) = self.audio_format_changed(&mut codec) {
-                        self.record_error(err);
-                        break;
-                    }
-                }
-                Ok(OutputEvent::TryAgain) => break,
-                Err(err) => {
-                    self.record_error(err);
-                    break;
-                }
+        while !self.flush_pending() {
+            match self.drain_one_audio_output(&mut codec) {
+                Some(true) => continue,
+                Some(false) | None => break,
             }
         }
         self.audio_codec = Some(codec);
@@ -458,14 +466,17 @@ impl DecodeWorker {
         let eos = out.info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM != 0;
         let encoding = self.audio_pcm_encoding;
         let channels = self.audio_out_channels.max(1);
-        let mut decoded = if size > 0 {
-            codec.with_output_slice(out.index, offset, size, |bytes| {
-                pcm_output_to_f32(bytes, encoding)
-            })??
+        let decode_result = if size > 0 {
+            codec
+                .with_output_slice(out.index, offset, size, |bytes| {
+                    pcm_output_to_f32(bytes, encoding)
+                })
+                .and_then(|inner| inner)
         } else {
-            Vec::new()
+            Ok(Vec::new())
         };
         let _ = codec.release_output(out.index, false);
+        let mut decoded = decode_result?;
         let usable = decoded.len() / channels * channels;
         decoded.truncate(usable);
         if !decoded.is_empty() {

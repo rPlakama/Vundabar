@@ -121,16 +121,19 @@ pub(super) fn parse_mp3(
         codec: "mp3".to_owned(),
         ..AudioProbeMeta::default()
     };
-    let audio_start = parse_id3v2(head, &mut meta);
-    let frame_buf = if let Ok(s) = usize::try_from(audio_start)
+    let audio_start = parse_id3v2(head, read_at, &mut meta);
+    let owned_buf;
+    let frame_buf: &[u8] = if let Ok(s) = usize::try_from(audio_start)
         && s < head.len()
+        && (head.len() - s >= 4096 || read_at.is_none())
     {
-        head[s..].to_vec()
+        &head[s..]
     } else {
         let r = read_at?;
-        r(audio_start, 4096)?
+        owned_buf = r(audio_start, 4096)?;
+        &owned_buf
     };
-    let frame = find_mpeg_frame(&frame_buf, 0)?;
+    let frame = find_mpeg_frame(frame_buf, 0)?;
     meta.sample_rate = Some(frame.sample_rate);
     meta.channels = Some(frame.channels);
     meta.bit_rate = Some(frame.bit_rate_bps);
@@ -140,11 +143,11 @@ pub(super) fn parse_mp3(
     let vbr_frames = if matches!(
         frame_buf.get(xing_pos..xing_pos + 4),
         Some(b"Xing" | b"Info")
-    ) && u32_be(&frame_buf, xing_pos + 4).is_some_and(|f| (f & 0x01) != 0)
+    ) && u32_be(frame_buf, xing_pos + 4).is_some_and(|f| (f & 0x01) != 0)
     {
-        u32_be(&frame_buf, xing_pos + 8)
+        u32_be(frame_buf, xing_pos + 8)
     } else if frame_buf.get(vbri_pos..vbri_pos + 4) == Some(b"VBRI") {
-        u32_be(&frame_buf, vbri_pos + 14)
+        u32_be(frame_buf, vbri_pos + 14)
     } else {
         None
     };

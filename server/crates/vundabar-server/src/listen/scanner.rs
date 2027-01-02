@@ -81,10 +81,54 @@ fn map_join_error(what: &str) -> impl FnOnce(JoinError) -> AppError + '_ {
 }
 
 /// Probe one audio file on the blocking pool (read-only) and extract embedded
-/// genres/tags in the same hop.
+/// genres/tags in the same hop. Uses pure-Rust `probe_audio_path` first and
+/// falls back to `ffprobe` for containers outside the native parser
+/// (M4A/AAC/WMA/APE/WavPack/AIFF/DSD).
 async fn probe_one(path: PathBuf) -> Result<ProbedAudio, String> {
     tokio::task::spawn_blocking(move || {
-        let meta = vundabar_probe::probe_audio_path(&path).map_err(|err| err.to_string())?;
+        let meta = match vundabar_probe::probe_audio_path(&path) {
+            Ok(meta) => meta,
+            Err(native_err) => {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                // Native parser handles flac/wav/mp3/ogg/oga/opus authoritatively;
+                // ffprobe fallback serves m4a/aac/wma/ape/wv/aiff/dsf/dff and must
+                // report a valid audio stream (ffprobe exits 0 with 0 Hz/0 ch on garbage .flac).
+                if matches!(
+                    ext.as_str(),
+                    "flac" | "wav" | "mp3" | "ogg" | "oga" | "opus"
+                ) {
+                    return Err(native_err.to_string());
+                }
+                let probe = vundabar_probe::probe_path(&path).map_err(|err| err.to_string())?;
+                let audio = probe
+                    .streams
+                    .iter()
+                    .find(|s| {
+                        s.kind == vundabar_probe::StreamKind::Audio
+                            && s.tech.sample_rate.is_some_and(|r| r > 0)
+                            && s.channels.is_some_and(|c| c > 0)
+                    })
+                    .ok_or_else(|| "no valid audio stream found".to_owned())?;
+                vundabar_probe::AudioProbeMeta {
+                    container: probe.container(&path),
+                    codec: audio.codec.clone(),
+                    sample_rate: audio.tech.sample_rate.and_then(|r| u32::try_from(r).ok()),
+                    channels: audio.channels.and_then(|c| u8::try_from(c).ok()),
+                    bits_per_sample: audio.tech.bit_depth.and_then(|b| u8::try_from(b).ok()),
+                    duration_ms: (probe.duration_ms > 0).then_some(probe.duration_ms),
+                    bit_rate: audio
+                        .bit_rate
+                        .or(probe.bit_rate)
+                        .and_then(|b| u64::try_from(b).ok()),
+                    title: probe.title,
+                    ..vundabar_probe::AudioProbeMeta::default()
+                }
+            }
+        };
         let tags = extract_embedded_tags(&path);
         Ok(ProbedAudio { meta, tags })
     })

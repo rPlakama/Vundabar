@@ -472,10 +472,16 @@ async fn scan_counts_corrupt_files_and_guards_empty_roots() {
         ScanPhase::Completed,
         "snapshot: {snapshot:?}"
     );
-    assert_eq!(snapshot.files_total, 2, "m4a is not discovered");
-    assert_eq!(snapshot.files_done, 2);
+    assert_eq!(
+        snapshot.files_total, 3,
+        "m4a is now discovered and probed via ffprobe fallback"
+    );
+    assert_eq!(snapshot.files_done, 3);
     assert_eq!(snapshot.items_created, 1);
-    assert_eq!(snapshot.errors, 1, "corrupt FLAC counted, not fatal");
+    assert_eq!(
+        snapshot.errors, 2,
+        "corrupt FLAC and corrupt m4a counted, not fatal"
+    );
     assert_eq!(
         count_library(
             &app,
@@ -490,6 +496,7 @@ async fn scan_counts_corrupt_files_and_guards_empty_roots() {
     // survives a scan (a vanished mount must never wipe rows).
     std::fs::remove_dir_all(root.join("Good")).expect("remove Good dir");
     std::fs::remove_file(root.join("broken.flac")).expect("remove broken");
+    std::fs::remove_file(root.join("ignored.m4a")).expect("remove m4a");
     let empty = app.scan_via_coordinator(lib).await;
     assert_eq!(empty.phase, ScanPhase::Completed);
     assert_eq!(empty.files_total, 0);

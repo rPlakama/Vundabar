@@ -20,7 +20,9 @@ pub(super) fn parse_flac(
     };
     let (mut offset, mut saw_streaminfo) = (4u64, false);
     for _ in 0..MAX_META_BLOCKS {
-        let hdr = fetch_slice(head, read_at, offset, 4)?;
+        let Some(hdr) = fetch_slice(head, read_at, offset, 4).filter(|h| h.len() == 4) else {
+            break;
+        };
         let is_last = (hdr[0] & 0x80) != 0;
         let block_type = hdr[0] & 0x7F;
         let block_len = u64::from(u32::from_be_bytes([0, hdr[1], hdr[2], hdr[3]]));

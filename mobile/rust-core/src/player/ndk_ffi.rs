@@ -379,15 +379,14 @@ impl MediaCodec {
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
-        // SAFETY: `self.ptr` is a valid started codec.
+        // SAFETY: `self.ptr` is a valid started codec. In synchronous mode,
+        // `AMediaCodec_flush` returns the codec to a usable flushed state
+        // without calling `start()` again (calling `start()` fails on older drivers).
         let status = unsafe { AMediaCodec_flush(self.ptr.as_ptr()) };
         if status != AMEDIA_OK {
             return Err(media_error("AMediaCodec_flush", status));
         }
-        // Synchronous-mode flush invalidates buffer indices and leaves the
-        // codec in the flushed sub-state; calling start() resumes decoding.
-        self.started = false;
-        self.start()
+        Ok(())
     }
 
     pub fn stop(&mut self) {
@@ -432,9 +431,15 @@ impl MediaCodec {
         // dequeue_input and not yet queued.
         let ptr = unsafe { AMediaCodec_getInputBuffer(self.ptr.as_ptr(), index, &mut capacity) };
         if ptr.is_null() {
+            // Return the dequeued input buffer so its slot does not leak.
+            // SAFETY: `self.ptr` is valid and `index` is currently dequeued.
+            let _ = unsafe { AMediaCodec_queueInputBuffer(self.ptr.as_ptr(), index, 0, 0, 0, 0) };
             return Err("AMediaCodec_getInputBuffer returned null".to_owned());
         }
         if data.len() > capacity {
+            // Return the dequeued input buffer so its slot does not leak.
+            // SAFETY: `self.ptr` is valid and `index` is currently dequeued.
+            let _ = unsafe { AMediaCodec_queueInputBuffer(self.ptr.as_ptr(), index, 0, 0, 0, 0) };
             return Err(format!(
                 "input packet ({} bytes) exceeds codec buffer capacity ({capacity})",
                 data.len()

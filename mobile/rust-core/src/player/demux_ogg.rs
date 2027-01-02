@@ -382,8 +382,12 @@ fn opus_packet_samples(packet: &[u8]) -> Option<u64> {
     };
     let frame_samples = (frame_ms * 48.0) as u64;
     let frames = match code {
-        0 | 3 => 1,
+        0 => 1,
         1 | 2 => 2,
+        3 => packet
+            .get(1)
+            .map(|b| u64::from(b & 0x3F).clamp(1, 48))
+            .unwrap_or(1),
         _ => 1,
     };
     Some(frame_samples * frames)

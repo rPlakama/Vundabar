@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use crate::player::demux_adts::AdtsDemuxer;
+use crate::player::demux_aiff::AiffDemuxer;
 use crate::player::demux_flac::FlacDemuxer;
 use crate::player::demux_mp3::Mp3Demuxer;
 use crate::player::demux_ogg::OggDemuxer;
@@ -19,6 +21,8 @@ pub enum ContainerKind {
     Flac,
     Ogg,
     Wav,
+    Aiff,
+    Adts,
     Mp3,
     Unknown,
 }
@@ -78,6 +82,15 @@ fn magic_kind(head: &[u8]) -> ContainerKind {
             return ContainerKind::Mp4;
         }
     }
+    if head.len() >= 12
+        && &head[..4] == b"FORM"
+        && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC")
+    {
+        return ContainerKind::Aiff;
+    }
+    if head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xF6) == 0xF0 {
+        return ContainerKind::Adts;
+    }
     if head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 {
         return ContainerKind::Mp3;
     }
@@ -98,7 +111,13 @@ fn hint_kind(mime_type: Option<&str>, url: &str) -> ContainerKind {
     if mime == "audio/wav" || mime == "audio/x-wav" || mime == "audio/wave" {
         return ContainerKind::Wav;
     }
-    if mime.contains("mp4") || mime == "audio/aac" || mime == "audio/x-m4a" || mime == "audio/m4a" {
+    if mime == "audio/aiff" || mime == "audio/x-aiff" {
+        return ContainerKind::Aiff;
+    }
+    if mime == "audio/aac" || mime == "audio/aacp" {
+        return ContainerKind::Adts;
+    }
+    if mime.contains("mp4") || mime == "audio/x-m4a" || mime == "audio/m4a" {
         return ContainerKind::Mp4;
     }
     if mime.contains("matroska") || mime == "video/webm" || mime == "audio/webm" {
@@ -117,11 +136,11 @@ fn hint_kind(mime_type: Option<&str>, url: &str) -> ContainerKind {
         ContainerKind::Ogg
     } else if path.ends_with(".wav") {
         ContainerKind::Wav
-    } else if path.ends_with(".m4a")
-        || path.ends_with(".mp4")
-        || path.ends_with(".aac")
-        || path.ends_with(".mov")
-    {
+    } else if path.ends_with(".aiff") || path.ends_with(".aif") || path.ends_with(".aifc") {
+        ContainerKind::Aiff
+    } else if path.ends_with(".aac") {
+        ContainerKind::Adts
+    } else if path.ends_with(".m4a") || path.ends_with(".mp4") || path.ends_with(".mov") {
         ContainerKind::Mp4
     } else if path.ends_with(".mkv") || path.ends_with(".webm") || path.ends_with(".mka") {
         ContainerKind::Mkv
@@ -136,6 +155,8 @@ pub enum AudioDemuxer {
     Flac(FlacDemuxer),
     Ogg(OggDemuxer),
     Wav(WavDemuxer),
+    Aiff(AiffDemuxer),
+    Adts(AdtsDemuxer),
 }
 
 impl AudioDemuxer {
@@ -158,6 +179,10 @@ impl AudioDemuxer {
                 OggDemuxer::open(source, duration_hint_ms).await?,
             )),
             ContainerKind::Wav => Ok(Self::Wav(WavDemuxer::open(source).await?)),
+            ContainerKind::Aiff => Ok(Self::Aiff(AiffDemuxer::open(source).await?)),
+            ContainerKind::Adts => Ok(Self::Adts(
+                AdtsDemuxer::open(source, duration_hint_ms).await?,
+            )),
             ContainerKind::Mp3 => Ok(Self::Mp3(
                 Mp3Demuxer::open(source, duration_hint_ms).await?,
             )),
@@ -174,6 +199,8 @@ impl AudioDemuxer {
             Self::Flac(demuxer) => demuxer.track(),
             Self::Ogg(demuxer) => demuxer.track(),
             Self::Wav(demuxer) => demuxer.track(),
+            Self::Aiff(demuxer) => demuxer.track(),
+            Self::Adts(demuxer) => demuxer.track(),
         }
     }
 
@@ -184,6 +211,8 @@ impl AudioDemuxer {
             Self::Flac(demuxer) => demuxer.duration_ms(),
             Self::Ogg(demuxer) => demuxer.duration_ms(),
             Self::Wav(demuxer) => demuxer.duration_ms(),
+            Self::Aiff(demuxer) => demuxer.duration_ms(),
+            Self::Adts(demuxer) => demuxer.duration_ms(),
         }
     }
 
@@ -194,6 +223,8 @@ impl AudioDemuxer {
             Self::Flac(_) => "flac",
             Self::Ogg(_) => "ogg",
             Self::Wav(_) => "wav",
+            Self::Aiff(_) => "aiff",
+            Self::Adts(_) => "aac",
         }
     }
 
@@ -203,6 +234,8 @@ impl AudioDemuxer {
             Self::Flac(demuxer) => demuxer.next_packet().await,
             Self::Ogg(demuxer) => demuxer.next_packet().await,
             Self::Wav(demuxer) => demuxer.next_packet().await,
+            Self::Aiff(demuxer) => demuxer.next_packet().await,
+            Self::Adts(demuxer) => demuxer.next_packet().await,
         }
     }
 
@@ -212,6 +245,8 @@ impl AudioDemuxer {
             Self::Flac(demuxer) => demuxer.seek(target_ms).await,
             Self::Ogg(demuxer) => demuxer.seek(target_ms).await,
             Self::Wav(demuxer) => demuxer.seek(target_ms).await,
+            Self::Aiff(demuxer) => demuxer.seek(target_ms).await,
+            Self::Adts(demuxer) => demuxer.seek(target_ms).await,
         }
     }
 }

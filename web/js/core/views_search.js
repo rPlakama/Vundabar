@@ -37,7 +37,11 @@ function syncUrl(query) {
 
 function searchRow(hit) {
   const title = (hit && hit.title) || 'Untitled';
-  const spaceLabel = hit && hit.space === 'read' ? 'Read' : 'Watch';
+  const spaceLabel = hit && hit.space === 'read'
+    ? 'Read'
+    : hit && hit.space === 'listen'
+      ? 'Listen'
+      : 'Watch';
   const cover = el('div', { class: 'search-result-cover' });
   const fallback = el('span', { class: 'search-result-fallback', 'aria-hidden': 'true' }, initials(title));
   if (hit && hit.poster_url) {

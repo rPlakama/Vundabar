@@ -152,4 +152,6 @@ pub struct ResolvedRoute {
 pub struct JobRuntimeConfig {
     pub settings: TranslationSettings,
     pub config_fingerprint: String,
+    /// `0` for shared server-default routes; `account_id` for custom per-account routes.
+    pub scope_account_id: i64,
 }

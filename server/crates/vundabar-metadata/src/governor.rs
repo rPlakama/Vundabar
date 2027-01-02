@@ -176,4 +176,48 @@ mod tests {
         assert_eq!(governor.reserve(), Duration::from_millis(1000));
         assert_eq!(governor.reserved_count(), 3);
     }
+
+    #[test]
+    fn default_retry_policy_is_bounded() {
+        let p = RetryPolicy::default();
+        assert!(p.max_retries >= 1 && p.max_retries <= 5);
+        assert!(p.base_delay > Duration::ZERO);
+        assert!(p.max_delay >= p.base_delay);
+    }
+
+    #[test]
+    fn retryable_statuses_cover_429_and_5xx() {
+        assert!(is_retryable_status(429));
+        assert!(is_retryable_status(500));
+        assert!(is_retryable_status(502));
+        assert!(is_retryable_status(503));
+        assert!(is_retryable_status(504));
+        assert!(!is_retryable_status(200));
+        assert!(!is_retryable_status(400));
+        assert!(!is_retryable_status(403));
+        assert!(!is_retryable_status(404));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acquire_serializes_requests_without_parallel_bursts() {
+        let gov = Arc::new(RateGovernor::new(60));
+        let start = tokio::time::Instant::now();
+        let g1 = Arc::clone(&gov);
+        let g2 = Arc::clone(&gov);
+        let t1 = tokio::spawn(async move {
+            g1.acquire().await;
+            tokio::time::Instant::now()
+        });
+        let t2 = tokio::spawn(async move {
+            g2.acquire().await;
+            tokio::time::Instant::now()
+        });
+        let r1 = t1.await;
+        let r2 = t2.await;
+        assert!(r1.is_ok() && r2.is_ok());
+        if let (Ok(a), Ok(b)) = (r1, r2) {
+            let gap = if a > b { a - b } else { b - a };
+            assert!(gap >= Duration::from_secs(1), "gap={gap:?} start={start:?}");
+        }
+    }
 }

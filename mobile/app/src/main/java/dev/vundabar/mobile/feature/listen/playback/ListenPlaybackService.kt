@@ -72,6 +72,7 @@ class ListenPlaybackService : MediaSessionService() {
     private var player: ListenMedia3Player? = null
     private var mediaSession: MediaSession? = null
     private var audioSession: ListenPlaybackAudioSession? = null
+    private var artworkLoader: ListenArtworkBitmapLoader? = null
     private var foregroundWatchdog: Runnable? = null
 
     override fun onCreate() {
@@ -82,10 +83,45 @@ class ListenPlaybackService : MediaSessionService() {
         player = createdPlayer
         // Media3's default notification provider, with Listen copy ("Artist · Album").
         setMediaNotificationProvider(ListenMedia3NotificationProvider(this))
+        val loader = ListenArtworkBitmapLoader(this, imagePipeline)
+        artworkLoader = loader
         val session = MediaSession.Builder(this, createdPlayer)
             .setId(SESSION_ID)
             .setSessionActivity(contentPendingIntent(this))
-            .setBitmapLoader(ListenArtworkBitmapLoader(this, imagePipeline))
+            .setBitmapLoader(loader)
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult {
+                    val isOwnOrTrusted =
+                        controller.packageName == packageName ||
+                            controller.isTrusted
+                    if (isOwnOrTrusted) {
+                        return super.onConnect(session, controller)
+                    }
+                    // External controllers (Bluetooth / Android Auto / lockscreen)
+                    // receive transport controls only — never queue/URL mutation.
+                    val playerCommands = androidx.media3.common.Player.Commands.Builder()
+                        .addAll(
+                            androidx.media3.common.Player.COMMAND_PLAY_PAUSE,
+                            androidx.media3.common.Player.COMMAND_PREPARE,
+                            androidx.media3.common.Player.COMMAND_STOP,
+                            androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                            androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT,
+                            androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS,
+                            androidx.media3.common.Player.COMMAND_SEEK_BACK,
+                            androidx.media3.common.Player.COMMAND_SEEK_FORWARD,
+                            androidx.media3.common.Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                            androidx.media3.common.Player.COMMAND_GET_METADATA,
+                            androidx.media3.common.Player.COMMAND_GET_TIMELINE,
+                        )
+                        .build()
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailablePlayerCommands(playerCommands)
+                        .build()
+                }
+            })
             .build()
         mediaSession = session
         // `addSession` makes Media3's notification manager bind its internal
@@ -103,6 +139,10 @@ class ListenPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopPlaybackAndRelease()
+            return START_NOT_STICKY
+        }
         val expectsForeground = expectsForegroundStart(intent)
         // Satisfy the startForegroundService contract before anything else can
         // fail; Media3 swaps the placeholder for the real media notification as
@@ -138,6 +178,8 @@ class ListenPlaybackService : MediaSessionService() {
         audioSession?.stop()
         audioSession = null
         releaseMediaSession()
+        artworkLoader?.release()
+        artworkLoader = null
         controller.onServiceDestroyed()
         super.onDestroy()
     }

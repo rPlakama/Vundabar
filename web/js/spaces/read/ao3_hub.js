@@ -21,13 +21,16 @@ import { syncSearchUrl } from '../../core/search_view_shared.js';
 import * as read from './api_read.js';
 import { createSessionCard } from './ao3_session.js';
 import { createAo3SearchForm, readAo3Query, ao3QueryParams, hasAo3Filters } from './ao3_filters.js';
+import { AO3_TAG_KINDS, emptyAo3Values } from './ao3_filter_defs.js';
 import {
   ao3Date,
+  ao3TagRoute,
   createAo3Importer,
   renderAo3CacheBanner,
   renderAo3ResultsHead,
   renderAo3TagGroup,
   renderAo3WorkCard,
+  searchAo3Tags,
 } from './ao3_tags_shared.js';
 
 function isAbortError(err) {
@@ -110,6 +113,11 @@ export async function mount(root, ctx) {
     'aria-label': 'AO3 search results',
     'aria-live': 'polite',
   });
+  let searchMode = ctx.query && ctx.query.get('mode') === 'tags' ? 'tags' : 'works';
+  const worksModeBtn = el('button', { type: 'button', class: 'ao3-mode-btn', id: 'ao3-mode-works', 'aria-pressed': searchMode === 'works' ? 'true' : 'false' }, 'Works');
+  const tagsModeBtn = el('button', { type: 'button', class: 'ao3-mode-btn', id: 'ao3-mode-tags', 'aria-pressed': searchMode === 'tags' ? 'true' : 'false' }, 'Tags');
+  const modeToggle = el('div', { class: 'ao3-mode-toggle', role: 'group', 'aria-label': 'AO3 search mode' }, worksModeBtn, tagsModeBtn);
+
   const searchPanel = el(
     'section',
     { class: 'ao3-panel', id: 'ao3-search-panel' },
@@ -117,7 +125,7 @@ export async function mount(root, ctx) {
       'div',
       { class: 'ao3-panel-head' },
       el('h2', { class: 'ao3-panel-title' }, 'Search AO3'),
-      el('span', { class: 'ao3-hub-note' }, 'Passive, rate-governed browsing'),
+      modeToggle,
     ),
   );
   const initial = readAo3Query(ctx.query);
@@ -128,7 +136,136 @@ export async function mount(root, ctx) {
     },
     onClear: () => clearSearch(),
   });
-  searchPanel.appendChild(searchForm.element);
+
+  const tagQField = read.textField({
+    id: 'ao3-tag-search-input',
+    name: 'tag_q',
+    label: 'Tag name',
+    type: 'search',
+    value: (ctx.query && ctx.query.get('tag_q')) || '',
+    placeholder: 'e.g. Slow Burn, Re:Zero, Subaru/Ram',
+    autocomplete: 'off',
+  });
+  const tagKindField = read.selectField({
+    id: 'ao3-tag-search-kind',
+    name: 'tag_kind',
+    label: 'Tag type',
+    value: (ctx.query && ctx.query.get('tag_kind')) || 'tag',
+    options: AO3_TAG_KINDS,
+  });
+  const tagSubmitBtn = button({ label: 'Search Tags', icon: 'search', variant: 'filled', type: 'submit', id: 'ao3-tag-search-submit' });
+  const tagSearchForm = el(
+    'form',
+    { class: 'ao3-search-form', id: 'ao3-tag-search-form', role: 'search', novalidate: '', hidden: searchMode !== 'tags' },
+    el('div', { class: 'ao3-filter-grid' }, tagQField.wrapper, tagKindField.wrapper),
+    el('div', { class: 'ao3-filter-actions' }, tagSubmitBtn),
+  );
+  searchForm.element.hidden = searchMode !== 'works';
+
+  function setSearchMode(next) {
+    searchMode = next === 'tags' ? 'tags' : 'works';
+    worksModeBtn.setAttribute('aria-pressed', searchMode === 'works' ? 'true' : 'false');
+    tagsModeBtn.setAttribute('aria-pressed', searchMode === 'tags' ? 'true' : 'false');
+    searchForm.element.hidden = searchMode !== 'works';
+    tagSearchForm.hidden = searchMode !== 'tags';
+    if (searchMode === 'tags') {
+      syncSearchUrl(`/read/ao3${read.toQuery({ mode: 'tags', tag_q: tagQField.input.value.trim(), tag_kind: tagKindField.select.value })}`);
+      showTagIdle();
+    } else {
+      syncSearchUrl(`/read/ao3${read.toQuery(ao3QueryParams(searchForm.readValues()))}`);
+      showIdle();
+    }
+  }
+  worksModeBtn.addEventListener('click', () => setSearchMode('works'));
+  tagsModeBtn.addEventListener('click', () => setSearchMode('tags'));
+
+  function showTagIdle() {
+    resultsHost.setAttribute('aria-busy', 'false');
+    resultsHost.replaceChildren(
+      emptyState({
+        icon: 'ao3',
+        title: 'Search AO3 Tags',
+        message: 'Search fandoms, relationships, characters, or freeform tags live on AO3, then click any tag to browse its works.',
+      }),
+    );
+  }
+
+  async function runTagSearch() {
+    const q = tagQField.input.value.trim();
+    const kind = tagKindField.select.value || 'tag';
+    if (!q) {
+      showTagIdle();
+      return;
+    }
+    syncSearchUrl(`/read/ao3${read.toQuery({ mode: 'tags', tag_q: q, tag_kind: kind })}`);
+    const token = ++searchSeq;
+    abortController(searchAbort);
+    const controller = new AbortController();
+    searchAbort = controller;
+    resultsHost.setAttribute('aria-busy', 'true');
+    resultsHost.replaceChildren(renderSkeleton({ kind: 'grid', count: 6 }));
+    try {
+      const data = await searchAo3Tags({ q, kind, live: '1' }, { signal: controller.signal });
+      if (disposed || token !== searchSeq) return;
+      const tags = Array.isArray(data && data.tags) ? data.tags : [];
+      resultsHost.setAttribute('aria-busy', 'false');
+      resultsHost.textContent = '';
+      resultsHost.appendChild(
+        renderAo3ResultsHead({
+          countText: tags.length ? `Showing ${tags.length} ${tags.length === 1 ? 'tag' : 'tags'}` : 'No tags found',
+          source: (data && data.source) || 'remote',
+        }),
+      );
+      if (!tags.length) {
+        resultsHost.appendChild(
+          emptyState({
+            icon: 'ao3',
+            title: 'No matching AO3 tags',
+            message: 'Try a broader term or switch tag type to All tag types.',
+          }),
+        );
+        return;
+      }
+      const grid = el('div', { class: 'ao3-known-tags-grid' });
+      for (const entry of tags) {
+        const meta = [
+          entry.kind || '',
+          entry.canonical ? 'Canonical' : '',
+          entry.work_count != null ? `${Number(entry.work_count).toLocaleString()} works` : '',
+        ].filter(Boolean).join(' · ');
+        grid.appendChild(
+          el(
+            'a',
+            { class: 'ao3-tag-card', href: ao3TagRoute(entry.name) },
+            el('span', { class: 'ao3-tag-card-name' }, entry.name),
+            meta ? el('span', { class: 'ao3-tag-card-meta' }, meta) : null,
+          ),
+        );
+      }
+      resultsHost.appendChild(grid);
+    } catch (err) {
+      if (disposed || token !== searchSeq || isAbortError(err)) return;
+      resultsHost.setAttribute('aria-busy', 'false');
+      resultsHost.replaceChildren(
+        renderAo3Error({
+          err,
+          isAdmin: isAdminAuth(ctx),
+          context: 'search',
+          onRetry: () => {
+            void runTagSearch();
+          },
+        }),
+      );
+    } finally {
+      if (searchAbort === controller) searchAbort = null;
+    }
+  }
+  tagSearchForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void runTagSearch();
+  });
+
+  searchPanel.append(searchForm.element, tagSearchForm);
   page.append(header, tabsHost, session.element, searchPanel, resultsHost);
   root.appendChild(page);
   ctx.setTitle('AO3');
@@ -192,7 +329,7 @@ export async function mount(root, ctx) {
           message: 'Try a different title, fandom, or tag — or clear the filters and search again.',
           actionLabel: 'Clear filters',
           onAction: () => {
-            searchForm.setValues({ q: '', fandom: '', tag: '', rating: '', sort: '' });
+            searchForm.setValues(emptyAo3Values());
             clearSearch();
           },
         }),
@@ -238,7 +375,10 @@ export async function mount(root, ctx) {
     }
   }
 
-  if (hasAo3Filters(initial)) {
+  if (searchMode === 'tags') {
+    if (tagQField.input.value.trim()) void runTagSearch();
+    else showTagIdle();
+  } else if (hasAo3Filters(initial)) {
     void runSearch(initial);
   } else {
     showIdle();

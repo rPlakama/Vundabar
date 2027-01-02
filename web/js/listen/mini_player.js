@@ -6,6 +6,7 @@
 // and chrome-hidden routes.
 
 import { el, icon, button } from '../core/components.js';
+import { api } from '../core/api.js';
 import { t, onLocaleChange } from '../core/i18n.js';
 import { ListenAudioEngine } from './audio_engine.js';
 
@@ -198,6 +199,16 @@ export function mountMiniPlayer(options = {}) {
   const onSignOut = () => {
     if (typeof engine.setQueue === 'function') engine.setQueue([]);
   };
+  let lastAuthAccountId = null;
+  const offAuthExpired = typeof api.on === 'function' ? api.on('auth:expired', onSignOut) : () => {};
+  const offAuthChanged = typeof api.on === 'function' ? api.on('auth:changed', (payload) => {
+    const authenticated = Boolean(payload && payload.authenticated);
+    const nextId = authenticated && payload.account ? String(payload.account.id || '') : '';
+    if (!authenticated || (lastAuthAccountId && nextId && nextId !== lastAuthAccountId)) {
+      onSignOut();
+    }
+    lastAuthAccountId = nextId;
+  }) : () => {};
   document.addEventListener('vundabar:auth-signout', onSignOut);
 
   const handle = {
@@ -208,7 +219,12 @@ export function mountMiniPlayer(options = {}) {
       destroyed = true;
       if (typeof unsubscribe === 'function') unsubscribe();
       if (typeof unsubscribeLocale === 'function') unsubscribeLocale();
+      if (typeof offAuthExpired === 'function') offAuthExpired();
+      if (typeof offAuthChanged === 'function') offAuthChanged();
       document.removeEventListener('vundabar:auth-signout', onSignOut);
+      coverImage.onload = null;
+      coverImage.onerror = null;
+      coverImage.removeAttribute('src');
       if (appShell && appShell.classList) appShell.classList.remove('has-mini-player');
       player.remove();
       if (mountedPlayer === handle) mountedPlayer = null;

@@ -349,6 +349,7 @@ in
         : "''${VUNDABAR_RELEASE_STORE_FILE:?release signing is not configured: set VUNDABAR_RELEASE_STORE_FILE, VUNDABAR_RELEASE_STORE_PASSWORD and VUNDABAR_RELEASE_KEY_ALIAS}"
         : "''${VUNDABAR_RELEASE_STORE_PASSWORD:?set VUNDABAR_RELEASE_STORE_PASSWORD}"
         : "''${VUNDABAR_RELEASE_KEY_ALIAS:?set VUNDABAR_RELEASE_KEY_ALIAS}"
+        export VUNDABAR_RELEASE_KEY_PASSWORD="''${VUNDABAR_RELEASE_KEY_PASSWORD:-$VUNDABAR_RELEASE_STORE_PASSWORD}"
         export JAVA_HOME="''${JAVA_HOME:-${pkgs.jdk17}}"
         export PATH="${androidHome}/build-tools/${buildToolsVersion}:${pkgs.jdk17}/bin:$PATH"
         apksigner sign \

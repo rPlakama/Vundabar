@@ -40,11 +40,24 @@ internal class ListenArtworkBitmapLoader(
         },
     )
 
-    override fun supportsMimeType(mimeType: String): Boolean = true
+    fun release() {
+        executor.shutdown()
+    }
+
+    override fun supportsMimeType(mimeType: String): Boolean =
+        mimeType.startsWith("image/")
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
         executor.submit(Callable {
-            BitmapFactory.decodeByteArray(data, 0, data.size)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sample > ARTWORK_SIZE_PX * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(data, 0, data.size, opts)
                 ?: throw IOException("artwork bytes could not be decoded")
         })
 

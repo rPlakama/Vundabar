@@ -199,6 +199,7 @@ fn query_path_encodes_parameters() {
         rating: Some("Teen And Up Audiences".to_owned()),
         sort: Some("kudos".to_owned()),
         page: 3,
+        ..Ao3Query::default()
     };
     let path = query.search_path();
     assert!(path.starts_with("/works/search?"));

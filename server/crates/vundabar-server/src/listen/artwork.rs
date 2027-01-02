@@ -270,10 +270,13 @@ fn find_sibling_cover(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     let mut matches: Vec<(usize, String, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() || file_type.is_symlink() {
             continue;
         }
+        let path = entry.path();
         let stem = path
             .file_stem()
             .and_then(|value| value.to_str())
@@ -562,10 +565,19 @@ pub(crate) async fn purge_album_artwork(state: &AppState, album_ids: &[i64]) -> 
         .bind(album_id)
         .execute(state.db.media())
         .await?;
-        for cache_path in cache_paths {
-            if !cache_path.is_empty() {
-                let _ = crate::paths::remove_file_within(&listen_root, Path::new(&cache_path));
-            }
+        let non_empty_paths: Vec<PathBuf> = cache_paths
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if !non_empty_paths.is_empty() {
+            let root = listen_root.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                for cache_path in non_empty_paths {
+                    let _ = crate::paths::remove_file_within(&root, &cache_path);
+                }
+            })
+            .await;
         }
     }
     Ok(purged)

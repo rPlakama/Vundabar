@@ -530,24 +530,9 @@ pub struct Ao3TokenResponse {
     pub refreshed: bool,
 }
 
-/// Search parameters for AO3 works.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ao3SearchQuery {
-    #[serde(default)]
-    pub q: Option<String>,
-    #[serde(default)]
-    pub fandom: Option<String>,
-    #[serde(default)]
-    pub tag: Option<String>,
-    #[serde(default)]
-    pub rating: Option<String>,
-    #[serde(default)]
-    pub sort: Option<String>,
-    #[serde(default)]
-    pub page: Option<u32>,
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
+#[path = "read_ao3.rs"]
+mod read_ao3;
+pub use read_ao3::*;
 
 /// Remote AO3 work card.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -716,7 +701,7 @@ pub struct TranslationPrefsDto {
 }
 
 /// Body for `PUT /api/v1/read/translations/prefs`; omitted fields keep their value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationPrefsUpdate {
     #[serde(default)]
     pub provider: Option<TranslationProvider>,
@@ -734,6 +719,21 @@ pub struct TranslationPrefsUpdate {
     pub clear_api_key: Option<bool>,
     #[serde(default)]
     pub language_routes: Option<Vec<TranslationRouteDto>>,
+}
+
+impl std::fmt::Debug for TranslationPrefsUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TranslationPrefsUpdate")
+            .field("provider", &self.provider)
+            .field("source_language", &self.source_language)
+            .field("target_language", &self.target_language)
+            .field("model", &self.model)
+            .field("endpoint", &self.endpoint)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("clear_api_key", &self.clear_api_key)
+            .field("language_routes", &self.language_routes)
+            .finish()
+    }
 }
 
 /// Status of a translation job (alias of [`crate::events::JobStatus`]).

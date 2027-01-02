@@ -44,12 +44,10 @@ fn relative_path(fs_path: Option<&str>, root_path: Option<&str>, title: &str) ->
         return title.to_owned();
     };
     if let Some(root) = root_path.filter(|value| !value.is_empty())
-        && let Some(stripped) = fs_path.strip_prefix(root)
+        && let Ok(stripped) = std::path::Path::new(fs_path).strip_prefix(std::path::Path::new(root))
+        && let Some(rel) = stripped.to_str().filter(|s| !s.is_empty())
     {
-        let trimmed = stripped.trim_start_matches('/');
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
+        return rel.to_owned();
     }
     std::path::Path::new(fs_path)
         .file_name()

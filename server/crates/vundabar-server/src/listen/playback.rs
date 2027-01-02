@@ -18,10 +18,11 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method};
 use axum::response::Response;
 use axum::routing::get;
+use serde::Deserialize;
 
 use crate::auth::extractors::AuthUser;
 use crate::error::AppResult;
@@ -30,14 +31,44 @@ use crate::watch::playback::codec::direct_audio_content_type;
 use crate::watch::playback::direct::serve_media_file;
 
 use super::access::load_authorized_audio_file;
+use super::transcode::{AudioTargetFormat, stream_transcoded_audio};
 
-/// Direct stream route (mounted under `/api/v1`). Axum routes `HEAD` to this
-/// `GET` handler; the shared streamer omits the body when the method is `HEAD`.
+#[derive(Debug, Default, Deserialize)]
+pub struct AudioTranscodeQuery {
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub max_bitrate: Option<u32>,
+}
+
+/// Direct and on-demand transcode stream routes (mounted under `/api/v1`).
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new().route(
-        "/api/v1/listen/stream/direct/{audio_file_id}",
-        get(stream_direct),
-    )
+    Router::new()
+        .route(
+            "/api/v1/listen/stream/direct/{audio_file_id}",
+            get(stream_direct),
+        )
+        .route(
+            "/api/v1/listen/stream/transcode/{audio_file_id}",
+            get(stream_transcode),
+        )
+}
+
+/// `GET /api/v1/listen/stream/transcode/{audio_file_id}?format=flac|opus|mp3|aac|wav&max_bitrate=160`
+pub async fn stream_transcode(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(raw_id): Path<String>,
+    Query(query): Query<AudioTranscodeQuery>,
+) -> AppResult<Response> {
+    let audio_file_id = crate::http::extract::parse_id_i64(&raw_id, "audio file")?;
+    let file = load_authorized_audio_file(&state.db, &auth, audio_file_id).await?;
+    let target = query
+        .format
+        .as_deref()
+        .and_then(AudioTargetFormat::parse)
+        .unwrap_or(AudioTargetFormat::Flac);
+    stream_transcoded_audio(FsPath::new(&file.fs_path), target, query.max_bitrate).await
 }
 
 /// `GET|HEAD /api/v1/listen/stream/direct/{audio_file_id}`

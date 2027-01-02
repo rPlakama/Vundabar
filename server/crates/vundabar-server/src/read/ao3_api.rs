@@ -562,10 +562,27 @@ async fn search(
     };
     let ao3_query = Ao3Query {
         q: non_empty(&query.q),
+        title: non_empty(&query.title),
+        creator: non_empty(&query.creator),
+        date: non_empty(&query.date),
+        complete: non_empty(&query.complete),
+        crossover: non_empty(&query.crossover),
+        single_chapter: query.single_chapter,
+        words: non_empty(&query.words),
+        language: non_empty(&query.language),
         fandom: non_empty(&query.fandom),
-        tag: non_empty(&query.tag),
         rating: non_empty(&query.rating),
+        warnings: non_empty(&query.warnings),
+        categories: non_empty(&query.categories),
+        characters: non_empty(&query.characters),
+        relationships: non_empty(&query.relationships),
+        tag: non_empty(&query.tag),
+        hits: non_empty(&query.hits),
+        kudos: non_empty(&query.kudos),
+        comments: non_empty(&query.comments),
+        bookmarks: non_empty(&query.bookmarks),
         sort: non_empty(&query.sort),
+        sort_direction: non_empty(&query.sort_direction),
         page,
     };
     match client

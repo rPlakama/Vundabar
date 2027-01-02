@@ -110,7 +110,7 @@ impl WavDemuxer {
             let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as u64;
             let body_start = reader.position();
             if id == b"fmt " {
-                if size < 16 || body_start + size > total {
+                if !(16..=4096).contains(&size) || body_start + size > total {
                     return Err("invalid WAV fmt chunk".to_owned());
                 }
                 let body = reader

@@ -180,6 +180,7 @@ class PreferencesSyncManager @Inject constructor(
         if (!hasActiveCredential()) return
         val startGen = generation.get()
         synchronized(stateLock) {
+            if (startGen != generation.get() || !hasActiveCredential()) return
             if (inFlightPatch.isEmpty()) {
                 dirtyPatch = dirtyPatch.mergeWith(delta)
                 persistDirtyLocked(dirtyPatch)

@@ -40,6 +40,7 @@ pub mod subsonic;
 mod subsonic_auth;
 mod subsonic_map;
 mod tags;
+pub mod transcode;
 
 use std::sync::Arc;
 

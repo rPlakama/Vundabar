@@ -42,6 +42,8 @@ fn last_ogg_granule(tail: &[u8], expected_serial: u32) -> Option<i64> {
     loop {
         if tail.get(i..i + 4) == Some(b"OggS")
             && tail.get(i + 4) == Some(&0)
+            && tail.get(i + 5).is_some_and(|&ht| ht <= 0x07)
+            && parse_ogg_page(tail, i).is_some()
             && let (Some(serial), Some(granule)) = (u32_le(tail, i + 14), i64_le(tail, i + 6))
             && granule > 0
         {

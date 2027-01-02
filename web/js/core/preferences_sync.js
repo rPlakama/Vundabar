@@ -625,7 +625,7 @@ export async function flushPreferences() {
 
       const patchToSend = clonePlain(memoryDirty);
       const bodyObj = { ...patchToSend };
-      if (memorySnapshot && Number.isInteger(memorySnapshot.revision)) {
+      if (memorySnapshot && Number.isInteger(memorySnapshot.revision) && memorySnapshot.revision > 0) {
         bodyObj.base_revision = memorySnapshot.revision;
       }
 
@@ -635,9 +635,11 @@ export async function flushPreferences() {
       } catch {
         break;
       }
-      if (serialized.length > MAX_BODY_BYTES) {
-        memoryDirty = diffUnsentPatch(memoryDirty, patchToSend);
-        persistDirty(accountId, memoryDirty);
+      const byteLength = typeof TextEncoder === 'function'
+        ? new TextEncoder().encode(serialized).length
+        : serialized.length;
+      if (byteLength > MAX_BODY_BYTES) {
+        api.emit('preferences:status', { state: 'error', reason: 'payload_too_large' });
         break;
       }
 
@@ -691,7 +693,10 @@ export async function flushPreferences() {
             ? data.error.details.current
             : null;
         const remote = sanitizeSnapshot(currentRaw);
-        if (!remote) return null;
+        if (!remote) {
+          void pullPreferences({ force: true });
+          return null;
+        }
 
         memoryEtag = responseEtag || synthesizeEtag(accountId, remote);
         persistEtag(accountId, memoryEtag);
@@ -724,10 +729,12 @@ export async function flushPreferences() {
         return memorySnapshot ? clonePlain(memorySnapshot) : null;
       }
 
-      // Drop permanently rejected patches (validation/payload errors) so they cannot loop.
+      // Drop permanently rejected patches (validation/payload errors) so they cannot loop,
+      // and notify listeners so the UI can warn the user instead of failing silently.
       if (res.status === 400 || res.status === 422 || res.status === 413) {
         memoryDirty = diffUnsentPatch(memoryDirty, patchToSend);
         persistDirty(accountId, memoryDirty);
+        api.emit('preferences:status', { state: 'error', status: res.status });
         return memorySnapshot ? clonePlain(memorySnapshot) : null;
       }
 

@@ -122,7 +122,7 @@ repo-specific contract and the post-0.0.4 hardening rules. Never tag or push a f
      `server/Cargo.lock`.
    - `mobile/rust-core/Cargo.toml` + `mobile/rust-core/Cargo.lock`.
    - `mobile/app/build.gradle.kts`: `versionCode` +1 (monotonic), `versionName = "<ver>"`.
-   - `mobile/package.nix`: `mobileVersion = "<ver>"`.
+   - `mobile/package.nix`: automatically reads `mobileVersion` from `mobile/rust-core/Cargo.toml`.
    - `grep -rn "<old-version>"` may only hit generated/ignored paths
      (`server/crates/vundabar-wasm/pkg/`, `.nix-state/`, `release/`).
 3. **Build gate** (clean tree at the bump commit; both must exit 0 — otherwise stop, no tag/push):
@@ -156,23 +156,26 @@ repo-specific contract and the post-0.0.4 hardening rules. Never tag or push a f
      Rust/NDK player core (Media3 remains the Jetpack Player/Session/PlayerView layer, while
      the Rust engine performs demux/decode/AAudio output/queueing); every ABI is built by
      `nix build .#mobile-rust-core` and packaged through `VUNDABAR_JNI_LIBS`.
-5. **Publish + document**:
-   - Copy the signed APK to `release/vundabar-<ver>-mobile-release.apk` (+ `.sha256`, verified
-     with `sha256sum -c`); remove any `-unsigned` artifact; delete the scratch `releases/` dir.
+5. **Document**:
+   - Do **not** commit APKs into `.git` (historical APKs live on GitHub Releases since `v0.2.1`).
    - Record in `release/README.md`: artifact size/SHA-256, signer cert SHA-256, keystore path +
      backup warning, install/launch evidence and device/ABI, plus the server store path and
-     smoke-test output. Update `mobile/README.md` status/risks.
+     smoke-test output. Update `mobile/README.md` status/risks if needed.
    - Point the tracked `result` symlink at the final `nix build .#mobile-release` store output.
    - Commit `Release <ver>` (or `fix(release): ...` for a follow-up artifact fix).
-6. **Tag + push**:
+6. **Tag, push + GitHub Release publish**:
    - Annotated tag `v<ver>` on the final release commit; message = short lowercase technical
      phrase from `git log <last-tag>..HEAD` (e.g. `@Library/@AO3 search scoping, Actions split,
      floating reader HUDs, full-page EPUB illustrations, and the Linux desktop client`).
    - Push `master` **and** the tag to both remotes: `git push origin master v<ver>` and
-     `git push moontier master v<ver>`; confirm with `git ls-remote`.
+     `git push github master v<ver>`; confirm with `git ls-remote`.
+   - Publish the signed APK + `.sha256` (verified with `sha256sum -c`) to GitHub Releases with
+     `gh release create v<ver> releases/vundabar-mobile-v<ver>-universal-release.apk releases/vundabar-mobile-v<ver>-universal-release.apk.sha256 --repo rPlakama/Vundabar --title "v<ver>" --notes "<title>"`
+     (use `nix shell nixpkgs#gh` if `gh` is not in `PATH`), then delete the scratch `releases/` dir.
    - Broken released artifact: fix on `master` with a follow-up commit, move the tag
-     (`git tag -f -a v<ver> ...`), `git push --force <remote> v<ver>` on both remotes, and
-     report the move. Never force-push `master`.
+     (`git tag -f -a v<ver> ...`), `git push --force <remote> v<ver>` on both remotes, replace
+     the GitHub Release assets (`gh release upload v<ver> ... --clobber`), and report the move.
+     Never force-push `master`.
 7. **Server artifacts are Nix-first**: no standalone server binary/tarball is committed — the
    Nix output is store-bound (glibc/OpenSSL RPATH; ffmpeg, mupdf, djvulibre and unrar added to
    `PATH`; closure ≈ 409 MiB). Delivery is the `v<ver>` tag + `nix build .#server`. If a portable

@@ -35,5 +35,19 @@ with this generic workflow.
 
 5. **Tag & Push**
    - Create an annotated tag: `git tag -a v<version> -m "<title>"`.
-   - Push commits and tags: `git push && git push --tags`.
-   - Report the final version, tag message, and push status.
+   - Push commits and tags to every configured remote (e.g., `origin` and `github`): `git push <remote> master v<version>` and confirm with `git ls-remote --tags <remote> v<version>`.
+
+6. **Publish Binary Assets to GitHub Releases**
+   - Do **not** commit binary release artifacts (e.g., `.apk`, `.sha256`) into `.git`.
+   - After the `v<version>` tag is pushed, verify `sha256sum -c` on the signed binary and publish it to GitHub Releases (prefer installed `gh`, or run via `nix shell nixpkgs#gh -c gh ...`):
+     ```sh
+     gh release create v<version> \
+       releases/vundabar-mobile-v<version>-universal-release.apk \
+       releases/vundabar-mobile-v<version>-universal-release.apk.sha256 \
+       --repo rPlakama/Vundabar \
+       --title "v<version>" \
+       --notes "<title>"
+     ```
+   - For a rebuilt/moved tag (`fix(release)`), upload with `gh release upload v<version> ... --clobber` (or recreate the release assets) so the GitHub Release always matches the moved tag.
+   - Verify the uploaded release URL with `gh release view v<version>`, then remove the scratch `releases/` directory.
+   - Report the final version, tag message, push status, and GitHub Release URL.

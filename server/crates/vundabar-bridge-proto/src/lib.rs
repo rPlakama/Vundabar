@@ -13,6 +13,7 @@ pub mod protocol;
 pub mod ratelimit;
 #[cfg(feature = "runtime")]
 pub mod runtime;
+pub mod subsonic_xml;
 pub mod validation;
 
 pub use dto::{
@@ -33,6 +34,12 @@ pub use peercred::{
 };
 pub use protocol::{ByteRange, ExternalEnvelope, ExternalRequest};
 pub use ratelimit::KeyedRateLimiter;
+pub use subsonic_xml::{
+    SUBSONIC_JSON_ENDPOINTS, SUBSONIC_STREAM_ENDPOINTS,
+    envelope_to_xml as subsonic_envelope_to_xml, hex_decode_utf8, is_subsonic_json_endpoint,
+    is_subsonic_stream_endpoint, is_subsonic_write_endpoint, looks_like_md5_token,
+    normalize_subsonic_endpoint, parse_subsonic_urlencoded, subsonic_required_scope,
+};
 pub use validation::{
     ByteRangeParseMode, FlexibleByteRange, MAX_BACKUP_FILE_NAME_LEN, is_valid_bearer_token_format,
     parse_env_bool, parse_env_u32, parse_single_byte_range, parse_single_byte_range_flexible,

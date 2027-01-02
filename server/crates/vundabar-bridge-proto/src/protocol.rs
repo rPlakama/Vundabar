@@ -5,6 +5,7 @@
 //! identify, cover-proxy, translation, and trickplay/transcode routes are
 //! structurally absent and impossible to invoke across the bridge.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -287,6 +288,20 @@ pub enum ExternalRequest {
     AdminRestoreBackup {
         req: BackupRestoreRequest,
     },
+
+    // Subsonic / OpenSubsonic bridge (closed allowlist validated in `validation.rs`)
+    Subsonic {
+        endpoint: String,
+        params: BTreeMap<String, String>,
+    },
+    SubsonicStream {
+        endpoint: String,
+        id: String,
+        range: Option<ByteRange>,
+        head_only: bool,
+        format: Option<String>,
+        max_bit_rate: Option<u32>,
+    },
 }
 
 impl ExternalRequest {
@@ -372,6 +387,8 @@ impl ExternalRequest {
             Self::AdminExportBackup => "admin.backup.export",
             Self::AdminDownloadBackup { .. } => "admin.backup.download",
             Self::AdminRestoreBackup { .. } => "admin.backup.restore",
+            Self::Subsonic { .. } => "listen.subsonic",
+            Self::SubsonicStream { .. } => "listen.subsonic_stream",
         }
     }
 
@@ -431,6 +448,10 @@ impl ExternalRequest {
                 | Self::ReadDeleteBookmark { .. }
                 | Self::CollectionAddItem { .. }
                 | Self::CollectionRemoveItem { .. }
+        ) || matches!(
+            self,
+            Self::Subsonic { endpoint, .. }
+                if crate::subsonic_xml::is_subsonic_write_endpoint(endpoint)
         )
     }
 
@@ -447,6 +468,7 @@ impl ExternalRequest {
                 | Self::ReadArtwork { .. }
                 | Self::ReadPage { .. }
                 | Self::ReadResource { .. }
+                | Self::SubsonicStream { .. }
         )
     }
 
@@ -454,6 +476,10 @@ impl ExternalRequest {
     #[must_use]
     pub fn requires_auth(&self) -> bool {
         !matches!(self, Self::Health)
+            && !matches!(
+                self,
+                Self::Subsonic { endpoint, .. } if endpoint == "getOpenSubsonicExtensions"
+            )
     }
 
     /// Required API key scope for this operation (`None` means any valid external key).
@@ -504,6 +530,10 @@ impl ExternalRequest {
             | Self::ReadDeleteBookmark { .. }
             | Self::CollectionAddItem { .. }
             | Self::CollectionRemoveItem { .. } => Some(ApiKeyScope::WriteProgress),
+            Self::Subsonic { endpoint, .. } => {
+                crate::subsonic_xml::subsonic_required_scope(endpoint)
+            }
+            Self::SubsonicStream { .. } => Some(ApiKeyScope::ReadListen),
             req if req.is_admin() => Some(ApiKeyScope::Admin),
             _ => None,
         }

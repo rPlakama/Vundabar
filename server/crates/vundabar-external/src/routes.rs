@@ -730,5 +730,8 @@ pub fn router(state: Arc<EdgeState>, allow_admin: bool) -> Router {
     } else {
         base
     };
-    merged.fallback(not_found_handler).with_state(state)
+    merged
+        .merge(crate::subsonic::router())
+        .fallback(not_found_handler)
+        .with_state(state)
 }

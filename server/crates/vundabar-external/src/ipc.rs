@@ -66,6 +66,22 @@ impl BridgeClient {
         Ok((stream, resp))
     }
 
+    /// Execute a JSON RPC call returning the raw envelope or error.
+    pub async fn call_json_raw(
+        &self,
+        bearer_token: Option<String>,
+        request: ExternalRequest,
+    ) -> Result<vundabar_bridge_proto::ExternalJsonResponse, ExternalError> {
+        let (_stream, resp) = self.exchange(bearer_token, request).await?;
+        match resp {
+            RpcResponse::Json(j) => Ok(j),
+            RpcResponse::Error(err) => Err(err),
+            RpcResponse::StreamStart(_) => {
+                Err(ExternalError::internal("unexpected stream response"))
+            }
+        }
+    }
+
     /// Execute a JSON RPC call.
     pub async fn call_json(
         &self,

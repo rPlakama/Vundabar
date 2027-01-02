@@ -526,6 +526,51 @@ pub fn validate_request(req: &ExternalRequest) -> Result<(), ExternalError> {
         ExternalRequest::AdminListActivity { cursor, .. } => validate_cursor(cursor.as_deref()),
         ExternalRequest::AdminDownloadBackup { file_name } => validate_backup_file_name(file_name),
         ExternalRequest::AdminRestoreBackup { req } => validate_backup_file_name(&req.file_name),
+        ExternalRequest::Subsonic { endpoint, params } => {
+            if !crate::subsonic_xml::is_subsonic_json_endpoint(endpoint) {
+                return Err(ExternalError::not_found("unknown subsonic endpoint"));
+            }
+            if params.len() > 32 {
+                return Err(ExternalError::bad_request("too many subsonic parameters"));
+            }
+            for (k, v) in params {
+                if k.len() > 64 || v.len() > 512 {
+                    return Err(ExternalError::bad_request("subsonic parameter too long"));
+                }
+            }
+            Ok(())
+        }
+        ExternalRequest::SubsonicStream {
+            endpoint,
+            id,
+            range,
+            format,
+            ..
+        } => {
+            if !crate::subsonic_xml::is_subsonic_stream_endpoint(endpoint) {
+                return Err(ExternalError::not_found("unknown subsonic stream endpoint"));
+            }
+            if id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(ExternalError::bad_request("invalid subsonic id"));
+            }
+            if let Some(r) = range
+                && let Some(end) = r.end
+                && end < r.start
+            {
+                return Err(ExternalError::bad_request("range end precedes start"));
+            }
+            if let Some(fmt) = format
+                && (fmt.len() > 16 || !fmt.bytes().all(|b| b.is_ascii_alphanumeric()))
+            {
+                return Err(ExternalError::bad_request("invalid subsonic format"));
+            }
+            Ok(())
+        }
     }
 }
 

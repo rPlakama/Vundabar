@@ -276,6 +276,133 @@ pub(crate) fn music_folders_json(libraries: &[vundabar_types::LibraryDto]) -> Ve
         .collect()
 }
 
+/// Map a list of SQLite song rows (matching `SONG_SELECT_COLUMNS`) into Subsonic
+/// `child` objects, batching cover-art lookup in one query (zero N+1).
+pub(crate) async fn song_rows_json(
+    state: &AppState,
+    rows: &[sqlx::sqlite::SqliteRow],
+) -> AppResult<Vec<Value>> {
+    let mut album_ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<Option<i64>, _>("album_id").ok().flatten())
+        .collect();
+    album_ids.sort_unstable();
+    album_ids.dedup();
+    let covered = super::access::cover_album_ids(&state.db, &album_ids).await?;
+    let mut songs = Vec::with_capacity(rows.len());
+    for row in rows {
+        let album_id: Option<i64> = row.try_get("album_id")?;
+        let fields = SongFields {
+            id: row.try_get("id")?,
+            title: row.try_get("title")?,
+            album_id,
+            album_title: row
+                .try_get::<Option<String>, _>("album_title")?
+                .unwrap_or_default(),
+            artist_id: row.try_get("artist_id")?,
+            artist_name: row.try_get("artist_name")?,
+            track_no: row.try_get("track_no")?,
+            disc_no: row.try_get("disc_no")?,
+            year: row.try_get("year")?,
+            duration_ms: row.try_get("duration_ms")?,
+            play_count: row.try_get("play_count")?,
+            added_at: row.try_get("added_at")?,
+            genre: row.try_get("genre")?,
+            container: row.try_get("container")?,
+            fs_size: row.try_get("fs_size")?,
+            bit_rate: row.try_get("bit_rate")?,
+            fs_path: row.try_get("fs_path")?,
+            root_path: row.try_get("root_path")?,
+        };
+        let has_cover = album_id.is_some_and(|id| covered.contains(&id));
+        songs.push(song_json(&fields, has_cover));
+    }
+    Ok(songs)
+}
+
+/// Shared SELECT column list for `song_rows_json`.
+pub(crate) const SONG_SELECT_FROM: &str =
+    "SELECT t.id, t.title, t.album_id, coalesce(t.album_title, a.title) AS album_title,
+        t.artist_id, coalesce(t.artist_name, 'Unknown Artist') AS artist_name,
+        t.track_no, t.disc_no, t.year, t.duration_ms, t.play_count, t.added_at,
+        f.container, f.fs_size, f.bit_rate, f.fs_path, l.root_path,
+        (SELECT g.name FROM listen_track_genres tg JOIN listen_genres g ON g.id = tg.genre_id
+          WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE LIMIT 1) AS genre
+ FROM listen_tracks t
+ LEFT JOIN listen_albums a ON a.id = t.album_id
+ LEFT JOIN libraries l ON l.id = t.library_id
+ LEFT JOIN listen_audio_files f
+        ON f.id = (SELECT min(f2.id) FROM listen_audio_files f2 WHERE f2.track_id = t.id)";
+
+/// Group artist cards into Subsonic `index: [{ name, artist: [...] }]` buckets.
+pub(crate) fn artist_index_json(artists: &[ListenArtistCard]) -> Vec<Value> {
+    let mut buckets: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    for artist in artists {
+        let ch = artist
+            .name
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('#');
+        let bucket = if ch.is_ascii_alphabetic() {
+            ch.to_string()
+        } else {
+            "#".to_owned()
+        };
+        let mut obj = Map::new();
+        obj.insert("id".into(), json!(artist.id.to_string()));
+        obj.insert("name".into(), json!(artist.name));
+        obj.insert("albumCount".into(), json!(artist.album_count));
+        if artist.cover_url.is_some() {
+            obj.insert("coverArt".into(), json!(format!("ar-{}", artist.id)));
+        }
+        buckets.entry(bucket).or_default().push(Value::Object(obj));
+    }
+    buckets
+        .into_iter()
+        .map(|(name, list)| json!({ "name": name, "artist": list }))
+        .collect()
+}
+
+/// Compact `artistID3` object (without albums) for `getStarred2` / `search3`.
+pub(crate) fn artist_summary_json(card: &ListenArtistCard) -> Value {
+    let mut obj = Map::new();
+    obj.insert("id".into(), json!(card.id.to_string()));
+    obj.insert("name".into(), json!(card.name));
+    obj.insert("albumCount".into(), json!(card.album_count));
+    if card.cover_url.is_some() {
+        obj.insert("coverArt".into(), json!(format!("ar-{}", card.id)));
+    }
+    Value::Object(obj)
+}
+
+/// `user` object for `getUser`.
+pub(crate) fn user_json(
+    auth: &crate::auth::acl::AuthContext,
+    folders: &[vundabar_types::LibraryDto],
+) -> Value {
+    let is_admin = auth.account.role == vundabar_types::AccountRole::Admin;
+    let folder_ids: Vec<i64> = folders.iter().map(|f| f.id).collect();
+    json!({
+        "username": auth.account.username,
+        "scrobblingEnabled": true,
+        "adminRole": is_admin,
+        "settingsRole": is_admin,
+        "downloadRole": true,
+        "uploadRole": false,
+        "playlistRole": true,
+        "coverArtRole": true,
+        "commentRole": false,
+        "podcastRole": false,
+        "streamRole": true,
+        "jukeboxRole": false,
+        "shareRole": false,
+        "videoConversionRole": false,
+        "folder": folder_ids,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

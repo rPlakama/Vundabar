@@ -28,7 +28,9 @@
 use std::collections::HashMap;
 
 use axum::Json;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Request};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use vundabar_types::ApiKeyScope;
@@ -37,6 +39,10 @@ use crate::auth::acl::AuthContext;
 use crate::auth::api_keys::resolve_api_key;
 use crate::auth::tokens::bearer_token;
 use crate::state::AppState;
+
+use vundabar_bridge_proto::{
+    hex_decode_utf8, looks_like_md5_token, parse_subsonic_urlencoded, subsonic_envelope_to_xml,
+};
 
 /// Subsonic protocol version we claim compatibility with.
 pub(crate) const SUBSONIC_VERSION: &str = "1.16.1";
@@ -103,22 +109,59 @@ fn json_response(status: StatusCode, body: &Value) -> Response {
     response
 }
 
-impl IntoResponse for SubsonicError {
-    fn into_response(self) -> Response {
+/// Output format negotiated via `?f=json` (default for backwards compat) or `?f=xml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SubsonicFormat {
+    #[default]
+    Json,
+    Xml,
+}
+
+impl SubsonicFormat {
+    pub(crate) fn from_params(params: &SubsonicParams) -> Self {
+        match param(params, "f").map(str::to_ascii_lowercase).as_deref() {
+            Some("xml") => Self::Xml,
+            _ => Self::Json,
+        }
+    }
+}
+
+fn envelope_response(status: StatusCode, body: &Value, format: SubsonicFormat) -> Response {
+    if format == SubsonicFormat::Xml {
+        let xml = subsonic_envelope_to_xml(body);
+        let mut response = Response::new(axum::body::Body::from(xml));
+        *response.status_mut() = status;
+        if let Ok(value) = header::HeaderValue::from_str("application/xml; charset=utf-8") {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        return response;
+    }
+    json_response(status, body)
+}
+
+impl SubsonicError {
+    pub(crate) fn into_response_with_format(self, format: SubsonicFormat) -> Response {
         let body = json!({
             "subsonic-response": {
                 "status": "failed",
                 "version": SUBSONIC_VERSION,
                 "type": SUBSONIC_TYPE,
+                "openSubsonic": true,
                 "error": { "code": self.code, "message": self.message },
             }
         });
-        json_response(StatusCode::OK, &body)
+        envelope_response(StatusCode::OK, &body, format)
+    }
+}
+
+impl IntoResponse for SubsonicError {
+    fn into_response(self) -> Response {
+        self.into_response_with_format(SubsonicFormat::Json)
     }
 }
 
 /// Build a successful Subsonic envelope (`HTTP 200`) with the given payload
-/// fields merged next to `status` / `version` / `type` / `serverVersion`.
+/// fields merged next to `status` / `version` / `type` / `serverVersion` / `openSubsonic`.
 pub(crate) fn ok_envelope(state: &AppState, mut fields: Map<String, Value>) -> Json<Value> {
     fields.insert("status".to_owned(), Value::String("ok".to_owned()));
     fields.insert(
@@ -130,11 +173,83 @@ pub(crate) fn ok_envelope(state: &AppState, mut fields: Map<String, Value>) -> J
         "serverVersion".to_owned(),
         Value::String(state.version.clone()),
     );
+    fields.insert("openSubsonic".to_owned(), Value::Bool(true));
     Json(json!({ "subsonic-response": Value::Object(fields) }))
 }
 
-/// Query-string parameters for `/rest/*` endpoints.
-pub(crate) type SubsonicParams = HashMap<String, String>;
+/// Serialize a successful Subsonic response respecting `f=json` or `f=xml`.
+pub(crate) fn ok_response(
+    state: &AppState,
+    params: &SubsonicParams,
+    fields: Map<String, Value>,
+) -> Response {
+    let Json(value) = ok_envelope(state, fields);
+    envelope_response(StatusCode::OK, &value, SubsonicFormat::from_params(params))
+}
+
+/// Query-string and/or `application/x-www-form-urlencoded` body parameters for `/rest/*`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SubsonicParams(pub HashMap<String, String>);
+
+impl SubsonicParams {
+    pub(crate) fn get(&self, key: &str) -> Option<&String> {
+        self.0.get(key)
+    }
+
+    pub(crate) fn format(&self) -> SubsonicFormat {
+        SubsonicFormat::from_params(self)
+    }
+}
+
+/// Axum extractor merging URL query params with `POST application/x-www-form-urlencoded`
+/// form params (OpenSubsonic `formPost` extension).
+impl<S> FromRequest<S> for SubsonicParams
+where
+    S: Send + Sync,
+{
+    type Rejection = SubsonicError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let mut map: HashMap<String, String> = HashMap::new();
+        let is_post = req.method() == Method::POST;
+        let query = req.uri().query().unwrap_or_default().to_owned();
+        let is_form = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| {
+                ct.to_ascii_lowercase()
+                    .starts_with("application/x-www-form-urlencoded")
+            });
+
+        if is_post
+            && is_form
+            && let Ok(bytes) = Bytes::from_request(req, state).await
+            && bytes.len() <= 256 * 1024
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            parse_subsonic_urlencoded(text, |k, v| merge_param(&mut map, k, v));
+        }
+        if !query.is_empty() {
+            parse_subsonic_urlencoded(&query, |k, v| merge_param(&mut map, k, v));
+        }
+        Ok(Self(map))
+    }
+}
+
+fn merge_param(map: &mut HashMap<String, String>, key: String, value: String) {
+    // Multi-value params like `id=1&id=2` (used by scrobble/star/unstar) join with commas.
+    if matches!(key.as_str(), "id" | "albumId" | "artistId")
+        && let Some(existing) = map.get_mut(&key)
+        && !existing.is_empty()
+        && !value.is_empty()
+    {
+        existing.push(',');
+        existing.push_str(&value);
+        return;
+    }
+    map.insert(key, value);
+}
 
 /// First non-empty query parameter value (trimmed).
 #[must_use]
@@ -147,29 +262,7 @@ pub(crate) fn param<'a>(params: &'a SubsonicParams, key: &str) -> Option<&'a str
 }
 
 fn hex_decode(raw: &str) -> Option<String> {
-    let bytes = raw.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    let digit = |byte: u8| -> Option<u8> {
-        match byte {
-            b'0'..=b'9' => Some(byte - b'0'),
-            b'a'..=b'f' => Some(byte - b'a' + 10),
-            b'A'..=b'F' => Some(byte - b'A' + 10),
-            _ => None,
-        }
-    };
-    for pair in bytes.as_chunks::<2>().0 {
-        let high = digit(pair[0])?;
-        let low = digit(pair[1])?;
-        out.push((high << 4) | low);
-    }
-    String::from_utf8(out).ok()
-}
-
-fn looks_like_md5_token(value: &str) -> bool {
-    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hex_decode_utf8(raw)
 }
 
 /// Candidate credential extracted from a `/rest/*` request.

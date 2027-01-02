@@ -41,6 +41,7 @@ pub mod scanner;
 mod scanner_store;
 pub mod subsonic;
 mod subsonic_auth;
+mod subsonic_extra;
 mod subsonic_map;
 mod tags;
 pub mod transcode;

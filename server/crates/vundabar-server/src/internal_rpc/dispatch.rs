@@ -101,6 +101,22 @@ pub(crate) async fn handle_call(
         return;
     }
 
+    if let ExternalRequest::Subsonic {
+        ref endpoint,
+        ref params,
+    } = request
+        && endpoint == "getOpenSubsonicExtensions"
+    {
+        let body =
+            crate::listen::subsonic::handle_subsonic_rpc(&state, None, endpoint, params).await;
+        send_response(
+            out,
+            RpcResponse::Json(ExternalJsonResponse { status: 200, body }),
+        )
+        .await;
+        return;
+    }
+
     let Some(caller) = caller else {
         send_response(
             out,
@@ -239,6 +255,71 @@ pub(crate) async fn handle_call(
             )
             .await;
             stream::send_app_response_or_error(res, out).await;
+        }
+        ExternalRequest::Subsonic { endpoint, params } => {
+            let body = crate::listen::subsonic::handle_subsonic_rpc(
+                &state,
+                Some(&auth.0),
+                &endpoint,
+                &params,
+            )
+            .await;
+            send_response(
+                out,
+                RpcResponse::Json(ExternalJsonResponse { status: 200, body }),
+            )
+            .await;
+        }
+        ExternalRequest::SubsonicStream {
+            endpoint,
+            id,
+            range,
+            head_only,
+            format,
+            max_bit_rate,
+        } => {
+            let method = if head_only {
+                axum::http::Method::HEAD
+            } else {
+                axum::http::Method::GET
+            };
+            let mut hdrs = HeaderMap::new();
+            if let Some(r) = range {
+                let spec = match r.end {
+                    Some(end) => format!("bytes={}-{end}", r.start),
+                    None => format!("bytes={}-", r.start),
+                };
+                if let Ok(val) = axum::http::HeaderValue::from_str(&spec) {
+                    hdrs.insert(axum::http::header::RANGE, val);
+                }
+            }
+            let res = crate::listen::subsonic::handle_subsonic_stream(
+                &state,
+                &auth.0,
+                &endpoint,
+                &id,
+                method,
+                &hdrs,
+                format.as_deref(),
+                max_bit_rate,
+            )
+            .await;
+            match res {
+                Ok(resp) => stream::send_app_response_or_error(Ok(resp), out).await,
+                Err(err) => {
+                    let (status, code) = match err.code {
+                        70 => (404, "not_found"),
+                        50 => (403, "forbidden"),
+                        40 | 41 => (401, "unauthorized"),
+                        _ => (400, "bad_request"),
+                    };
+                    send_response(
+                        out,
+                        RpcResponse::Error(ExternalError::new(status, code, err.message)),
+                    )
+                    .await;
+                }
+            }
         }
         other => {
             let res = dispatch_json(&state, auth, other)

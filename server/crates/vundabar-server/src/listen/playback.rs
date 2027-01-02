@@ -90,7 +90,7 @@ fn encode_rfc5987(input: &str) -> String {
     out
 }
 
-fn download_disposition(fs_path: &str) -> HeaderValue {
+pub(crate) fn download_disposition(fs_path: &str) -> HeaderValue {
     let raw_name = FsPath::new(fs_path)
         .file_name()
         .and_then(|name| name.to_str())

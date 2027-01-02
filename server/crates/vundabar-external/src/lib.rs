@@ -9,6 +9,7 @@ pub mod config;
 pub mod http;
 pub mod ipc;
 pub mod routes;
+pub mod subsonic;
 
 use std::future::Future;
 use std::sync::Arc;

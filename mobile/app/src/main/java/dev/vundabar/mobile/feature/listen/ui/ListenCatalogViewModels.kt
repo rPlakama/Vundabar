@@ -292,13 +292,14 @@ class ListenLibraryViewModel @Inject constructor(
 
     fun selectTab(tab: ListenLibraryTab) {
         if (tab == _state.value.tab) return
-        val defaults = when (tab) {
-            ListenLibraryTab.Artists -> LISTEN_ARTIST_SORTS.first()
-            ListenLibraryTab.Albums -> LISTEN_ALBUM_SORTS.first()
-            ListenLibraryTab.Songs -> LISTEN_SONG_SORTS.first()
-            ListenLibraryTab.Years, ListenLibraryTab.Genres -> null
+        val targetOptions = when (tab) {
+            ListenLibraryTab.Artists -> LISTEN_ARTIST_SORTS
+            ListenLibraryTab.Albums -> LISTEN_ALBUM_SORTS
+            ListenLibraryTab.Songs -> LISTEN_SONG_SORTS
+            ListenLibraryTab.Years, ListenLibraryTab.Genres -> emptyList()
         }
-        val keepSort = defaults != null && _state.value.sortOptions.any { it.value == _state.value.sortBy }
+        val defaults = targetOptions.firstOrNull()
+        val keepSort = defaults != null && targetOptions.any { it.value == _state.value.sortBy }
         _state.update {
             it.copy(
                 tab = tab,
@@ -306,7 +307,11 @@ class ListenLibraryViewModel @Inject constructor(
                 sortOrder = if (keepSort || defaults == null) it.sortOrder else defaults.defaultOrder,
             )
         }
-        reloadActiveTabIfNeeded()
+        if (_state.value.hasActiveFilters && targetOptions.isNotEmpty()) {
+            reloadCurrentSearchableTab()
+        } else {
+            reloadActiveTabIfNeeded()
+        }
     }
 
     private fun reloadActiveTabIfNeeded() {

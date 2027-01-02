@@ -77,12 +77,27 @@ pub async fn stream_transcode(
     stream_transcoded_audio(FsPath::new(&file.fs_path), target, query.max_bitrate).await
 }
 
+fn encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*') {
+            out.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 fn download_disposition(fs_path: &str) -> HeaderValue {
     let raw_name = FsPath::new(fs_path)
         .file_name()
         .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
         .unwrap_or("audio");
-    let safe_name: String = raw_name
+    let sanitized: String = raw_name
         .chars()
         .map(|ch| {
             if ch.is_ascii_control() || matches!(ch, '"' | '\\' | ';' | '\r' | '\n') {
@@ -92,9 +107,20 @@ fn download_disposition(fs_path: &str) -> HeaderValue {
             }
         })
         .collect();
-    let trimmed = safe_name.trim();
-    let final_name = if trimmed.is_empty() { "audio" } else { trimmed };
-    let header = format!("attachment; filename=\"{final_name}\"");
+    let trimmed = sanitized.trim();
+    let utf8_name = if trimmed.is_empty() { "audio" } else { trimmed };
+    let ascii_name: String = utf8_name
+        .chars()
+        .map(|ch| if ch.is_ascii() { ch } else { '_' })
+        .collect();
+    let header = if ascii_name == utf8_name {
+        format!("attachment; filename=\"{ascii_name}\"")
+    } else {
+        format!(
+            "attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{}",
+            encode_rfc5987(utf8_name)
+        )
+    };
     HeaderValue::from_str(&header).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
@@ -132,4 +158,25 @@ pub async fn stream_direct(
         &headers,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_disposition_handles_ascii_and_utf8() {
+        let ascii = download_disposition("/music/01 - Track.flac");
+        assert_eq!(
+            ascii.to_str().expect("ascii header"),
+            "attachment; filename=\"01 - Track.flac\""
+        );
+
+        let utf8 = download_disposition("/music/02 - Café; \"Noite\".flac");
+        let text = utf8.to_str().expect("utf8 header");
+        assert!(
+            text.starts_with("attachment; filename=\"02 - Caf__ _Noite_.flac\"; filename*=UTF-8''")
+        );
+        assert!(text.contains("Caf%C3%A9"));
+    }
 }

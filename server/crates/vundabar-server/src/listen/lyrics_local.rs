@@ -31,13 +31,26 @@ pub(crate) fn parse_lrc(raw: &str) -> LocalLyrics {
             plain_lines.push(String::new());
             continue;
         }
-        // Skip metadata tags like [ar:Artist], [ti:Title], [offset:0]
+        // Skip recognized LRC metadata tags like [ar:Artist], [ti:Title], [offset:0]
+        // while preserving lyric cues like [Intro: Guitar].
         let is_meta = trimmed.starts_with('[')
             && trimmed.ends_with(']')
             && trimmed[1..trimmed.len() - 1]
                 .split_once(':')
                 .is_some_and(|(key, _)| {
-                    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic())
+                    matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "ar" | "ti"
+                            | "al"
+                            | "au"
+                            | "by"
+                            | "offset"
+                            | "length"
+                            | "re"
+                            | "ve"
+                            | "la"
+                            | "id"
+                    )
                 });
         if is_meta {
             continue;
@@ -190,12 +203,11 @@ mod tests {
 
     #[test]
     fn parses_synced_and_strips_timestamps_for_plain() {
-        let sample =
-            "[ar:Human Zoo]\n[ti:Aphrodite]\n[00:12.50]First line\n[00:16.00]Second line\n";
+        let sample = "[ar:Human Zoo]\n[ti:Aphrodite]\n[Intro: Guitar]\n[00:12.50]First line\n[00:16.00]Second line\n";
         let parsed = parse_lrc(sample);
         assert_eq!(
             parsed.plain_lyrics.as_deref(),
-            Some("First line\nSecond line")
+            Some("[Intro: Guitar]\nFirst line\nSecond line")
         );
         assert_eq!(
             parsed.synced_lyrics.as_deref(),

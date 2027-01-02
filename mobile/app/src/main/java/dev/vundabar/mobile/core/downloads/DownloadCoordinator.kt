@@ -19,6 +19,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -456,7 +457,12 @@ class DownloadCoordinator @Inject constructor(
                 persistTask(task)
             }
         } finally {
-            activeJobs.remove(initial.id)
+            val currentJob = coroutineContext[Job]
+            if (currentJob != null) {
+                activeJobs.remove(initial.id, currentJob)
+            } else {
+                activeJobs.remove(initial.id)
+            }
             _liveProgress.update { it - initial.id }
             dispatchLocked()
         }
@@ -581,12 +587,16 @@ class DownloadCoordinator @Inject constructor(
             val treeStr = scopeCfg.customTreeUri
             if (!treeStr.isNullOrBlank() && configStore.hasPersistedSafPermission(treeStr)) {
                 val treeUri = Uri.parse(treeStr)
+                val existingDoc = task.destinationUri
+                    .takeIf { it.startsWith("content://") && it != treeStr }
+                    ?.let(Uri::parse)
                 return SafTreeSink(
                     context = context,
                     treeUri = treeUri,
                     scopeSubdir = task.scope.subdir,
                     fileName = task.fileName.ifBlank { "${task.scope.subdir}_${task.itemId}" },
                     mimeType = task.mimeType ?: "application/octet-stream",
+                    existingDocumentUri = existingDoc,
                 )
             }
         }

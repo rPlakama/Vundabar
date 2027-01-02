@@ -37,11 +37,17 @@ pub const AAUDIO_DIRECTION_OUTPUT: c_int = 0;
 pub const AAUDIO_SHARING_MODE_SHARED: c_int = 1;
 pub const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: c_int = 12;
 pub const AAUDIO_STREAM_STATE_OPEN: c_int = 2;
+pub const AAUDIO_STREAM_STATE_STARTING: c_int = 3;
 pub const AAUDIO_STREAM_STATE_STARTED: c_int = 4;
+pub const AAUDIO_STREAM_STATE_PAUSING: c_int = 5;
 pub const AAUDIO_STREAM_STATE_PAUSED: c_int = 6;
+pub const AAUDIO_STREAM_STATE_FLUSHING: c_int = 7;
 pub const AAUDIO_STREAM_STATE_FLUSHED: c_int = 8;
+pub const AAUDIO_STREAM_STATE_STOPPING: c_int = 9;
 pub const AAUDIO_STREAM_STATE_STOPPED: c_int = 10;
 pub const AAUDIO_STREAM_STATE_CLOSED: c_int = 12;
+pub const AAUDIO_STREAM_STATE_DISCONNECTED: c_int = 13;
+pub const AAUDIO_ERROR_INVALID_STATE: c_int = -895;
 
 #[repr(C)]
 struct AMediaCodec {
@@ -89,11 +95,8 @@ unsafe extern "C" {
         data: *const c_void,
         size: usize,
     );
-    fn AMediaFormat_getInt32(
-        format: *mut AMediaFormat,
-        name: *const c_char,
-        out: *mut i32,
-    ) -> bool;
+    fn AMediaFormat_getInt32(format: *mut AMediaFormat, name: *const c_char, out: *mut i32)
+    -> bool;
 
     fn AMediaCodec_createDecoderByType(mime_type: *const c_char) -> *mut AMediaCodec;
     fn AMediaCodec_delete(codec: *mut AMediaCodec) -> c_int;
@@ -132,7 +135,11 @@ unsafe extern "C" {
         index: usize,
         out_size: *mut usize,
     ) -> *mut u8;
-    fn AMediaCodec_releaseOutputBuffer(codec: *mut AMediaCodec, index: usize, render: bool) -> c_int;
+    fn AMediaCodec_releaseOutputBuffer(
+        codec: *mut AMediaCodec,
+        index: usize,
+        render: bool,
+    ) -> c_int;
     fn AMediaCodec_releaseOutputBufferAtTime(
         codec: *mut AMediaCodec,
         index: usize,
@@ -197,7 +204,9 @@ fn aaudio_error(what: &str, code: c_int) -> String {
     }
     // SAFETY: non-null pointer from AAudio_convertResultToText is a valid
     // NUL-terminated C string valid for the lifetime of the process.
-    let message = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+    let message = unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned();
     format!("{what} failed ({code}: {message})")
 }
 
@@ -471,9 +480,8 @@ impl MediaCodec {
     pub fn dequeue_output(&mut self, timeout_us: i64) -> Result<OutputEvent, String> {
         let mut info = AMediaCodecBufferInfo::default();
         // SAFETY: `self.ptr` is valid and `info` is a valid writable struct.
-        let index = unsafe {
-            AMediaCodec_dequeueOutputBuffer(self.ptr.as_ptr(), &mut info, timeout_us)
-        };
+        let index =
+            unsafe { AMediaCodec_dequeueOutputBuffer(self.ptr.as_ptr(), &mut info, timeout_us) };
         if index >= 0 {
             return Ok(OutputEvent::Buffer(OutputBuffer {
                 index: index as usize,
@@ -500,9 +508,7 @@ impl MediaCodec {
     ) -> Result<R, String> {
         let mut capacity = 0usize;
         // SAFETY: `self.ptr` is valid and `index` is a dequeued output buffer.
-        let ptr = unsafe {
-            AMediaCodec_getOutputBuffer(self.ptr.as_ptr(), index, &mut capacity)
-        };
+        let ptr = unsafe { AMediaCodec_getOutputBuffer(self.ptr.as_ptr(), index, &mut capacity) };
         if ptr.is_null() {
             return Err("AMediaCodec_getOutputBuffer returned null".to_owned());
         }
@@ -531,17 +537,18 @@ impl MediaCodec {
         Ok(())
     }
 
-    pub fn release_output_at_time(&mut self, index: usize, timestamp_ns: i64) -> Result<(), String> {
+    pub fn release_output_at_time(
+        &mut self,
+        index: usize,
+        timestamp_ns: i64,
+    ) -> Result<(), String> {
         // SAFETY: `self.ptr` is valid and `index` is a dequeued output buffer;
         // the surface was configured with `releaseOutputBufferAtTime` support.
         let status = unsafe {
             AMediaCodec_releaseOutputBufferAtTime(self.ptr.as_ptr(), index, timestamp_ns)
         };
         if status != AMEDIA_OK {
-            return Err(media_error(
-                "AMediaCodec_releaseOutputBufferAtTime",
-                status,
-            ));
+            return Err(media_error("AMediaCodec_releaseOutputBufferAtTime", status));
         }
         Ok(())
     }
@@ -673,7 +680,8 @@ impl AaudioStream {
     /// Poll/wait until `target` state is reached (bounded).
     #[must_use]
     pub fn wait_until(&self, target: i32, timeout_ms: i64) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(0) as u64);
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(0) as u64);
         loop {
             let state = self.state();
             if state == target {
@@ -714,23 +722,74 @@ impl AaudioStream {
     }
 
     pub fn flush(&self) -> Result<(), String> {
-        // Pause first unless the stream has never started; flush is valid in
-        // OPEN, PAUSED, STOPPED or FLUSHED states.
-        let state = self.state();
+        // Flush is only valid in OPEN, PAUSED, STOPPED or FLUSHED states.
+        // Wait through transitional states (STARTING/PAUSING/FLUSHING/STOPPING)
+        // and pause if STARTED so rapid pause/seek/track-switch cannot fail with
+        // AAUDIO_ERROR_INVALID_STATE (-895).
+        let mut state = self.state();
+        match state {
+            AAUDIO_STREAM_STATE_OPEN | AAUDIO_STREAM_STATE_FLUSHED => return Ok(()),
+            AAUDIO_STREAM_STATE_FLUSHING => {
+                let _ = self.wait_until(AAUDIO_STREAM_STATE_FLUSHED, 100);
+                return Ok(());
+            }
+            AAUDIO_STREAM_STATE_STARTING => {
+                let _ = self.wait_until(AAUDIO_STREAM_STATE_STARTED, 100);
+                state = self.state();
+            }
+            AAUDIO_STREAM_STATE_PAUSING => {
+                let _ = self.wait_until(AAUDIO_STREAM_STATE_PAUSED, 100);
+                state = self.state();
+            }
+            AAUDIO_STREAM_STATE_STOPPING => {
+                let _ = self.wait_until(AAUDIO_STREAM_STATE_STOPPED, 100);
+                state = self.state();
+            }
+            AAUDIO_STREAM_STATE_CLOSED | AAUDIO_STREAM_STATE_DISCONNECTED => {
+                return Err(aaudio_error(
+                    "AAudioStream_requestFlush",
+                    AAUDIO_ERROR_INVALID_STATE,
+                ));
+            }
+            _ => {}
+        }
         if state == AAUDIO_STREAM_STATE_STARTED {
             let _ = self.pause();
             let _ = self.wait_until(AAUDIO_STREAM_STATE_PAUSED, 100);
+            state = self.state();
         }
-        // SAFETY: `self.ptr` is a valid open stream in a flushable state.
+        if matches!(
+            state,
+            AAUDIO_STREAM_STATE_OPEN | AAUDIO_STREAM_STATE_FLUSHED
+        ) {
+            return Ok(());
+        }
+        // SAFETY: `self.ptr` is a valid open stream transitioned to a flushable state.
         let status = unsafe { AAudioStream_requestFlush(self.ptr.as_ptr()) };
+        if status == AAUDIO_ERROR_INVALID_STATE {
+            let now_state = self.state();
+            if matches!(
+                now_state,
+                AAUDIO_STREAM_STATE_OPEN
+                    | AAUDIO_STREAM_STATE_FLUSHED
+                    | AAUDIO_STREAM_STATE_FLUSHING
+                    | AAUDIO_STREAM_STATE_PAUSED
+                    | AAUDIO_STREAM_STATE_STOPPED
+            ) {
+                if now_state == AAUDIO_STREAM_STATE_FLUSHING {
+                    let _ = self.wait_until(AAUDIO_STREAM_STATE_FLUSHED, 100);
+                }
+                return Ok(());
+            }
+        }
         if status != AAUDIO_OK {
             return Err(aaudio_error("AAudioStream_requestFlush", status));
         }
         if !self.wait_until(AAUDIO_STREAM_STATE_FLUSHED, 100) {
             // Some devices transition straight back to PAUSED/OPEN; treat as
             // flushed if the stream is no longer playing.
-            let state = self.state();
-            if state == AAUDIO_STREAM_STATE_STARTED {
+            let after = self.state();
+            if after == AAUDIO_STREAM_STATE_STARTED {
                 return Err("AAudio stream did not flush".to_owned());
             }
         }

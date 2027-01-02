@@ -43,6 +43,19 @@ transcode fallback on server):
     transcode endpoint (`/api/v1/listen/stream/transcode/{id}` + automatic
     Subsonic fallback for `wma`/`ape`/`wv`); pure-Rust ADTS AAC & AIFF demuxers
     in `mobile/rust-core`.
+- **Listen Library CRUD, Music Metadata Providers & Responsive M3 Admin UI (`f114c69`):**
+  - Added full **Listen** (`music`) library support across Admin UI (`Add/Edit Library`,
+    `spaceTone`/`kindsForSpace`, `sortLibraries`, ACL checklist & matrix, `auto_scan`,
+    and `AdminOverview` `listen_libraries` / `listen_albums` / `listen_tracks` counters).
+  - Added 7 opt-in SSRF-safe music metadata providers in `vundabar-types`,
+    `vundabar-metadata`, `vundabar-server`, and Android DTOs (`MusicBrainz` with
+    1 req/s `RateGovernor`, `Cover Art Archive`, `LRCLIB`, `iTunes Search`,
+    `TheAudioDB`, `Discogs`, `Last.fm`), plus Listen album/artist identify & apply
+    routes, `/api/v1/listen/tracks/{id}/lyrics`, and Listen auto-match wiring.
+  - Redesigned Admin Metadata Providers (`metadata_providers.js` +
+    `admin_providers.css`) as a responsive M3 tonal list with `All / Watch / Read / Listen`
+    filter chips, API key status badges, saved-key removal (`clear_api_key`), and
+    zero horizontal overflow down to 320px.
 - **Historical APK Archive:**
   - All historical APKs (`v0.0.3` debug pre-release and `v0.0.4`–`v0.2.0` signed
     releases) are published on GitHub Releases and stripped from `.git` history
@@ -50,11 +63,13 @@ transcode fallback on server):
 
 ### Server (Nix-first)
 
-- Store path: `/nix/store/f9rkknjkgiq80b5291sjk1iciid65qls-vundabar-server-0.2.1`
-- Smoke test (`VUNDABAR_CONFIG` temp YAML on `127.0.0.1:18521`):
-  `/api/v1/health` returned `{"status":"ok","version":"0.2.1","git_rev":"479b64e",...}`;
-  `/css/ao3.css` served `.ao3-mode-toggle`; `SIGTERM` exited cleanly with
-  status `0`.
+- Store path: `/nix/store/7bxn3i2dhrqdizjcf7jhjy8133flzl8p-vundabar-server-0.2.1`
+- WASM assets: `/nix/store/mpm1xibzr0b53nij00x0vj7cyfrnkmhb-vundabar-wasm-assets-0.2.1`
+  (`183,515` bytes raw, `78,831` bytes gzipped, `21.9%` of `350 KiB` gate — PASS).
+- Smoke test (`VUNDABAR_CONFIG` temp YAML on `127.0.0.1:18522`):
+  `/api/v1/health` returned `{"status":"ok","version":"0.2.1","git_rev":"f114c69-dirty",...}`;
+  `/css/admin_providers.css` and `/js/admin/metadata_providers.js` served cleanly;
+  `SIGTERM` exited cleanly with status `0`.
 
 ### Android (GitHub Releases — not committed to `.git`)
 
@@ -63,10 +78,11 @@ transcode fallback on server):
   `21`, versionName `0.2.1`, 23,779,504 bytes, bundling
   `libvundabar_mobile_core.so` for all 4 ABIs).
 - `vundabar-mobile-v0.2.1-universal-release.apk.sha256` — SHA-256
-  `af48f5675b48a9f957b3209e601f6e6dd66fddb2f0a7155bef681868372e7a63`.
+  `5bfef00fb7aafa296dcbbf3657aa17b0a7c3a7d551795b617c60b0976b7b07dc`.
 
-Built from `479b64e` with `nix build .#mobile-release`
-(`/nix/store/y6hyn1ay6kgmx0m66vvw533y7ckc7zrg-vundabar-mobile-release-0.2.1`),
+Built from `f114c69` (rebuilt `0.2.1` artifact; `v0.2.1` tag moved per tag-move
+policy) with `nix build .#mobile-release`
+(`/nix/store/0p6pxn6s8zy93j8w4yh030yc57ki9sw7-vundabar-mobile-release-0.2.1`),
 then signed with `nix run .#publish-mobile-release` (APK Signature Scheme v2 + v3;
 v1 is unused because minSdk is 26).
 

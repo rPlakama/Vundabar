@@ -313,6 +313,41 @@
   min-width: 0;
 }
 
+.listen-filter-toggle {
+  flex: none;
+}
+
+.listen-filter-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.875rem 1rem;
+  border-radius: var(--md-sys-shape-corner-large);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+  background-color: var(--md-sys-color-surface-container-low);
+}
+
+.listen-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.listen-filter-field label {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.listen-filter-actions {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 /* Entry detail layout: <Cover> -> <Actions> -> <Description/Resume> -> <Tracks/Albums> */
 .listen-entry {
   display: flex;

@@ -404,10 +404,35 @@ async fn get_track_lyrics(
     Path(track_id): Path<i64>,
 ) -> AppResult<Json<ListenLyricsDto>> {
     auth.require_scope(ApiKeyScope::ReadListen)?;
-    let (track, _library) = require_track_access(&state.db, &auth, track_id).await?;
+    let (track, library) = require_track_access(&state.db, &auth, track_id).await?;
+    // 1. Check local `.lrc` sidecar in the track's album directory first.
+    if let Ok(Some(audio)) = super::access::primary_audio_file(&state.db, track.id).await {
+        let root = std::path::PathBuf::from(library.root_path);
+        let audio_path = std::path::PathBuf::from(audio.fs_path);
+        let title = track.title.clone();
+        let local = tokio::task::spawn_blocking(move || {
+            super::lyrics_local::load_local_lrc(&root, &audio_path, &title)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(local) = local {
+            return Ok(Json(ListenLyricsDto {
+                track_id,
+                provider: None,
+                source: Some("local".to_owned()),
+                instrumental: false,
+                plain_lyrics: local.plain_lyrics,
+                synced_lyrics: local.synced_lyrics,
+            }));
+        }
+    }
+    // 2. Fall back to enabled remote lyrics provider (LRCLIB).
     let configs = load_music_configs(&state).await?;
     let Some(lrclib) = configs.iter().find(|c| c.id == MetadataProviderId::Lrclib) else {
-        return Err(AppError::not_found("LRCLIB lyrics provider is not enabled"));
+        return Err(AppError::not_found(
+            "no local .lrc found and LRCLIB lyrics provider is not enabled",
+        ));
     };
     let result = fetch_lyrics(
         &state.config.user_agent,
@@ -426,7 +451,8 @@ async fn get_track_lyrics(
     .ok_or_else(|| AppError::not_found("lyrics not found"))?;
     Ok(Json(ListenLyricsDto {
         track_id,
-        provider: MetadataProviderId::Lrclib,
+        provider: Some(MetadataProviderId::Lrclib),
+        source: Some("lrclib".to_owned()),
         instrumental: result.instrumental,
         plain_lyrics: result.plain_lyrics,
         synced_lyrics: result.synced_lyrics,
@@ -526,7 +552,15 @@ pub async fn trigger_listen_library_auto_match(
                     mb_artist_id: best.mb_artist_id,
                     genres: best.genres,
                 };
-                let _ = resolve_album_cover(&task_state, album_id, &req).await;
+                // Preserve existing local `cover.*` / embedded covers during auto-match;
+                // fall back to metadata provider artwork only when no cover is cached yet.
+                let has_existing_cover =
+                    super::access::cover_album_ids(&task_state.db, &[album_id])
+                        .await
+                        .is_ok_and(|set| set.contains(&album_id));
+                if !has_existing_cover {
+                    let _ = resolve_album_cover(&task_state, album_id, &req).await;
+                }
                 let now = now_ms();
                 let updated = sqlx::query(
                     "UPDATE listen_albums SET

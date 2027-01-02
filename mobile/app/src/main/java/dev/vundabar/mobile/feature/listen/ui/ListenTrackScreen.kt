@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,18 +20,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -172,46 +179,72 @@ private fun ListenTrackContent(
                     )
                 }
             }
-            // 2. <Action buttons>
+            // 2. <Action buttons> — Play + compact Favorite split dropdown (Download, Album, Artist)
             item(key = "actions") {
-                FlowRow(
+                var menuOpen by remember { mutableStateOf(false) }
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Button(onClick = onPlay, enabled = track.playable, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Play")
                     }
-                    FilledTonalButton(onClick = onToggleLike, modifier = Modifier.focusHighlight(CircleShape)) {
-                        Icon(
-                            imageVector = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (track.liked) "Favorited" else "Favorite")
-                    }
-                    if (track.audioFileId != null || track.playable) {
-                        FilledTonalButton(onClick = onDownload, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (downloaded) "Downloaded" else "Download")
+                    Box {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilledTonalButton(onClick = onToggleLike, modifier = Modifier.focusHighlight(CircleShape)) {
+                                Icon(
+                                    imageVector = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (track.liked) "Favorited" else "Favorite")
+                            }
+                            FilledTonalButton(
+                                onClick = { menuOpen = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.focusHighlight(CircleShape),
+                            ) {
+                                Icon(Icons.Rounded.ArrowDropDown, contentDescription = "More track actions")
+                            }
                         }
-                    }
-                    track.albumId?.let { albumId ->
-                        FilledTonalButton(onClick = { onOpenAlbum(albumId) }, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.Album, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Album")
-                        }
-                    }
-                    track.artistId?.let { artistId ->
-                        FilledTonalButton(onClick = { onOpenArtist(artistId) }, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Artist")
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (track.audioFileId != null || track.playable) {
+                                DropdownMenuItem(
+                                    text = { Text(if (downloaded) "Downloaded" else "Download") },
+                                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onDownload()
+                                    },
+                                )
+                            }
+                            track.albumId?.let { albumId ->
+                                DropdownMenuItem(
+                                    text = { Text("Album") },
+                                    leadingIcon = { Icon(Icons.Rounded.Album, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenAlbum(albumId)
+                                    },
+                                )
+                            }
+                            track.artistId?.let { artistId ->
+                                DropdownMenuItem(
+                                    text = { Text("Artist") },
+                                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenArtist(artistId)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

@@ -92,11 +92,14 @@ pub struct ListenApplyIdentifyResponse {
     pub cover_url: Option<String>,
 }
 
-/// Lyrics response for `GET /api/v1/listen/tracks/{id}/lyrics` (LRCLIB).
+/// Lyrics response for `GET /api/v1/listen/tracks/{id}/lyrics` (local `.lrc` or LRCLIB).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenLyricsDto {
     pub track_id: i64,
-    pub provider: MetadataProviderId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<MetadataProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub instrumental: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_lyrics: Option<String>,

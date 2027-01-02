@@ -32,6 +32,7 @@ pub mod catalog;
 pub mod catalog_browse;
 pub mod discover;
 pub mod home;
+mod lyrics_local;
 pub mod metadata_api;
 pub mod playback;
 pub mod progress;

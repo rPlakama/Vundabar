@@ -403,29 +403,26 @@ pub(crate) fn prepare_covers(
 ) -> Vec<PreparedAlbumCover> {
     let mut prepared = Vec::new();
     for source in sources {
-        let embedded = read_embedded_cover(
-            &source.audio_path,
-            &source.container,
-            source.cover_offset,
-            source.cover_len,
-        );
-        let (bytes, source_path) = match embedded {
-            Some(bytes) => (Some(bytes), String::new()),
-            None => {
-                let sibling = find_sibling_cover(&source.album_dir);
-                let bytes = sibling.as_ref().and_then(|path| {
-                    let meta = std::fs::metadata(path).ok()?;
-                    if meta.len() > MAX_COVER_BYTES {
-                        return None;
-                    }
-                    std::fs::read(path).ok()
-                });
-                (
-                    bytes,
-                    sibling
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                )
+        // Prefer local `cover.*` / `folder.*` / `front.*` / `album.*` / `artwork.*`
+        // in the album directory first, then fall back to embedded track art.
+        let sibling = find_sibling_cover(&source.album_dir);
+        let sibling_bytes = sibling.as_ref().and_then(|path| {
+            let meta = std::fs::metadata(path).ok()?;
+            if meta.len() > MAX_COVER_BYTES {
+                return None;
+            }
+            std::fs::read(path).ok()
+        });
+        let (bytes, source_path) = match (sibling_bytes, sibling) {
+            (Some(bytes), Some(path)) => (Some(bytes), path.to_string_lossy().into_owned()),
+            _ => {
+                let embedded = read_embedded_cover(
+                    &source.audio_path,
+                    &source.container,
+                    source.cover_offset,
+                    source.cover_len,
+                );
+                (embedded, String::new())
             }
         };
         if let Some(bytes) = bytes

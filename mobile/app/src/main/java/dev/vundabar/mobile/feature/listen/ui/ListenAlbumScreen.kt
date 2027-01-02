@@ -4,9 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -26,12 +29,17 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -183,49 +191,76 @@ private fun ListenAlbumContent(
                     )
                 }
             }
-            // 2. <Action buttons>
+            // 2. <Action buttons> — Play + compact Favorite split dropdown (Shuffle, Download, Artist)
             item(key = "actions") {
-                FlowRow(
+                var menuOpen by remember { mutableStateOf(false) }
+                val allDone = detail.tracks.isNotEmpty() && downloadedTracks >= detail.tracks.size
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Button(onClick = { onPlayFrom(0) }, enabled = playable, modifier = Modifier.focusHighlight(CircleShape)) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Play")
                     }
-                    FilledTonalButton(onClick = onShuffle, enabled = playable, modifier = Modifier.focusHighlight(CircleShape)) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Shuffle")
-                    }
-                    if (detail.liked) {
-                        Button(onClick = onToggleAlbumLike, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Favorited")
+                    Box {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (detail.liked) {
+                                Button(onClick = onToggleAlbumLike, modifier = Modifier.focusHighlight(CircleShape)) {
+                                    Icon(Icons.Rounded.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Favorited")
+                                }
+                            } else {
+                                FilledTonalButton(onClick = onToggleAlbumLike, modifier = Modifier.focusHighlight(CircleShape)) {
+                                    Icon(Icons.Rounded.FavoriteBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Favorite")
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = { menuOpen = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.focusHighlight(CircleShape),
+                            ) {
+                                Icon(Icons.Rounded.ArrowDropDown, contentDescription = "More album actions")
+                            }
                         }
-                    } else {
-                        FilledTonalButton(onClick = onToggleAlbumLike, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.FavoriteBorder, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Favorite")
-                        }
-                    }
-                    if (playable) {
-                        val allDone = detail.tracks.isNotEmpty() && downloadedTracks >= detail.tracks.size
-                        FilledTonalButton(onClick = onDownloadAlbum, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (allDone) "Downloaded" else "Download")
-                        }
-                    }
-                    album.artistId?.let { artistId ->
-                        FilledTonalButton(onClick = { onOpenArtist(artistId) }, modifier = Modifier.focusHighlight(CircleShape)) {
-                            Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Artist")
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Shuffle") },
+                                leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null) },
+                                enabled = playable,
+                                onClick = {
+                                    menuOpen = false
+                                    onShuffle()
+                                },
+                            )
+                            if (playable) {
+                                DropdownMenuItem(
+                                    text = { Text(if (allDone) "Downloaded" else "Download") },
+                                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onDownloadAlbum()
+                                    },
+                                )
+                            }
+                            album.artistId?.let { artistId ->
+                                DropdownMenuItem(
+                                    text = { Text("Artist") },
+                                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenArtist(artistId)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

@@ -9,9 +9,9 @@ import {
   el,
   emptyState,
   errorState,
-  linkButton,
   renderSkeleton,
   showSnackbar,
+  splitButton,
 } from '../../core/components.js';
 import { openIdentifyDialog } from '../../core/identify_dialog.js';
 import { applyCoverPalette, clearCoverPalette } from '../../core/theme.js';
@@ -142,20 +142,48 @@ export async function mountAlbum(root, ctx = {}) {
         onClick: () => playListenQueue(tracks, 0),
       }),
     );
-    actions.appendChild(
-      button({
+    const favoriteMenuItems = [
+      {
         label: 'Shuffle',
         icon: 'shuffle',
-        variant: 'tonal',
         disabled: !hasPlayable,
-        onClick: () => playListenQueue(tracks, 0, { shuffle: true }),
-      }),
-    );
+        onSelect: () => playListenQueue(tracks, 0, { shuffle: true }),
+      },
+      firstPlayable
+        ? {
+            label: 'Download',
+            icon: 'download',
+            onSelect: () => triggerAudioDownload(firstPlayable.audio_file_id, firstPlayable.title || album.title || ''),
+          }
+        : null,
+      album.artist_id
+        ? {
+            label: 'Artist',
+            icon: 'user',
+            href: `/listen/artist/${encodeURIComponent(String(album.artist_id))}`,
+          }
+        : null,
+      isAdminUser()
+        ? {
+            label: 'Identify',
+            icon: 'edit',
+            onSelect: () =>
+              openIdentifyDialog({
+                kind: 'listen_album',
+                id: album.id,
+                title: album.title || '',
+                onApplied: () => void load(),
+              }),
+          }
+        : null,
+    ].filter(Boolean);
     actions.appendChild(
-      button({
+      splitButton({
         label: detail.liked ? 'Favorited' : 'Favorite',
         icon: detail.liked ? 'heart-filled' : 'heart',
         variant: detail.liked ? 'filled' : 'tonal',
+        menuLabel: 'More album actions',
+        menuItems: favoriteMenuItems,
         onClick: async () => {
           const next = !detail.liked;
           detail.liked = next;
@@ -170,42 +198,6 @@ export async function mountAlbum(root, ctx = {}) {
         },
       }),
     );
-    if (firstPlayable) {
-      actions.appendChild(
-        button({
-          label: 'Download',
-          icon: 'download',
-          variant: 'outlined',
-          onClick: () => triggerAudioDownload(firstPlayable.audio_file_id, firstPlayable.title || album.title || ''),
-        }),
-      );
-    }
-    if (album.artist_id) {
-      actions.appendChild(
-        linkButton({
-          href: `/listen/artist/${encodeURIComponent(String(album.artist_id))}`,
-          label: 'Artist',
-          icon: 'user',
-          variant: 'outlined',
-        }),
-      );
-    }
-    if (isAdminUser()) {
-      actions.appendChild(
-        button({
-          label: 'Identify',
-          icon: 'edit',
-          variant: 'text',
-          onClick: () =>
-            openIdentifyDialog({
-              kind: 'listen_album',
-              id: album.id,
-              title: album.title || '',
-              onApplied: () => void load(),
-            }),
-        }),
-      );
-    }
 
     const resume = buildResumeCard({
       overview: detail.overview,
@@ -397,11 +389,37 @@ export async function mountTrack(root, ctx = {}) {
         onClick: () => playListenQueue([track], 0),
       }),
     );
+    const dlId = (audio && audio.id) || track.audio_file_id;
+    const trackMenuItems = [
+      dlId
+        ? {
+            label: 'Download',
+            icon: 'download',
+            onSelect: () => triggerAudioDownload(dlId, track.title || ''),
+          }
+        : null,
+      track.album_id
+        ? {
+            label: 'Album',
+            icon: 'listen',
+            href: `/listen/album/${encodeURIComponent(String(track.album_id))}`,
+          }
+        : null,
+      track.artist_id
+        ? {
+            label: 'Artist',
+            icon: 'user',
+            href: `/listen/artist/${encodeURIComponent(String(track.artist_id))}`,
+          }
+        : null,
+    ].filter(Boolean);
     actions.appendChild(
-      button({
+      splitButton({
         label: track.liked ? 'Favorited' : 'Favorite',
         icon: track.liked ? 'heart-filled' : 'heart',
         variant: track.liked ? 'filled' : 'tonal',
+        menuLabel: 'More track actions',
+        menuItems: trackMenuItems,
         onClick: async () => {
           const next = !track.liked;
           track.liked = next;
@@ -416,37 +434,6 @@ export async function mountTrack(root, ctx = {}) {
         },
       }),
     );
-    const dlId = (audio && audio.id) || track.audio_file_id;
-    if (dlId) {
-      actions.appendChild(
-        button({
-          label: 'Download',
-          icon: 'download',
-          variant: 'outlined',
-          onClick: () => triggerAudioDownload(dlId, track.title || ''),
-        }),
-      );
-    }
-    if (track.album_id) {
-      actions.appendChild(
-        linkButton({
-          href: `/listen/album/${encodeURIComponent(String(track.album_id))}`,
-          label: 'Album',
-          icon: 'listen',
-          variant: 'outlined',
-        }),
-      );
-    }
-    if (track.artist_id) {
-      actions.appendChild(
-        linkButton({
-          href: `/listen/artist/${encodeURIComponent(String(track.artist_id))}`,
-          label: 'Artist',
-          icon: 'user',
-          variant: 'outlined',
-        }),
-      );
-    }
 
     const lyricsWrap = el('div', { class: 'listen-section' });
     if (!lyricsState.loaded) {

@@ -125,16 +125,18 @@ pub extern "system" fn Java_dev_vundabar_mobile_core_rust_RustPlayerBridge_nativ
         let raw_win = if surface.is_null() {
             std::ptr::null_mut()
         } else {
-            // SAFETY: JNIEnv and Android Surface jobject are valid for this call.
+            // SAFETY: `env` and `surface` are valid JNI references for the
+            // duration of this call; the helper retains a new ANativeWindow
+            // reference on success.
             unsafe {
-                crate::player::ndk_media::ANativeWindow_fromSurface(
+                crate::player::ndk_ffi::native_window_from_surface(
                     env.get_raw().cast::<c_void>(),
                     surface.as_raw().cast::<c_void>(),
                 )
-                .cast::<c_void>()
             }
         };
-        // SAFETY: `raw_win` is either null or freshly retained by `ANativeWindow_fromSurface`.
+        // SAFETY: `raw_win` is either null or freshly retained by
+        // `ANativeWindow_fromSurface`; ownership transfers to the pipeline.
         unsafe { player.set_surface(raw_win) };
     }
     #[cfg(not(target_os = "android"))]
@@ -171,6 +173,26 @@ pub extern "system" fn Java_dev_vundabar_mobile_core_rust_RustPlayerBridge_nativ
     };
     player.open(rt.rt.handle(), req);
     1
+}
+
+/// Send one queue command JSON (`nativeQueueCommand`). Returns `true` only
+/// when the command parsed and was applied; malformed commands never mutate
+/// engine state.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_vundabar_mobile_core_rust_RustPlayerBridge_nativeQueueCommand(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    command_json: JString<'_>,
+) -> jboolean {
+    let Some(raw) = read_jstring(&mut env, command_json) else {
+        return 0;
+    };
+    let ok = MobileRuntime::global()
+        .ok()
+        .and_then(|rt| rt.player(handle))
+        .is_some_and(|player| player.queue_command(&raw));
+    u8::from(ok)
 }
 
 #[unsafe(no_mangle)]

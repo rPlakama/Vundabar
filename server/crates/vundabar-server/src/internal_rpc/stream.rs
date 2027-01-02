@@ -300,6 +300,7 @@ pub(crate) async fn handle_watch_subtitle(
         let res = crate::watch::playback::subtitles::get_subtitle(
             State(Arc::clone(state)),
             auth,
+            HeaderMap::new(),
             Path((media_file_id.to_string(), stream_index.to_string())),
             Query(query),
         )
@@ -392,6 +393,7 @@ pub(crate) async fn handle_watch_font(
         let res = crate::watch::playback::subtitles::fonts::get_font(
             State(Arc::clone(state)),
             auth,
+            HeaderMap::new(),
             Path((media_file_id.to_string(), attachment_index.to_string())),
         )
         .await;

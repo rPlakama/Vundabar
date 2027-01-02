@@ -928,6 +928,16 @@
   "androidx/loader/loader/1.0.0/loader-1.0.0": {
    "aar": "sha256-Efc1yztVxFjUcL7Z4lJUN1tRi0sbrWkmeDpwJtsPUCU="
   },
+  "androidx/media#media/1.7.0": {
+   "aar": "sha256-gaGZ7ofG09Wfs199vscbPx1QcShhEJm2rDpLHFoL8fk=",
+   "module": "sha256-mW9kYoSi2YGJnNrDKCJJ4OHyCrgoOKCHXcZr0mTSSWE=",
+   "pom": "sha256-aWZWt+Pr3u8hbtsti7qg85UkiGTC/DSxmfvCTzJmuOE="
+  },
+  "androidx/media/media/1.7.0/media-1.7.0": {
+   "aar": "sha256-gaGZ7ofG09Wfs199vscbPx1QcShhEJm2rDpLHFoL8fk=",
+   "module": "sha256-mW9kYoSi2YGJnNrDKCJJ4OHyCrgoOKCHXcZr0mTSSWE=",
+   "pom": "sha256-aWZWt+Pr3u8hbtsti7qg85UkiGTC/DSxmfvCTzJmuOE="
+  },
   "androidx/media3#media3-common/1.8.0": {
    "aar": "sha256-AB77bODSGWWjLBe5xb4xfAfIci+2gGAbGZBvZAZFNrI=",
    "module": "sha256-dIQ2dklfZJE8LfZHi3TeB1NZ9BbT1Vhil3ynGkGORT0=",
@@ -967,6 +977,11 @@
    "aar": "sha256-d4MSzYqZdd69UMhqIK5O17B3D/Q+m3Ks+2Zktu02064=",
    "module": "sha256-elTHbUSfzmPzZ4Qls/dJevofgZWK+FiR2q0bNobrs/Y=",
    "pom": "sha256-PJH3MoBLChKmqJEUNd08L8cxb9IDzDPZHK9k0U351CM="
+  },
+  "androidx/media3#media3-session/1.8.0": {
+   "aar": "sha256-xUxo5ANnWqwCyIwa/78sKiBpTjqkuoH0136XSteELsw=",
+   "module": "sha256-EcTELgG9u11IUftUSkHW0eEm+oGHfkve1JNANSE69ws=",
+   "pom": "sha256-imqrHRywhpkqCJykxNNJLxNUKwlrv1ScRrt6WpszbGw="
   },
   "androidx/media3#media3-ui/1.8.0": {
    "aar": "sha256-nzmgrIVWJanjzRBbz3fDBi7EILKsikdvw0RV9VP/6WY=",
@@ -1012,6 +1027,11 @@
    "aar": "sha256-d4MSzYqZdd69UMhqIK5O17B3D/Q+m3Ks+2Zktu02064=",
    "module": "sha256-elTHbUSfzmPzZ4Qls/dJevofgZWK+FiR2q0bNobrs/Y=",
    "pom": "sha256-PJH3MoBLChKmqJEUNd08L8cxb9IDzDPZHK9k0U351CM="
+  },
+  "androidx/media3/media3-session/1.8.0/media3-session-1.8.0": {
+   "aar": "sha256-xUxo5ANnWqwCyIwa/78sKiBpTjqkuoH0136XSteELsw=",
+   "module": "sha256-EcTELgG9u11IUftUSkHW0eEm+oGHfkve1JNANSE69ws=",
+   "pom": "sha256-imqrHRywhpkqCJykxNNJLxNUKwlrv1ScRrt6WpszbGw="
   },
   "androidx/media3/media3-ui/1.8.0/media3-ui-1.8.0": {
    "aar": "sha256-nzmgrIVWJanjzRBbz3fDBi7EILKsikdvw0RV9VP/6WY=",

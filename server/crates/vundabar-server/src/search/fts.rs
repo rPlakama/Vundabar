@@ -34,11 +34,11 @@ use super::query::text_tokens;
 use super::sql::SqlBuilder;
 use super::{AO3_LIBRARY_NAME, LibraryScope, nucleo_index};
 
-const TEXT_MATCH_SCORE: f32 = 1.0;
+pub(super) const TEXT_MATCH_SCORE: f32 = 1.0;
 const SERIES_TITLE_MATCH_SCORE: f32 = 0.8;
 const CROSS_FIELD_SCORE: f32 = 0.7;
 const SERIES_HIT_SCORE: f32 = 0.6;
-const TAG_ONLY_SCORE: f32 = 1.0;
+pub(super) const TAG_ONLY_SCORE: f32 = 1.0;
 /// LIKE fallback fetches a wider row window so relevance re-ordering in Rust
 /// has enough candidates to rank.
 const LIKE_FETCH_FACTOR: usize = 4;
@@ -54,18 +54,18 @@ const READ_TAGS: TagTables = TagTables {
 };
 
 /// Link table + entry column for the tag `EXISTS` predicates.
-struct TagTables {
-    links: &'static str,
-    entry_column: &'static str,
+pub(super) struct TagTables {
+    pub(super) links: &'static str,
+    pub(super) entry_column: &'static str,
 }
 
 /// Tag ids resolved per parsed tag (Unicode-aware lowercase match against the
 /// `watch_tags` / `read_tags` rows). An empty id list means the tag does not
 /// exist in this space: `@tag` then matches nothing and `!@tag` excludes
 /// nothing.
-struct ResolvedTags {
-    include: Vec<Vec<i64>>,
-    exclude: Vec<Vec<i64>>,
+pub(super) struct ResolvedTags {
+    pub(super) include: Vec<Vec<i64>>,
+    pub(super) exclude: Vec<Vec<i64>>,
 }
 
 async fn resolve_tags(
@@ -155,7 +155,9 @@ pub(crate) async fn search_fts(
     match space {
         MediaSpace::Watch => search_watch(db, parsed, &tokens, scope, &tags, limit).await,
         MediaSpace::Read => search_read(db, parsed, &tokens, scope, &tags, limit).await,
-        MediaSpace::Listen => Ok(Vec::new()),
+        MediaSpace::Listen => {
+            super::listen_fts::search_listen(db, parsed, &tokens, scope, &tags, limit).await
+        }
     }
 }
 
@@ -281,13 +283,13 @@ async fn search_read(
     finish_hits(db, MediaSpace::Read, parsed, hits, limit).await
 }
 
-fn like_fetch_limit(limit: usize) -> usize {
+pub(super) fn like_fetch_limit(limit: usize) -> usize {
     limit
         .saturating_mul(LIKE_FETCH_FACTOR)
         .clamp(1, LIKE_FETCH_MAX)
 }
 
-fn limit_i64(limit: usize) -> i64 {
+pub(super) fn limit_i64(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
 }
 
@@ -664,7 +666,7 @@ fn parse_read_series_row(row: &sqlx::sqlite::SqliteRow) -> Result<FtsHit, sqlx::
 
 /// Append `@tag` include (`AND EXISTS`) and `!@tag` exclude (`AND NOT EXISTS`)
 /// predicates for a Watch item or Read work row using resolved tag ids.
-fn push_tag_filters(
+pub(super) fn push_tag_filters(
     sql: &mut SqlBuilder,
     entry_expr: &str,
     tables: &TagTables,
@@ -697,7 +699,7 @@ fn push_tag_filters(
 /// Append one `AND`-ed `LIKE` group per token over the given trusted columns
 /// (`coalesce(col, '') LIKE ?N ESCAPE '\'`). The same token placeholder is
 /// reused across columns.
-fn push_like_all(sql: &mut SqlBuilder, tokens: &[String], columns: &[&str]) {
+pub(super) fn push_like_all(sql: &mut SqlBuilder, tokens: &[String], columns: &[&str]) {
     for (token_index, token) in tokens.iter().enumerate() {
         if token_index > 0 {
             sql.push(" AND ");
@@ -737,7 +739,7 @@ fn push_read_acl(sql: &mut SqlBuilder, scope: &LibraryScope) {
 /// Build a safe FTS5 `MATCH` expression: every alphanumeric token is quoted
 /// (embedded quotes doubled) and joined with `AND`, so user input can never
 /// inject FTS operators or column filters.
-fn fts_expression(tokens: &[String]) -> Option<String> {
+pub(super) fn fts_expression(tokens: &[String]) -> Option<String> {
     if tokens.is_empty() {
         return None;
     }
@@ -753,7 +755,7 @@ fn looks_like_fts_error(message: &str) -> bool {
     lower.contains("fts") || lower.contains("syntax error")
 }
 
-fn is_fts_query_error(err: &sqlx::Error) -> bool {
+pub(super) fn is_fts_query_error(err: &sqlx::Error) -> bool {
     match err {
         sqlx::Error::Database(db_err) => looks_like_fts_error(db_err.message()),
         _ => false,
@@ -762,7 +764,7 @@ fn is_fts_query_error(err: &sqlx::Error) -> bool {
 
 /// Relevance for LIKE-retried rows: title `1.0`, subtitle/series `0.8`, other
 /// (cross-field/overview) `0.7`.
-fn like_score(tokens: &[String], title: &str, subtitle: Option<&str>) -> f32 {
+pub(super) fn like_score(tokens: &[String], title: &str, subtitle: Option<&str>) -> f32 {
     let title_lower = title.to_lowercase();
     if tokens
         .iter()

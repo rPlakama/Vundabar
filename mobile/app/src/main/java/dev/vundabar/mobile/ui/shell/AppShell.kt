@@ -44,7 +44,10 @@ import dev.vundabar.mobile.core.auth.ServerCredentials
 import dev.vundabar.mobile.core.network.ActiveScan
 import dev.vundabar.mobile.core.network.dto.BrandingDto
 import dev.vundabar.mobile.core.network.dto.MediaSpace
+import dev.vundabar.mobile.PendingRoute
 import dev.vundabar.mobile.feature.connect.ConnectScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenMiniPlayer
+import dev.vundabar.mobile.feature.listen.ui.ListenPlayerViewModel
 import dev.vundabar.mobile.ui.components.LocalServerBaseUrl
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.navigation.Routes
@@ -113,6 +116,8 @@ private fun MainShell(
     val backStack by navController.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: Routes.WATCH_HOME
     val immersive = isImmersiveRoute(route)
+    val listenPlayer: ListenPlayerViewModel = hiltViewModel()
+    val pendingRoute by PendingRoute.route.collectAsStateWithLifecycle()
 
     val lastWatchRouteState = rememberSaveable { mutableStateOf(Routes.WATCH_HOME) }
     val lastReadRouteState = rememberSaveable { mutableStateOf(Routes.READ_HOME) }
@@ -121,6 +126,23 @@ private fun MainShell(
 
     val activeSpace = spaceForRoute(route) ?: mediaSpaceFromWire(lastSpaceNameState.value)
     val activeDest = activeDestinationId(route, activeSpace)
+
+    // Notification content-intent taps request `listen/now` via PendingRoute.
+    // Outside the Listen space, seed Listen Home first so Back lands in Listen
+    // instead of Watch; inside Listen, return to whichever screen opened it.
+    LaunchedEffect(pendingRoute, backStack) {
+        val target = pendingRoute ?: return@LaunchedEffect
+        if (backStack == null) return@LaunchedEffect
+        val currentDestination = navController.currentBackStackEntry?.destination?.route.orEmpty()
+        if (target == Routes.LISTEN_NOW && !currentDestination.startsWith("listen/")) {
+            navController.navigate(Routes.LISTEN_HOME) {
+                launchSingleTop = true
+                popUpTo(Routes.WATCH_HOME) { inclusive = false }
+            }
+        }
+        navController.navigate(target) { launchSingleTop = true }
+        PendingRoute.consume()
+    }
 
     LaunchedEffect(route, backStack) {
         val actual = resolvedRoute(backStack) ?: return@LaunchedEffect
@@ -178,6 +200,16 @@ private fun MainShell(
     val navigateTo: (String) -> Unit = { target ->
         navController.navigate(target) { launchSingleTop = true }
     }
+    val openNowPlaying: () -> Unit = { navigateTo(Routes.LISTEN_NOW) }
+    // Collects playback state inside the compact bar (zero height when idle), so
+    // 250 ms position updates never recompose the Scaffold / NavHost / top bar.
+    val listenMiniPlayer: @Composable (Boolean) -> Unit = { applyNavigationBarInset ->
+        ListenMiniPlayer(
+            player = listenPlayer,
+            onOpen = openNowPlaying,
+            applyNavigationBarInset = applyNavigationBarInset,
+        )
+    }
 
     val onSpaceSelectedLambda: (MediaSpace) -> Unit = { space ->
         val liveRoute = resolvedRoute(navController.currentBackStackEntry)
@@ -226,7 +258,7 @@ private fun MainShell(
         }
 
     if (immersive) {
-        ShellNavHost(navController, app, Modifier.fillMaxSize())
+        ShellNavHost(navController, app, listenPlayer, Modifier.fillMaxSize())
     } else {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val width = maxWidth
@@ -264,35 +296,39 @@ private fun MainShell(
                         ) {
                             Scaffold(
                                 topBar = { topBarContent(true) { scope.launch { drawerState.open() } } },
+                                bottomBar = { listenMiniPlayer(true) },
                             ) { inner ->
-                                ShellNavHost(navController, app, Modifier.padding(inner))
+                                ShellNavHost(navController, app, listenPlayer, Modifier.padding(inner))
                             }
                         }
                     } else {
                         Scaffold(
                             topBar = { topBarContent(false) {} },
                             bottomBar = {
-                                NavigationBar {
-                                    primaryDestinations(activeSpace).forEach { dest ->
-                                        NavigationBarItem(
-                                            selected = activeDest == dest.id,
-                                            onClick = { currentNavigateTop(dest.route) },
-                                            icon = { Icon(dest.icon, contentDescription = null) },
-                                            label = {
-                                                Text(
-                                                    text = dest.label,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            },
-                                            modifier = Modifier.focusHighlight(RoundedCornerShape(14.dp)),
-                                        )
+                                Column {
+                                    listenMiniPlayer(false)
+                                    NavigationBar {
+                                        primaryDestinations(activeSpace).forEach { dest ->
+                                            NavigationBarItem(
+                                                selected = activeDest == dest.id,
+                                                onClick = { currentNavigateTop(dest.route) },
+                                                icon = { Icon(dest.icon, contentDescription = null) },
+                                                label = {
+                                                    Text(
+                                                        text = dest.label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                },
+                                                modifier = Modifier.focusHighlight(RoundedCornerShape(14.dp)),
+                                            )
+                                        }
                                     }
                                 }
                             },
                         ) { inner ->
-                            ShellNavHost(navController, app, Modifier.padding(inner))
+                            ShellNavHost(navController, app, listenPlayer, Modifier.padding(inner))
                         }
                     }
                 }
@@ -324,8 +360,9 @@ private fun MainShell(
                         Scaffold(
                             modifier = Modifier.weight(1f),
                             topBar = { topBarContent(false) {} },
+                            bottomBar = { listenMiniPlayer(true) },
                         ) { inner ->
-                            ShellNavHost(navController, app, Modifier.padding(inner))
+                            ShellNavHost(navController, app, listenPlayer, Modifier.padding(inner))
                         }
                     }
                 }
@@ -348,8 +385,9 @@ private fun MainShell(
                     ) {
                         Scaffold(
                             topBar = { topBarContent(false) {} },
+                            bottomBar = { listenMiniPlayer(true) },
                         ) { inner ->
-                            ShellNavHost(navController, app, Modifier.padding(inner))
+                            ShellNavHost(navController, app, listenPlayer, Modifier.padding(inner))
                         }
                     }
                 }

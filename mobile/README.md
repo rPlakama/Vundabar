@@ -9,7 +9,7 @@ This is a clean-room implementation: only build configuration (`deps.json`, Grad
 From the repository root on `x86_64-linux`:
 
 ```sh
-# Reproducible offline debug APK (Hilt/KSP + Compose + Media3; Nix sandbox, no network)
+# Reproducible offline debug APK (Hilt/KSP + Compose + Media3 + Rust/NDK player; Nix sandbox, no network)
 nix build .#mobile
 
 # R8-minified unsigned release APK (signing material never enters the Nix store)
@@ -25,9 +25,40 @@ nix develop -c bash -c 'cd mobile && gradle :app:testDebugUnitTest :app:assemble
 
 Release signing (never committed, never in `/nix/store`): `VUNDABAR_RELEASE_STORE_FILE`, `VUNDABAR_RELEASE_STORE_PASSWORD`, `VUNDABAR_RELEASE_KEY_ALIAS`, optional `VUNDABAR_RELEASE_KEY_PASSWORD`. Without them `assembleRelease` emits `app-release-unsigned.apk`; `publish-mobile-release` signs with SDK `apksigner` and refuses to publish an unsigned "release". Debug builds keep the debug signing config only.
 
-`mobile/deps.json` is the pinned Gradle dependency lockfile consumed by `pkgs.gradle_9.fetchDeps` through the nixpkgs mitm-cache. It carries the reference build's verified artifact set plus Media3 1.8.0 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-ui` + transitives), JUnit 4.13.2/hamcrest, and `androidx.fragment:fragment:1.5.4` (pinned explicitly because Hilt 2.59.2 declares fragment 1.5.1, which is not in the cache). The FOD keeps the derivation name `luthesca-mobile-deps` on purpose so its content-addressed output path stays stable; the app packages are `vundabar-mobile-0.1.0` / `vundabar-mobile-release-0.1.0`. Because the Gradle dependency set is fixed offline, Room, WorkManager and Paging 3 are intentionally not used (see Divergences).
+`mobile/deps.json` is the pinned Gradle dependency lockfile consumed by `pkgs.gradle_9.fetchDeps` through the nixpkgs mitm-cache. It carries the reference build's verified artifact set plus Media3 1.8.0 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-ui`, `media3-session` + transitives including `androidx.media:media:1.7.0`), JUnit 4.13.2/hamcrest, and `androidx.fragment:fragment:1.5.4` (pinned explicitly because Hilt 2.59.2 declares fragment 1.5.1, which is not in the cache). The FOD keeps the derivation name `luthesca-mobile-deps` on purpose so its content-addressed output path stays stable; the app packages are `vundabar-mobile-0.2.0` / `vundabar-mobile-release-0.2.0`. Because the Gradle dependency set is fixed offline, Room, WorkManager and Paging 3 are intentionally not used (see Divergences).
 
-### Status on this workstation (updated 2026-12-27)
+### Native player round (current)
+
+The Android player is now **Media3 Jetpack media layer + in-house Rust/NDK engine**:
+Media3 supplies `Player`/`SimpleBasePlayer`, `MediaSessionService`/`MediaSession`,
+the media notification and `PlayerView`; `mobile/rust-core` is the only decoder /
+output / queue backend (no FFmpeg dependency). See
+[`docs/android-native-player.md`](../docs/android-native-player.md) for the full
+architecture, JNI contract and risks.
+
+| Check | Command | Result |
+| :--- | :--- | :--- |
+| Rust host tests | `cargo test` in `mobile/rust-core` | **120 passed / 0 failed** (run 5×) |
+| Rust Android libs | `nix build .#mobile-rust-core` | **SUCCESS** — four ABI `libvundabar_mobile_core.so`, `nativeQueueCommand` exported |
+| Android JVM tests | `gradle :app:testDebugUnitTest` (dev shell, `.nix-state/gradle`) | **511 tests / 47 classes / 0 failures** (listen.playback 146, watch.player 79) |
+| Debug/release APK (local Gradle) | `:app:assembleDebug` / `:app:assembleRelease` | **BUILD SUCCESSFUL**; release R8 + lintVital passed |
+| Nix Android tests | `nix build .#mobile-tests` | **SUCCESS** (offline Gradle, sandbox) |
+| Nix debug APK | `nix build .#mobile` | **SUCCESS** — APK ships all four `libvundabar_mobile_core.so` ABIs + Media3 session classes |
+| Nix release APK | `nix build .#mobile-release` | **SUCCESS** (unsigned R8/lintVital; signing/publish unchanged) |
+| Modularity | `bash scripts/check-modularity.sh --quiet` | **PASS** (0 failures; largest Rust 774 LOC, largest Kotlin 787 LOC) |
+
+Listen server backend: scanner + `/api/v1/listen/*` + Range streaming + Subsonic
+subset + `space=listen` search; `vundabar-server --lib` 333 tests, Listen module
+35 tests, `vundabar-types` 34, `vundabar-probe` 32; `check-modularity.sh` PASS.
+
+Known limitations/risks for this round are tracked at the end of
+`docs/android-native-player.md`: real-device codec/AAudio/MediaSession/notification
+smoke, no M4A/AAC scanning, no Listen collections/playlists. The pre-existing
+Rust `cargo fmt` baseline was cleaned up in the same round (`audio` and
+`translation_resolver` split into <800 LOC modules), and the Rust fmt/clippy/test
+and repo modularity gates are green.
+
+### Earlier UI round snapshot (2026-12-27, before native player)
 
 | Check | Command | Result |
 | :--- | :--- | :--- |
@@ -110,7 +141,9 @@ mobile/
 │       │   │   ├── connect/        # Connect / first-run setup / login / API-key flow
 │       │   │   ├── settings/       # Appearance, sync, downloads, API keys, sessions, password, sign-out
 │       │   │   ├── watch/          # Home, library index/grid, item detail, series, lists, view models
-│       │   │   │   └── player/     # PlayerViewModel, PlayerMediaFactory, PlayerScreen (ExoPlayer)
+│       │   │   │   └── player/     # PlayerViewModel, PlayerMediaFactory, PlayerScreen,
+│       │   │   │                   # WatchMedia3Player/PlayerMediaSession (Media3 + Rust engine),
+│       │   │   │                   # PlayerFallbackExo (fallback only when native lib is absent)
 │       │   │   ├── read/           # Home, library, work detail (Resume + Actions split), series,
 │       │   │   │                   # lists, view models, ReadDetailActions
 │       │   │   ├── reader/         # ReaderViewModel, ReaderHostScreen
@@ -123,6 +156,8 @@ mobile/
 │       │   │   │                   # NovelLayout (shared geometry), NovelPageRender (page/scroll render, TOC row),
 │       │   │   │                   # NovelImageView (full-page/inline illustrations), NovelReaderHud,
 │       │   │   │                   # NovelHudLogic (pure)
+│       │   │   ├── listen/        # Listen home/catalog/detail/likes/history/now playing; playback/
+│       │   │   │                   # ListenPlaybackController, ListenMedia3Player, MediaSessionService
 │       │   │   ├── search/         # Shared Watch/Read hybrid search: @Library/@tag + !@Library/!@tag
 │       │   │   │                   # chips, @AO3 (Read), quoted multi-word names
 │       │   │   ├── ao3/            # AO3 hub (cookie handoff, status, search), work detail/import
@@ -137,7 +172,8 @@ mobile/
 │       │       ├── navigation/     # Routes, destinations, space mapping, server-route mapping
 │       │       └── shell/          # AppViewModel, AppShell (adaptive chrome), AppChrome, AppNavigation
 │       └── test/java/dev/vundabar/mobile/   # pure-JVM unit tests (see Tests)
-├── rust-core/                      # optional JNI helper crate placeholder (not built)
+├── rust-core/                      # in-house Rust/NDK player: streaming source, demux, codec/AAudio,
+│                                   # queue, sync, JNI bridge; built for 4 Android ABIs by Nix
 ├── deps.json                       # pinned Gradle dependency lockfile for offline Nix builds
 ├── package.nix                     # mobile / mobile-release / depsCache / devShellInputs / mkPublishApp
 ├── compose-stability.conf          # DTO/auth/sync/reader/theme packages marked stable for Compose
@@ -166,7 +202,7 @@ mobile/
 - [x] SSE `/api/v1/events` with reconnect + health probe + offline state; unknown event types ignored.
 - [x] Encrypted `ServerCredentialsStore` (Android Keystore AES-256-GCM), cookie session + CSRF + Bearer API key, pinned origin, secret redaction; unit tests for codec/redaction/origin/interceptors.
 - [x] `compose-stability.conf` + `@Immutable` state models / immutable DTO usage; no mutable state in DTOs.
-- [x] `rust-core/` placeholder kept (optional JNI helper not implemented; no native build dependency).
+- [x] `rust-core/` now contains the production player engine (streaming source/demux/AMediaCodec/AAudio/queue/JNI), built per-ABI by `nix build .#mobile-rust-core` and packaged into debug/release APKs.
 - [x] Release R8 APK: `nix build .#mobile-release` produces the R8-minified, resource-shrunk universal APK (3.45 MB) — published signed for 0.0.4 as `release/vundabar-0.0.4-mobile-release.apk`.
 - [x] `publish-mobile-release` signing flow exercised for 0.0.4 with the local release keystore under `.nix-state/release/` (gitignored, never committed or copied into `/nix/store`); `VUNDABAR_RELEASE_*` lives in `.nix-state/release/release.env`. Unsigned builds still cannot install (`INSTALL_PARSE_FAILED_NO_CERTIFICATES`), and the unsigned `-unsigned.apk` artifact is no longer published.
 
@@ -185,7 +221,9 @@ mobile/
 - [x] Film/episode detail: dynamic HCT hero, progress bar, Play/Resume (resume from saved position), Like/Favorite, Mark watched, add to collection (pick existing or create), next episode, chapters list, cast & crew, series link, collections chips.
 - [x] Series detail: dynamic hero, Next Up, season chips, episode rows with progress, similar titles, add to collection.
 - [x] Watch Likes, History, Collections, Collection detail (route-aware entries, remove, create/delete collection).
-- [x] Media3/ExoPlayer playback: Direct HTTP Range (`direct_play`) and HLS (remux/transcode via `media3-exoplayer-hls`, MIME `application/x-mpegURL`), authenticated data source (cookie/Bearer), audio track picker renegotiates `/playback-info` preserving position, side-loaded WebVTT subtitles from `subtitle_tracks` with Off, chapter label + next-chapter seek, Skip Intro pill from intro/recap segments, ±10s, timeline scrubber, play/pause, replay/next episode on completion, HLS session cleanup.
+- [x] Media3/ExoPlayer fallback playback: Direct HTTP Range (`direct_play`) and HLS (remux/transcode via `media3-exoplayer-hls`, MIME `application/x-mpegURL`), authenticated data source (cookie/Bearer), audio track picker renegotiates `/playback-info` preserving position, side-loaded WebVTT subtitles from `subtitle_tracks` with Off, chapter label + next-chapter seek, Skip Intro pill from intro/recap segments, ±10s, timeline scrubber, play/pause, replay/next episode on completion, HLS session cleanup.
+- [x] Native player path (Media3 layer + Rust engine): `WatchMedia3Player` (`SimpleBasePlayer`) + `PlayerView` + Media3 `MediaSession`; native engine handles demux/decode/AAudio/video surface; fallback stays ExoPlayer when the native library is absent.
+- [x] Listen: native audio queue engine + Media3 `MediaSessionService`/`MediaSession` + default media notification, audio focus/ducking/noisy/wake lock, full Listen M3 UI and progress/like/history wiring; See `docs/android-native-player.md`.
 - [x] Progress sync throttled (~5s while playing, forced on pause/exit/end) through `ProgressSyncManager`; offline playback progress queues and reconciles.
 - [x] Trickplay manifest parser (`TrickplayManifestDto.previewFor`, unit-tested); timeline hover thumbnails are Web-only (not rendered in player — outlined as divergence).
 - [ ] Playback speed / quality selector UI: not exposed (server planner chooses Direct vs HLS); Stats-for-Nerds is Web-only.
@@ -244,13 +282,13 @@ mobile/
 
 1. **SQLite instead of Room; JobScheduler instead of WorkManager; keyset pagination instead of Paging 3.** Room, WorkManager and Paging are not part of the verified offline `deps.json` artifact cache, and the Nix build must resolve only cached artifacts. Android's built-in `SQLiteOpenHelper` (WAL), `JobScheduler` network-constrained job, and a deterministic keyset pagination state (`PagedUiState`, auto load-more near grid end) deliver the same behaviour without introducing unverified dependencies.
 2. **No server-side auto-refresh on `library_updated`.** The SSE event is received; the scan HUD and offline state react live, but catalog screens refresh on entry / pull refresh controls rather than hot-patching open grids (Web re-renders shelves in place). Scan completion is reflected when the user re-enters Home/Library.
-3. **Player:** ExoPlayer decodes HLS natively, so the Web MSE codec-string guard (`missingMseCodecs`) does not block playback; it is still computed and tested for contract parity. Trickplay manifest parsing/unit tests exist, but timeline hover thumbnails and Stats-for-Nerds are Web-only. Playback speed/quality controls are not exposed.
+3. **Player:** Media3 is kept as the Jetpack Player/Session/PlayerView/notification layer; the in-house Rust/NDK engine performs the actual playback for Watch native and Listen (see `docs/android-native-player.md`). ExoPlayer remains only as the Watch fallback when the native `.so` is unavailable, so the Web MSE codec-string guard (`missingMseCodecs`) still applies to that fallback and is computed/tested for contract parity. Native playback speed currently changes video scheduling/clock only (audio stays 1×); trickplay hover thumbnails and Stats-for-Nerds are Web-only.
 4. **AO3 handoff:** Android cannot read browser cookies; the Hub accepts a pasted `Cookie` header (`name=value; …`), parsed into the server's `Ao3Cookie` handoff payload. Search UI currently sends query/fandom/tag (rating/sort are supported by the API client and DTO).
 5. **Deep links:** routes are native Navigation Compose destinations (`watch/item/{id}`, `read/open/{workId}?atEnd=&chapter=`, …), not browser URLs; server-provided `route` strings are mapped through `appRouteFromServerRoute`/`hitRoute` for search and collection entries.
 6. **Admin dashboard** (`/admin/*`) is out of Wave 6 scope and not part of the mobile shell; account/session/API-key management lives in Settings.
 7. **Manual identify and annotation creation** are wired in `VundabarApi`/DTOs but have no dedicated UI yet; bookmarks and reading progress are fully interactive.
 8. **Release APK:** `nix build .#mobile-release` builds the R8 full-mode, resource-shrunk universal APK for 0.1.9 (6,358,745 bytes; `dev.vundabar.mobile`, versionCode 19 / versionName 0.1.9), and `nix run .#publish-mobile-release` signs it (v2 + v3) with the local release keystore under `.nix-state/release/` (gitignored; `VUNDABAR_RELEASE_*` in `.nix-state/release/release.env`; signing material stays outside the Nix store and Git). The signed artifact is `release/vundabar-0.1.9-mobile-release.apk`; signed by `CN=Vundabar, OU=Mobile, O=Vundabar` (SHA-256 `549fabf7…645b72` — same keystore as `0.1.8`–`0.1.2` for seamless in-place upgrades). Back up `.nix-state/release/` — losing it prevents in-place updates. The debug APK (`dev.vundabar.mobile.debug`) and release APK (`dev.vundabar.mobile`) are distinct package ids and do not upgrade in place.
-9. **`rust-core/`** is an optional JNI helper placeholder; no native crate is built or loaded (all logic is Kotlin/JVM; pure algorithms are covered by JVM tests).
+9. **`rust-core/`** is the production Rust/NDK player backend; all four ABIs are built by Nix and packaged into debug/release APKs (`VUNDABAR_JNI_LIBS` → Gradle `jniLibs`). Real-device codec/AAudio/MediaSession behavior still needs device smoke testing; see `docs/android-native-player.md` for the risk list.
 10. **TV / Leanback scope:** the client is a single-activity Compose app with a Leanback launcher entry and D-pad/focus support — it is not a full Leanback-library app (no BrowseFragment rows, home channels, recommendations or Play Next integration). 10-foot sizing activates on definite TV signals or the 900–1080 × 480–620dp TV viewport heuristic; other large windows (tablets, desktop) use the normal scale with rail/drawer layout.
 11. **Design review is not full visual verification:** the signed 0.0.4 release APK was installed and cold-launched on a Samsung SM-A556E (Android 17 / API 37, arm64-v8a) and the first-run onboarding screen was captured; reader/HUD, detail, TV/D-pad, TalkBack and 200% font-scale passes are still outstanding (sizes, spacing, focus rings and D-pad flows remain code/JVM-test-verified).
 12. **TV input constraints:** remote text entry is limited by the platform IME; modal bottom sheets rely on initial-focus requests for D-pad reachability; `android:banner` is a 640×360 xhdpi PNG (not a vector drawable).

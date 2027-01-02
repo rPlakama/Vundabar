@@ -151,10 +151,11 @@ repo-specific contract and the post-0.0.4 hardening rules. Never tag or push a f
    - With adb: `adb install -r`, `am start -W`, confirm no `FATAL EXCEPTION` in logcat, capture a
      screenshot. Release (`dev.vundabar.mobile`) and debug (`dev.vundabar.mobile.debug`) are
      distinct package ids — no in-place upgrade between them.
-   - "Universal" means the only packaged native library (`libandroidx.graphics.path.so`) ships
-     for all four ABIs; the optional Rust JNI core is not packaged in debug or release. The
-     debug (~25 MB) vs release (~3.45 MB) size gap is R8 full mode + resource shrinking, not
-     missing ABIs.
+   - "Universal" means the app ships its native libraries (`libvundabar_mobile_core.so` plus
+     the AndroidX helper libs) for all four ABIs. `libvundabar_mobile_core.so` is the in-house
+     Rust/NDK player core (Media3 remains the Jetpack Player/Session/PlayerView layer, while
+     the Rust engine performs demux/decode/AAudio output/queueing); every ABI is built by
+     `nix build .#mobile-rust-core` and packaged through `VUNDABAR_JNI_LIBS`.
 5. **Publish + document**:
    - Copy the signed APK to `release/vundabar-<ver>-mobile-release.apk` (+ `.sha256`, verified
      with `sha256sum -c`); remove any `-unsigned` artifact; delete the scratch `releases/` dir.

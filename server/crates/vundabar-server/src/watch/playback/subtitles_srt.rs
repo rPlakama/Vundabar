@@ -4,7 +4,7 @@
 //! Eliminates the second `ffmpeg` spawn on cold WebVTT requests for `.srt`
 //! sidecars and freshly extracted embedded `.raw.srt` streams.
 
-use chardetng::EncodingDetector;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::UTF_8;
 
 use super::vtt::sanitize_webvtt_cow;
@@ -19,7 +19,7 @@ fn decode_to_utf8(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
         if let Ok(utf8) = std::str::from_utf8(rest) {
             return Some(std::borrow::Cow::Borrowed(utf8));
         }
-        let (decoded, _, had_err) = UTF_8.decode_without_bom_handling(rest);
+        let (decoded, had_err) = UTF_8.decode_without_bom_handling(rest);
         return (!had_err).then(|| std::borrow::Cow::Owned(decoded.into_owned()));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -33,10 +33,10 @@ fn decode_to_utf8(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
     if let Ok(utf8) = std::str::from_utf8(bytes) {
         return Some(std::borrow::Cow::Borrowed(utf8));
     }
-    let mut detector = EncodingDetector::new();
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     let sample_len = bytes.len().min(64 * 1024);
     detector.feed(&bytes[..sample_len], sample_len == bytes.len());
-    let encoding = detector.guess(None, true);
+    let encoding = detector.guess(None, Utf8Detection::Allow);
     let (decoded, _, _) = encoding.decode(bytes);
     Some(std::borrow::Cow::Owned(decoded.into_owned()))
 }
@@ -48,7 +48,7 @@ fn convert_timing_line(line: &str) -> Option<String> {
     let arrow = line.find("-->")?;
     let left = line[..arrow].trim();
     let right_all = line[arrow + 3..].trim_start();
-    let (right, settings) = match right_all.find(|c: char| c == ' ' || c == '\t') {
+    let (right, settings) = match right_all.find([' ', '\t']) {
         Some(idx) => (&right_all[..idx], right_all[idx..].trim()),
         None => (right_all, ""),
     };
@@ -67,7 +67,7 @@ fn convert_timing_line(line: &str) -> Option<String> {
 
 fn normalize_timestamp(token: &str) -> Option<String> {
     let trimmed = token.trim();
-    let mut sep_split = trimmed.splitn(2, |c| c == ',' || c == '.');
+    let mut sep_split = trimmed.splitn(2, [',', '.']);
     let hms = sep_split.next()?;
     let ms = sep_split.next().unwrap_or("000");
     let parts: Vec<&str> = hms.split(':').collect();

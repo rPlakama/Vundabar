@@ -73,7 +73,7 @@ impl MobileRuntime {
     /// Allocate a new native player instance and return its opaque handle id.
     pub fn create_player(&self) -> i64 {
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
-        let engine = Arc::new(RustPlayerEngine::new());
+        let engine = Arc::new(RustPlayerEngine::with_runtime(self.rt.handle().clone()));
         self.players.lock().insert(handle, engine);
         handle
     }

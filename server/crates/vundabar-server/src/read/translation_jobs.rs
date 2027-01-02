@@ -369,8 +369,16 @@ pub async fn mark_job_running(db: &Db, job_id: &str, total: i64) -> AppResult<()
 /// Reset a failed/cancelled job to queued for a retry (same id).
 pub async fn reset_job_for_retry(db: &Db, job_id: &str) -> AppResult<()> {
     let now = now_ms();
+    // Retry is a fresh attempt against the account's current preferences:
+    // clear the job's endpoint/model/fingerprint snapshot so
+    // `resolve_job_runtime` re-resolves them instead of reusing a stale
+    // (possibly failing) endpoint captured when the job was first created.
     sqlx::query(
-        "UPDATE translation_jobs SET status = 'queued', progress = 0, error = NULL, updated_at = ?1 WHERE id = ?2",
+        "UPDATE translation_jobs
+         SET status = 'queued', progress = 0, error = NULL,
+             endpoint = '', model = '', config_fingerprint = '', route_source = 'default',
+             updated_at = ?1
+         WHERE id = ?2",
     )
     .bind(now)
     .bind(job_id)

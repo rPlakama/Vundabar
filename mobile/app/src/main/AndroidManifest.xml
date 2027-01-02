@@ -5,6 +5,14 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Listen native audio playback: foreground mediaPlayback service, media
+         notification (Android 13+ runtime permission, requested by the UI and
+         never by the service) and a partial wake lock while audio is playing. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Runs on phones/tablets (touch-first) and Google TV / Android TV / Waydroid TV
          (D-pad/remote); neither Leanback nor touchscreen is strictly required. -->
     <uses-feature
@@ -58,6 +66,24 @@
             android:name=".core.sync.ProgressSyncJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Listen audio playback: Media3 MediaSessionService + MediaSession in
+             front of the in-house Rust/NDK engine (the only decoder/AAudio
+             backend). Media3 owns the Player surface, the default media
+             notification (prev / play-pause / next, swipe-to-stop), media
+             keys and the foreground mediaPlayback lifecycle. Exported so
+             Media3 controllers (Android Auto, Assistant, resumption, Bluetooth
+             companions) can connect; no legacy MediaBrowserService action is
+             declared and no generic media-button receiver is registered. -->
+        <service
+            android:name=".feature.listen.playback.ListenPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="false">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
     </application>
 

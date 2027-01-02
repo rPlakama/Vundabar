@@ -2,20 +2,8 @@ package dev.vundabar.mobile.ui.shell
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -25,6 +13,18 @@ import androidx.navigation.navArgument
 import dev.vundabar.mobile.core.network.dto.MediaSpace
 import dev.vundabar.mobile.core.network.dto.SearchHit
 import dev.vundabar.mobile.feature.ao3.Ao3Screen
+import dev.vundabar.mobile.feature.listen.ui.ListenAlbumScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenArtistScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenHistoryScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenHomeScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenLibrariesScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenLibraryScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenLikesScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenListsScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenNowPlayingScreen
+import dev.vundabar.mobile.feature.listen.ui.ListenPlayerViewModel
+import dev.vundabar.mobile.feature.listen.ui.ListenRoutes
+import dev.vundabar.mobile.feature.listen.ui.ListenTrackScreen
 import dev.vundabar.mobile.feature.read.ReadDetailScreen
 import dev.vundabar.mobile.feature.read.ReadHomeScreen
 import dev.vundabar.mobile.feature.read.ReadLibrariesScreen
@@ -44,7 +44,6 @@ import dev.vundabar.mobile.feature.watch.WatchListMode
 import dev.vundabar.mobile.feature.watch.WatchListsScreen
 import dev.vundabar.mobile.feature.watch.WatchSeriesScreen
 import dev.vundabar.mobile.feature.watch.player.PlayerScreen
-import dev.vundabar.mobile.ui.components.EmptyState
 import dev.vundabar.mobile.ui.navigation.Routes
 import dev.vundabar.mobile.ui.navigation.appRouteFromServerRoute
 import dev.vundabar.mobile.ui.navigation.spaceForRoute
@@ -139,6 +138,10 @@ internal fun resolvedRoute(entry: NavBackStackEntry?): String? {
         Routes.READ_OPEN_PATTERN -> args?.getLong("workId")?.let {
             Routes.readOpen(it, args.getBoolean("atEnd"), args.getInt("chapter"))
         }
+        ListenRoutes.LIBRARY_PATTERN -> args?.getLong("libraryId")?.let { ListenRoutes.library(it) }
+        ListenRoutes.ALBUM_PATTERN -> args?.getLong("albumId")?.let { ListenRoutes.album(it) }
+        ListenRoutes.ARTIST_PATTERN -> args?.getLong("artistId")?.let { ListenRoutes.artist(it) }
+        ListenRoutes.TRACK_PATTERN -> args?.getLong("trackId")?.let { ListenRoutes.track(it) }
         else -> null
     }
 }
@@ -157,9 +160,13 @@ internal fun hitRoute(hit: SearchHit): String {
 internal fun ShellNavHost(
     navController: NavHostController,
     app: AppViewModel,
+    listenPlayer: ListenPlayerViewModel,
     modifier: Modifier = Modifier,
 ) {
     val longArg = listOf(navArgument("libraryId") { type = NavType.LongType })
+    val openNowPlaying: () -> Unit = {
+        navController.navigate(Routes.LISTEN_NOW) { launchSingleTop = true }
+    }
     NavHost(navController = navController, startDestination = Routes.WATCH_HOME, modifier = modifier) {
         // ---- Watch Space --------------------------------------------------
         composable(Routes.WATCH_HOME) {
@@ -415,49 +422,94 @@ internal fun ShellNavHost(
             )
         }
 
-        // ---- Listen Space (groundwork) ------------------------------------
+        // ---- Listen Space --------------------------------------------------
         composable(Routes.LISTEN_HOME) {
-            ListenPlaceholderScreen(
-                title = "Listen",
-                message = "Music library, playback queue, and audio controls are coming soon.",
-                icon = Icons.Rounded.Headphones,
+            ListenHomeScreen(
+                player = listenPlayer,
+                onOpenAlbum = { navController.navigate(ListenRoutes.album(it)) },
+                onOpenLibrary = { navController.navigate(ListenRoutes.library(it)) },
+                onOpenLibraries = { navController.navigate(Routes.LISTEN_LIBRARIES) },
+                onOpenHistory = { navController.navigate(Routes.LISTEN_HISTORY) },
+                onOpenNow = openNowPlaying,
             )
         }
         composable(Routes.LISTEN_LIBRARIES) {
-            ListenPlaceholderScreen(
-                title = "Music Libraries",
-                message = "Your music libraries will appear here once Listen support is enabled.",
-                icon = Icons.Rounded.LibraryMusic,
+            ListenLibrariesScreen(
+                onOpenLibrary = { navController.navigate(ListenRoutes.library(it)) },
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(ListenRoutes.LIBRARY_PATTERN, arguments = longArg) {
+            ListenLibraryScreen(
+                player = listenPlayer,
+                onOpenAlbum = { navController.navigate(ListenRoutes.album(it)) },
+                onOpenNow = openNowPlaying,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(
+            ListenRoutes.ALBUM_PATTERN,
+            arguments = listOf(navArgument("albumId") { type = NavType.LongType }),
+        ) {
+            ListenAlbumScreen(
+                player = listenPlayer,
+                onOpenArtist = { navController.navigate(ListenRoutes.artist(it)) },
+                onOpenNow = openNowPlaying,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(
+            ListenRoutes.ARTIST_PATTERN,
+            arguments = listOf(navArgument("artistId") { type = NavType.LongType }),
+        ) {
+            ListenArtistScreen(
+                player = listenPlayer,
+                onOpenAlbum = { navController.navigate(ListenRoutes.album(it)) },
+                onOpenNow = openNowPlaying,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(
+            ListenRoutes.TRACK_PATTERN,
+            arguments = listOf(navArgument("trackId") { type = NavType.LongType }),
+        ) {
+            ListenTrackScreen(
+                player = listenPlayer,
+                onOpenAlbum = { navController.navigate(ListenRoutes.album(it)) },
+                onOpenArtist = { navController.navigate(ListenRoutes.artist(it)) },
+                onOpenNow = openNowPlaying,
+                onBack = { navController.popBackStack() },
             )
         }
         composable(Routes.LISTEN_LISTS) {
-            ListenPlaceholderScreen(
-                title = "Playlists",
-                message = "Your playlists will appear here once Listen support is enabled.",
-                icon = Icons.Rounded.QueueMusic,
+            ListenListsScreen(
+                onOpenLikes = { navController.navigate(Routes.LISTEN_LIKES) { launchSingleTop = true } },
+                onOpenHistory = { navController.navigate(Routes.LISTEN_HISTORY) { launchSingleTop = true } },
+                onBack = { navController.popBackStack() },
             )
         }
         composable(Routes.LISTEN_LIKES) {
-            ListenPlaceholderScreen(
-                title = "Liked Music",
-                message = "Your liked albums and tracks will appear here once Listen support is enabled.",
-                icon = Icons.Rounded.Favorite,
+            ListenLikesScreen(
+                player = listenPlayer,
+                onOpenNow = openNowPlaying,
+                onBack = { navController.popBackStack() },
             )
         }
         composable(Routes.LISTEN_HISTORY) {
-            ListenPlaceholderScreen(
-                title = "Listen History",
-                message = "Recently played tracks will appear here once Listen support is enabled.",
-                icon = Icons.Rounded.History,
+            ListenHistoryScreen(
+                player = listenPlayer,
+                onOpenNow = openNowPlaying,
+                onBack = { navController.popBackStack() },
             )
         }
         composable(Routes.LISTEN_NOW) {
-            ListenPlaceholderScreen(
-                title = "Now Playing",
-                message = "Full-screen audio playback controls are coming soon.",
-                icon = Icons.Rounded.Headphones,
-                actionLabel = "Back",
-                onAction = { navController.popBackStack() },
+            ListenNowPlayingScreen(
+                player = listenPlayer,
+                onClose = {
+                    if (!navController.popBackStack()) {
+                        navController.navigate(Routes.LISTEN_HOME) { launchSingleTop = true }
+                    }
+                },
             )
         }
 
@@ -481,31 +533,3 @@ internal fun ShellNavHost(
         }
     }
 }
-
-@Composable
-private fun ListenPlaceholderScreen(
-    title: String,
-    message: String,
-    icon: ImageVector,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            EmptyState(
-                title = title,
-                message = message,
-                icon = icon,
-                actionLabel = actionLabel,
-                onAction = onAction,
-            )
-        }
-    }
-}
-

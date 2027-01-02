@@ -17,10 +17,139 @@ let
     platformVersions = [ "37.0" ];
     buildToolsVersions = [ "36.0.0" buildToolsVersion ];
     includeCmake = false;
-    includeNDK = false;
+    includeNDK = true;
+    ndkVersion = "29.0.14206865";
   };
   androidSdk = androidPackages.androidsdk;
   androidHome = "${androidSdk}/libexec/android-sdk";
+  ndkRoot = "${androidPackages.ndk-bundle}/libexec/android-sdk/ndk/29.0.14206865";
+  ndkBin = "${ndkRoot}/toolchains/llvm/prebuilt/linux-x86_64/bin";
+
+  # Official Rust 1.98.1 host compiler + pinned Android target stds. The
+  # nixpkgs rustc is built from source and has different crate metadata, so
+  # cross-linking Android uses the matching upstream toolchain instead.
+  rustVersion = "1.98.1";
+  rustHost = pkgs.fetchurl {
+    url = "https://static.rust-lang.org/dist/2026-09-03/rustc-${rustVersion}-x86_64-unknown-linux-gnu.tar.xz";
+    hash = "sha256-6XTwNrKFZfN8DzvZLd76gJvuFsBPnc8Hue2W4Fqq98Q=";
+  };
+  rustStds = {
+    x86_64-unknown-linux-gnu = pkgs.fetchurl {
+      url = "https://static.rust-lang.org/dist/2026-09-03/rust-std-${rustVersion}-x86_64-unknown-linux-gnu.tar.xz";
+      hash = "sha256-+j/0UBcqFsAmlEAwIwxQaZR6+TxyjZF5lx1E5eDPtWE=";
+    };
+    aarch64-linux-android = pkgs.fetchurl {
+      url = "https://static.rust-lang.org/dist/2026-09-03/rust-std-${rustVersion}-aarch64-linux-android.tar.xz";
+      hash = "sha256-18SUm7d7AHvtGIybFbgmejIi3JucUX8F0Ymfnohft54=";
+    };
+    armv7-linux-androideabi = pkgs.fetchurl {
+      url = "https://static.rust-lang.org/dist/2026-09-03/rust-std-${rustVersion}-armv7-linux-androideabi.tar.xz";
+      hash = "sha256-M06vox8/TldGMG4gdhVmMF5eLDoMrwTlTbTnM9MDvmI=";
+    };
+    x86_64-linux-android = pkgs.fetchurl {
+      url = "https://static.rust-lang.org/dist/2026-09-03/rust-std-${rustVersion}-x86_64-linux-android.tar.xz";
+      hash = "sha256-/lH3/XNVOxl7XEvndt9oGViiP/ZbyMld0uF20URDpQY=";
+    };
+    i686-linux-android = pkgs.fetchurl {
+      url = "https://static.rust-lang.org/dist/2026-09-03/rust-std-${rustVersion}-i686-linux-android.tar.xz";
+      hash = "sha256-26PVccO1jGQ31TPkQgKuUEZXICtohysVnkYt4OyWqrc=";
+    };
+  };
+  androidRustToolchain = pkgs.stdenv.mkDerivation {
+    pname = "vundabar-android-rust-toolchain";
+    version = rustVersion;
+    dontUnpack = true;
+
+    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+    buildInputs = [ pkgs.stdenv.cc.cc.lib pkgs.zlib ];
+
+    buildPhase = ''
+      runHook preBuild
+      mkdir -p toolchain
+      tar -xf ${rustHost} -C "$TMPDIR"
+      cp -a "$TMPDIR/rustc-${rustVersion}-x86_64-unknown-linux-gnu/rustc/." toolchain/
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      cp -a toolchain/. "$out/"
+      mkdir -p "$out/lib/rustlib"
+      ${pkgs.lib.concatStringsSep "\n" (pkgs.lib.mapAttrsToList (target: archive: ''
+        mkdir -p "$TMPDIR/std-${target}"
+        tar -xf ${archive} -C "$TMPDIR/std-${target}"
+        std_dir=$(find "$TMPDIR/std-${target}" -type d -path "*/lib/rustlib/${target}" | head -n 1)
+        test -n "$std_dir"
+        mkdir -p "$out/lib/rustlib/${target}"
+        cp -a "$std_dir/." "$out/lib/rustlib/${target}/"
+      '') rustStds)}
+      runHook postInstall
+    '';
+  };
+
+  rustCoreAbis = [
+    { abi = "arm64-v8a"; target = "aarch64-linux-android"; clang = "aarch64-linux-android26-clang"; ccKey = "aarch64_linux_android"; cargoKey = "AARCH64_LINUX_ANDROID"; }
+    { abi = "armeabi-v7a"; target = "armv7-linux-androideabi"; clang = "armv7a-linux-androideabi26-clang"; ccKey = "armv7_linux_androideabi"; cargoKey = "ARMV7_LINUX_ANDROIDEABI"; }
+    { abi = "x86_64"; target = "x86_64-linux-android"; clang = "x86_64-linux-android26-clang"; ccKey = "x86_64_linux_android"; cargoKey = "X86_64_LINUX_ANDROID"; }
+    { abi = "x86"; target = "i686-linux-android"; clang = "i686-linux-android26-clang"; ccKey = "i686_linux_android"; cargoKey = "I686_LINUX_ANDROID"; }
+  ];
+  rustCargoVendor = pkgs.rustPlatform.importCargoLock {
+    lockFile = ./rust-core/Cargo.lock;
+  };
+  rustCoreFor =
+    spec:
+    pkgs.stdenv.mkDerivation {
+      pname = "vundabar-mobile-core-${spec.abi}";
+      version = mobileVersion;
+      src = pkgs.lib.cleanSourceWith {
+        src = ./rust-core;
+        filter =
+          path: type:
+          let
+            rel = pkgs.lib.removePrefix (toString ./rust-core + "/") (toString path);
+          in
+          rel != "target" && !(pkgs.lib.hasPrefix "target/" rel);
+      };
+
+      nativeBuildInputs = [ androidRustToolchain pkgs.cargo ];
+      dontStrip = false;
+
+      configurePhase = ''
+        runHook preConfigure
+        mkdir -p .cargo
+        sed "s|cargo-vendor-dir|${rustCargoVendor}|g" "${rustCargoVendor}/.cargo/config.toml" > .cargo/config.toml
+        runHook postConfigure
+      '';
+
+      buildPhase = ''
+        runHook preBuild
+        export RUSTC=${androidRustToolchain}/bin/rustc
+        export CARGO_HOME="$TMPDIR/cargo-home"
+        export CARGO_TARGET_DIR="$TMPDIR/target"
+        export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
+        export PKG_CONFIG_ALLOW_CROSS=1
+        export CARGO_TARGET_${spec.cargoKey}_LINKER="${ndkBin}/${spec.clang}"
+        export CARGO_TARGET_${spec.cargoKey}_AR="${ndkBin}/llvm-ar"
+        export CC_${spec.ccKey}="${ndkBin}/${spec.clang}"
+        export CXX_${spec.ccKey}="${ndkBin}/${spec.clang}++"
+        export AR_${spec.ccKey}="${ndkBin}/llvm-ar"
+        export RANLIB_${spec.ccKey}="${ndkBin}/llvm-ranlib"
+        cargo build --release --offline --locked --target ${spec.target} --manifest-path Cargo.toml
+        runHook postBuild
+      '';
+
+      installPhase = ''
+        mkdir -p "$out/lib"
+        cp "$CARGO_TARGET_DIR/${spec.target}/release/libvundabar_mobile_core.so" "$out/lib/"
+      '';
+    };
+  mobileCoreJni = pkgs.runCommand "vundabar-mobile-core-jni" { } ''
+    mkdir -p "$out/jniLibs"
+    ${pkgs.lib.concatMapStrings (spec: ''
+      mkdir -p "$out/jniLibs/${spec.abi}"
+      cp "${rustCoreFor spec}/lib/libvundabar_mobile_core.so" "$out/jniLibs/${spec.abi}/libvundabar_mobile_core.so"
+    '') rustCoreAbis}
+  '';
 
   mobileSrc = lib.cleanSourceWith {
     src = ./.;
@@ -79,6 +208,13 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     blob = b"".join(z.read(d) for d in dex)
     assert b"MainActivity" in blob, "APK missing MainActivity in DEX!"
     assert b"dev/vundabar/mobile" in blob, "APK missing dev.vundabar.mobile classes!"
+    nat = sorted(n for n in z.namelist() if n.endswith("libvundabar_mobile_core.so"))
+    assert nat == [
+        "lib/arm64-v8a/libvundabar_mobile_core.so",
+        "lib/armeabi-v7a/libvundabar_mobile_core.so",
+        "lib/x86/libvundabar_mobile_core.so",
+        "lib/x86_64/libvundabar_mobile_core.so",
+    ], f"APK missing native player ABIs: {nat}"
 ' "$out/${apkOutName}"
         runHook postInstall
       '',
@@ -101,6 +237,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       ];
 
       mitmCache = mobileMitmCache;
+      VUNDABAR_JNI_LIBS = "${mobileCoreJni}/jniLibs";
 
       # Keep Android's per-user caches inside the build directory and point
       # Gradle at the pinned SDK; never rely on a host Android installation.
@@ -132,6 +269,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 in
 {
   inherit androidPackages androidHome;
+  rustCoreJni = mobileCoreJni;
 
   # Offline Gradle dependency cache (exposed for Nix diagnostics/CI checks).
   depsCache = mobileMitmCache;

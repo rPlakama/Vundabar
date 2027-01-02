@@ -1,9 +1,10 @@
 //! Unit tests for per-language translation routing resolution, validation,
 //! authority matching, and config fingerprinting.
 
-use vundabar_types::ErrorCode;
+use vundabar_types::{ErrorCode, TranslationProvider, TranslationRouteDto};
 
 use super::*;
+use crate::error::AppResult;
 
 fn sample_server() -> ServerDefaults {
     ServerDefaults {
@@ -226,7 +227,13 @@ fn fallback_precedence_six_levels() {
     assert!(matches!(r5.key_source, KeySource::AccountPrefs { .. }));
 
     // 6. server_default is the final fallback when account has no row.
-    let no_account = sample_account(false, server.provider, &server.endpoint, &server.model, false);
+    let no_account = sample_account(
+        false,
+        server.provider,
+        &server.endpoint,
+        &server.model,
+        false,
+    );
     let r6 = resolve_translation_route(
         &server,
         &no_account,
@@ -247,7 +254,11 @@ fn fallback_precedence_six_levels() {
 fn bcp47_subtag_fallback_and_disabled_rule_skipping() {
     assert_eq!(
         language_fallbacks("zh-hant-tw"),
-        vec!["zh-hant-tw".to_owned(), "zh-hant".to_owned(), "zh".to_owned()]
+        vec![
+            "zh-hant-tw".to_owned(),
+            "zh-hant".to_owned(),
+            "zh".to_owned()
+        ]
     );
     assert_eq!(language_fallbacks("en"), vec!["en".to_owned()]);
     assert!(language_fallbacks("").is_empty());
@@ -327,7 +338,10 @@ fn bcp47_subtag_fallback_and_disabled_rule_skipping() {
     assert_eq!(resolved_pair.route_source, "account_pair");
     assert_eq!(resolved_pair.provider, TranslationProvider::Openai);
     assert_eq!(resolved_pair.model, "gpt-4o-mini");
-    assert!(matches!(resolved_pair.key_source, KeySource::AccountPrefs { .. }));
+    assert!(matches!(
+        resolved_pair.key_source,
+        KeySource::AccountPrefs { .. }
+    ));
 
     // Wildcard/auto source skips pair rules and falls back to base `zh` target.
     let resolved_target = resolve_translation_route(
@@ -371,7 +385,7 @@ fn provider_override_clears_incompatible_endpoint_model_and_key() {
         &server,
         &account,
         &[],
-        &[pair.clone()],
+        std::slice::from_ref(&pair),
         Some("ja"),
         Some("en"),
         Some(TranslationProvider::Claude),
@@ -386,7 +400,7 @@ fn provider_override_clears_incompatible_endpoint_model_and_key() {
         &server,
         &account,
         &[],
-        &[pair.clone()],
+        std::slice::from_ref(&pair),
         Some("ja"),
         Some("en"),
         Some(TranslationProvider::Gemini),
@@ -402,7 +416,7 @@ fn provider_override_clears_incompatible_endpoint_model_and_key() {
         &server,
         &account,
         &[],
-        &[pair.clone()],
+        std::slice::from_ref(&pair),
         Some("ja"),
         Some("en"),
         Some(TranslationProvider::Openai),
@@ -411,7 +425,10 @@ fn provider_override_clears_incompatible_endpoint_model_and_key() {
     assert_eq!(acct_override.provider, TranslationProvider::Openai);
     assert_eq!(acct_override.endpoint, "https://acct-openai.example/v1");
     assert_eq!(acct_override.model, "gpt-4o-mini");
-    assert!(matches!(acct_override.key_source, KeySource::AccountPrefs { .. }));
+    assert!(matches!(
+        acct_override.key_source,
+        KeySource::AccountPrefs { .. }
+    ));
     assert!(key_source_matches_snapshot(
         &acct_override.key_source,
         TranslationProvider::Openai,
@@ -577,7 +594,10 @@ fn same_authority_handles_empty_case_and_default_ports() {
         "http://LOCALHOST",
         "http://localhost:80/translate"
     ));
-    assert!(!same_authority("http://localhost:80", "https://localhost:443"));
+    assert!(!same_authority(
+        "http://localhost:80",
+        "https://localhost:443"
+    ));
     assert!(same_authority(
         "http://127.0.0.1:5000/a",
         "http://127.0.0.1:5000/b"

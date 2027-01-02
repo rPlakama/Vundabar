@@ -1,7 +1,5 @@
 package dev.vundabar.mobile.feature.watch.player
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,7 +48,6 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.vundabar.mobile.R
 import dev.vundabar.mobile.core.network.dto.PlaybackInfo
-import dev.vundabar.mobile.core.rust.RustPlayerBridge
 import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
 import dev.vundabar.mobile.ui.components.MediaScrubber
 import dev.vundabar.mobile.ui.components.MediaScrubberColors
@@ -108,33 +105,41 @@ class PlayerFocusRefs {
     }
 }
 
-/** Non-focusable video surface hosting either the native Rust SurfaceView or Media3 PlayerView. */
+/**
+ * Non-focusable video surface hosting either the native Rust engine through a
+ * Media3 [PlayerView] (bound to [WatchMedia3Player], which forwards its surface
+ * to `RustPlayerBridge.nativeSetSurface`) or the existing ExoPlayer fallback.
+ */
 @Composable
 internal fun BoxScope.PlayerVideoSurface(
     useRustNative: Boolean,
-    rustHandle: Long,
     rustSnapshot: RustPlayerSnapshot?,
+    watchPlayer: WatchMedia3Player?,
     exoPlayer: ExoPlayer?,
     aspectMode: PlayerAspectMode,
     subtitlePrefs: SubtitlePrefs,
     controlsVisible: Boolean,
 ) {
+    val resizeMode = aspectMode.toResizeMode()
     if (useRustNative) {
         AndroidView(
             factory = { ctx ->
-                SurfaceView(ctx).apply {
+                PlayerView(ctx).apply {
+                    useController = false
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, holder.surface)
-                        }
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            if (rustHandle > 0L) RustPlayerBridge.nativeSetSurface(rustHandle, null)
-                        }
-                    })
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    this.resizeMode = resizeMode
+                    // The root Box is already black; a transparent shutter
+                    // guarantees a missed first-frame signal can never leave a
+                    // black overlay covering the native engine's video.
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    player = watchPlayer
                 }
+            },
+            update = { view ->
+                view.player = watchPlayer
+                view.resizeMode = resizeMode
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -143,11 +148,6 @@ internal fun BoxScope.PlayerVideoSurface(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (controlsVisible) 128.dp else 28.dp),
         )
     } else {
-        val resizeMode = when (aspectMode) {
-            PlayerAspectMode.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-            PlayerAspectMode.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            PlayerAspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-        }
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -169,6 +169,12 @@ internal fun BoxScope.PlayerVideoSurface(
             modifier = Modifier.fillMaxSize(),
         )
     }
+}
+
+private fun PlayerAspectMode.toResizeMode(): Int = when (this) {
+    PlayerAspectMode.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    PlayerAspectMode.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    PlayerAspectMode.Fill -> AspectRatioFrameLayout.RESIZE_MODE_FILL
 }
 
 /** Handles root-level D-pad / remote presses on [PlayerScreen] without stealing HUD button navigation. */

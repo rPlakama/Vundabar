@@ -63,7 +63,7 @@ fn parses_flac_metadata_and_skips_picture_offset() {
     let mut bytes = b"fLaC".to_vec();
     bytes.extend_from_slice(&flac_block(0, false, &streaminfo(44_100, 2, 16, 441_000)));
     let pic_off = (bytes.len() + 4) as u64;
-    bytes.extend_from_slice(&flac_block(6, false, &vec![0xAA; 128]));
+    bytes.extend_from_slice(&flac_block(6, false, &[0xAA; 128]));
     let mut vc = Vec::new();
     push_vc(
         &mut vc,
@@ -84,17 +84,26 @@ fn parses_flac_metadata_and_skips_picture_offset() {
     let m = probe_audio_bytes(&bytes, None, bytes.len() as u64).expect("flac");
     assert_eq!(m.container, "flac");
     assert_eq!(m.codec, "flac");
-    assert_eq!((m.sample_rate, m.channels, m.bits_per_sample), (Some(44_100), Some(2), Some(16)));
+    assert_eq!(
+        (m.sample_rate, m.channels, m.bits_per_sample),
+        (Some(44_100), Some(2), Some(16))
+    );
     assert_eq!(m.duration_ms, Some(10_000));
     assert_eq!(m.title.as_deref(), Some("Morning Light"));
     assert_eq!(m.artist.as_deref(), Some("Ada"));
     assert_eq!(m.album_artist.as_deref(), Some("Ada Band"));
     assert_eq!(m.album.as_deref(), Some("Dawn"));
-    assert_eq!((m.track_no, m.disc_no, m.year), (Some(3), Some(1), Some(2024)));
+    assert_eq!(
+        (m.track_no, m.disc_no, m.year),
+        (Some(3), Some(1), Some(2024))
+    );
     assert_eq!(m.isrc.as_deref(), Some("USRC17607839"));
     assert_eq!(m.mb_recording_id.as_deref(), Some("rec-1"));
     assert_eq!(m.mb_release_id.as_deref(), Some("rel-1"));
-    assert_eq!((m.has_embedded_cover, m.cover_offset, m.cover_len), (true, Some(pic_off), Some(128)));
+    assert_eq!(
+        (m.has_embedded_cover, m.cover_offset, m.cover_len),
+        (true, Some(pic_off), Some(128))
+    );
 }
 
 #[test]
@@ -136,7 +145,10 @@ fn parses_wav_and_ogg_opus_vorbis() {
     wav.extend_from_slice(&384_000u32.to_le_bytes());
     let w = probe_audio_bytes(&wav, None, 384_044).expect("wav");
     assert_eq!((w.container.as_str(), w.codec.as_str()), ("wav", "pcm"));
-    assert_eq!((w.sample_rate, w.channels, w.bits_per_sample), (Some(48_000), Some(2), Some(16)));
+    assert_eq!(
+        (w.sample_rate, w.channels, w.bits_per_sample),
+        (Some(48_000), Some(2), Some(16))
+    );
     assert_eq!((w.duration_ms, w.bit_rate), (Some(2_000), Some(1_536_000)));
 
     let mut oh = b"OpusHead\x01\x02".to_vec();
@@ -151,7 +163,10 @@ fn parses_wav_and_ogg_opus_vorbis() {
     let o = probe_audio_bytes(&o_head, Some(&o_tail), 20_000).expect("opus");
     assert_eq!((o.container.as_str(), o.codec.as_str()), ("ogg", "opus"));
     assert_eq!((o.sample_rate, o.duration_ms), (Some(48_000), Some(2_000)));
-    assert_eq!((o.title.as_deref(), o.artist.as_deref()), (Some("Echo"), Some("Kai")));
+    assert_eq!(
+        (o.title.as_deref(), o.artist.as_deref()),
+        (Some("Echo"), Some("Kai"))
+    );
 
     let mut vh = b"\x01vorbis\x00\x00\x00\x00\x02".to_vec();
     vh.extend_from_slice(&44_100u32.to_le_bytes());
@@ -164,8 +179,14 @@ fn parses_wav_and_ogg_opus_vorbis() {
     v_head.extend_from_slice(&ogg_page(7, 0, 0x00, &vt));
     let v_tail = ogg_page(7, 132_300, 0x04, b"end");
     let v = probe_audio_bytes(&v_head, Some(&v_tail), 30_000).expect("vorbis");
-    assert_eq!((v.codec.as_str(), v.sample_rate, v.duration_ms), ("vorbis", Some(44_100), Some(3_000)));
-    assert_eq!((v.title.as_deref(), v.album.as_deref()), (Some("Mist"), Some("Fog")));
+    assert_eq!(
+        (v.codec.as_str(), v.sample_rate, v.duration_ms),
+        ("vorbis", Some(44_100), Some(3_000))
+    );
+    assert_eq!(
+        (v.title.as_deref(), v.album.as_deref()),
+        (Some("Mist"), Some("Fog"))
+    );
 }
 
 #[test]
@@ -202,14 +223,23 @@ fn parses_mp3_id3v2_apic_xing_vbri_and_cbr() {
     mp3.resize(mp3.len() + 300, 0);
     let m = probe_audio_bytes(&mp3, None, mp3.len() as u64).expect("mp3 xing");
     assert_eq!((m.container.as_str(), m.codec.as_str()), ("mp3", "mp3"));
-    assert_eq!((m.sample_rate, m.channels, m.duration_ms), (Some(44_100), Some(2), Some(2_612)));
+    assert_eq!(
+        (m.sample_rate, m.channels, m.duration_ms),
+        (Some(44_100), Some(2), Some(2_612))
+    );
     assert_eq!(m.title.as_deref(), Some("Night Drive"));
     assert_eq!(m.artist.as_deref(), Some("Nova"));
     assert_eq!(m.album.as_deref(), Some("Neon"));
-    assert_eq!((m.track_no, m.disc_no, m.year), (Some(4), Some(2), Some(2023)));
+    assert_eq!(
+        (m.track_no, m.disc_no, m.year),
+        (Some(4), Some(2), Some(2023))
+    );
     assert_eq!(m.isrc.as_deref(), Some("GBAYE0601498"));
     assert_eq!(m.mb_recording_id.as_deref(), Some("mb-rec-42"));
-    assert_eq!((m.has_embedded_cover, m.cover_offset, m.cover_len), (true, Some(apic_off), Some(256)));
+    assert_eq!(
+        (m.has_embedded_cover, m.cover_offset, m.cover_len),
+        (true, Some(apic_off), Some(256))
+    );
 
     let mut vbri = vec![0xFF, 0xFB, 0x90, 0x00];
     vbri.extend_from_slice(&[0u8; 32]);

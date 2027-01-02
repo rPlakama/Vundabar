@@ -5,6 +5,7 @@
 -keep class dev.vundabar.mobile.core.network.dto.** { *; }
 -keep class dev.vundabar.mobile.core.auth.** { *; }
 -keep class dev.vundabar.mobile.core.sync.** { *; }
+-keep class dev.vundabar.mobile.core.rust.** { *; }
 -keep interface dev.vundabar.mobile.core.network.VundabarApi { *; }
 -keep class dev.vundabar.mobile.core.network.VundabarApi { *; }
 

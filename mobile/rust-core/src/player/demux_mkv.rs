@@ -7,12 +7,12 @@
 
 use crate::player::{DemuxPacket, DemuxTrack, TrackKind};
 
-const ID_EBML: u32 = 0x1A45_DFA3;
-const ID_SEGMENT: u32 = 0x1853_8067;
-const ID_INFO: u32 = 0x1549_A966;
+pub(crate) const ID_EBML: u32 = 0x1A45_DFA3;
+pub(crate) const ID_SEGMENT: u32 = 0x1853_8067;
+pub(crate) const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMESTAMP_SCALE: u32 = 0x002A_D7B1;
 const ID_DURATION: u32 = 0x4489;
-const ID_TRACKS: u32 = 0x1654_AE6B;
+pub(crate) const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_TRACK_ENTRY: u32 = 0xAE;
 const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
@@ -27,17 +27,17 @@ const ID_PIXEL_HEIGHT: u32 = 0xBA;
 const ID_AUDIO: u32 = 0xE1;
 const ID_SAMPLING_FREQ: u32 = 0xB5;
 const ID_CHANNELS: u32 = 0x9F;
-const ID_CUES: u32 = 0x1C53_BB6B;
-const ID_CUE_POINT: u32 = 0xBB;
+pub(crate) const ID_CUES: u32 = 0x1C53_BB6B;
+pub(crate) const ID_CUE_POINT: u32 = 0xBB;
 const ID_CUE_TIME: u32 = 0xB3;
 const ID_CUE_TRACK_POSITIONS: u32 = 0xB7;
 const ID_CUE_CLUSTER_POSITION: u32 = 0xF1;
-const ID_CLUSTER: u32 = 0x1F43_B675;
-const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
-const ID_SIMPLE_BLOCK: u32 = 0xA3;
-const ID_BLOCK_GROUP: u32 = 0xA0;
-const ID_BLOCK: u32 = 0xA1;
-const ID_BLOCK_DURATION: u32 = 0x9B;
+pub(crate) const ID_CLUSTER: u32 = 0x1F43_B675;
+pub(crate) const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
+pub(crate) const ID_SIMPLE_BLOCK: u32 = 0xA3;
+pub(crate) const ID_BLOCK_GROUP: u32 = 0xA0;
+pub(crate) const ID_BLOCK: u32 = 0xA1;
+pub(crate) const ID_BLOCK_DURATION: u32 = 0x9B;
 
 /// One keyframe seek entry from the MKV `Cues` element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub struct MkvHeader {
 }
 
 /// Read an EBML element ID (preserving the leading length-marker bit).
-fn read_ebml_id(buf: &[u8]) -> Option<(u32, usize)> {
+pub(crate) fn read_ebml_id(buf: &[u8]) -> Option<(u32, usize)> {
     let first = *buf.first()?;
     if first == 0 {
         return None;
@@ -75,7 +75,7 @@ fn read_ebml_id(buf: &[u8]) -> Option<(u32, usize)> {
 
 /// Read an EBML VINT data size (masking off the leading marker bit).
 /// Returns `None` for unknown/unbounded size (`all 1s`) when `allow_unknown` is false.
-fn read_ebml_size(buf: &[u8]) -> Option<(Option<u64>, usize)> {
+pub(crate) fn read_ebml_size(buf: &[u8]) -> Option<(Option<u64>, usize)> {
     let first = *buf.first()?;
     if first == 0 {
         return None;
@@ -101,7 +101,7 @@ fn read_ebml_size(buf: &[u8]) -> Option<(Option<u64>, usize)> {
     Some((size, len))
 }
 
-fn read_uint(buf: &[u8]) -> u64 {
+pub(crate) fn read_uint(buf: &[u8]) -> u64 {
     let mut v = 0u64;
     for &b in buf.iter().take(8) {
         v = (v << 8) | u64::from(b);
@@ -109,7 +109,7 @@ fn read_uint(buf: &[u8]) -> u64 {
     v
 }
 
-fn read_float(buf: &[u8]) -> Option<f64> {
+pub(crate) fn read_float(buf: &[u8]) -> Option<f64> {
     match buf.len() {
         4 => Some(f64::from(f32::from_be_bytes([
             buf[0], buf[1], buf[2], buf[3],
@@ -189,7 +189,7 @@ pub fn parse_mkv_header(data: &[u8]) -> Option<MkvHeader> {
     })
 }
 
-fn parse_info(buf: &[u8], scale_ns: &mut u64, duration_ticks: &mut Option<f64>) {
+pub(crate) fn parse_info(buf: &[u8], scale_ns: &mut u64, duration_ticks: &mut Option<f64>) {
     let mut pos = 0;
     while pos < buf.len() {
         let Some((id, id_len)) = read_ebml_id(&buf[pos..]) else {
@@ -216,7 +216,7 @@ fn parse_info(buf: &[u8], scale_ns: &mut u64, duration_ticks: &mut Option<f64>) 
     }
 }
 
-fn parse_tracks(buf: &[u8], out: &mut Vec<DemuxTrack>) {
+pub(crate) fn parse_tracks(buf: &[u8], out: &mut Vec<DemuxTrack>) {
     let mut pos = 0;
     while pos < buf.len() {
         let Some((id, id_len)) = read_ebml_id(&buf[pos..]) else {
@@ -313,6 +313,7 @@ fn parse_track_entry(buf: &[u8]) -> Option<DemuxTrack> {
         sample_rate,
         channels,
         codec_private,
+        extra_codec_config: Vec::new(),
         is_default,
     })
 }
@@ -367,7 +368,7 @@ fn parse_audio_meta(buf: &[u8], sample_rate: &mut Option<u32>, channels: &mut Op
     }
 }
 
-fn parse_cues(buf: &[u8], scale_ns: u64, out: &mut Vec<MkvCuePoint>) {
+pub(crate) fn parse_cues(buf: &[u8], scale_ns: u64, out: &mut Vec<MkvCuePoint>) {
     let mut pos = 0;
     while pos < buf.len() {
         let Some((id, id_len)) = read_ebml_id(&buf[pos..]) else {

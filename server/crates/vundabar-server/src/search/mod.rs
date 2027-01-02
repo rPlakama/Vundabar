@@ -44,6 +44,7 @@
 //! clamped to `1..=50`; default space `watch`).
 
 pub mod fts;
+mod listen_fts;
 pub mod nucleo_index;
 pub mod query;
 mod sql;
@@ -498,6 +499,14 @@ impl SearchService {
         bool,
         Option<String>,
     )> {
+        // Listen tracks are searched through `listen_tracks_fts` directly
+        // (`search::listen_fts`): FTS is the primary Listen engine, so the
+        // response carries `mode: "fts"` with `fallback: false` and cover URLs
+        // are resolved inside the Listen query.
+        if space == MediaSpace::Listen {
+            let results = fts::search_fts(&self.db, space, effective_parsed, scope, limit).await?;
+            return Ok((results, SearchMode::Fts, false, None));
+        }
         let state = self.resolve_index(space).await?;
         let mut results = match &state {
             IndexState::Ready(index) => {

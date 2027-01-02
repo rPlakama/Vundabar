@@ -18,7 +18,7 @@
           # `unrar` is the only nixpkgs package shipping the RAR CLI/lib
           # (unfree RARLab redistributable); allow exactly that package.
           allowUnfreePredicate =
-            pkg: builtins.match "(unrar|android.*|platform.*|build-tools.*|cmdline-tools.*|sources.*|emulator.*|system-image.*|tools.*)"
+            pkg: builtins.match "(unrar|ndk|android.*|platform.*|build-tools.*|cmdline-tools.*|sources.*|emulator.*|system-image.*|tools.*)"
               (lib.getName pkg) != null;
           android_sdk.accept_license = true;
         };
@@ -424,6 +424,7 @@
         web-vendor-assets = webVendorAssets;
         localLibTest = localLibTestRunner;
         inherit (mobileNix) mobile mobile-release mobile-tests;
+        mobile-rust-core = mobileNix.rustCoreJni;
         # KVM Android & Google TV emulator runners (unprivileged, zero host setup).
         inherit (emulatorRunners) android google-tv;
         # Optional Waydroid session helper (`vundabar-waydroid`).

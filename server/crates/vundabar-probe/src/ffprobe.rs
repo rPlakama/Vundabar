@@ -9,7 +9,6 @@
 //! Default ffprobe analysis caps are kept on purpose: tighter caps measured only
 //! ~6% faster on sshfs while dropping AAC profile/PGS dims/start_time/bit_rate.
 
-use std::io::Read as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -212,7 +211,9 @@ fn read_bounded(
         };
         let take = limit.saturating_sub(out.len()).min(n);
         out.extend_from_slice(&buf[..take]);
-        if take < n && let Some(flag) = overflow {
+        if take < n
+            && let Some(flag) = overflow
+        {
             flag.store(true, Ordering::Relaxed);
             break;
         }
@@ -223,7 +224,14 @@ fn read_bounded(
 /// Probe a media file with `ffprobe` (synchronous, read-only, bounded).
 pub fn probe_path(path: &Path) -> Result<ProbeOutput, ProbeError> {
     let child = Command::new(ffprobe_program())
-        .args(["-v", "error", "-print_format", "json", "-show_entries", FFPROBE_SHOW_ENTRIES])
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_entries",
+            FFPROBE_SHOW_ENTRIES,
+        ])
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -259,7 +267,9 @@ pub fn probe_path(path: &Path) -> Result<ProbeOutput, ProbeError> {
                 break Ok(status);
             }
             Some(Ok(None)) if Instant::now() >= deadline => {
-                break Err(ProbeError::Io(format!("ffprobe timed out after {FFPROBE_TIMEOUT_SECS}s")));
+                break Err(ProbeError::Io(format!(
+                    "ffprobe timed out after {FFPROBE_TIMEOUT_SECS}s"
+                )));
             }
             Some(Ok(None)) => {
                 std::thread::sleep(Duration::from_millis(poll_ms));
@@ -288,7 +298,10 @@ pub fn probe_path(path: &Path) -> Result<ProbeOutput, ProbeError> {
     if !status.success() {
         let stderr_text = String::from_utf8_lossy(&stderr_bytes);
         let message: String = stderr_text.trim().chars().take(240).collect();
-        return Err(ProbeError::Exit { code: status.code(), message });
+        return Err(ProbeError::Exit {
+            code: status.code(),
+            message,
+        });
     }
     probe_json(&String::from_utf8_lossy(&stdout_bytes))
 }

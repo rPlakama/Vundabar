@@ -460,14 +460,12 @@ fn normalize_language_value(raw: &str, field: &str) -> AppResult<Option<String>>
 }
 
 fn language_field_error(field: &str, error: LanguageTagError) -> AppError {
-    AppError::validation(format!(
-        "invalid preference '{field}': {}",
-        error.as_str()
-    ))
-    .with_details(serde_json::json!({
-        "field": field,
-        "reason": error.as_str(),
-    }))
+    AppError::validation(format!("invalid preference '{field}': {}", error.as_str())).with_details(
+        serde_json::json!({
+            "field": field,
+            "reason": error.as_str(),
+        }),
+    )
 }
 
 fn preferences_response(
@@ -595,13 +593,13 @@ mod tests {
         };
 
         let patch: Result<UserPreferencesPatchDto, _> = serde_json::from_str(
-            r#"{
+            r##"{
                 "account_id": 999999,
                 "ui_language": null,
                 "theme": { "accent_hex": "#11aa22" },
                 "playback": { "audio_language": "ZH-Hant", "subtitle_mode": "smart" },
                 "subtitles": { "mode": "large", "text_size": "extra_large" }
-            }"#,
+            }"##,
         );
         let Ok(patch) = patch else {
             return assert!(patch.is_ok());
@@ -617,7 +615,10 @@ mod tests {
             assert_eq!(next.playback.subtitle_mode, SubtitleMode::Smart);
             assert_eq!(next.subtitles.mode, SubtitleStyleMode::Large);
             assert_eq!(next.subtitles.text_size, SubtitleTextSize::ExtraLarge);
-            assert_eq!(sections, vec!["ui_language", "theme", "playback", "subtitles"]);
+            assert_eq!(
+                sections,
+                vec!["ui_language", "theme", "playback", "subtitles"]
+            );
         }
 
         let bad_accent = UserPreferencesPatchDto {
@@ -742,7 +743,10 @@ mod tests {
             assert_eq!(prefs.revision, 1);
             assert_eq!(prefs.playback, updated);
         }
-        assert_eq!(load_playback_prefs(&db, account_id).await.ok(), Some(updated));
+        assert_eq!(
+            load_playback_prefs(&db, account_id).await.ok(),
+            Some(updated)
+        );
         db.shutdown().await;
     }
 }

@@ -48,11 +48,11 @@ mod srt;
 mod vtt;
 
 pub(crate) use extract::raw_subtitle_spec;
-pub(super) use extract::{not_modified_if_match, open_streamable_file};
 use extract::{
     MAX_SUBTITLE_BYTES, extract_missing_raw_batch, extract_raw_subtitle, read_bounded_string,
     remove_tmp, run_ffmpeg, vtt_extract_args,
 };
+pub(super) use extract::{not_modified_if_match, open_streamable_file};
 use singleflight::SingleFlight;
 use vtt::{has_webvtt_header, sanitize_webvtt, sanitize_webvtt_cow};
 
@@ -295,11 +295,23 @@ async fn resolve_subtitle_raw(
         if len > MAX_SUBTITLE_BYTES {
             return Err(AppError::validation("subtitle file is too large"));
         }
-        return Ok(raw_stream_response(request_headers, file, len, mtime_ms, mime));
+        return Ok(raw_stream_response(
+            request_headers,
+            file,
+            len,
+            mtime_ms,
+            mime,
+        ));
     }
     let cache_path = raw_subtitle_cache_path(state, media.id, track.index, ext);
     if let Ok(Some((file, len, mtime_ms))) = open_streamable_file(&cache_path).await {
-        return Ok(raw_stream_response(request_headers, file, len, mtime_ms, mime));
+        return Ok(raw_stream_response(
+            request_headers,
+            file,
+            len,
+            mtime_ms,
+            mime,
+        ));
     }
     if !track.requires_burn_in() {
         if let Err(err) = ensure_embedded_raw_extracted(state, media, all_tracks).await {
@@ -311,7 +323,13 @@ async fn resolve_subtitle_raw(
             );
         }
         if let Ok(Some((file, len, mtime_ms))) = open_streamable_file(&cache_path).await {
-            return Ok(raw_stream_response(request_headers, file, len, mtime_ms, mime));
+            return Ok(raw_stream_response(
+                request_headers,
+                file,
+                len,
+                mtime_ms,
+                mime,
+            ));
         }
     }
     if let Some(bytes) = raw_flight()
@@ -323,9 +341,17 @@ async fn resolve_subtitle_raw(
         return Ok(bytes_response(bytes, mime, None));
     }
     if let Ok(Some((file, len, mtime_ms))) = open_streamable_file(&cache_path).await {
-        return Ok(raw_stream_response(request_headers, file, len, mtime_ms, mime));
+        return Ok(raw_stream_response(
+            request_headers,
+            file,
+            len,
+            mtime_ms,
+            mime,
+        ));
     }
-    Err(AppError::internal("failed to read extracted subtitle track"))
+    Err(AppError::internal(
+        "failed to read extracted subtitle track",
+    ))
 }
 
 /// Extract every uncached embedded text subtitle track for `media` in a single
@@ -443,8 +469,14 @@ async fn resolve_subtitle_vtt(
     }
 
     let cache_path = subtitle_cache_path(state, media.id, track.index);
-    match read_cached_subtitle(state, Some(request_headers), media.id, track.index, &cache_path)
-        .await?
+    match read_cached_subtitle(
+        state,
+        Some(request_headers),
+        media.id,
+        track.index,
+        &cache_path,
+    )
+    .await?
     {
         CachedVtt::NotModified(resp) => return Ok(resp),
         CachedVtt::Hit(bytes, etag) => return Ok(bytes_response(bytes, VTT_CONTENT_TYPE, etag)),
@@ -689,13 +721,15 @@ async fn convert_vtt_to_cache(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"));
     if is_srt
         && let Ok(meta) = tokio::fs::metadata(input).await
-        && meta.len() <= u64::try_from(MAX_SUBTITLE_BYTES).unwrap_or(u64::MAX)
+        && meta.len() <= MAX_SUBTITLE_BYTES
         && let Ok(bytes) = tokio::fs::read(input).await
-        && bytes.len() <= MAX_SUBTITLE_BYTES
+        && u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_SUBTITLE_BYTES)
         && let Ok(Some(sanitized)) =
             tokio::task::spawn_blocking(move || srt::srt_bytes_to_webvtt(&bytes)).await
     {
-        if tokio::fs::write(&tmp_path, sanitized.as_bytes()).await.is_ok()
+        if tokio::fs::write(&tmp_path, sanitized.as_bytes())
+            .await
+            .is_ok()
             && tokio::fs::rename(&tmp_path, cache_path).await.is_ok()
         {
             if let Err(err) =

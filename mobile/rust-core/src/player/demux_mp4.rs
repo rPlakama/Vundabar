@@ -19,13 +19,13 @@ pub struct Mp4Init {
     pub default_sample_sizes: HashMap<u32, u32>,
 }
 
-struct BoxSlice<'a> {
-    fourcc: [u8; 4],
-    body: &'a [u8],
-    total_len: usize,
+pub(crate) struct BoxSlice<'a> {
+    pub(crate) fourcc: [u8; 4],
+    pub(crate) body: &'a [u8],
+    pub(crate) total_len: usize,
 }
 
-fn read_box(buf: &[u8]) -> Option<BoxSlice<'_>> {
+pub(crate) fn read_box(buf: &[u8]) -> Option<BoxSlice<'_>> {
     if buf.len() < 8 {
         return None;
     }
@@ -54,19 +54,19 @@ fn read_box(buf: &[u8]) -> Option<BoxSlice<'_>> {
     })
 }
 
-fn u32_be(b: &[u8], off: usize) -> Option<u32> {
+pub(crate) fn u32_be(b: &[u8], off: usize) -> Option<u32> {
     let s = b.get(off..off + 4)?;
     Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-fn u64_be(b: &[u8], off: usize) -> Option<u64> {
+pub(crate) fn u64_be(b: &[u8], off: usize) -> Option<u64> {
     let s = b.get(off..off + 8)?;
     Some(u64::from_be_bytes([
         s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
     ]))
 }
 
-fn u16_be(b: &[u8], off: usize) -> Option<u16> {
+pub(crate) fn u16_be(b: &[u8], off: usize) -> Option<u16> {
     let s = b.get(off..off + 2)?;
     Some(u16::from_be_bytes([s[0], s[1]]))
 }
@@ -108,7 +108,7 @@ fn parse_moov(buf: &[u8], init: &mut Mp4Init) {
     }
 }
 
-fn parse_mvhd(buf: &[u8], init: &mut Mp4Init) {
+pub(crate) fn parse_mvhd(buf: &[u8], init: &mut Mp4Init) {
     let Some(&version) = buf.first() else {
         return;
     };
@@ -142,7 +142,7 @@ fn parse_mvex(buf: &[u8], init: &mut Mp4Init) {
     }
 }
 
-fn parse_trak(buf: &[u8]) -> Option<(DemuxTrack, u32)> {
+pub(crate) fn parse_trak(buf: &[u8]) -> Option<(DemuxTrack, u32)> {
     let mut track_id = 0u32;
     let mut timescale = 90_000u32;
     let mut kind: Option<TrackKind> = None;
@@ -223,6 +223,7 @@ fn parse_trak(buf: &[u8]) -> Option<(DemuxTrack, u32)> {
             sample_rate,
             channels,
             codec_private,
+            extra_codec_config: Vec::new(),
             is_default: true,
         },
         timescale,

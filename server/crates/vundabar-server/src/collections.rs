@@ -35,14 +35,13 @@ pub async fn list_collections(
     auth: AuthUser,
     crate::http::extract::ApiQuery(query): crate::http::extract::ApiQuery<CollectionQuery>,
 ) -> AppResult<Json<Vec<CollectionDto>>> {
-    let space = match query.space {
-        Some(raw) => Some(
-            MediaSpace::parse(&raw).ok_or_else(|| {
+    let space =
+        match query.space {
+            Some(raw) => Some(MediaSpace::parse(&raw).ok_or_else(|| {
                 AppError::validation("space must be 'watch', 'read', or 'listen'")
-            })?,
-        ),
-        None => None,
-    };
+            })?),
+            None => None,
+        };
     let rows = match space {
         Some(space) => {
             sqlx::query(

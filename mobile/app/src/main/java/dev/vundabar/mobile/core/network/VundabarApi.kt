@@ -35,6 +35,17 @@ import dev.vundabar.mobile.core.network.dto.HealthResponse
 import dev.vundabar.mobile.core.network.dto.IdentifySearchResponse
 import dev.vundabar.mobile.core.network.dto.LikeRequest
 import dev.vundabar.mobile.core.network.dto.LibraryDto
+import dev.vundabar.mobile.core.network.dto.ListenAlbumDetailDto
+import dev.vundabar.mobile.core.network.dto.ListenAlbumsPage
+import dev.vundabar.mobile.core.network.dto.ListenArtistDetailDto
+import dev.vundabar.mobile.core.network.dto.ListenHistoryListDto
+import dev.vundabar.mobile.core.network.dto.ListenHomeDto
+import dev.vundabar.mobile.core.network.dto.ListenLikeRequest
+import dev.vundabar.mobile.core.network.dto.ListenProgressUpdateRequest
+import dev.vundabar.mobile.core.network.dto.ListenProgressUpdateResponse
+import dev.vundabar.mobile.core.network.dto.ListenTrackDetailDto
+import dev.vundabar.mobile.core.network.dto.ListenTrackListDto
+import dev.vundabar.mobile.core.network.dto.ListenTracksPage
 import dev.vundabar.mobile.core.network.dto.LoginRequest
 import dev.vundabar.mobile.core.network.dto.NeighborsDto
 import dev.vundabar.mobile.core.network.dto.OkResponse
@@ -443,4 +454,47 @@ interface VundabarApi {
 
     @POST("api/v1/read/works/{id}/identify/apply")
     suspend fun applyIdentify(@Path("id") id: Long, @Body body: ApplyIdentifyRequest): ApplyIdentifyResponse
+
+    // ---- Listen Space: catalog, user state and playback write-back --------
+    @GET("api/v1/listen/home")
+    suspend fun listenHome(): ListenHomeDto
+
+    @GET("api/v1/listen/libraries")
+    suspend fun listenLibraries(): List<LibraryDto>
+
+    @GET("api/v1/listen/libraries/{id}/albums")
+    suspend fun listenLibraryAlbums(
+        @Path("id") id: Long,
+        @QueryMap params: Map<String, String> = emptyMap(),
+    ): ListenAlbumsPage
+
+    @GET("api/v1/listen/libraries/{id}/tracks")
+    suspend fun listenLibraryTracks(
+        @Path("id") id: Long,
+        @QueryMap params: Map<String, String> = emptyMap(),
+    ): ListenTracksPage
+
+    @GET("api/v1/listen/albums/{id}")
+    suspend fun listenAlbum(@Path("id") id: Long): ListenAlbumDetailDto
+
+    @GET("api/v1/listen/artists/{id}")
+    suspend fun listenArtist(@Path("id") id: Long): ListenArtistDetailDto
+
+    @GET("api/v1/listen/tracks/{id}")
+    suspend fun listenTrack(@Path("id") id: Long): ListenTrackDetailDto
+
+    @POST("api/v1/listen/tracks/{id}/progress")
+    suspend fun listenProgress(
+        @Path("id") id: Long,
+        @Body body: ListenProgressUpdateRequest,
+    ): ListenProgressUpdateResponse
+
+    @POST("api/v1/listen/tracks/{id}/like")
+    suspend fun listenLike(@Path("id") id: Long, @Body body: ListenLikeRequest): JsonElement
+
+    @GET("api/v1/listen/likes")
+    suspend fun listenLikes(@QueryMap params: Map<String, String> = emptyMap()): ListenTrackListDto
+
+    @GET("api/v1/listen/history")
+    suspend fun listenHistory(@QueryMap params: Map<String, String> = emptyMap()): ListenHistoryListDto
 }

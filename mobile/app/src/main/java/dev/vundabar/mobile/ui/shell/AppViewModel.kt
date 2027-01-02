@@ -16,6 +16,7 @@ import dev.vundabar.mobile.core.network.VundabarApi
 import dev.vundabar.mobile.core.network.dto.BrandingDto
 import dev.vundabar.mobile.core.sync.PreferencesSyncManager
 import dev.vundabar.mobile.core.sync.ProgressSyncManager
+import dev.vundabar.mobile.feature.listen.playback.ListenPlaybackController
 import dev.vundabar.mobile.ui.theme.AppearanceStore
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,7 @@ class AppViewModel @Inject constructor(
     private val preferencesSync: PreferencesSyncManager,
     private val imagePipeline: ImagePipeline,
     val appearance: AppearanceStore,
+    private val listenPlayback: ListenPlaybackController,
 ) : ViewModel() {
 
     val credentialsState: StateFlow<ServerCredentials?> = credentials.state
@@ -124,6 +126,7 @@ class AppViewModel @Inject constructor(
             if (e.isUnauthorized) {
                 // Session/API key no longer valid: drop tokens so the user reconnects.
                 credentials.clearTokens()
+                listenPlayback.clear()
                 connectivity.stop()
                 preferencesSync.clearSyncState()
             }
@@ -165,6 +168,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { api.logout() }
             credentials.clearTokens()
+            listenPlayback.clear()
             connectivity.stop()
             preferencesSync.clearSyncState()
             runCatching { sync.clearCursorOnSignOut() }
@@ -175,6 +179,7 @@ class AppViewModel @Inject constructor(
     fun switchServer() {
         viewModelScope.launch {
             credentials.clear()
+            listenPlayback.clear()
             connectivity.stop()
             _branding.value = BrandingDto()
             preferencesSync.clearSyncState()

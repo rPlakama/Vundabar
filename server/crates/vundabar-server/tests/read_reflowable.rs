@@ -445,7 +445,8 @@ async fn ao3_visibility_and_translation_toggle() {
         .await
         .json();
     assert_eq!(translated["translated"], true);
-    assert_eq!(translated["translated_lang"], "pt-BR");
+    // Cached translations are returned with their normalized lowercase BCP-47 tag.
+    assert_eq!(translated["translated_lang"], "pt-br");
     assert_eq!(translated["html"], "<p>Tradução do capítulo dois.</p>");
     assert_eq!(translated["original_html"], Value::Null);
     assert_eq!(translated["title"], "Chapter 2: The Middle");

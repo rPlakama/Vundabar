@@ -652,16 +652,13 @@ async fn run_cache_cleanup(
     );
     let sub_dir = state.config.cache_dir.join("subtitles");
     let font_dir = state.config.cache_dir.join("fonts");
-    let (subtitle_files, font_files) = match tokio::task::spawn_blocking(move || {
+    let (subtitle_files, font_files) = tokio::task::spawn_blocking(move || {
         let subs = task_worker_lru::prune_cache_dir_lru(&sub_dir, SUBTITLE_CACHE_BUDGET_BYTES);
         let fonts = task_worker_lru::prune_cache_dir_lru(&font_dir, FONT_CACHE_BUDGET_BYTES);
         (subs, fonts)
     })
     .await
-    {
-        Ok(pair) => pair,
-        Err(_) => (0, 0),
-    };
+    .unwrap_or_default();
     let counts = CleanupCounts {
         transcode_dirs,
         trickplay_dirs,

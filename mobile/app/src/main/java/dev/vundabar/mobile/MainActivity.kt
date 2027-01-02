@@ -1,6 +1,7 @@
 package dev.vundabar.mobile
 
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -10,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import dagger.hilt.android.AndroidEntryPoint
+import dev.vundabar.mobile.feature.listen.playback.ListenPlaybackService
 import dev.vundabar.mobile.ui.shell.VundabarRoot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +74,26 @@ object PipStateHolder {
 }
 
 /**
+ * One-shot in-app route requested by an external entry point, currently the
+ * Listen playback notification's content intent (`EXTRA_OPEN_ROUTE = "listen/now"`).
+ * [MainActivity] records it from `onCreate` / `onNewIntent`; the shell collects
+ * [route], navigates once and calls [consume] so rotation or activity recreation
+ * never replays the navigation.
+ */
+object PendingRoute {
+    private val _route = MutableStateFlow<String?>(null)
+    val route: StateFlow<String?> = _route.asStateFlow()
+
+    fun request(route: String?) {
+        if (!route.isNullOrBlank()) _route.value = route
+    }
+
+    fun consume() {
+        _route.value = null
+    }
+}
+
+/**
  * Single-activity entry point. The adaptive Material 3 shell (bottom bar /
  * rail / permanent drawer + space switcher) and all feature routes live in
  * `ui/shell/AppShell.kt`; edge-to-edge is enabled so immersive reader and
@@ -82,9 +104,29 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        handleEntryIntent(intent)
         setContent {
             VundabarRoot()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleEntryIntent(intent)
+    }
+
+    /**
+     * Translate a notification content-intent extra into a pending in-app route
+     * and strip the extra so configuration changes / recreation do not re-trigger
+     * navigation to Now Playing.
+     */
+    private fun handleEntryIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(ListenPlaybackService.EXTRA_OPEN_ROUTE) ?: return
+        if (target == ListenPlaybackService.ROUTE_LISTEN_NOW) {
+            PendingRoute.request(target)
+        }
+        intent.removeExtra(ListenPlaybackService.EXTRA_OPEN_ROUTE)
     }
 
     override fun onUserLeaveHint() {

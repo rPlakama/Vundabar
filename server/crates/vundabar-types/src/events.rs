@@ -109,6 +109,7 @@ pub fn default_capabilities() -> Vec<String> {
     [
         CAP_WATCH,
         CAP_READ,
+        CAP_LISTEN,
         CAP_READERS_FIXED,
         CAP_READERS_REFLOWABLE,
         CAP_AO3,

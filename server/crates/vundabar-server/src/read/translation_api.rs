@@ -97,14 +97,15 @@ fn validate_source_language(raw: &str, field: &str) -> AppResult<String> {
     normalize_language_tag(trimmed, true)
         .map(|tag| if tag == "*" { "auto".to_owned() } else { tag })
         .ok_or_else(|| {
-            AppError::validation(format!("{field} must be a valid BCP-47 language tag or auto"))
+            AppError::validation(format!(
+                "{field} must be a valid BCP-47 language tag or auto"
+            ))
         })
 }
 
 fn validate_target_language(raw: &str, field: &str) -> AppResult<String> {
-    normalize_language_tag(raw, false).ok_or_else(|| {
-        AppError::validation(format!("{field} must be a valid BCP-47 language tag"))
-    })
+    normalize_language_tag(raw, false)
+        .ok_or_else(|| AppError::validation(format!("{field} must be a valid BCP-47 language tag")))
 }
 
 /// Effective translation preferences for one account (defaults + row + key).
@@ -342,7 +343,13 @@ async fn put_prefs(
     let now = now_ms();
     let mut tx = state.db.library().begin().await?;
     if let Some(routes) = body.language_routes.as_deref() {
-        replace_routes_tx(&mut tx, &state.config.data_dir, Some(auth.account.id), routes).await?;
+        replace_routes_tx(
+            &mut tx,
+            &state.config.data_dir,
+            Some(auth.account.id),
+            routes,
+        )
+        .await?;
     }
     sqlx::query(
         "INSERT INTO translation_prefs (account_id, provider, source_language, target_language, model, endpoint, api_key_ciphertext, api_key_nonce, updated_at)
@@ -405,7 +412,8 @@ async fn create_job_route(
     };
     let server_settings = load_settings(&state.db, &state.config).await?;
     let server_defaults = ServerDefaults::from_dto(&server_settings.translation);
-    let account_default = load_account_default(&state.db, auth.account.id, &server_defaults).await?;
+    let account_default =
+        load_account_default(&state.db, auth.account.id, &server_defaults).await?;
     let (server_routes, account_routes) =
         load_server_and_account_routes(&state.db, auth.account.id).await?;
     let resolved = resolve_translation_route(

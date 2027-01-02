@@ -1,7 +1,8 @@
 //! Playback preferences API tests (`GET|PUT
 //! /api/v1/watch/playback/preferences`): defaults, PUT round-trip and
-//! persistence in `account_settings`, per-account isolation, auth/scope/CSRF
-//! enforcement, validation and corrupt-row fallback.
+//! persistence in the unified `account_settings` preferences document,
+//! per-account isolation, auth/scope/CSRF enforcement, validation and
+//! corrupt-row fallback.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -13,7 +14,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{TestApp, TestClient, TestResponse};
 use serde_json::{Value, json};
-use vundabar_server::watch::playback::preferences::PREFERENCES_KEY;
+use vundabar_server::preferences::USER_PREFERENCES_KEY;
 
 const PATH: &str = "/api/v1/watch/playback/preferences";
 
@@ -43,7 +44,7 @@ async fn stored_row(app: &TestApp, account_id: i64) -> Option<(String, i64)> {
         "SELECT value, updated_at FROM account_settings WHERE account_id = ?1 AND key = ?2",
     )
     .bind(account_id)
-    .bind(PREFERENCES_KEY)
+    .bind(USER_PREFERENCES_KEY)
     .fetch_optional(app.state.db.library())
     .await
     .unwrap()
@@ -55,7 +56,7 @@ async fn set_stored_raw(app: &TestApp, account_id: i64, value: &str) {
          ON CONFLICT(account_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
     )
     .bind(account_id)
-    .bind(PREFERENCES_KEY)
+    .bind(USER_PREFERENCES_KEY)
     .bind(value)
     .bind(1_i64)
     .execute(app.state.db.library())
@@ -65,7 +66,7 @@ async fn set_stored_raw(app: &TestApp, account_id: i64, value: &str) {
 
 async fn preference_rows(app: &TestApp) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM account_settings WHERE key = ?1")
-        .bind(PREFERENCES_KEY)
+        .bind(USER_PREFERENCES_KEY)
         .fetch_one(app.state.db.library())
         .await
         .unwrap()
@@ -129,7 +130,10 @@ async fn preferences_defaults_round_trip_persistence_and_normalization() {
     // Persisted as one JSON row under the stable key in account_settings.
     let (raw, updated_at) = stored_row(&app, account_id).await.unwrap();
     assert!(updated_at > 0);
-    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), expected);
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).unwrap()["playback"],
+        expected
+    );
     assert_eq!(preference_rows(&app).await, 1);
 
     // ISO 639-2 tags are kept lowercase; whitespace-only tags become null.
@@ -383,14 +387,14 @@ async fn preferences_reject_invalid_payloads_and_corrupt_rows_fall_back_to_defau
     set_stored_raw(
         &app,
         account_id,
-        r#"{"audio_language":"bad tag!","subtitle_mode":"auto","auto_play_next":true}"#,
+        r#"{"playback":{"audio_language":"bad tag!","subtitle_mode":"auto","auto_play_next":true}}"#,
     )
     .await;
     assert_eq!(admin.get(PATH).await.json::<Value>(), defaults());
     set_stored_raw(
         &app,
         account_id,
-        r#"{"subtitle_mode":"sometimes","auto_play_next":true}"#,
+        r#"{"playback":{"subtitle_mode":"sometimes","auto_play_next":true}}"#,
     )
     .await;
     assert_eq!(admin.get(PATH).await.json::<Value>(), defaults());
@@ -400,7 +404,7 @@ async fn preferences_reject_invalid_payloads_and_corrupt_rows_fall_back_to_defau
     set_stored_raw(
         &app,
         account_id,
-        r#"{"audio_language":"FR","subtitle_mode":"always"}"#,
+        r#"{"playback":{"audio_language":"FR","subtitle_mode":"always"}}"#,
     )
     .await;
     assert_eq!(

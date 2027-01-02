@@ -64,7 +64,7 @@ pub(super) async fn remove_tmp(path: &FsPath) {
 }
 
 /// Return `304 Not Modified` when `If-None-Match` matches `etag`.
-pub(super) fn not_modified_if_match(
+pub(crate) fn not_modified_if_match(
     request_headers: &HeaderMap,
     etag: Option<&HeaderValue>,
     content_type: &'static str,
@@ -123,7 +123,7 @@ pub(super) async fn read_bounded_string(path: &FsPath, max_bytes: u64) -> std::i
 
 /// Open a regular non-empty file for streaming via `ReaderStream`, returning
 /// `(file, len, mtime_ms)` from a single `fstat`.
-pub(super) async fn open_streamable_file(
+pub(crate) async fn open_streamable_file(
     path: &FsPath,
 ) -> std::io::Result<Option<(tokio::fs::File, u64, Option<i64>)>> {
     let file = match tokio::fs::File::open(path).await {
@@ -401,7 +401,11 @@ pub(super) async fn extract_raw_subtitle(
         }
         Ok(_) => {
             remove_tmp(&tmp_path).await;
-            tracing::error!(media_file_id = media.id, stream_index = track.index, "raw subtitle extraction produced no data");
+            tracing::error!(
+                media_file_id = media.id,
+                stream_index = track.index,
+                "raw subtitle extraction produced no data"
+            );
             return Err(AppError::internal("failed to extract raw subtitle track"));
         }
         Err(err) => {
@@ -472,10 +476,7 @@ mod tests {
         assert!(has_seq(&args, &["-i", "/library/film.mkv"]), "{args:?}");
         assert!(has_seq(&args, &["-map", "0:4"]), "{args:?}");
         assert!(has_seq(&args, &["-vn", "-an", "-dn"]), "{args:?}");
-        assert!(
-            has_seq(&args, &["-c:s", "copy", "-f", "ass"]),
-            "{args:?}"
-        );
+        assert!(has_seq(&args, &["-c:s", "copy", "-f", "ass"]), "{args:?}");
         assert!(
             !args.iter().any(|arg| arg == "-flush_packets"),
             "batch/raw extraction should not flush per packet: {args:?}"

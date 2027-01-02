@@ -100,7 +100,12 @@ pub fn direct_content_type(raw: &str) -> &'static str {
 /// HTTP `Content-Type` for direct audio streaming (`Range`-capable Listen tracks).
 #[must_use]
 pub fn direct_audio_content_type(raw: &str) -> &'static str {
-    match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+    match raw
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "flac" => "audio/flac",
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",

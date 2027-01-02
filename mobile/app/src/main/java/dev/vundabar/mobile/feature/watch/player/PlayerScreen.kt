@@ -40,20 +40,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.Tracks
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.vundabar.mobile.PipStateHolder
 import dev.vundabar.mobile.R
-import dev.vundabar.mobile.core.network.AuthHeaders
 import dev.vundabar.mobile.core.network.dto.PlaybackTier
 import dev.vundabar.mobile.core.rust.RustPlayerBridge
 import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
@@ -70,15 +63,13 @@ import kotlinx.coroutines.isActive
 
 /**
  * NativeMaxxing Watch player surface:
- * - Drives the in-house native Rust player ([RustPlayerBridge]) when its NDK
- *   shared library is bundled, with a tuned Media3 [ExoPlayer] fallback
- *   (`DefaultLoadControl` 20s/60s, Direct Play MKV + embedded audio tracks,
- *   offline `file://` playback, and deterministic fallback ladder).
- * - Picture-in-Picture via [PipStateHolder] + platform [MediaSession].
+ * - In-house Rust/NDK engine ([RustPlayerBridge]) exposed through Media3
+ *   ([WatchMedia3Player], `PlayerView`, Media3 `MediaSession`); tuned Media3
+ *   [ExoPlayer] fallback only when the NDK shared library is not bundled.
+ * - Picture-in-Picture via [PipStateHolder]; Media3 session handles
+ *   Bluetooth / lock-screen / TV media keys.
  * - Pauses cleanly on background/screen-lock when not in PiP (no background audio).
- * - Touch gestures (brightness/volume drags, double-tap ±10s, HUD lock),
- *   Trickplay scrub preview, Stats-for-Nerds, speed/quality/aspect controls,
- *   and TV D-pad remote support.
+ * - Gestures, trickplay, stats, speed/quality/aspect controls and TV D-pad.
  */
 @Composable
 fun PlayerScreen(
@@ -214,7 +205,7 @@ fun PlayerScreen(
     fun seekToAbsolute(targetMs: Long) {
         val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(targetMs).coerceAtLeast(0L))
         if (useRustNative && rustHandle > 0L) {
-            RustPlayerBridge.nativeSeek(rustHandle, clamped)
+            RustPlayerBridge.seekSafe(rustHandle, clamped)
             positionMs = clamped
             return
         }
@@ -230,7 +221,7 @@ fun PlayerScreen(
 
     fun pausePlayback() {
         if (useRustNative && rustHandle > 0L) {
-            RustPlayerBridge.nativePause(rustHandle)
+            RustPlayerBridge.pauseSafe(rustHandle)
         } else {
             exoPlayer?.pause()
         }
@@ -240,10 +231,21 @@ fun PlayerScreen(
 
     fun resumePlayback() {
         if (useRustNative && rustHandle > 0L) {
-            RustPlayerBridge.nativePlay(rustHandle)
+            // After `ended` the queue engine needs an explicit index selection to replay;
+            // also clear the ended state so media-key/lock-screen play behaves like HUD replay.
+            if (rustSnapshot?.state == "ended") {
+                currentVm.dismissEnded()
+                endedReported = false
+                PlayerMediaFactory.replayNativeWatch(rustHandle)
+            }
+            RustPlayerBridge.playSafe(rustHandle)
         } else {
             val exo = exoPlayer ?: return
-            if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
+            if (exo.playbackState == Player.STATE_ENDED) {
+                currentVm.dismissEnded()
+                endedReported = false
+                exo.seekTo(0L)
+            }
             exo.play()
         }
     }
@@ -259,56 +261,34 @@ fun PlayerScreen(
         }
         onDispose {
             if (rustHandle > 0L) {
-                RustPlayerBridge.nativeDestroy(rustHandle)
+                RustPlayerBridge.destroySafe(rustHandle)
                 rustHandle = 0L
             }
         }
     }
 
-    // Tuned Media3 ExoPlayer fallback lifecycle.
-    DisposableEffect(useRustNative, state.authHeaders, state.baseUrl) {
-        if (useRustNative) {
-            onDispose { }
-        } else {
-            val headers = mapOf("User-Agent" to AuthHeaders.USER_AGENT) + state.authHeaders
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(headers)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(120_000)
-                .setAllowCrossProtocolRedirects(false)
-            val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build()
-            val exo = ExoPlayer.Builder(context)
-                .setLoadControl(PlayerMediaFactory.buildLoadControl())
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-                .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
-                .setHandleAudioBecomingNoisy(true)
-                .build()
-            exo.addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    val msg = error.errorCodeName + (error.message?.let { ": $it" } ?: "")
-                    val recovered = currentVm.onPlaybackFailure(currentAbsolutePos(), msg)
-                    if (!recovered) {
-                        playerError = msg
-                    }
-                }
-
-                override fun onTracksChanged(tracks: Tracks) {
-                    if (!currentState.isOfflinePlayback) PlayerTrackSelection.applySubtitle(exo, currentState.selectedSubtitle, tracks)
-                }
-            })
-            exoPlayer = exo
-            onDispose {
-                runCatching { exo.release() }
-                if (exoPlayer === exo) exoPlayer = null
+    // Tuned Media3 ExoPlayer fallback lifecycle; never instantiated on the native path.
+    PlayerFallbackExoEffect(
+        enabled = !useRustNative,
+        context = context,
+        authHeaders = state.authHeaders,
+        baseUrl = state.baseUrl,
+        onPlayerChanged = { exo -> exoPlayer = exo },
+        onPlayerError = { error ->
+            val msg = error.errorCodeName + (error.message?.let { ": $it" } ?: "")
+            val recovered = currentVm.onPlaybackFailure(currentAbsolutePos(), msg)
+            if (!recovered) {
+                playerError = msg
             }
-        }
-    }
+        },
+        onTracksChanged = { exo, tracks ->
+            if (!currentState.isOfflinePlayback) {
+                PlayerTrackSelection.applySubtitle(exo, currentState.selectedSubtitle, tracks)
+            }
+        },
+    )
 
-    // Platform MediaSession for Bluetooth / lock-screen controls + PiP eligibility.
+    // Media3 MediaSession + PiP eligibility through the shared Watch actions.
     val currentOnOpenNext by rememberUpdatedState(onOpenNext)
     val openEpisodeMidway: (Long) -> Unit = { targetId ->
         if (durationMs > 0L) currentVm.reportProgress(currentAbsolutePos(), durationMs, force = true)
@@ -332,18 +312,55 @@ fun PlayerScreen(
         showOsd(if (deltaMs < 0L) "−${-deltaMs / 1000L}s" else "+${deltaMs / 1000L}s")
     }
 
+    // Media3 Player/PlayerView/MediaSession facade over the in-house Watch backend.
+    // RustPlayerBridge stays the only native playback backend; on the ExoPlayer
+    // fallback branch the Media3 session still routes media keys and state
+    // through these same actions.
+    val watchActions = remember {
+        WatchPlayerActions(
+            onPlay = { resumePlayback() },
+            onPause = { pausePlayback() },
+            onTogglePlay = { togglePlayback() },
+            onSeekTo = { target -> seekAndReport(target) },
+            onStepSeek = { delta -> stepSeek(delta) },
+            onSkipPrevious = { currentState.detail?.previousEpisode?.let { openEpisodeMidway(it.id) } },
+            onSkipNext = { currentState.detail?.nextEpisode?.let { openEpisodeMidway(it.id) } },
+            onSetPlaybackSpeed = { speed -> currentVm.setPlaybackSpeed(speed) },
+            onStop = { pausePlayback() },
+            onSurfaceChanged = { surface ->
+                val handle = rustHandle
+                if (handle > 0L) RustPlayerBridge.nativeSetSurface(handle, surface)
+            },
+        )
+    }
+    val watchPlayer = rememberWatchMedia3Player(
+        itemId = viewModel.itemId,
+        detail = state.detail,
+        raw = rustSnapshot,
+        observation = WatchPlaybackObservation(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            bufferedAheadMs = bufferedAheadMs,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            isEnded = state.ended || endedReported,
+            errorMessage = playerError,
+            fallbackActive = exoPlayer != null,
+            playbackSpeed = state.playbackSpeed,
+            loadGeneration = state.loadGeneration,
+            planDurationMs = state.playback?.durationMs ?: 0L,
+            baseUrl = state.baseUrl,
+        ),
+        actions = watchActions,
+    )
+
     PlayerMediaSessionEffect(
         context = context,
         activity = activity,
+        player = watchPlayer,
         state = state,
         isPlaying = isPlaying,
-        positionMs = positionMs,
-        onResume = ::resumePlayback,
-        onPause = ::pausePlayback,
-        onSeekTo = ::seekAndReport,
-        onStepSeek = { delta -> stepSeek(delta) },
-        onSkipPrevious = { currentState.detail?.previousEpisode?.let { openEpisodeMidway(it.id) } },
-        onSkipNext = { currentState.detail?.nextEpisode?.let { openEpisodeMidway(it.id) } },
+        actions = watchActions,
     )
 
     // Pause cleanly on screen-lock / app background when NOT in PiP (NO background audio).
@@ -373,19 +390,12 @@ fun PlayerScreen(
         if (isNewPlan) endedReported = false
 
         if (useRustNative && rustHandle > 0L) {
-            val req = PlayerMediaFactory.buildRustOpenRequest(
-                itemId = viewModel.itemId,
-                playback = plan,
-                localFilePath = state.localFilePath,
-                credentials = state.credentials,
-                startPositionMs = if (isNewPlan) state.startPositionMs else positionMs,
-                preferSoftwareDecode = state.preferSoftwareDecode,
-            ) ?: return@LaunchedEffect
-            if (isNewPlan) {
-                RustPlayerBridge.openSafe(rustHandle, req)
-                RustPlayerBridge.nativeSetRate(rustHandle, state.playbackSpeed)
-                RustPlayerBridge.nativePlay(rustHandle)
-            }
+            if (isNewPlan) PlayerMediaFactory.openNativeWatch(
+                rustHandle, viewModel.itemId, plan, state.localFilePath, state.credentials,
+                state.startPositionMs, state.preferSoftwareDecode, state.playbackSpeed,
+                title = state.detail?.item?.title.orEmpty(), artist = state.detail?.item?.subtitle.orEmpty(),
+                coverUrl = state.detail?.item?.posterUrl,
+            )
             return@LaunchedEffect
         }
 
@@ -417,7 +427,7 @@ fun PlayerScreen(
     // Apply playback speed dynamically.
     LaunchedEffect(state.playbackSpeed, exoPlayer, rustHandle) {
         if (useRustNative && rustHandle > 0L) {
-            RustPlayerBridge.nativeSetRate(rustHandle, state.playbackSpeed)
+            RustPlayerBridge.setRateSafe(rustHandle, state.playbackSpeed)
         } else {
             exoPlayer?.playbackParameters = PlaybackParameters(state.playbackSpeed)
         }
@@ -452,19 +462,20 @@ fun PlayerScreen(
                 val snap = RustPlayerBridge.snapshotSafe(rustHandle)
                 rustSnapshot = snap
                 if (snap != null) {
-                    positionMs = snap.positionMs.coerceAtLeast(0L)
-                    durationMs = snap.durationMs.takeIf { it > 0L } ?: currentState.playback?.durationMs ?: 0L
-                    bufferedAheadMs = snap.bufferedAheadMs.coerceAtLeast(0L)
-                    isPlaying = snap.state == "playing"
-                    isBuffering = snap.state == "buffering" || snap.state == "opening"
+                    val view = PlayerMediaFactory.nativeWatchSnapshot(snap, currentState.playback?.durationMs ?: 0L)
+                    positionMs = view.positionMs
+                    durationMs = view.durationMs
+                    bufferedAheadMs = view.bufferedAheadMs
+                    isPlaying = view.isPlaying
+                    isBuffering = view.isBuffering
                     if (isPlaying) currentVm.noteHealthyPosition(positionMs)
-                    if (snap.state == "ended" && !endedReported) {
+                    if (view.isEnded && !endedReported) {
                         endedReported = true
                         currentVm.reportEnded(positionMs, durationMs)
                     }
-                    if (!snap.error.isNullOrBlank()) {
-                        val recovered = currentVm.onPlaybackFailure(positionMs, snap.error)
-                        if (!recovered) playerError = snap.error
+                    if (view.error != null) {
+                        val recovered = currentVm.onPlaybackFailure(positionMs, view.error)
+                        if (!recovered) playerError = view.error
                     }
                 }
             } else {
@@ -642,8 +653,8 @@ fun PlayerScreen(
             ) {
                 PlayerVideoSurface(
                     useRustNative = useRustNative,
-                    rustHandle = rustHandle,
                     rustSnapshot = rustSnapshot,
+                    watchPlayer = watchPlayer,
                     exoPlayer = exoPlayer,
                     aspectMode = state.aspectMode,
                     subtitlePrefs = state.subtitlePrefs,
@@ -764,29 +775,14 @@ fun PlayerScreen(
             }
 
             if (showSettingsSheet) {
-                TrackAndSettingsSheet(
-                    playback = plan,
-                    isOffline = state.isOfflinePlayback,
+                PlayerTrackSettingsSheetHost(
+                    state = state,
+                    plan = plan,
+                    positionMs = positionMs,
                     initialTab = settingsInitialTab,
-                    selectedAudio = state.selectedAudioIndex,
-                    selectedSubtitleIndex = state.selectedSubtitle?.index,
-                    qualityCap = state.qualityCap,
-                    audioDecodePreference = state.audioDecodePreference,
-                    audioNightMode = state.audioNightMode,
-                    playbackSpeed = state.playbackSpeed,
-                    aspectMode = state.aspectMode,
-                    orientationMode = state.orientationMode,
                     showOrientationOption = !tv,
-                    showStats = state.showStats,
-                    onSelectAudio = { idx -> viewModel.chooseAudio(idx, positionMs); showSettingsSheet = false },
-                    onSelectSubtitle = { track -> viewModel.chooseSubtitle(track, positionMs); showSettingsSheet = false },
-                    onSelectQuality = { cap -> viewModel.setQualityCap(cap, positionMs); showSettingsSheet = false },
-                    onSelectAudioDecode = { pref -> viewModel.setAudioDecodePreference(pref, positionMs) },
-                    onToggleAudioNightMode = { enabled -> viewModel.setAudioNightMode(enabled, positionMs) },
-                    onSelectSpeed = { spd -> viewModel.setPlaybackSpeed(spd) },
-                    onCycleAspect = viewModel::cycleAspectMode,
+                    viewModel = viewModel,
                     onToggleOrientation = toggleOrientation,
-                    onToggleStats = viewModel::toggleStats,
                     onDismiss = { showSettingsSheet = false },
                 )
             }

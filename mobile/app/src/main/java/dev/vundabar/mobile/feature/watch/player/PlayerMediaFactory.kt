@@ -14,6 +14,10 @@ import dev.vundabar.mobile.core.network.dto.SubtitleTrackDto
 import dev.vundabar.mobile.core.network.dto.WatchChapterDto
 import dev.vundabar.mobile.core.network.dto.WatchSegmentDto
 import dev.vundabar.mobile.core.rust.RustOpenMediaRequest
+import dev.vundabar.mobile.core.rust.RustPlayerBridge
+import dev.vundabar.mobile.core.rust.RustPlayerSnapshot
+import dev.vundabar.mobile.core.rust.RustQueueCommand
+import dev.vundabar.mobile.core.rust.RustQueueItem
 import java.io.File
 
 /** Deterministic playback fallback ladder (native Direct Play first). */
@@ -177,6 +181,196 @@ object PlayerMediaFactory {
             hlsStartMs = plan.hlsStartMs ?: 0L,
             durationMs = plan.durationMs,
             preferSoftwareDecode = preferSoftwareDecode,
+        )
+    }
+
+    /**
+     * Build the single-item native queue entry for the Watch player (new
+     * unified queue engine). Mirrors [buildRustOpenRequest] but emits the
+     * queue-item contract, so the viewer's selected episode/video is loaded as
+     * queue index 0 with title/artwork metadata for the native session.
+     */
+    fun buildRustQueueItem(
+        itemId: Long,
+        playback: PlaybackInfo?,
+        localFilePath: String?,
+        credentials: ServerCredentials?,
+        startPositionMs: Long,
+        preferSoftwareDecode: Boolean,
+        title: String = "",
+        artist: String = "",
+        album: String = "",
+        coverUrl: String? = null,
+    ): RustQueueItem? {
+        val baseUrl = credentials?.activeBaseUrl.orEmpty()
+        val resolvedCover = coverUrl?.takeIf { it.isNotBlank() }?.let { cover ->
+            if (cover.startsWith("http://") || cover.startsWith("https://")) {
+                cover
+            } else {
+                ServerOrigin.resolve(baseUrl, cover)
+            }
+        }
+        if (!localFilePath.isNullOrBlank()) {
+            return RustQueueItem(
+                itemId = itemId,
+                url = localFilePath,
+                isHls = false,
+                isLocalFile = true,
+                title = title,
+                artist = artist,
+                album = album,
+                coverUrl = resolvedCover,
+                durationMs = playback?.durationMs ?: 0L,
+                tier = "offline_direct_play",
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
+                hlsStartMs = 0L,
+                preferSoftwareDecode = preferSoftwareDecode,
+            )
+        }
+        val plan = playback ?: return null
+        val rawUrl = plan.streamUrl ?: return null
+        val absolute = ServerOrigin.resolve(baseUrl, rawUrl)
+        val (authName, authVal) = authHeaderPair(credentials)
+        return RustQueueItem(
+            itemId = itemId,
+            url = absolute,
+            isHls = plan.isHls,
+            isLocalFile = false,
+            title = title,
+            artist = artist,
+            album = album,
+            coverUrl = resolvedCover,
+            durationMs = plan.durationMs,
+            tier = plan.tier.wire,
+            codecs = plan.hls?.codecs,
+            sessionId = plan.sessionId ?: plan.hls?.sessionId,
+            baseUrl = baseUrl.takeIf { it.isNotBlank() },
+            authHeaderName = authName,
+            authHeaderValue = authVal,
+            csrfToken = credentials?.csrfToken?.takeIf { it.isNotBlank() },
+            startPositionMs = startPositionMs.coerceAtLeast(0L),
+            hlsStartMs = plan.hlsStartMs ?: 0L,
+            preferSoftwareDecode = preferSoftwareDecode,
+        )
+    }
+
+    /** Single-item `set_queue` command with autoplay (Watch native open + episode switch). */
+    fun buildRustWatchQueueCommand(
+        itemId: Long,
+        playback: PlaybackInfo?,
+        localFilePath: String?,
+        credentials: ServerCredentials?,
+        startPositionMs: Long,
+        preferSoftwareDecode: Boolean,
+        title: String = "",
+        artist: String = "",
+        album: String = "",
+        coverUrl: String? = null,
+    ): RustQueueCommand? {
+        val item = buildRustQueueItem(
+            itemId = itemId,
+            playback = playback,
+            localFilePath = localFilePath,
+            credentials = credentials,
+            startPositionMs = startPositionMs,
+            preferSoftwareDecode = preferSoftwareDecode,
+            title = title,
+            artist = artist,
+            album = album,
+            coverUrl = coverUrl,
+        ) ?: return null
+        return RustQueueCommand.setQueue(items = listOf(item), startIndex = 0, autoplay = true)
+    }
+
+    /**
+     * Open one Watch item on the native engine: prefer the unified queue API
+     * (`set_queue` with the selected item at index 0 + autoplay, which also
+     * switches the single-item queue when the episode changes) and fall back
+     * to legacy `nativeOpen` only when the queue command is rejected (older
+     * `.so` during migration). Applies the playback rate and starts playback.
+     */
+    fun openNativeWatch(
+        handle: Long,
+        itemId: Long,
+        playback: PlaybackInfo?,
+        localFilePath: String?,
+        credentials: ServerCredentials?,
+        startPositionMs: Long,
+        preferSoftwareDecode: Boolean,
+        rate: Float,
+        title: String = "",
+        artist: String = "",
+        album: String = "",
+        coverUrl: String? = null,
+    ): Boolean {
+        if (handle <= 0L) return false
+        val queued = buildRustWatchQueueCommand(
+            itemId = itemId,
+            playback = playback,
+            localFilePath = localFilePath,
+            credentials = credentials,
+            startPositionMs = startPositionMs,
+            preferSoftwareDecode = preferSoftwareDecode,
+            title = title,
+            artist = artist,
+            album = album,
+            coverUrl = coverUrl,
+        )?.let { RustPlayerBridge.queueCommandSafe(handle, it) } == true
+        if (!queued) {
+            val legacy = buildRustOpenRequest(
+                itemId = itemId,
+                playback = playback,
+                localFilePath = localFilePath,
+                credentials = credentials,
+                startPositionMs = startPositionMs,
+                preferSoftwareDecode = preferSoftwareDecode,
+            ) ?: return false
+            if (!RustPlayerBridge.openSafe(handle, legacy)) return false
+        }
+        RustPlayerBridge.setRateSafe(handle, rate)
+        RustPlayerBridge.playSafe(handle)
+        return true
+    }
+
+    /** Replay the current single-item Watch queue from the start after the engine reported `ended`. */
+    fun replayNativeWatch(handle: Long): Boolean =
+        RustPlayerBridge.queueCommandSafe(handle, RustQueueCommand.playIndex(0))
+
+    /** Watch-native poll-loop view of a Rust snapshot (new queue fields + `loading`/`error` states). */
+    data class NativeWatchSnapshot(
+        val positionMs: Long,
+        val durationMs: Long,
+        val bufferedAheadMs: Long,
+        val isPlaying: Boolean,
+        val isBuffering: Boolean,
+        val isEnded: Boolean,
+        val error: String?,
+        val queueIndex: Int,
+        val queueLen: Int,
+    )
+
+    /**
+     * Pure snapshot mapping for the Watch native branch: treats `loading` as
+     * buffering (new engine state), maps `error` state/`error` text to a
+     * user-visible error string and keeps the plan duration as a fallback when
+     * the snapshot reports 0 during startup. `queueIndex`/`queueLen` expose the
+     * single-item queue selection for callers that switch episodes.
+     */
+    fun nativeWatchSnapshot(snapshot: RustPlayerSnapshot, fallbackDurationMs: Long = 0L): NativeWatchSnapshot {
+        val state = snapshot.state.trim().lowercase()
+        val snapshotError = snapshot.error?.takeIf { it.isNotBlank() }
+        return NativeWatchSnapshot(
+            positionMs = snapshot.positionMs.coerceAtLeast(0L),
+            durationMs = snapshot.durationMs.takeIf { it > 0L }
+                ?: fallbackDurationMs.takeIf { it > 0L }
+                ?: 0L,
+            bufferedAheadMs = snapshot.bufferedAheadMs.coerceAtLeast(0L),
+            isPlaying = state == "playing",
+            isBuffering = state == "buffering" || state == "opening" || state == "loading",
+            isEnded = state == "ended",
+            error = snapshotError ?: if (state == "error") "Playback error" else null,
+            queueIndex = snapshot.queueIndex,
+            queueLen = snapshot.queueLen,
         )
     }
 

@@ -387,12 +387,12 @@ mod tests {
         );
 
         let cleared: Result<UserPreferencesPatchDto, _> = serde_json::from_str(
-            r#"{
+            r##"{
                 "base_revision": 3,
                 "ui_language": null,
                 "theme": { "accent_hex": null },
                 "playback": { "audio_language": null, "subtitle_language": "en" }
-            }"#,
+            }"##,
         );
         assert_eq!(
             cleared.ok(),
@@ -416,10 +416,10 @@ mod tests {
         );
 
         let set_values: Result<UserPreferencesPatchDto, _> = serde_json::from_str(
-            r#"{
+            r##"{
                 "ui_language": "ja",
                 "theme": { "accent_hex": "#6750a4", "amoled_dark": true }
-            }"#,
+            }"##,
         );
         assert_eq!(
             set_values.ok(),

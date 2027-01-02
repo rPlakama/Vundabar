@@ -114,6 +114,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .merge(crate::search::router())
         .merge(crate::watch::router())
         .merge(crate::read::router())
+        .merge(crate::listen::router())
         .merge(crate::admin::router());
 
     Router::new()

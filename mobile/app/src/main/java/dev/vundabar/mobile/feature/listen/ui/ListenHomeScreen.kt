@@ -114,19 +114,19 @@ fun ListenHomeScreen(
                             )
                         }
                     }
-                    if (home.libraries.isNotEmpty()) {
-                        item(key = "libraries") {
+                    if (home.recentAlbums.isNotEmpty()) {
+                        item(key = "recent-albums") {
                             Shelf(
-                                title = "Music Libraries",
-                                itemCount = home.libraries.size,
-                                seeAllLabel = "All libraries",
+                                title = "Albums",
+                                itemCount = home.recentAlbums.size,
+                                seeAllLabel = "Library",
                                 onSeeAll = onOpenLibraries,
                             ) {
-                                items(home.libraries, key = { "home-lib-${it.id}" }) { library ->
-                                    ListenLibraryTile(
-                                        library = library,
-                                        onClick = { onOpenLibrary(library.id) },
-                                        modifier = Modifier.width(libraryTileWidth),
+                                items(home.recentAlbums, key = { "home-album-${it.id}" }) { album ->
+                                    ListenAlbumTile(
+                                        album = album,
+                                        onClick = { onOpenAlbum(album.id) },
+                                        modifier = Modifier.width(trackTileWidth),
                                     )
                                 }
                             }
@@ -153,19 +153,19 @@ fun ListenHomeScreen(
                             }
                         }
                     }
-                    if (home.recentAlbums.isNotEmpty()) {
-                        item(key = "recent-albums") {
+                    if (home.libraries.isNotEmpty()) {
+                        item(key = "libraries") {
                             Shelf(
-                                title = "Recently Added Albums",
-                                itemCount = home.recentAlbums.size,
-                                seeAllLabel = "Libraries",
+                                title = "Music Libraries",
+                                itemCount = home.libraries.size,
+                                seeAllLabel = "Library",
                                 onSeeAll = onOpenLibraries,
                             ) {
-                                items(home.recentAlbums, key = { "home-album-${it.id}" }) { album ->
-                                    ListenAlbumTile(
-                                        album = album,
-                                        onClick = { onOpenAlbum(album.id) },
-                                        modifier = Modifier.width(trackTileWidth),
+                                items(home.libraries, key = { "home-lib-${it.id}" }) { library ->
+                                    ListenLibraryTile(
+                                        library = library,
+                                        onClick = { onOpenLibrary(library.id) },
+                                        modifier = Modifier.width(libraryTileWidth),
                                     )
                                 }
                             }

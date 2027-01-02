@@ -18,14 +18,33 @@ const val LISTEN_LIST_LIMIT: Int = 50
 private fun cursorParam(cursor: String?): String? = cursor?.trim()?.takeIf { it.isNotEmpty() }
 
 /** Query map for `GET /api/v1/listen/libraries/{id}/albums` (server defaults sort to title asc). */
-fun listenAlbumsQuery(cursor: String? = null, limit: Int = LISTEN_PAGE_LIMIT): Map<String, String> =
-    buildMap {
-        put("limit", limit.toString())
-        cursorParam(cursor)?.let { put("cursor", it) }
-    }
+fun listenAlbumsQuery(
+    cursor: String? = null,
+    limit: Int = LISTEN_PAGE_LIMIT,
+    year: String? = null,
+    genre: String? = null,
+): Map<String, String> = buildMap {
+    put("limit", limit.toString())
+    cursorParam(cursor)?.let { put("cursor", it) }
+    year?.trim()?.takeIf { it.isNotEmpty() }?.let { put("year", it) }
+    genre?.trim()?.takeIf { it.isNotEmpty() }?.let { put("genre", it) }
+}
 
 /** Query map for `GET /api/v1/listen/libraries/{id}/tracks` (server defaults sort to title asc). */
-fun listenTracksQuery(cursor: String? = null, limit: Int = LISTEN_PAGE_LIMIT): Map<String, String> =
+fun listenTracksQuery(
+    cursor: String? = null,
+    limit: Int = LISTEN_PAGE_LIMIT,
+    year: String? = null,
+    genre: String? = null,
+): Map<String, String> = buildMap {
+    put("limit", limit.toString())
+    cursorParam(cursor)?.let { put("cursor", it) }
+    year?.trim()?.takeIf { it.isNotEmpty() }?.let { put("year", it) }
+    genre?.trim()?.takeIf { it.isNotEmpty() }?.let { put("genre", it) }
+}
+
+/** Query map for `GET /api/v1/listen/libraries/{id}/artists` (server defaults sort to name asc). */
+fun listenArtistsQuery(cursor: String? = null, limit: Int = LISTEN_PAGE_LIMIT): Map<String, String> =
     buildMap {
         put("limit", limit.toString())
         cursorParam(cursor)?.let { put("cursor", it) }

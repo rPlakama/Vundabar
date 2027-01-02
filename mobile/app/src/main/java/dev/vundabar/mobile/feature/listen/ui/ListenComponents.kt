@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import dev.vundabar.mobile.core.network.PagedUiState
 import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.ListenAlbumCard
+import dev.vundabar.mobile.core.network.dto.ListenArtistCard
+import dev.vundabar.mobile.core.network.dto.ListenFacetItem
 import dev.vundabar.mobile.core.network.dto.ListenTrackCard
 import dev.vundabar.mobile.ui.components.ArtworkImage
 import dev.vundabar.mobile.ui.components.CircularArtwork
@@ -433,6 +435,105 @@ internal fun ListenTrackRow(
         if (onToggleLike != null) {
             ListenLikeButton(liked = track.liked, title = track.title, onToggleLike = onToggleLike)
         }
+    }
+}
+
+/** Circular artist tile used by the Library Artists tab. */
+@Composable
+internal fun ListenArtistTile(
+    artist: ListenArtistCard,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, ListenCardShape)
+            .border(1.dp, listenOutlineColor(), ListenCardShape)
+            .focusHighlight(ListenCardShape, matchDescendants = false)
+            .clip(ListenCardShape)
+            .clickable(
+                interactionSource = interactions,
+                indication = ripple(),
+                role = Role.Button,
+                onClickLabel = "Open artist",
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "Open artist ${artist.name}" }
+            .padding(horizontal = 10.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularArtwork(
+            path = artist.coverUrl,
+            contentDescription = "",
+            seed = artist.paletteSeed ?: listenFallbackSeed(artist.id),
+            size = 88.dp,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = artist.name.trim().ifBlank { "Unknown Artist" },
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = listenArtistMeta(artist),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Tonal row for Years and Genres facet lists. */
+@Composable
+internal fun ListenFacetRow(
+    facet: ListenFacetItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val countText = "${facet.albumCount} album${if (facet.albumCount == 1L) "" else "s"} · " +
+        "${facet.trackCount} song${if (facet.trackCount == 1L) "" else "s"}"
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, ListenCardShape)
+            .border(1.dp, listenOutlineColor(), ListenCardShape)
+            .focusHighlight(ListenCardShape, matchDescendants = false)
+            .clip(ListenCardShape)
+            .clickable(
+                interactionSource = interactions,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = facet.label.ifBlank { facet.value },
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = countText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -78,6 +78,29 @@ class ListenAlbumViewModel @Inject constructor(
 
     fun toggleLike(track: ListenTrackCard) = likes.toggle(track.id, track.liked)
 
+    fun toggleAlbumLike() {
+        val currentDetail = _state.value.detail ?: return
+        val next = !currentDetail.liked
+        _state.update {
+            it.copy(
+                detail = currentDetail.copy(liked = next),
+                actionError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                api.listenAlbumLike(albumId, ListenLikeRequest(next))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                _state.update { st ->
+                    val d = st.detail ?: return@update st.copy(actionError = e.userMessage())
+                    st.copy(detail = d.copy(liked = !next), actionError = e.userMessage())
+                }
+            }
+        }
+    }
+
 }
 
 // ---------------------------------------------------------------------------

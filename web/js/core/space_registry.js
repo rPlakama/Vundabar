@@ -62,7 +62,7 @@ export const SPACE_NAV = {
   ],
   listen: [
     dest('home', 'Home', 'home', '/listen/home', 'core', 'listen'),
-    dest('libraries', 'Libraries', 'library', '/listen/libraries', 'core', 'listen'),
+    dest('library', 'Library', 'library', '/listen/libraries', 'core', 'listen'),
     dest('playlists', 'Playlists', 'list', '/listen/playlists', 'core', 'listen'),
     dest('likes', 'Likes', 'likes', '/listen/likes', 'core', 'listen'),
     dest('history', 'History', 'history', '/listen/history', 'core', 'listen'),
@@ -98,6 +98,7 @@ export function activeSpaceForPath(path) {
 
 const NAV_MATCHERS = {
   home: (p, root) => p === `${root}/home`,
+  library: (p, root) => p === `${root}/libraries` || p === `${root}/library` || p.startsWith(`${root}/library/`),
   libraries: (p, root) => p === `${root}/libraries` || p === `${root}/library` || p.startsWith(`${root}/library/`),
   collections: (p, root) => p === `${root}/collections` || p.startsWith(`${root}/collections/`),
   playlists: (p, root) => p === `${root}/playlists` || p.startsWith(`${root}/playlists/`),
@@ -131,6 +132,7 @@ const ASSET_REV =
 const REV_Q = ASSET_REV ? `?v=${encodeURIComponent(ASSET_REV)}` : '';
 const loadWatch = (file, exportName = 'mount') => () => import(`/js/spaces/watch/${file}${REV_Q}`).then((mod) => mod[exportName]);
 const loadRead = (file, exportName = 'mount') => () => import(`/js/spaces/read/${file}${REV_Q}`).then((mod) => mod[exportName]);
+const loadListen = (file, exportName = 'mount') => () => import(`/js/spaces/listen/${file}${REV_Q}`).then((mod) => mod[exportName]);
 const loadAdmin = () => import(`/js/admin/admin_shell.js${REV_Q}`).then((mod) => mod.mountAdmin);
 const loadAuth = (exportName) => () => import(`/js/core/views_auth.js${REV_Q}`).then((mod) => mod[exportName]);
 const loadSettings = (exportName) => () => import(`/js/core/views_settings.js${REV_Q}`).then((mod) => mod[exportName]);
@@ -223,17 +225,21 @@ export const routes = [
   { path: '/read/translations', load: loadRead('translations.js'), space: 'read' },
   { path: '/read/open/:id', load: () => import(`/js/readers/reader_host.js${REV_Q}`).then((mod) => mod.mount), space: 'read', immersive: true },
 
-  // Listen space (placeholder until Listen backend and views land)
+  // Listen space
   { path: '/listen', redirect: '/listen/home', space: 'listen' },
-  { path: '/listen/home', load: loadListenPlaceholder, space: 'listen' },
-  { path: '/listen/libraries', load: loadListenPlaceholder, space: 'listen' },
-  { path: '/listen/library/:id', load: loadListenPlaceholder, space: 'listen' },
-  { path: '/listen/playlists', load: loadListenPlaceholder, space: 'listen' },
-  { path: '/listen/playlists/:id', load: loadListenPlaceholder, space: 'listen' },
-  { path: '/listen/likes', load: loadListenPlaceholder, space: 'listen' },
-  { path: '/listen/history', load: loadListenPlaceholder, space: 'listen' },
+  { path: '/listen/home', load: loadListen('home.js'), space: 'listen' },
+  { path: '/listen/libraries', load: loadListen('library.js'), space: 'listen' },
+  { path: '/listen/library', load: loadListen('library.js'), space: 'listen' },
+  { path: '/listen/library/:id', load: loadListen('library.js'), space: 'listen' },
+  { path: '/listen/album/:id', load: loadListen('detail.js', 'mountAlbum'), space: 'listen' },
+  { path: '/listen/artist/:id', load: loadListen('detail.js', 'mountArtist'), space: 'listen' },
+  { path: '/listen/track/:id', load: loadListen('detail.js', 'mountTrack'), space: 'listen' },
+  { path: '/listen/playlists', load: loadListen('lists.js', 'mountPlaylists'), space: 'listen' },
+  { path: '/listen/playlists/:id', load: loadListen('lists.js', 'mountPlaylists'), space: 'listen' },
+  { path: '/listen/likes', load: loadListen('lists.js', 'mountLikes'), space: 'listen' },
+  { path: '/listen/history', load: loadListen('lists.js', 'mountHistory'), space: 'listen' },
   { path: '/listen/search', load: loadSearch(), space: 'listen' },
-  { path: '/listen/now', load: loadListenPlaceholder, space: 'listen', immersive: true },
+  { path: '/listen/now', load: loadListen('now_playing.js'), space: 'listen', immersive: true },
 
   // Universal search & shared account/settings (protected)
   { path: '/search', load: loadSearch() },

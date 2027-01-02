@@ -38,7 +38,7 @@ use crate::progress_sync::set_like;
 use crate::state::AppState;
 use crate::watch::catalog_queries::{decode_cursor, encode_cursor};
 
-use super::access::{ListenTrackRow, require_track_access};
+use super::access::{ListenTrackRow, require_album_access, require_track_access};
 use super::cards;
 
 /// Minimum listened time before an in-progress play is written to history.
@@ -55,8 +55,21 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/listen/tracks/{id}/progress", post(update_progress))
         .route("/api/v1/listen/tracks/{id}/like", post(toggle_like))
+        .route("/api/v1/listen/albums/{id}/like", post(toggle_album_like))
         .route("/api/v1/listen/likes", get(list_likes))
         .route("/api/v1/listen/history", get(list_history))
+}
+
+/// Check whether `account_id` has favorited `album_id`.
+pub(crate) async fn album_is_liked(db: &Db, account_id: i64, album_id: i64) -> AppResult<bool> {
+    let exists: i64 = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM listen_album_likes WHERE account_id = ?1 AND album_id = ?2)",
+    )
+    .bind(account_id)
+    .bind(album_id)
+    .fetch_one(db.library_ro())
+    .await?;
+    Ok(exists != 0)
 }
 
 /// Load one account's stored progress for a track.
@@ -387,6 +400,39 @@ pub async fn update_progress(
         history_recorded,
         play_count,
     }))
+}
+
+/// `POST /api/v1/listen/albums/{id}/like` — idempotent album favorite toggle.
+pub async fn toggle_album_like(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(album_id): Path<i64>,
+    ApiJson(body): ApiJson<ListenLikeRequest>,
+) -> AppResult<Json<OkResponse>> {
+    auth.require_csrf(&headers)?;
+    auth.require_scope(ApiKeyScope::WriteProgress)?;
+    let (album, _library) = require_album_access(&state.db, &auth, album_id).await?;
+    if body.liked {
+        sqlx::query(
+            "INSERT INTO listen_album_likes (account_id, album_id, created_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, album_id) DO NOTHING",
+        )
+        .bind(auth.account.id)
+        .bind(album.id)
+        .bind(now_ms())
+        .execute(state.db.library())
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM listen_album_likes WHERE account_id = ?1 AND album_id = ?2")
+            .bind(auth.account.id)
+            .bind(album.id)
+            .execute(state.db.library())
+            .await?;
+    }
+    state.db.bump_write_epoch();
+    Ok(Json(OkResponse::ok()))
 }
 
 /// `POST /api/v1/listen/tracks/{id}/like` — idempotent like/unlike toggle.

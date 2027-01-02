@@ -25,6 +25,7 @@ export default Object.freeze({
   'space.read': 'Read',
   'space.listen': 'Listen',
   'nav.home': 'Home',
+  'nav.library': 'Library',
   'nav.libraries': 'Libraries',
   'nav.collections': 'Collections',
   'nav.playlists': 'Playlists',

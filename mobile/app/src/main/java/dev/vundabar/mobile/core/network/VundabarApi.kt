@@ -38,6 +38,8 @@ import dev.vundabar.mobile.core.network.dto.LibraryDto
 import dev.vundabar.mobile.core.network.dto.ListenAlbumDetailDto
 import dev.vundabar.mobile.core.network.dto.ListenAlbumsPage
 import dev.vundabar.mobile.core.network.dto.ListenArtistDetailDto
+import dev.vundabar.mobile.core.network.dto.ListenArtistsPage
+import dev.vundabar.mobile.core.network.dto.ListenFacetsDto
 import dev.vundabar.mobile.core.network.dto.ListenHistoryListDto
 import dev.vundabar.mobile.core.network.dto.ListenHomeDto
 import dev.vundabar.mobile.core.network.dto.ListenLikeRequest
@@ -474,8 +476,23 @@ interface VundabarApi {
         @QueryMap params: Map<String, String> = emptyMap(),
     ): ListenTracksPage
 
+    @GET("api/v1/listen/libraries/{id}/artists")
+    suspend fun listenLibraryArtists(
+        @Path("id") id: Long,
+        @QueryMap params: Map<String, String> = emptyMap(),
+    ): ListenArtistsPage
+
+    @GET("api/v1/listen/libraries/{id}/genres")
+    suspend fun listenLibraryGenres(@Path("id") id: Long): ListenFacetsDto
+
+    @GET("api/v1/listen/libraries/{id}/years")
+    suspend fun listenLibraryYears(@Path("id") id: Long): ListenFacetsDto
+
     @GET("api/v1/listen/albums/{id}")
     suspend fun listenAlbum(@Path("id") id: Long): ListenAlbumDetailDto
+
+    @POST("api/v1/listen/albums/{id}/like")
+    suspend fun listenAlbumLike(@Path("id") id: Long, @Body body: ListenLikeRequest): JsonElement
 
     @GET("api/v1/listen/artists/{id}")
     suspend fun listenArtist(@Path("id") id: Long): ListenArtistDetailDto

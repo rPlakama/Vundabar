@@ -1,0 +1,505 @@
+/* Vundabar — Listen Space views (Home, Library tabs, Album/Artist/Track detail,
+   Likes, History, Now Playing). Strictly M3 tonal surfaces, outline borders,
+   zero blur/glow/glassmorphism, zero inline style attributes. */
+
+.listen-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.listen-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.listen-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 1rem;
+}
+
+.listen-facet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0.75rem;
+}
+
+/* Album & artist cards */
+.listen-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.5rem;
+  border-radius: var(--md-sys-shape-corner-large);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+  background-color: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  text-decoration: none;
+  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard),
+    border-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+
+.listen-card:hover {
+  background-color: var(--md-sys-color-surface-container);
+  border-color: var(--md-sys-color-outline-variant);
+}
+
+.listen-card:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.listen-card--artist {
+  align-items: center;
+  text-align: center;
+  padding: 0.875rem 0.625rem;
+}
+
+.listen-card-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.listen-card-meta {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Cover artwork */
+.listen-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.listen-cover--circle {
+  border-radius: 9999px;
+}
+
+.listen-cover--card-artist {
+  width: 6.5rem;
+  height: 6.5rem;
+}
+
+.listen-cover--hero {
+  width: min(17rem, 100%);
+  max-width: 17rem;
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
+}
+
+.listen-cover--hero.listen-cover--circle {
+  width: min(13rem, 100%);
+  max-width: 13rem;
+  border-radius: 9999px;
+}
+
+.listen-cover--now {
+  width: min(20rem, 78vw);
+  max-width: 20rem;
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
+}
+
+.listen-cover--thumb {
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  border-radius: var(--md-sys-shape-corner-small);
+}
+
+.listen-cover-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.listen-cover-monogram {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+
+.listen-cover--hero .listen-cover-monogram,
+.listen-cover--now .listen-cover-monogram {
+  font-size: 3rem;
+}
+
+.listen-cover--thumb .listen-cover-monogram {
+  font-size: 0.9375rem;
+}
+
+/* Facet cards (Years / Genres) */
+.listen-facet-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 3.5rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--md-sys-shape-corner-medium);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+  background-color: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  text-decoration: none;
+}
+
+.listen-facet-card:hover {
+  background-color: var(--md-sys-color-surface-container);
+}
+
+.listen-facet-card:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.listen-facet-label {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listen-facet-count {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+/* Track rows */
+.listen-track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.listen-track-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3.75rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--md-sys-shape-corner-medium);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
+  background-color: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+}
+
+.listen-track-row:hover {
+  background-color: var(--md-sys-color-surface-container);
+}
+
+.listen-track-row.is-current {
+  background-color: var(--md-sys-color-surface-container-high);
+  border-color: color-mix(in srgb, var(--md-sys-color-primary) 60%, transparent);
+}
+
+.listen-track-play {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.125rem 0.25rem;
+  border: 0;
+  border-radius: var(--md-sys-shape-corner-small);
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.listen-track-play:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+
+.listen-track-num {
+  width: 1.75rem;
+  flex: none;
+  text-align: center;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.listen-track-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.listen-track-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listen-track-row.is-current .listen-track-title {
+  color: var(--md-sys-color-primary);
+}
+
+.listen-track-sub {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8125rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listen-track-duration {
+  flex: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 0.25rem;
+}
+
+.listen-track-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+/* Filter bar inside Library */
+.listen-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  align-items: center;
+}
+
+.listen-search-form {
+  display: flex;
+  gap: 0.5rem;
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+.listen-search-form .field-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Entry detail layout: <Cover> -> <Actions> -> <Description/Resume> -> <Tracks/Albums> */
+.listen-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.listen-entry-cover-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+}
+
+.listen-entry-title {
+  margin: 0;
+  font-size: clamp(1.375rem, 2.5vw, 1.875rem);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.listen-entry-subtitle {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.9375rem;
+}
+
+.listen-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.listen-entry-resume {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border-radius: var(--md-sys-shape-corner-large);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+  background-color: var(--md-sys-color-surface-container-low);
+}
+
+.listen-entry-overview {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--md-sys-color-on-surface);
+  white-space: pre-line;
+}
+
+.listen-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.listen-fact-row {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.listen-fact-row dt {
+  color: var(--md-sys-color-on-surface-variant);
+  font-weight: 500;
+}
+
+.listen-fact-row dd {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.listen-lyrics-body {
+  margin: 0;
+  padding: 0.875rem;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  max-height: 28rem;
+  overflow: auto;
+}
+
+.listen-section-heading {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.listen-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.listen-pagination {
+  display: flex;
+  justify-content: center;
+  padding-block: 0.5rem;
+}
+
+/* Now Playing */
+.listen-now {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+  max-width: 44rem;
+  margin-inline: auto;
+  width: 100%;
+}
+
+.listen-now-top {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.listen-now-scrubber {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  width: 100%;
+}
+
+.listen-now-range {
+  width: 100%;
+  min-height: 44px;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.listen-now-times {
+  display: flex;
+  justify-content: space-between;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.listen-now-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.listen-now-volume {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: min(16rem, 100%);
+}
+
+.listen-now-volume input {
+  flex: 1 1 auto;
+  min-height: 44px;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.listen-now-panel {
+  width: 100%;
+}
+
+@media (max-width: 480px) {
+  .listen-grid {
+    grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+    gap: 0.75rem;
+  }
+
+  .listen-track-duration {
+    display: none;
+  }
+
+  .listen-fact-row {
+    grid-template-columns: 1fr;
+    gap: 0.125rem;
+  }
+}

@@ -191,3 +191,93 @@ pub(crate) async fn artist_card(
     }
     Ok(card)
 }
+
+/// Load artist cards for `artist_ids` in exactly that order with zero N+1
+/// queries (counts + representative album cover/palette batched).
+pub(crate) async fn artist_cards(
+    state: &AppState,
+    artist_ids: &[i64],
+) -> AppResult<Vec<ListenArtistCard>> {
+    if artist_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut unique: Vec<i64> = artist_ids.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let in_sql = crate::db::placeholders(1, unique.len());
+    let sql = format!(
+        "SELECT ar.id, ar.name, ar.library_id, ar.palette_seed,
+                (SELECT count(*) FROM listen_albums a WHERE a.album_artist_id = ar.id) AS album_count,
+                (SELECT count(*) FROM listen_tracks t WHERE t.artist_id = ar.id) AS track_count
+         FROM listen_artists ar
+         WHERE ar.id IN ({in_sql})"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for &id in &unique {
+        query = query.bind(id);
+    }
+    let rows = query.fetch_all(state.db.library_ro()).await?;
+
+    let albums_sql = format!(
+        "SELECT album_artist_id, id, palette_seed
+         FROM listen_albums
+         WHERE album_artist_id IN ({in_sql})
+         ORDER BY album_artist_id ASC, (year IS NULL) ASC, year ASC, sort_title ASC, id ASC"
+    );
+    let mut albums_query = sqlx::query(sqlx::AssertSqlSafe(albums_sql));
+    for &id in &unique {
+        albums_query = albums_query.bind(id);
+    }
+    let album_rows = albums_query.fetch_all(state.db.library_ro()).await?;
+
+    let mut albums_by_artist: HashMap<i64, Vec<(i64, Option<u32>)>> = HashMap::new();
+    let mut all_album_ids: Vec<i64> = Vec::with_capacity(album_rows.len());
+    for row in &album_rows {
+        let Some(artist_id): Option<i64> = row.try_get("album_artist_id")? else {
+            continue;
+        };
+        let album_id: i64 = row.try_get("id")?;
+        let seed = row
+            .try_get::<Option<i64>, _>("palette_seed")?
+            .and_then(|value| u32::try_from(value).ok());
+        all_album_ids.push(album_id);
+        albums_by_artist
+            .entry(artist_id)
+            .or_default()
+            .push((album_id, seed));
+    }
+    let covered = cover_album_ids(&state.db, &all_album_ids).await?;
+
+    let mut by_id: HashMap<i64, ListenArtistCard> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id: i64 = row.try_get("id")?;
+        let mut palette_seed = row
+            .try_get::<Option<i64>, _>("palette_seed")?
+            .and_then(|value| u32::try_from(value).ok());
+        let mut cover_url = None;
+        if let Some(albums) = albums_by_artist.get(&id) {
+            if palette_seed.is_none() {
+                palette_seed = albums.iter().find_map(|(_, seed)| *seed);
+            }
+            if let Some((album_id, _)) = albums.iter().find(|(aid, _)| covered.contains(aid)) {
+                cover_url = Some(album_cover_url(*album_id));
+            }
+        }
+        by_id.insert(
+            id,
+            ListenArtistCard {
+                id,
+                name: row.try_get("name")?,
+                library_id: row.try_get("library_id")?,
+                album_count: row.try_get("album_count")?,
+                track_count: row.try_get("track_count")?,
+                cover_url,
+                palette_seed,
+            },
+        );
+    }
+    Ok(artist_ids
+        .iter()
+        .filter_map(|id| by_id.get(id).cloned())
+        .collect())
+}

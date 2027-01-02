@@ -174,21 +174,38 @@ data class ListenTrackDetailDto(
     val palette: PaletteSchemeDto? = null,
 )
 
-/** Album detail (`GET /api/v1/listen/albums/{id}`): card + ordered tracks + palette. */
+/** Album detail (`GET /api/v1/listen/albums/{id}`): card + metadata + ordered tracks + palette. */
 @Serializable
 data class ListenAlbumDetailDto(
     val album: ListenAlbumCard,
     val tracks: List<ListenTrackCard> = emptyList(),
     val palette: PaletteSchemeDto? = null,
+    val overview: String? = null,
+    @SerialName("release_date")
+    val releaseDate: String? = null,
+    @SerialName("release_type")
+    val releaseType: String? = null,
+    val label: String? = null,
+    @SerialName("catalog_number")
+    val catalogNumber: String? = null,
+    @SerialName("mb_release_id")
+    val mbReleaseId: String? = null,
+    val genres: List<String> = emptyList(),
+    val liked: Boolean = false,
 )
 
-/** Artist detail (`GET /api/v1/listen/artists/{id}`): artist + albums + tracks + palette. */
+/** Artist detail (`GET /api/v1/listen/artists/{id}`): artist + metadata + albums + tracks + palette. */
 @Serializable
 data class ListenArtistDetailDto(
     val artist: ListenArtistCard,
     val albums: List<ListenAlbumCard> = emptyList(),
     val tracks: List<ListenTrackCard> = emptyList(),
     val palette: PaletteSchemeDto? = null,
+    val bio: String? = null,
+    val disambiguation: String? = null,
+    @SerialName("mb_artist_id")
+    val mbArtistId: String? = null,
+    val genres: List<String> = emptyList(),
 )
 
 /** Response for `GET /api/v1/listen/home`. */
@@ -221,6 +238,33 @@ data class ListenTracksPage(
     val page: PageInfo = PageInfo(),
     @SerialName("next_cursor")
     val nextCursor: String? = null,
+)
+
+/** Library artist listing (`GET /api/v1/listen/libraries/{id}/artists`). */
+@Serializable
+data class ListenArtistsPage(
+    val library: LibraryDto,
+    val items: List<ListenArtistCard> = emptyList(),
+    val page: PageInfo = PageInfo(),
+    @SerialName("next_cursor")
+    val nextCursor: String? = null,
+)
+
+/** One browse facet entry (`genres` / `years`) in a Listen library. */
+@Serializable
+data class ListenFacetItem(
+    val value: String = "",
+    val label: String = "",
+    @SerialName("album_count")
+    val albumCount: Long = 0,
+    @SerialName("track_count")
+    val trackCount: Long = 0,
+)
+
+/** Response for `GET /api/v1/listen/libraries/{id}/{genres,years}`. */
+@Serializable
+data class ListenFacetsDto(
+    val items: List<ListenFacetItem> = emptyList(),
 )
 
 /** Liked tracks (`GET /api/v1/listen/likes`), newest like first. */

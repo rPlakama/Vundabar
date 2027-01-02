@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -141,70 +140,82 @@ private fun ListenTrackContent(
                     )
                 }
             }
-            item(key = "hero") {
-                TrackHero(
-                    detail = detail,
-                    onPlay = onPlay,
-                    onToggleLike = onToggleLike,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+            // 1. <Cover>
+            item(key = "cover") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TrackCover(track = track, size = 220.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            track.artistName.trim().ifBlank { "Unknown Artist" },
+                            track.albumTitle?.takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
+            // 2. <Action buttons>
+            item(key = "actions") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = onPlay, enabled = track.playable, modifier = Modifier.focusHighlight(CircleShape)) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play")
+                    }
+                    FilledTonalButton(onClick = onToggleLike, modifier = Modifier.focusHighlight(CircleShape)) {
+                        Icon(
+                            imageVector = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (track.liked) "Favorited" else "Favorite")
+                    }
+                    track.albumId?.let { albumId ->
+                        FilledTonalButton(onClick = { onOpenAlbum(albumId) }, modifier = Modifier.focusHighlight(CircleShape)) {
+                            Icon(Icons.Rounded.Album, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Album")
+                        }
+                    }
+                    track.artistId?.let { artistId ->
+                        FilledTonalButton(onClick = { onOpenArtist(artistId) }, modifier = Modifier.focusHighlight(CircleShape)) {
+                            Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Artist")
+                        }
+                    }
+                }
+                if (!track.playable) {
+                    Text(
+                        text = "This track has no playable audio file yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            // 3. <Description / Resumé>
             item(key = "facts") {
                 TrackFacts(detail = detail, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrackHero(
-    detail: ListenTrackDetailDto,
-    onPlay: () -> Unit,
-    onToggleLike: () -> Unit,
-    onOpenAlbum: (Long) -> Unit,
-    onOpenArtist: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val track = detail.track
-    BoxWithConstraints(modifier = modifier) {
-        val wide = maxWidth >= 560.dp
-        val coverSize = if (wide) 184.dp else minOf(maxWidth - 32.dp, 232.dp)
-        if (wide) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                TrackCover(track = track, size = coverSize)
-                TrackInfo(
-                    track = track,
-                    playable = track.playable,
-                    onPlay = onPlay,
-                    onToggleLike = onToggleLike,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    modifier = Modifier.weight(1f),
-                    alignStart = true,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TrackCover(track = track, size = coverSize)
-                TrackInfo(
-                    track = track,
-                    playable = track.playable,
-                    onPlay = onPlay,
-                    onToggleLike = onToggleLike,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenArtist = onOpenArtist,
-                    modifier = Modifier.fillMaxWidth(),
-                    alignStart = false,
-                )
             }
         }
     }
@@ -220,105 +231,6 @@ private fun TrackCover(track: ListenTrackCard, size: Dp) {
         cornerRadius = 18.dp,
         monogram = track.title,
     )
-}
-
-@Composable
-private fun TrackInfo(
-    track: ListenTrackCard,
-    playable: Boolean,
-    onPlay: () -> Unit,
-    onToggleLike: () -> Unit,
-    onOpenAlbum: (Long) -> Unit,
-    onOpenArtist: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-    alignStart: Boolean,
-) {
-    val alignment = if (alignStart) Alignment.Start else Alignment.CenterHorizontally
-    val textAlign = if (alignStart) TextAlign.Start else TextAlign.Center
-    Column(modifier = modifier, horizontalAlignment = alignment) {
-        Text(
-            text = track.title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            textAlign = textAlign,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = track.artistName.trim().ifBlank { "Unknown Artist" },
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = textAlign,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        track.albumTitle?.takeIf { it.isNotBlank() }?.let { album ->
-            Text(
-                text = album,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = textAlign,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                onClick = onPlay,
-                enabled = playable,
-                modifier = Modifier.focusHighlight(CircleShape),
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Play")
-            }
-            FilledTonalButton(
-                onClick = onToggleLike,
-                modifier = Modifier.focusHighlight(CircleShape),
-            ) {
-                Icon(
-                    imageVector = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(if (track.liked) "Liked" else "Like")
-            }
-            track.albumId?.let { albumId ->
-                FilledTonalButton(
-                    onClick = { onOpenAlbum(albumId) },
-                    modifier = Modifier.focusHighlight(CircleShape),
-                ) {
-                    Icon(Icons.Rounded.Album, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Album")
-                }
-            }
-            track.artistId?.let { artistId ->
-                FilledTonalButton(
-                    onClick = { onOpenArtist(artistId) },
-                    modifier = Modifier.focusHighlight(CircleShape),
-                ) {
-                    Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Artist")
-                }
-            }
-        }
-        if (!playable) {
-            Text(
-                text = "This track has no playable audio file yet.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-    }
 }
 
 @Composable

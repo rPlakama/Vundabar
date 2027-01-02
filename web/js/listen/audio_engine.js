@@ -763,6 +763,18 @@ class AudioEngine {
     this._emit();
     return this._muted;
   }
+
+  toggleShuffle() {
+    this._applyQueue(toggleShuffle(this._queue));
+    this._emit();
+    return this._queue.shuffle;
+  }
+
+  cycleRepeat() {
+    this._applyQueue(cycleRepeat(this._queue));
+    this._emit();
+    return this._queue.repeat;
+  }
 }
 
 /** Process-wide singleton used by the MiniPlayer and Listen views. */

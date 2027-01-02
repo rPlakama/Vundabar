@@ -99,6 +99,13 @@ pub const LIBRARY_MIGRATIONS: &[(&str, &str)] = &[
             "/../../migrations_library/0011_listen_domain.sql"
         )),
     ),
+    (
+        "0012_listen_album_likes",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../migrations_library/0012_listen_album_likes.sql"
+        )),
+    ),
 ];
 
 /// Embedded `media.db` migrations (in order).

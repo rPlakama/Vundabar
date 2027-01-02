@@ -131,7 +131,7 @@ fun primaryDestinations(space: MediaSpace): List<NavDest> = when (space) {
         NavDest("home", "Home", Icons.Rounded.Home, Routes.LISTEN_HOME, listOf(Routes.LISTEN_HOME)),
         NavDest(
             "libraries",
-            "Libraries",
+            "Library",
             Icons.Rounded.LibraryMusic,
             Routes.LISTEN_LIBRARIES,
             listOf(Routes.LISTEN_LIBRARIES, "listen/library/", "listen/album/", "listen/artist/", "listen/track/"),

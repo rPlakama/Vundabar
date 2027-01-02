@@ -9,6 +9,8 @@ function endpointFor(kind, id) {
   if (kind === 'watch_item') return `/api/v1/watch/items/${seg}/identify`;
   if (kind === 'watch_series') return `/api/v1/watch/series/${seg}/identify`;
   if (kind === 'read_series') return `/api/v1/read/series/${seg}/identify`;
+  if (kind === 'listen_album') return `/api/v1/listen/albums/${seg}/identify`;
+  if (kind === 'listen_artist') return `/api/v1/listen/artists/${seg}/identify`;
   return `/api/v1/read/works/${seg}/identify`;
 }
 
@@ -44,7 +46,25 @@ export function openIdentifyDialog({ kind = 'read_work', id, title = '', initial
     applyBtn.disabled = true;
     try {
       const isRead = kind === 'read_work' || kind === 'read_series';
-      const payload = isRead
+      const isListen = kind === 'listen_album' || kind === 'listen_artist';
+      const payload = isListen
+        ? {
+            provider: candidate.provider,
+            provider_id: candidate.provider_id,
+            title: candidate.title,
+            year: candidate.year ?? null,
+            release_date: candidate.release_date ?? null,
+            release_type: candidate.release_type ?? null,
+            label: candidate.label ?? null,
+            catalog_number: candidate.catalog_number ?? null,
+            overview: candidate.overview ?? null,
+            cover_url: candidate.cover_url ?? null,
+            mb_release_id: candidate.mb_release_id ?? null,
+            mb_release_group_id: candidate.mb_release_group_id ?? null,
+            mb_artist_id: candidate.mb_artist_id ?? null,
+            disambiguation: candidate.disambiguation ?? null,
+          }
+        : isRead
         ? {
             provider: candidate.provider,
             provider_id: candidate.provider_id,

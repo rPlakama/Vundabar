@@ -189,7 +189,7 @@ pub struct ListenTrackDetailDto {
     pub palette: Option<PaletteScheme>,
 }
 
-/// Album detail (`GET /api/v1/listen/albums/{id}`): card + ordered tracks.
+/// Album detail (`GET /api/v1/listen/albums/{id}`): card + metadata + ordered tracks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListenAlbumDetailDto {
     pub album: ListenAlbumCard,
@@ -197,9 +197,25 @@ pub struct ListenAlbumDetailDto {
     pub tracks: Vec<ListenTrackCard>,
     #[serde(default)]
     pub palette: Option<PaletteScheme>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub release_type: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub catalog_number: Option<String>,
+    #[serde(default)]
+    pub mb_release_id: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub liked: bool,
 }
 
-/// Artist detail (`GET /api/v1/listen/artists/{id}`): artist + albums + tracks.
+/// Artist detail (`GET /api/v1/listen/artists/{id}`): artist + metadata + albums + tracks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListenArtistDetailDto {
     pub artist: ListenArtistCard,
@@ -209,6 +225,14 @@ pub struct ListenArtistDetailDto {
     pub tracks: Vec<ListenTrackCard>,
     #[serde(default)]
     pub palette: Option<PaletteScheme>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub disambiguation: Option<String>,
+    #[serde(default)]
+    pub mb_artist_id: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
 }
 
 /// Response for `GET /api/v1/listen/home`.
@@ -244,6 +268,31 @@ pub struct ListenTracksPage {
     pub page: PageInfo,
     /// Cursor for the next page (same value as `page.next_cursor`).
     pub next_cursor: Option<String>,
+}
+
+/// Library artist listing (`GET /api/v1/listen/libraries/{id}/artists`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListenArtistsPage {
+    pub library: LibraryDto,
+    pub items: Vec<ListenArtistCard>,
+    pub page: PageInfo,
+    /// Cursor for the next page (same value as `page.next_cursor`).
+    pub next_cursor: Option<String>,
+}
+
+/// One browse facet row (`genres` / `years`) in a Listen library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenFacetItem {
+    pub value: String,
+    pub label: String,
+    pub album_count: i64,
+    pub track_count: i64,
+}
+
+/// Response for `GET /api/v1/listen/libraries/{id}/{genres,years}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenFacetsDto {
+    pub items: Vec<ListenFacetItem>,
 }
 
 /// Liked tracks (`GET /api/v1/listen/likes`), newest like first.

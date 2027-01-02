@@ -34,6 +34,12 @@ use super::access::load_authorized_audio_file;
 use super::transcode::{AudioTargetFormat, stream_transcoded_audio};
 
 #[derive(Debug, Default, Deserialize)]
+pub struct AudioDirectQuery {
+    #[serde(default)]
+    pub download: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct AudioTranscodeQuery {
     #[serde(default)]
     pub format: Option<String>,
@@ -71,21 +77,57 @@ pub async fn stream_transcode(
     stream_transcoded_audio(FsPath::new(&file.fs_path), target, query.max_bitrate).await
 }
 
-/// `GET|HEAD /api/v1/listen/stream/direct/{audio_file_id}`
+fn download_disposition(fs_path: &str) -> HeaderValue {
+    let raw_name = FsPath::new(fs_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("audio");
+    let safe_name: String = raw_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_control() || matches!(ch, '"' | '\\' | ';' | '\r' | '\n') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = safe_name.trim();
+    let final_name = if trimmed.is_empty() { "audio" } else { trimmed };
+    let header = format!("attachment; filename=\"{final_name}\"");
+    HeaderValue::from_str(&header).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
+/// `GET|HEAD /api/v1/listen/stream/direct/{audio_file_id}[?download=1]`
 pub async fn stream_direct(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     method: Method,
     headers: HeaderMap,
     Path(raw_id): Path<String>,
+    Query(query): Query<AudioDirectQuery>,
 ) -> AppResult<Response> {
     let audio_file_id = crate::http::extract::parse_id_i64(&raw_id, "audio file")?;
     let file = load_authorized_audio_file(&state.db, &auth, audio_file_id).await?;
     let content_type = direct_audio_content_type(&file.container);
+    let wants_download = matches!(
+        query
+            .download
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    );
+    let disposition = if wants_download {
+        download_disposition(&file.fs_path)
+    } else {
+        HeaderValue::from_static("inline")
+    };
     serve_media_file(
         FsPath::new(&file.fs_path),
         content_type,
-        HeaderValue::from_static("inline"),
+        disposition,
         method,
         &headers,
     )

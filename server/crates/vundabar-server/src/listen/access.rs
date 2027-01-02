@@ -95,14 +95,21 @@ pub struct ListenAlbumRow {
     pub title: String,
     pub sort_title: String,
     pub year: Option<i32>,
+    pub release_date: Option<String>,
+    pub release_type: Option<String>,
     pub track_count: i64,
     pub duration_ms: i64,
+    pub mb_release_id: Option<String>,
+    pub label: Option<String>,
+    pub catalog_number: Option<String>,
+    pub overview: Option<String>,
     pub palette_seed: Option<u32>,
     pub added_at: i64,
 }
 
 const ALBUM_COLUMNS: &str = "a.id, a.library_id, a.album_artist_id, a.title, a.sort_title, a.year, \
-     a.track_count, a.duration_ms, a.palette_seed, a.added_at";
+     a.release_date, a.release_type, a.track_count, a.duration_ms, a.mb_release_id, a.label, \
+     a.catalog_number, a.overview, a.palette_seed, a.added_at";
 
 fn album_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ListenAlbumRow> {
     Ok(ListenAlbumRow {
@@ -114,8 +121,14 @@ fn album_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ListenAlbumRow> {
         year: row
             .try_get::<Option<i64>, _>("year")?
             .and_then(|value| i32::try_from(value).ok()),
+        release_date: row.try_get("release_date")?,
+        release_type: row.try_get("release_type")?,
         track_count: row.try_get("track_count")?,
         duration_ms: row.try_get("duration_ms")?,
+        mb_release_id: row.try_get("mb_release_id")?,
+        label: row.try_get("label")?,
+        catalog_number: row.try_get("catalog_number")?,
+        overview: row.try_get("overview")?,
         palette_seed: row
             .try_get::<Option<i64>, _>("palette_seed")?
             .and_then(|value| u32::try_from(value).ok()),
@@ -130,10 +143,14 @@ pub struct ListenArtistRow {
     pub library_id: i64,
     pub name: String,
     pub sort_name: String,
+    pub mb_artist_id: Option<String>,
+    pub disambiguation: Option<String>,
+    pub bio: Option<String>,
     pub palette_seed: Option<u32>,
 }
 
-const ARTIST_COLUMNS: &str = "ar.id, ar.library_id, ar.name, ar.sort_name, ar.palette_seed";
+const ARTIST_COLUMNS: &str = "ar.id, ar.library_id, ar.name, ar.sort_name, ar.mb_artist_id, \
+     ar.disambiguation, ar.bio, ar.palette_seed";
 
 fn artist_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ListenArtistRow> {
     Ok(ListenArtistRow {
@@ -141,6 +158,9 @@ fn artist_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<ListenArtistRow> 
         library_id: row.try_get("library_id")?,
         name: row.try_get("name")?,
         sort_name: row.try_get("sort_name")?,
+        mb_artist_id: row.try_get("mb_artist_id")?,
+        disambiguation: row.try_get("disambiguation")?,
+        bio: row.try_get("bio")?,
         palette_seed: row
             .try_get::<Option<i64>, _>("palette_seed")?
             .and_then(|value| u32::try_from(value).ok()),

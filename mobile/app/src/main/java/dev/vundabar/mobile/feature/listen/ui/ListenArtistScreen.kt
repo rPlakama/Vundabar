@@ -1,11 +1,12 @@
 package dev.vundabar.mobile.feature.listen.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,12 +32,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.vundabar.mobile.core.network.dto.ListenArtistCard
 import dev.vundabar.mobile.core.network.dto.ListenArtistDetailDto
 import dev.vundabar.mobile.core.network.dto.ListenTrackCard
 import dev.vundabar.mobile.ui.components.CircularArtwork
@@ -45,12 +47,16 @@ import dev.vundabar.mobile.ui.components.LoadingState
 import dev.vundabar.mobile.ui.components.PageHeading
 import dev.vundabar.mobile.ui.components.SectionHeader
 import dev.vundabar.mobile.ui.components.Shelf
+import dev.vundabar.mobile.ui.components.StatusChip
 import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.components.focusHighlight
 import dev.vundabar.mobile.ui.theme.CoverThemeScope
 import dev.vundabar.mobile.ui.theme.LocalDynamicCoverPalette
 
-/** Artist detail: circular hero, Play artist, albums shelf and artist tracks. */
+/**
+ * Artist detail following the unified entry stack:
+ * <Cover> -> <Action buttons (Play, Shuffle)> -> <Description / Resumé> -> <Albums & Tracks>
+ */
 @Composable
 fun ListenArtistScreen(
     player: ListenPlayerViewModel,
@@ -97,6 +103,10 @@ fun ListenArtistScreen(
                 onPlayFrom = { index ->
                     actions.play(detail.tracks, index, listenArtistContextLabel(detail.artist))
                 },
+                onShuffle = {
+                    player.setShuffle(true)
+                    actions.play(detail.tracks, 0, listenArtistContextLabel(detail.artist))
+                },
                 onToggleLike = viewModel::toggleLike,
             )
         }
@@ -112,6 +122,7 @@ private fun ListenArtistContent(
     onBack: () -> Unit,
     onOpenAlbum: (Long) -> Unit,
     onPlayFrom: (Int) -> Unit,
+    onShuffle: () -> Unit,
     onToggleLike: (ListenTrackCard) -> Unit,
 ) {
     val artist = detail.artist
@@ -121,7 +132,7 @@ private fun ListenArtistContent(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "heading") {
                 PageHeading(title = artist.name, subtitle = "Artist", onBack = onBack)
@@ -129,20 +140,85 @@ private fun ListenArtistContent(
             val banner = notice?.takeIf { it.isNotBlank() } ?: actionError
             if (!banner.isNullOrBlank()) {
                 item(key = "banner") {
-                    ErrorBanner(
-                        message = banner,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    ErrorBanner(message = banner, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            }
+            // 1. <Cover>
+            item(key = "cover") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularArtwork(
+                        path = artist.coverUrl,
+                        contentDescription = "Artwork for ${artist.name}",
+                        seed = artist.paletteSeed ?: listenFallbackSeed(artist.id),
+                        size = 160.dp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = artist.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = buildList {
+                            detail.disambiguation?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            add(listenArtistMeta(artist))
+                        }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
-            item(key = "hero") {
-                ArtistHero(
-                    detail = detail,
-                    playable = playable,
-                    onPlay = { onPlayFrom(0) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+            // 2. <Action buttons>
+            item(key = "actions") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = { onPlayFrom(0) }, enabled = playable, modifier = Modifier.focusHighlight(CircleShape)) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play")
+                    }
+                    FilledTonalButton(onClick = onShuffle, enabled = playable, modifier = Modifier.focusHighlight(CircleShape)) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Shuffle")
+                    }
+                }
             }
+            // 3. <Description / Resumé>
+            if (!detail.bio.isNullOrBlank() || detail.genres.isNotEmpty()) {
+                item(key = "resume") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow, ListenCardShape)
+                            .border(1.dp, listenOutlineColor(), ListenCardShape)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        detail.bio?.takeIf { it.isNotBlank() }?.let {
+                            Text(text = it, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (detail.genres.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                detail.genres.forEach { StatusChip(text = it) }
+                            }
+                        }
+                    }
+                }
+            }
+            // 4. <Albums & Tracks>
             if (detail.albums.isNotEmpty()) {
                 item(key = "albums") {
                     Shelf(title = "Albums", itemCount = detail.albums.size) {
@@ -159,8 +235,8 @@ private fun ListenArtistContent(
             if (detail.tracks.isNotEmpty()) {
                 item(key = "tracks-header") {
                     SectionHeader(
-                        title = "Tracks",
-                        subtitle = "${detail.tracks.size} track${if (detail.tracks.size == 1) "" else "s"}",
+                        title = "Songs",
+                        subtitle = "${detail.tracks.size} song${if (detail.tracks.size == 1) "" else "s"}",
                     )
                 }
                 itemsIndexed(detail.tracks, key = { _, track -> "artist-track-${track.id}" }) { index, track ->
@@ -171,112 +247,19 @@ private fun ListenArtistContent(
                         onToggleLike = { onToggleLike(track) },
                         isCurrent = nowPlaying.isCurrent(track.id),
                         isPlaying = nowPlaying.isPlaying,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                     )
                 }
             }
             if (detail.albums.isEmpty() && detail.tracks.isEmpty()) {
                 item(key = "empty") {
                     EmptyState(
-                        title = "No albums or tracks yet",
-                        message = "This artist has no indexed albums or tracks in your accessible libraries.",
+                        title = "No albums or songs yet",
+                        message = "This artist has no indexed albums or songs in your accessible libraries.",
                         icon = Icons.Rounded.Person,
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ArtistHero(
-    detail: ListenArtistDetailDto,
-    playable: Boolean,
-    onPlay: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val artist = detail.artist
-    BoxWithConstraints(modifier = modifier) {
-        val wide = maxWidth >= 560.dp
-        val artSize = if (wide) 112.dp else 96.dp
-        if (wide) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                ArtistArt(artist = artist, size = artSize)
-                ArtistInfo(
-                    artist = artist,
-                    playable = playable,
-                    onPlay = onPlay,
-                    modifier = Modifier.weight(1f),
-                    alignStart = true,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                ArtistArt(artist = artist, size = artSize)
-                ArtistInfo(
-                    artist = artist,
-                    playable = playable,
-                    onPlay = onPlay,
-                    modifier = Modifier.fillMaxWidth(),
-                    alignStart = false,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ArtistArt(artist: ListenArtistCard, size: Dp) {
-    CircularArtwork(
-        path = artist.coverUrl,
-        contentDescription = "Artwork for ${artist.name}",
-        seed = artist.paletteSeed ?: listenFallbackSeed(artist.id),
-        size = size,
-    )
-}
-
-@Composable
-private fun ArtistInfo(
-    artist: ListenArtistCard,
-    playable: Boolean,
-    onPlay: () -> Unit,
-    modifier: Modifier = Modifier,
-    alignStart: Boolean,
-) {
-    val alignment = if (alignStart) Alignment.Start else Alignment.CenterHorizontally
-    val textAlign = if (alignStart) TextAlign.Start else TextAlign.Center
-    Column(modifier = modifier, horizontalAlignment = alignment) {
-        Text(
-            text = listenArtistMeta(artist),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = textAlign,
-        )
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = onPlay,
-            enabled = playable,
-            modifier = Modifier.focusHighlight(CircleShape),
-        ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Play artist")
-        }
-        if (!playable) {
-            Text(
-                text = "No playable audio files are available for this artist yet.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = textAlign,
-                modifier = Modifier.padding(top = 6.dp),
-            )
         }
     }
 }

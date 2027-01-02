@@ -94,6 +94,9 @@ pub struct ListenTracksQuery {
     /// Only tracks carrying this genre (case-insensitive).
     #[serde(default)]
     pub genre: Option<String>,
+    /// Only tracks released in this year (matches track or owning album year).
+    #[serde(default)]
+    pub year: Option<i32>,
     /// `true` → only liked tracks; `false` → only unliked tracks.
     #[serde(default)]
     pub liked: Option<bool>,
@@ -196,7 +199,7 @@ impl TrackSort {
     }
 }
 
-fn parse_desc(raw: Option<&str>, default_desc: bool, field: &str) -> AppResult<bool> {
+pub(crate) fn parse_desc(raw: Option<&str>, default_desc: bool, field: &str) -> AppResult<bool> {
     match raw
         .map(|value| value.trim().to_ascii_lowercase())
         .as_deref()
@@ -210,14 +213,14 @@ fn parse_desc(raw: Option<&str>, default_desc: bool, field: &str) -> AppResult<b
     }
 }
 
-fn normalize_text(raw: &Option<String>) -> Option<String> {
+pub(crate) fn normalize_text(raw: &Option<String>) -> Option<String> {
     raw.as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
 }
 
-fn push_cursor(
+pub(crate) fn push_cursor(
     filters: &mut FilterBuilder,
     expr: &str,
     id_column: &str,
@@ -244,7 +247,7 @@ fn push_cursor(
     Ok(())
 }
 
-async fn library_page_dto(
+pub(crate) async fn library_page_dto(
     state: &AppState,
     library: crate::auth::acl::LibraryRow,
 ) -> AppResult<vundabar_types::LibraryDto> {
@@ -385,6 +388,9 @@ pub async fn list_tracks(
             [Bind::Text(genre)],
         );
     }
+    if let Some(year) = query.year {
+        filters.clause("COALESCE(t.year, a.year) = ?", [Bind::Int(i64::from(year))]);
+    }
     match query.liked {
         Some(true) => filters.clause(
             "EXISTS (SELECT 1 FROM likes lk WHERE lk.account_id = ? AND lk.space = 'listen' AND lk.entry_id = t.id)",
@@ -481,10 +487,30 @@ pub async fn get_album(
         .next()
         .ok_or_else(|| AppError::not_found("listen album not found"))?;
     let palette = album_palette(&state.db, album.id).await?;
+    let genres: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT g.name
+         FROM listen_tracks t
+         JOIN listen_track_genres tg ON tg.track_id = t.id
+         JOIN listen_genres g ON g.id = tg.genre_id
+         WHERE t.album_id = ?1
+         ORDER BY g.name COLLATE NOCASE",
+    )
+    .bind(album.id)
+    .fetch_all(state.db.library_ro())
+    .await?;
+    let liked = super::progress::album_is_liked(&state.db, auth.account.id, album.id).await?;
     Ok(Json(ListenAlbumDetailDto {
         album: album_card,
         tracks,
         palette,
+        overview: album.overview,
+        release_date: album.release_date,
+        release_type: album.release_type,
+        label: album.label,
+        catalog_number: album.catalog_number,
+        mb_release_id: album.mb_release_id,
+        genres,
+        liked,
     }))
 }
 
@@ -526,11 +552,26 @@ pub async fn get_artist(
     let palette = album_ids
         .iter()
         .find_map(|album_id| palettes.get(album_id).cloned());
+    let genres: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT g.name
+         FROM listen_tracks t
+         JOIN listen_track_genres tg ON tg.track_id = t.id
+         JOIN listen_genres g ON g.id = tg.genre_id
+         WHERE t.artist_id = ?1
+         ORDER BY g.name COLLATE NOCASE",
+    )
+    .bind(artist.id)
+    .fetch_all(state.db.library_ro())
+    .await?;
     Ok(Json(ListenArtistDetailDto {
         artist: artist_card,
         albums,
         tracks,
         palette,
+        bio: artist.bio,
+        disambiguation: artist.disambiguation,
+        mb_artist_id: artist.mb_artist_id,
+        genres,
     }))
 }
 

@@ -459,3 +459,170 @@ async fn album_artist_and_track_details() {
         "sibling cover.png becomes the album cover"
     );
 }
+
+#[tokio::test]
+async fn browse_artists_facets_album_likes_and_download() {
+    let seeded = seed_app().await;
+    let admin = seeded.app.client(&seeded.admin_key);
+    let member = seeded.app.client(&seeded.member_key);
+    let anonymous = seeded.app.anonymous();
+
+    // Update album overview/label & artist bio so detail DTOs surface them.
+    sqlx::query(
+        "UPDATE listen_albums SET overview = ?1, label = ?2, release_type = ?3 WHERE id = ?4",
+    )
+    .bind("Debut ambient record.")
+    .bind("Dawn Records")
+    .bind("Album")
+    .bind(seeded.dawn_id)
+    .execute(seeded.app.state.db.library())
+    .await
+    .expect("update album meta");
+    sqlx::query("UPDATE listen_artists SET bio = ?1, disambiguation = ?2 WHERE id = ?3")
+        .bind("Composer based in Lisbon.")
+        .bind("electronic duo")
+        .bind(seeded.ada_id)
+        .execute(seeded.app.state.db.library())
+        .await
+        .expect("update artist meta");
+
+    // Auth and ACL enforced on browse endpoints.
+    for suffix in ["artists", "genres", "years"] {
+        let anon_res = anonymous
+            .get(&format!(
+                "/api/v1/listen/libraries/{}/{suffix}",
+                seeded.music_lib
+            ))
+            .await;
+        assert_eq!(anon_res.status, StatusCode::UNAUTHORIZED);
+        let forbidden = member
+            .get(&format!(
+                "/api/v1/listen/libraries/{}/{suffix}",
+                seeded.hidden_lib
+            ))
+            .await;
+        assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    }
+
+    // Artists keyset pagination.
+    let artists_p1 = member
+        .get(&format!(
+            "/api/v1/listen/libraries/{}/artists?limit=1",
+            seeded.music_lib
+        ))
+        .await;
+    assert_eq!(artists_p1.status, StatusCode::OK, "{}", artists_p1.text());
+    let artists_p1 = artists_p1.json_value();
+    assert_eq!(artists_p1["page"]["total"], 2);
+    let cursor = artists_p1["next_cursor"].as_str().expect("next cursor");
+    let artists_p2 = member
+        .get(&format!(
+            "/api/v1/listen/libraries/{}/artists?limit=1&cursor={cursor}",
+            seeded.music_lib
+        ))
+        .await
+        .json_value();
+    assert!(artists_p2["next_cursor"].is_null());
+    assert_ne!(artists_p1["items"][0]["id"], artists_p2["items"][0]["id"]);
+
+    // Genres and years facets.
+    let genres = member
+        .get(&format!(
+            "/api/v1/listen/libraries/{}/genres",
+            seeded.music_lib
+        ))
+        .await
+        .json_value();
+    assert_eq!(
+        titles(&genres, "/items", "value"),
+        vec![GENRE_AMBIENT, GENRE_ELECTRONIC, "Rock"]
+    );
+    let years = member
+        .get(&format!(
+            "/api/v1/listen/libraries/{}/years",
+            seeded.music_lib
+        ))
+        .await
+        .json_value();
+    let year_vals = titles(&years, "/items", "value");
+    assert!(!year_vals.is_empty());
+    let first_year: i32 = year_vals[0].parse().expect("year int");
+    let tracks_by_year = member
+        .get(&format!(
+            "/api/v1/listen/libraries/{}/tracks?year={first_year}",
+            seeded.music_lib
+        ))
+        .await;
+    assert_eq!(tracks_by_year.status, StatusCode::OK);
+    assert!(
+        tracks_by_year.json_value()["items"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
+
+    // Album favorite toggle persists without colliding with track likes.
+    let like_res = member
+        .post(
+            &format!("/api/v1/listen/albums/{}/like", seeded.dawn_id),
+            Some(serde_json::json!({ "liked": true })),
+        )
+        .await;
+    assert_eq!(like_res.status, StatusCode::OK, "{}", like_res.text());
+    let album_detail = member
+        .get(&format!("/api/v1/listen/albums/{}", seeded.dawn_id))
+        .await
+        .json_value();
+    assert_eq!(album_detail["liked"], true);
+    assert_eq!(album_detail["overview"], "Debut ambient record.");
+    assert_eq!(album_detail["label"], "Dawn Records");
+    assert_eq!(album_detail["release_type"], "Album");
+    assert_eq!(album_detail["genres"], serde_json::json!([GENRE_AMBIENT]));
+    let track_likes = member.get("/api/v1/listen/likes").await.json_value();
+    assert!(
+        track_likes["items"].as_array().is_some_and(Vec::is_empty),
+        "album like must not collide with track likes"
+    );
+    let unlike_res = member
+        .post(
+            &format!("/api/v1/listen/albums/{}/like", seeded.dawn_id),
+            Some(serde_json::json!({ "liked": false })),
+        )
+        .await;
+    assert_eq!(unlike_res.status, StatusCode::OK);
+    let album_after = admin
+        .get(&format!("/api/v1/listen/albums/{}", seeded.dawn_id))
+        .await
+        .json_value();
+    assert_eq!(album_after["liked"], false);
+
+    // Artist detail surfaces bio, disambiguation, and genres.
+    let artist_detail = member
+        .get(&format!("/api/v1/listen/artists/{}", seeded.ada_id))
+        .await
+        .json_value();
+    assert_eq!(artist_detail["bio"], "Composer based in Lisbon.");
+    assert_eq!(artist_detail["disambiguation"], "electronic duo");
+    assert!(
+        artist_detail["genres"]
+            .as_array()
+            .is_some_and(|g| !g.is_empty())
+    );
+
+    // Download disposition header on direct stream.
+    let dl_res = member
+        .get(&format!(
+            "/api/v1/listen/stream/direct/{}?download=1",
+            seeded.morning_audio_id
+        ))
+        .await;
+    assert_eq!(dl_res.status, StatusCode::OK);
+    let disp = dl_res
+        .headers
+        .get(axum::http::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        disp.starts_with("attachment; filename="),
+        "unexpected content-disposition: {disp}"
+    );
+}

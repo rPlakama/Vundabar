@@ -443,6 +443,7 @@ internal fun ShellNavHost(
             ListenLibraryScreen(
                 player = listenPlayer,
                 onOpenAlbum = { navController.navigate(ListenRoutes.album(it)) },
+                onOpenArtist = { navController.navigate(ListenRoutes.artist(it)) },
                 onOpenNow = openNowPlaying,
                 onBack = { navController.popBackStack() },
             )

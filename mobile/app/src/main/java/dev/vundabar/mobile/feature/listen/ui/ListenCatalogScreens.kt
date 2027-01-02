@@ -4,22 +4,30 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -41,10 +49,8 @@ import dev.vundabar.mobile.ui.components.WideContent
 import dev.vundabar.mobile.ui.theme.LocalIsTelevision
 
 /**
- * Listen library browser: Albums (adaptive grid) and Tracks (dense rows), both
- * keyset-paginated with auto-load near the end plus a manual footer
- * (Load more / Retry / end label). Clicking an album opens its detail; clicking
- * a track plays the loaded tracks from that row in library order.
+ * Listen library browser with five M3 tabs:
+ * Artists | Albums (default) | Songs | Years | Genres.
  */
 @Composable
 fun ListenLibraryScreen(
@@ -52,6 +58,7 @@ fun ListenLibraryScreen(
     onOpenAlbum: (Long) -> Unit,
     onOpenNow: () -> Unit,
     onBack: () -> Unit,
+    onOpenArtist: (Long) -> Unit = {},
     viewModel: ListenLibraryViewModel = hiltViewModel(),
 ) {
     BackHandler(onBack = onBack)
@@ -59,9 +66,17 @@ fun ListenLibraryScreen(
     val nowPlaying by player.nowPlaying.collectAsStateWithLifecycle()
     val actions = rememberListenPlayActions(player, onOpenNow)
     val tv = LocalIsTelevision.current
+    val artistGridState = rememberLazyGridState()
     val albumGridState = rememberLazyGridState()
     val trackListState = rememberLazyListState()
 
+    AutoLoadMoreEffect(
+        gridState = artistGridState,
+        page = state.artists,
+        enabled = state.tab == ListenLibraryTab.Artists,
+        prefetchThreshold = 6,
+        onLoadMore = viewModel::loadMoreArtists,
+    )
     AutoLoadMoreEffect(
         gridState = albumGridState,
         page = state.albums,
@@ -72,14 +87,14 @@ fun ListenLibraryScreen(
     AutoLoadMoreListEffect(
         listState = trackListState,
         page = state.tracks,
-        enabled = state.tab == ListenLibraryTab.Tracks,
+        enabled = state.tab == ListenLibraryTab.Songs,
         prefetchThreshold = 6,
         onLoadMore = viewModel::loadMoreTracks,
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
         PageHeading(
-            title = state.library?.name ?: "Music Library",
+            title = state.library?.name ?: "Library",
             subtitle = listenLibrarySubtitle(state.library),
             onBack = onBack,
         )
@@ -95,6 +110,21 @@ fun ListenLibraryScreen(
                 )
             }
         }
+        val activeFilter = when {
+            state.yearFilter != null -> "Year: ${state.yearFilter}"
+            state.genreFilter != null -> "Genre: ${state.genreFilter}"
+            else -> null
+        }
+        if (activeFilter != null && (state.tab == ListenLibraryTab.Albums || state.tab == ListenLibraryTab.Songs)) {
+            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                FilterChip(
+                    selected = true,
+                    onClick = viewModel::clearFilters,
+                    label = { Text(activeFilter) },
+                    trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Clear filter") },
+                )
+            }
+        }
         val notice = actions.notice
         if (!notice.isNullOrBlank() || state.actionError != null) {
             ErrorBanner(
@@ -103,6 +133,14 @@ fun ListenLibraryScreen(
             )
         }
         when (state.tab) {
+            ListenLibraryTab.Artists -> ListenArtistsPane(
+                state = state,
+                tv = tv,
+                gridState = artistGridState,
+                onOpenArtist = onOpenArtist,
+                onRetry = { viewModel.loadArtists(reset = true) },
+                onLoadMore = viewModel::loadMoreArtists,
+            )
             ListenLibraryTab.Albums -> ListenAlbumsPane(
                 state = state,
                 tv = tv,
@@ -111,7 +149,7 @@ fun ListenLibraryScreen(
                 onRetry = { viewModel.loadAlbums(reset = true) },
                 onLoadMore = viewModel::loadMoreAlbums,
             )
-            ListenLibraryTab.Tracks -> ListenTracksPane(
+            ListenLibraryTab.Songs -> ListenTracksPane(
                 state = state,
                 nowPlaying = nowPlaying,
                 listState = trackListState,
@@ -120,6 +158,68 @@ fun ListenLibraryScreen(
                 onRetry = { viewModel.loadTracks(reset = true) },
                 onLoadMore = viewModel::loadMoreTracks,
             )
+            ListenLibraryTab.Years -> ListenFacetsPane(
+                facetState = state.years,
+                emptyTitle = "No release years yet",
+                emptyMessage = "Years appear when scanned files carry year tags.",
+                emptyIcon = Icons.Rounded.CalendarMonth,
+                onSelect = { viewModel.filterByYear(it.value) },
+                onRetry = viewModel::loadYears,
+            )
+            ListenLibraryTab.Genres -> ListenFacetsPane(
+                facetState = state.genres,
+                emptyTitle = "No genres yet",
+                emptyMessage = "Genres appear when scanned files carry genre tags.",
+                emptyIcon = Icons.Rounded.Style,
+                onSelect = { viewModel.filterByGenre(it.value) },
+                onRetry = viewModel::loadGenres,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ListenArtistsPane(
+    state: ListenLibraryUiState,
+    tv: Boolean,
+    gridState: LazyGridState,
+    onOpenArtist: (Long) -> Unit,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+) {
+    val page = state.artists
+    when {
+        page.loading && page.items.isEmpty() -> LoadingState("Loading artists…")
+        page.error != null && page.items.isEmpty() -> ErrorState(
+            message = page.error,
+            onRetry = onRetry,
+            title = "Couldn't load artists",
+        )
+        page.items.isEmpty() -> EmptyState(
+            title = "No artists in this library",
+            message = "Artists appear once the library scanner indexes audio files with artist tags.",
+            icon = Icons.Rounded.Person,
+        )
+        else -> WideContent(maxWidth = 960.dp) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = if (tv) 176.dp else 136.dp),
+                state = gridState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(page.items, key = { "artist-${it.id}" }) { artist ->
+                    ListenArtistTile(
+                        artist = artist,
+                        onClick = { onOpenArtist(artist.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item(span = { GridItemSpan(maxLineSpan) }, key = "artists-footer") {
+                    PaginationFooter(page = page, endLabel = "End of artists", onLoadMore = onLoadMore)
+                }
+            }
         }
     }
 }
@@ -163,11 +263,7 @@ private fun ListenAlbumsPane(
                     )
                 }
                 item(span = { GridItemSpan(maxLineSpan) }, key = "albums-footer") {
-                    PaginationFooter(
-                        page = page,
-                        endLabel = "End of albums",
-                        onLoadMore = onLoadMore,
-                    )
+                    PaginationFooter(page = page, endLabel = "End of albums", onLoadMore = onLoadMore)
                 }
             }
         }
@@ -186,15 +282,15 @@ private fun ListenTracksPane(
 ) {
     val page = state.tracks
     when {
-        page.loading && page.items.isEmpty() -> LoadingState("Loading tracks…")
+        page.loading && page.items.isEmpty() -> LoadingState("Loading songs…")
         page.error != null && page.items.isEmpty() -> ErrorState(
             message = page.error,
             onRetry = onRetry,
-            title = "Couldn't load tracks",
+            title = "Couldn't load songs",
         )
         page.items.isEmpty() -> EmptyState(
-            title = "No tracks in this library",
-            message = "Tracks appear here once the library scanner has indexed audio files.",
+            title = "No songs in this library",
+            message = "Songs appear here once the library scanner has indexed audio files.",
             icon = Icons.Rounded.MusicNote,
         )
         else -> WideContent(maxWidth = 960.dp) {
@@ -215,11 +311,38 @@ private fun ListenTracksPane(
                     )
                 }
                 item(key = "tracks-footer") {
-                    PaginationFooter(
-                        page = page,
-                        endLabel = "End of tracks",
-                        onLoadMore = onLoadMore,
-                    )
+                    PaginationFooter(page = page, endLabel = "End of songs", onLoadMore = onLoadMore)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListenFacetsPane(
+    facetState: ListenFacetListState,
+    emptyTitle: String,
+    emptyMessage: String,
+    emptyIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onSelect: (dev.vundabar.mobile.core.network.dto.ListenFacetItem) -> Unit,
+    onRetry: () -> Unit,
+) {
+    when {
+        facetState.loading && facetState.items.isEmpty() -> LoadingState("Loading…")
+        facetState.error != null && facetState.items.isEmpty() -> ErrorState(
+            message = facetState.error,
+            onRetry = onRetry,
+            title = "Couldn't load items",
+        )
+        facetState.items.isEmpty() -> EmptyState(title = emptyTitle, message = emptyMessage, icon = emptyIcon)
+        else -> WideContent(maxWidth = 960.dp) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(facetState.items, key = { it.value }) { facet ->
+                    ListenFacetRow(facet = facet, onClick = { onSelect(facet) })
                 }
             }
         }

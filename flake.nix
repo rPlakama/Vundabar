@@ -1,6 +1,14 @@
 {
   description = "Vundabar — Linux-only self-hosted Watch + Read media library (server, WASM, Web Shell, Android)";
 
+  # Binary cache for prebuilt x86_64-linux Vundabar packages.
+  nixConfig = {
+    extra-substituters = [ "https://rplakama.cachix.org" ];
+    extra-trusted-public-keys = [
+      "rplakama.cachix.org-1:NsnYNVksbNMp/i6BJY3GN7YbRovEgrfxLQpp+xgYVMU="
+    ];
+  };
+
   # Pinned to the nixos-unstable revision used by the reference projects
   # (iviKwe / Luthesca): rustc 1.98.1 supports edition 2024 and ships the
   # wasm32-unknown-unknown std, and wasm-bindgen-cli is 0.2.127.
@@ -396,6 +404,49 @@
 
       waydroidModule = import ./nix/waydroid/module.nix { inherit self; };
 
+      # ---------------------------------------------------------------------
+      # Cachix publisher (`nix run .#cachix-push [-- <store-path-or-.#attr>...]`).
+      # Decrypts `cachix_auth_token` from the repo's sops-encrypted secrets.yaml
+      # using the operator's age key and pushes built closures to `rplakama`.
+      # ---------------------------------------------------------------------
+      cachixPushRunner = pkgs.writeShellApplication {
+        name = "vundabar-cachix-push";
+        runtimeInputs = [
+          pkgs.cachix
+          pkgs.sops
+          pkgs.nix
+        ];
+        text = ''
+          set -euo pipefail
+          secrets_file="''${VUNDABAR_SECRETS_FILE:-secrets.yaml}"
+          if [[ ! -f "$secrets_file" ]]; then
+            echo "error: missing encrypted secrets file: $secrets_file" >&2
+            exit 1
+          fi
+          token="$(sops -d --extract '["cachix_auth_token"]' "$secrets_file")"
+          if [[ -z "$token" ]]; then
+            echo "error: empty cachix_auth_token in $secrets_file" >&2
+            exit 1
+          fi
+          export CACHIX_AUTH_TOKEN="$token"
+          if [[ "$#" -gt 0 ]]; then
+            targets=("$@")
+          else
+            targets=( ".#server" ".#wasm-assets" )
+          fi
+          paths=()
+          for target in "''${targets[@]}"; do
+            if [[ "$target" == /nix/store/* ]]; then
+              paths+=("$target")
+            else
+              out="$(nix build "$target" --no-link --print-out-paths)"
+              paths+=("$out")
+            fi
+          done
+          cachix push rplakama "''${paths[@]}"
+        '';
+      };
+
       # Existing hardening contract + pure-eval Waydroid module contract +
       # container/KVM-free runner tests (stub SDK/CLI; never builds the Android
       # client or downloads emulator system images).
@@ -470,6 +521,10 @@
         waydroid = {
           type = "app";
           program = "${waydroidRunners.waydroid}/bin/vundabar-waydroid";
+        };
+        cachix-push = {
+          type = "app";
+          program = "${cachixPushRunner}/bin/vundabar-cachix-push";
         };
       };
 

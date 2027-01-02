@@ -55,7 +55,7 @@ pub fn normalize_scopes(scopes: &[ApiKeyScope]) -> AppResult<Vec<ApiKeyScope>> {
 /// Create a new API key. The plaintext token is returned exactly once.
 ///
 /// External keys (`allow_external = true`) may be created by any account for
-/// non-admin scopes (`read:watch`, `read:read`, `write:progress`). Granting the
+/// non-admin scopes (`read:watch`, `read:read`, `read:listen`, `write:progress`). Granting the
 /// `admin` scope on an external key requires `allow_admin_external` and an
 /// admin account.
 pub async fn create_api_key(

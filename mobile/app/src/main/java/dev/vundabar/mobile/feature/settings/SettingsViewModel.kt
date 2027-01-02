@@ -93,7 +93,7 @@ data class SettingsUiState(
     val createdKeyToken: String? = null,
     val createdKeyName: String = "",
     val newKeyName: String = "",
-    val newKeyScopes: Set<ApiKeyScope> = setOf(ApiKeyScope.ReadWatch, ApiKeyScope.ReadRead, ApiKeyScope.WriteProgress),
+    val newKeyScopes: Set<ApiKeyScope> = setOf(ApiKeyScope.ReadWatch, ApiKeyScope.ReadRead, ApiKeyScope.ReadListen, ApiKeyScope.WriteProgress),
     val newKeyAllowExternal: Boolean = false,
     val currentPassword: String = "",
     val newPassword: String = "",
@@ -360,6 +360,7 @@ class SettingsViewModel @Inject constructor(
                     val scopes = buildList {
                         add(ApiKeyScope.ReadWatch)
                         add(ApiKeyScope.ReadRead)
+                        add(ApiKeyScope.ReadListen)
                         add(ApiKeyScope.WriteProgress)
                         if (includeAdmin) add(ApiKeyScope.Admin)
                     }

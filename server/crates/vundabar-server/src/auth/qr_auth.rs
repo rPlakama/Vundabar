@@ -575,6 +575,7 @@ pub async fn approve_qr(
     let mut scopes = vec![
         ApiKeyScope::ReadWatch,
         ApiKeyScope::ReadRead,
+        ApiKeyScope::ReadListen,
         ApiKeyScope::WriteProgress,
     ];
     if req.include_admin && auth.is_admin() {

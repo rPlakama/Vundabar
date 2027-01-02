@@ -191,6 +191,7 @@ fun QrScanLoginDialog(
                             ) {
                                 StatusChip(text = ApiKeyScope.ReadWatch.wire)
                                 StatusChip(text = ApiKeyScope.ReadRead.wire)
+                                StatusChip(text = ApiKeyScope.ReadListen.wire)
                                 StatusChip(text = ApiKeyScope.WriteProgress.wire)
                                 if (isAdmin && qr.includeAdmin) {
                                     StatusChip(text = ApiKeyScope.Admin.wire)

@@ -183,6 +183,7 @@ pub async fn login(
         AccountRole::Member => vec![
             "read:watch".to_owned(),
             "read:read".to_owned(),
+            "read:listen".to_owned(),
             "write:progress".to_owned(),
         ],
     };
